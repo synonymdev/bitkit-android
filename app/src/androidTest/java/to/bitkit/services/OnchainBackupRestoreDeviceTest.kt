@@ -63,7 +63,10 @@ class OnchainBackupRestoreDeviceTest {
                 )
                 assertTrue(assertNotNull(attempts.current()).blocksNextSend)
                 // Upload the complete owned fixture first: restoring must not rewind unrelated categories.
-                for (category in BackupCategory.entries.filterNot { it == BackupCategory.LIGHTNING_CONNECTIONS }) {
+                val uploaded = BackupCategory.entries.filter {
+                    it.isUploaded && it != BackupCategory.LIGHTNING_CONNECTIONS
+                }
+                for (category in uploaded) {
                     backups.triggerBackup(category).getOrThrow()
                 }
                 val remote = assertNotNull(vss.getObject(BackupCategory.WALLET.name).getOrThrow())

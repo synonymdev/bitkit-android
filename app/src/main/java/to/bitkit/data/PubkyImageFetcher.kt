@@ -26,8 +26,8 @@ import kotlin.time.Duration.Companion.seconds
 private const val TAG = "PubkyImageFetcher"
 private const val PUBKY_SCHEME = "pubky://"
 
-/** Maximum successful response body accepted for a displayed Pubky image. */
-internal const val PUBKY_IMAGE_MAX_BYTES = 1_048_576uL
+/** Maximum successful response body accepted for a Pubky image: Pubky App's 5 MiB image upload limit. */
+internal const val PUBKY_IMAGE_MAX_BYTES = 5_242_880uL
 
 /** How long a Pubky image whose fetch failed for a reason that can pass, such as a network error, is not fetched. */
 internal val PUBKY_IMAGE_TRANSIENT_FAILURE_TTL = 60.seconds

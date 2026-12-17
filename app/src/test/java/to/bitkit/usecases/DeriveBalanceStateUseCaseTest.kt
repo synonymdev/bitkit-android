@@ -9,8 +9,14 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.OutPoint
+import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentKind
+import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
@@ -23,8 +29,14 @@ import to.bitkit.models.TransferType
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.idleSparkRepo
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -34,6 +46,9 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     private val transferRepo: TransferRepo = mock()
     private val settingsStore: SettingsStore = mock()
     private val hwWalletRepo: HwWalletRepo = mock()
+    private val sparkRepo: SparkRepo = idleSparkRepo()
+    private val sparkExitState = MutableStateFlow(SparkExitState())
+    private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
 
     private lateinit var sut: DeriveBalanceStateUseCase
 
@@ -46,6 +61,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
             whenever { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
             whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
+            whenever(transferRepo.isCloseReplaced(any())).thenReturn(false)
             whenever(transferRepo.resolveChannelIdForTransfer(any(), any())).thenAnswer { invocation ->
                 val transfer = invocation.getArgument<TransferEntity>(0)
                 transfer.channelId
@@ -60,7 +76,71 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             transferRepo = transferRepo,
             settingsStore = settingsStore,
             hwWalletRepo = hwWalletRepo,
+            sparkRepo = sparkRepo,
+            sparkExitRepo = sparkExitRepo,
         )
+    }
+
+    @Test
+    fun `should add Spark balance to spending and pending deposits to transfer`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 30_000uL, pendingDepositSats = 20_000uL)),
+        )
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(80_000uL, balanceState.totalLightningSats)
+        // Spark keeps 0.25% of a send as its fee, so the most it can send leaves room for it.
+        assertEquals(29_925uL, balanceState.maxSendLightningSats)
+        assertEquals(20_000uL, balanceState.balanceInTransferToSpending)
+    }
+
+    @Test
+    fun `should count a spark exit's value still on its way and spark's value outside it`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 130_000uL, isExiting = true)),
+        )
+        val transfer = newTransferEntity(type = TransferType.SPARK_EXIT, amountSats = 120_000L).copy(id = "exit-1")
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        // Expects 120,000 back, 20,000 of it the first fee funding, of which 5,000 reached the address so far.
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record().copy(
+                transferId = "exit-1",
+                expectedSats = 120_000uL,
+                leafTotalSats = 100_000uL,
+            ),
+            fundingSeenSats = 5_000uL,
+            sparkBalanceSats = 130_000uL,
+        )
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(105_000uL, balanceState.balanceInTransferToSavings)
+        // Lightning's 50,000 plus the 30,000 Spark holds beyond the exit's leaves.
+        assertEquals(80_000uL, balanceState.totalLightningSats)
+    }
+
+    @Test
+    fun `spending keeps what stays on spark once the exit's published leaves left its balance`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        // The hosted-regtest run: 14,167 sats stay on Spark, the exit's 100,000 sats of leaves are published.
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 14_167uL, isExiting = true)),
+        )
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record().copy(leafTotalSats = 100_000uL, outsideSats = 14_167uL),
+            sparkBalanceSats = 14_167uL,
+        )
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(64_167uL, balanceState.totalLightningSats)
     }
 
     @Test
@@ -370,6 +450,145 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `should keep a force close's claim in transfer when it replaced the coop close`() = test {
+        // The regtest run: the force commitment replaced the 99,724-sat coop close and leaves 99,056 sats to claim.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val balance = newBalanceDetails().copy(
+            totalOnchainBalanceSats = 299_844uL,
+            lightningBalances = listOf(newChannelBalance(channelId, claimSats)),
+            totalLightningBalanceSats = claimSats,
+        )
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        whenever(transferRepo.isCloseReplaced(channelId)).thenReturn(true)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
+        assertEquals(299_844uL + claimSats, balanceState.totalSats)
+    }
+
+    @Test
+    fun `should keep a confirmed force close's claim in transfer under a coop close transfer`() = test {
+        // The wallet never saw the coop close, so no receipt marks it replaced; LDK's source does.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val claim = newClosingChannelBalance(channelId, claimSats, BalanceSource.COUNTERPARTY_FORCE_CLOSED)
+        val balance = newBalanceDetails().copy(lightningBalances = listOf(claim), totalLightningBalanceSats = claimSats)
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
+    }
+
+    @Test
+    fun `should keep a force close's sweep in transfer until the wallet holds its transaction`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = emptyList())
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(19_056uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should not count a force close's sweep in transfer once the wallet holds its transaction`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("SWEEP-TXID"))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should count the sweep of a close with no transfer before it is broadcast`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 18_774u)
+        givenSweeps(listOf(sweep), walletTxids = null, isTracked = false)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(18_774uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should not count a dust sweep in transfer`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
+        givenSweeps(listOf(sweep), walletTxids = emptyList())
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should read balances again after the payments so a sweep synced in between counts once`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val beforeSync = newBalanceDetails().copy(pendingBalancesFromChannelClosures = listOf(newSweep()))
+        val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(beforeSync), Result.success(afterSync))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(118_945uL, balanceState.totalOnchainSats)
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should read balances again when a wallet sync lands between the reads`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val beforeSync = newBalanceDetails().copy(pendingBalancesFromChannelClosures = listOf(newSweep()))
+        val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
+        whenever(lightningRepo.getBalancesAsync())
+            .thenReturn(Result.success(beforeSync), Result.success(beforeSync), Result.success(afterSync))
+        val synced = lightningRepo.listPaymentsOrNull()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, synced)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(118_945uL, balanceState.totalOnchainSats)
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should fail when the wallet's payments change on every read`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val synced = lightningRepo.listPaymentsOrNull()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, emptyList(), synced)
+
+        val result = sut()
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `should count a dust sweep while a new address type is staged`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
+        givenSweeps(listOf(sweep), walletTxids = emptyList())
+        whenever(lightningRepo.isChangingAddressType()).thenReturn(true)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(300uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should fail when the wallet's payments cannot be read for a broadcast sweep`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = null)
+
+        val result = sut()
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
     fun `should subtract lingering coop close claimable from lightning while keeping new channel balance`() = test {
         val closedChannelId = "closed-channel-id"
         val newChannelId = "new-channel-id"
@@ -572,6 +791,37 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     ).also {
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(it))
     }
+
+    private suspend fun givenSweeps(
+        sweeps: List<PendingSweepBalance>,
+        walletTxids: List<String>?,
+        isTracked: Boolean = true,
+    ) {
+        val balance = newBalanceDetails().copy(pendingBalancesFromChannelClosures = sweeps)
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        val transfer = newTransferEntity(TransferType.FORCE_CLOSE, amountSats = 19_056L, channelId = "force-closed")
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(if (isTracked) listOf(transfer) else emptyList()))
+        val payments = walletTxids?.map { txid ->
+            PaymentDetails(
+                id = txid,
+                kind = PaymentKind.Onchain(txid = txid, status = ConfirmationStatus.Unconfirmed),
+                amountMsat = 18_945_000uL,
+                feePaidMsat = null,
+                direction = PaymentDirection.INBOUND,
+                status = PaymentStatus.PENDING,
+                latestUpdateTimestamp = 0uL,
+            )
+        }
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(payments)
+    }
+
+    private fun newSweep() = PendingSweepBalance.BroadcastAwaitingConfirmation(
+        channelId = "force-closed",
+        latestBroadcastHeight = 800_000u,
+        latestSpendingTxid = "sweep-txid",
+        amountSatoshis = 19_056u,
+    )
 
     private fun newChannelBalance(id: String, sats: ULong = 30000u) = LightningBalance.ClaimableOnChannelClose(
         channelId = id,

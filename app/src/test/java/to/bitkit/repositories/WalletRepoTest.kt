@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -31,12 +32,17 @@ import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
+import org.lightningdevkit.ldknode.WordCount
+import org.lightningdevkit.ldknode.generateEntropyMnemonic
+import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -51,6 +57,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
+import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.security.WipeCoordinator
@@ -59,8 +66,11 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.idleSparkRepo
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.screens.wallets.receive.getInvoiceForTab
+import to.bitkit.ui.screens.wallets.receive.getSavingsCopyText
+import to.bitkit.ui.screens.wallets.receive.nearbyReceiveRequest
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.WipeIncomplete
 import to.bitkit.usecases.WipeWalletUseCase
@@ -79,6 +89,7 @@ class WalletRepoTest : BaseUnitTest() {
     private lateinit var sut: WalletRepo
 
     private val keychain = mock<Keychain>()
+    private val sparkRepo = idleSparkRepo()
     private val coreService = mock<CoreService>()
     private val settingsStore = mock<SettingsStore>()
     private val lightningRepo = mock<LightningRepo>()
@@ -91,6 +102,9 @@ class WalletRepoTest : BaseUnitTest() {
     private val onchainService = mock<OnchainService>()
     private val activityRepo = mock<ActivityRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
+    private val backupRepo = mock<BackupRepo>()
+    private val sparkExitState = MutableStateFlow(SparkExitState())
+    private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
     private val connectionRecovery = connectionRecoveryFixture(settingsStore)
     private val wipeCoordinator = mock<WipeCoordinator>()
 
@@ -137,10 +151,11 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(bolt11 = "", onchainAddress = ADDRESS)))
         whenever { cacheStore.update(any()) }.thenReturn(Unit)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
         whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
         whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
-        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), anyOrNull()))
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), anyOrNull(), any()))
             .thenReturn(Result.success(SATS))
         whenever(lightningRepo.canReceive()).thenReturn(false)
         whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }
@@ -176,6 +191,7 @@ class WalletRepoTest : BaseUnitTest() {
     private fun createSut(
         dispatcher: CoroutineDispatcher = testDispatcher,
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
+        spark: SparkRepo = sparkRepo,
     ) = WalletRepo(
         bgDispatcher = dispatcher,
         keychain = keychain,
@@ -192,19 +208,126 @@ class WalletRepoTest : BaseUnitTest() {
         hwWalletRepo = hwWalletRepo,
         connectionRecovery = connectionRecovery,
         wipeCoordinator = { wipeCoordinator },
+        sparkRepo = spark,
+        sparkExitRepo = sparkExitRepo,
+        backupRepo = backupRepo,
+        invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
     )
 
-    private fun lightningInvoice(bolt11: String, isExpired: Boolean = false) = LightningInvoice(
+    private fun lightningInvoice(
+        bolt11: String,
+        isExpired: Boolean = false,
+        amountSats: ULong = SATS,
+        description: String = "test",
+        timestampSeconds: ULong = nowTimestamp().epochSecond.toULong(),
+    ) = LightningInvoice(
         bolt11 = bolt11,
         paymentHash = byteArrayOf(1, 2, 3),
-        amountSatoshis = SATS,
-        timestampSeconds = 0uL,
+        amountSatoshis = amountSats,
+        timestampSeconds = timestampSeconds,
         expirySeconds = 86_400uL,
         isExpired = isExpired,
-        description = "test",
+        description = description,
         networkType = NetworkType.REGTEST,
         payeeNodeId = null,
     )
+
+    @Test
+    fun `spark becoming ready during a restore reveals no receive address`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(true)
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `spark becoming ready outside a restore refreshes the receive address`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `a restore that completes after the node and spark started refreshes the receive invoice once`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        val restoring = MutableStateFlow(true)
+        whenever(backupRepo.restoreInProgress).thenReturn(restoring)
+        whenever(backupRepo.isRestoreInProgress()).thenAnswer { restoring.value }
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val spark = sparkRepoWith(MutableStateFlow(SparkState(isReady = true)))
+        whenever(spark.canReceive()).thenReturn(true)
+        sut = createSut(spark = spark)
+        testScheduler.runCurrent()
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+
+        restoring.value = false
+        testScheduler.runCurrent()
+
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `a read spark balance that recovers to the shown one syncs balances`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 0uL, keptBalanceSats = 9_000uL))
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        testScheduler.runCurrent()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        sparkState.update { it.copy(balanceSats = 9_000uL, keptBalanceSats = null) }
+        testScheduler.runCurrent()
+
+        verify(deriveBalanceStateUseCase).invoke()
+    }
+
+    @Test
+    fun `funding reaching a running exit syncs balances`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
+        testScheduler.runCurrent()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        sparkExitState.update { it.copy(fundingSeenSats = 5_000uL) }
+        testScheduler.runCurrent()
+
+        verify(deriveBalanceStateUseCase).invoke()
+    }
+
+    @Test
+    fun `an exit write that leaves the balances alone syncs nothing`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
+        testScheduler.runCurrent()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        sparkExitState.update { it.copy(tipHeight = 1_000u, lastError = "error") }
+        testScheduler.runCurrent()
+
+        verify(deriveBalanceStateUseCase, never()).invoke()
+    }
+
+    private fun sparkRepoWith(state: MutableStateFlow<SparkState>): SparkRepo = mock {
+        on { this.state } doReturn state
+        on { nodeEvents } doReturn MutableSharedFlow()
+        onBlocking { madeInvoice(any(), any()) } doReturn false
+    }
 
     @Test
     fun `concurrent cache loads keep receive pending until both complete`() = test {
@@ -497,7 +620,7 @@ class WalletRepoTest : BaseUnitTest() {
                     tab = ReceiveTab.SAVINGS,
                     bip21 = it.bip21,
                     bolt11 = it.bolt11,
-                    isNodeRunning = true,
+                    canShowBolt11 = true,
                     onchainAddress = it.onchainAddress,
                     isReceiveInvoiceUpdating = it.isReceiveInvoiceUpdating,
                 ).contains(ADDRESS)
@@ -640,7 +763,7 @@ class WalletRepoTest : BaseUnitTest() {
             whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
             whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
             whenever(lightningRepo.getChannels()).thenReturn(channels)
-            whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+            whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
             when (decoderMode) {
                 0 -> whenever(coreService.decode(INVOICE))
                     .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, true)))
@@ -665,7 +788,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.failure(error), Result.success(INVOICE_REPLACEMENT))
         val decodeStarted = CompletableDeferred<Unit>()
         val releaseDecode = CompletableDeferred<Unit>()
@@ -721,7 +844,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(coreService.isAddressUsed(any())).thenThrow(error)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         assertTrue(sut.refreshReceiveState().isSuccess)
         assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
@@ -729,7 +852,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.retryReceiveInvoice().isSuccess)
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         assertFalse(sut.walletState.value.hasReceiveInvoiceError)
-        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -793,7 +916,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
@@ -813,7 +936,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
 
@@ -828,7 +951,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseInvoice = CompletableDeferred<Unit>()
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             releaseInvoice.await()
             Result.success(INVOICE)
         }
@@ -849,7 +972,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBolt11(INVOICE)
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
         assertTrue(sut.updateBip21Invoice(SATS, "failed edit").isFailure)
 
         sut.refreshReusableReceiveAddress().getOrThrow()
@@ -865,7 +988,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
         sut = createSut()
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
@@ -933,7 +1056,7 @@ class WalletRepoTest : BaseUnitTest() {
             releaseCheck.await()
             false
         }
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE_REPLACEMENT))
         val maintenance = launch { sut.refreshReusableReceiveAddress() }
         val settlement = launch {
@@ -997,7 +1120,7 @@ class WalletRepoTest : BaseUnitTest() {
         dispatcher.runOldestFirst()
         sut.setOnchainAddress(ADDRESS)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer { invocation ->
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer { invocation ->
             val amount = invocation.getArgument<ULong?>(0)
             Result.success(if (amount == SATS) INVOICE else INVOICE_REPLACEMENT)
         }
@@ -1021,7 +1144,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE), Result.failure(error), Result.success(INVOICE_REPLACEMENT))
         sut.updateBip21Invoice(SATS, "old invoice").getOrThrow()
         val editedAmount = SATS / 2uL
@@ -1032,7 +1155,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(editedAmount, sut.walletState.value.bip21AmountSats)
         assertEquals("old invoice", sut.walletState.value.bip21Description)
-        verify(lightningRepo, times(2)).createInvoice(eq(editedAmount), eq("old invoice"), any())
+        verify(lightningRepo, times(2)).createInvoice(eq(editedAmount), eq("old invoice"), any(), any())
     }
 
     @Test
@@ -1040,7 +1163,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseInvoice = CompletableDeferred<Unit>()
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             releaseInvoice.await()
             Result.success(INVOICE)
         }
@@ -1060,7 +1183,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
             .thenReturn(Result.failure(error), Result.success(ADDRESS_NEW))
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE))
         assertTrue(sut.refreshReceiveState().isFailure)
         assertTrue(sut.walletState.value.hasReceiveInvoiceError)
@@ -1125,6 +1248,34 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `createWallet notes the new wallet as free of legacy routing data once it is created`() = test {
+        whenever(keychain.saveString(any(), any())).thenReturn(Unit)
+
+        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
+            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
+            sut.createWallet(null)
+        }
+
+        assertTrue(result.isSuccess)
+        val inOrder = inOrder(keychain, lightningRepo)
+        inOrder.verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, "new mnemonic")
+        inOrder.verify(lightningRepo).markLegacyRoutingDataCleared(0)
+    }
+
+    @Test
+    fun `createWallet does not note a wallet it failed to create`() = test {
+        whenever(keychain.saveString(any(), any())).thenThrow(IllegalStateException("keychain locked"))
+
+        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
+            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
+            sut.createWallet(null)
+        }
+
+        assertTrue(result.isFailure)
+        verify(lightningRepo, never()).markLegacyRoutingDataCleared(any())
+    }
+
+    @Test
     fun `restoreWallet should save provided mnemonic and passphrase to keychain`() = test {
         val mnemonic = "restore mnemonic"
         val passphrase = "restore passphrase"
@@ -1185,6 +1336,118 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `refreshBip21 on node start keeps the unexpired spark invoice already shown`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `refreshBip21 keeps the spark invoice while the node's inbound can't take its amount`() = test {
+        val amountSats = 5_000uL
+        whenever(coreService.decode(INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, amountSats = amountSats)))
+        givenSparkInvoiceShownBeforeNodeStart(amountSats)
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces the spark invoice once the node's channels can take it`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        val roomyChannel = mock<ChannelDetails> {
+            on { inboundCapacityMsat } doReturn 10_000_000u
+            on { isChannelReady } doReturn true
+            on { isUsable } doReturn true
+        }
+        whenever(lightningRepo.getChannels()).thenReturn(listOf(roomyChannel))
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces an expired spark invoice`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(coreService.decode(INVOICE)).thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, isExpired = true)))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces a spark invoice close to its expiry`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        val almostExpired = nowTimestamp().epochSecond.toULong() - 86_400uL + 30u * 60u
+        whenever(coreService.decode(INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, timestampSeconds = almostExpired)))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces a spark invoice made for an ended request`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        sut.resetReceiveRequest()
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `opening receive replaces the spark invoice shown before`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.madeInvoice(INVOICE, "")).thenReturn(true)
+        whenever(coreService.decode(INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, amountSats = 0uL, description = "")))
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(null, "").getOrThrow()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+
+        sut.refreshReceiveState().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces a spark invoice whose receive refresh failed`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        sut.clearBip21State(clearTags = false)
+        sut.setBip21AmountSats(SATS)
+        sut.setBip21Description("test")
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    private suspend fun givenSparkInvoiceShownBeforeNodeStart(amountSats: ULong = SATS) {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.madeInvoice(INVOICE, "")).thenReturn(true)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(amountSats, "test").getOrThrow()
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
     }
 
     @Test
@@ -1288,7 +1551,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseOlder = CompletableDeferred<Unit>()
         var invoiceCalls = 0
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             if (invoiceCalls++ == 0) {
                 releaseOlder.await()
                 Result.success(INVOICE)
@@ -1315,7 +1578,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE))
         var cacheCalls = 0
         whenever(cacheStore.update(any())).doSuspendableAnswer {
@@ -1328,7 +1591,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         events.emit(NodeEventUpdate(channelReady))
 
-        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo, times(2)).createInvoice(anyOrNull(), any(), any(), any())
         assertFalse(sut.walletState.value.hasReceiveInvoiceError)
         assertEquals(INVOICE, sut.walletState.value.bolt11)
     }
@@ -1340,7 +1603,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseFirstInvoice = CompletableDeferred<Unit>()
         var invoiceCalls = 0
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             invoiceCalls += 1
             if (invoiceCalls == 1) {
                 releaseFirstInvoice.await()
@@ -1366,7 +1629,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.failure(error), Result.success(INVOICE))
 
         assertTrue(sut.refreshReceiveState().isFailure)
@@ -1383,7 +1646,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseInvoice = CompletableDeferred<Unit>()
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             releaseInvoice.await()
             Result.success(INVOICE)
         }
@@ -1397,7 +1660,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(SATS * 2uL, state.bip21AmountSats)
         assertEquals("changed during creation", state.bip21Description)
         assertEquals(sut.buildBip21Url(ADDRESS, SATS, "requested", INVOICE), state.bip21)
-        verify(lightningRepo).createInvoice(eq(SATS), eq("requested"), any())
+        verify(lightningRepo).createInvoice(eq(SATS), eq("requested"), any(), any())
         assertFalse(state.isReceiveInvoiceUpdating)
     }
 
@@ -1407,7 +1670,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         sut.setBolt11(INVOICE)
         val previous = sut.walletState.value
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
 
         assertTrue(sut.updateBip21Invoice(SATS, "unsaved edit").isFailure)
 
@@ -1444,7 +1707,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseFirstInvoice = CompletableDeferred<Unit>()
         var invoiceCalls = 0
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             invoiceCalls += 1
             if (invoiceCalls == 1) {
                 releaseFirstInvoice.await()
@@ -1471,7 +1734,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val releaseInvoice = CompletableDeferred<Unit>()
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             releaseInvoice.await()
             Result.success(INVOICE)
         }
@@ -1492,7 +1755,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(channels)
         val neverReleased = CompletableDeferred<Unit>()
         var invoiceCalls = 0
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             if (invoiceCalls++ == 0) neverReleased.await()
             Result.success(INVOICE_REPLACEMENT)
         }
@@ -1511,7 +1774,7 @@ class WalletRepoTest : BaseUnitTest() {
     fun `invoice publication never exposes new bolt11 with onchain only bip21`() = test {
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val states = mutableListOf<WalletState>()
         sut.walletState.onEach { states.add(it) }.launchIn(backgroundScope)
 
@@ -1526,7 +1789,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(channels = channels)))
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         sut.updateBip21Invoice(amountSats = SATS, description = "test").let { result ->
             assertTrue(result.isSuccess)
@@ -1547,7 +1810,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(channels = readyButNotUsableChannels)))
         whenever(lightningRepo.getChannels()).thenReturn(readyButNotUsableChannels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         sut.updateBip21Invoice(amountSats = SATS, description = "test").let { result ->
             assertTrue(result.isSuccess)
@@ -1556,19 +1819,9 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `inboundLiquiditySats should count ready channels`() = test {
-        val mixedChannels = (channels + readyButNotUsableChannels).toImmutableList()
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(channels = mixedChannels)))
-        whenever(lightningRepo.getChannels()).thenReturn(mixedChannels)
-
-        assertEquals(2_000uL, sut.inboundLiquiditySats())
-    }
-
-    @Test
     fun `updateBip21Invoice should build correct BIP21 URL`() = test {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         sut = createSut()
         sut.loadFromCache()
 
@@ -1648,6 +1901,37 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(INVOICE, cached.bolt11)
         assertEquals(sut.walletState.value.bip21, cached.bip21)
         assertTrue(cached.bip21.contains("lightning=$INVOICE"))
+    }
+
+    @Test
+    fun `setBolt11 marks an invoice spark made`() = test {
+        whenever(sparkRepo.madeInvoice(INVOICE, "")).thenReturn(true)
+
+        sut.setBolt11(INVOICE)
+
+        assertTrue(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
+    fun `cache hydration marks a cached invoice spark made`() = test {
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE, bolt11PaymentHash = "hash"))
+        )
+        whenever(sparkRepo.madeInvoice(INVOICE, "hash")).thenReturn(true)
+        sut = createSut()
+
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertTrue(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
+    fun `setBolt11 leaves a node invoice unmarked`() = test {
+        sut.setBolt11(INVOICE)
+
+        assertFalse(sut.walletState.value.isBolt11OnSpark)
     }
 
     @Test
@@ -1772,7 +2056,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
         sut.setBip21Description("test")
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         val result = sut.updateOnchainBip21Amount(2000uL)
 
@@ -1783,7 +2067,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.walletState.value.bip21.contains("amount=0.00002"))
         assertTrue(sut.walletState.value.bip21.contains("message=test"))
         assertFalse(sut.walletState.value.bip21.contains("lightning="))
-        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -1803,7 +2087,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(channels = channels)))
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         sut.refreshBip21ForEvent(channelReady)
 
@@ -1814,13 +2098,26 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refreshBip21ForEvent ChannelReady keeps the spark invoice its inbound can't take`() = test {
+        val amountSats = 5_000uL
+        whenever(coreService.decode(INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, amountSats = amountSats)))
+        givenSparkInvoiceShownBeforeNodeStart(amountSats)
+
+        sut.refreshBip21ForEvent(channelReady)
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
     fun `refreshBip21ForEvent ChannelReady should not create invoice when cannot receive`() = test {
         sut.setBip21AmountSats(SATS)
         whenever(lightningRepo.canReceive()).thenReturn(false)
 
         sut.refreshBip21ForEvent(channelReady)
 
-        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
         verify(lightningRepo).syncState()
     }
 
@@ -1848,11 +2145,11 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21AmountSats(SATS)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
 
         sut.refreshBip21ForEvent(channelReady)
 
-        verify(lightningRepo).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo).createInvoice(anyOrNull(), any(), any(), any())
         verify(lightningRepo).syncState()
         assertEquals(INVOICE, sut.walletState.value.bolt11)
     }
@@ -1940,7 +2237,7 @@ class WalletRepoTest : BaseUnitTest() {
     fun `refreshBip21ForEvent PaymentReceived should invalidate the settled invoice`() = test {
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.canReceive()).thenReturn(true)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE_REPLACEMENT))
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
@@ -1960,7 +2257,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertFalse(sut.walletState.value.bip21.contains(INVOICE))
         assertTrue(sut.walletState.value.bip21.contains(ADDRESS))
         verify(cacheStore, never()).invalidateReceiveLightningInvoice(any())
-        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
         verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any())
     }
 
@@ -2052,7 +2349,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.canReceive()).thenReturn(true)
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(channels = channels)))
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.success(INVOICE_REPLACEMENT))
         sut.setOnchainAddress(ADDRESS)
         sut.setBolt11(INVOICE)
@@ -2073,6 +2370,196 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
         assertTrue(sut.walletState.value.bip21.contains(INVOICE_REPLACEMENT))
+    }
+
+    @Test
+    fun `refreshBip21 keeps the request and creates a new invoice for its amount`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        sut.setOnchainAddress(ADDRESS)
+        sut.addTagToSelected(ACTIVITY_TAG).getOrThrow()
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+
+        sut.refreshBip21().getOrThrow()
+
+        val state = sut.walletState.value
+        assertEquals(SATS, state.bip21AmountSats)
+        assertEquals("note", state.bip21Description)
+        assertEquals(listOf(ACTIVITY_TAG), state.selectedTags)
+        assertEquals(INVOICE_REPLACEMENT, state.bolt11)
+        assertEquals("bitcoin:$ADDRESS?amount=0.00001&message=note&lightning=$INVOICE_REPLACEMENT", state.bip21)
+        assertFalse(state.hasReceiveInvoiceError)
+        verify(lightningRepo, times(2)).createInvoice(eq(SATS), eq("note"), any(), any())
+        verify(lightningRepo, never()).createInvoice(eq(null), any(), any(), any())
+    }
+
+    @Test
+    fun `refreshBip21 keeps a cleared amount cleared`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT, INVOICE)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+        sut.updateBip21Invoice(0uL, "").getOrThrow()
+
+        sut.refreshBip21().getOrThrow()
+
+        val state = sut.walletState.value
+        assertEquals(null, state.bip21AmountSats)
+        assertEquals("", state.bip21Description)
+        assertEquals(INVOICE, state.bolt11)
+        assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE", state.bip21)
+        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any(), any())
+        verify(lightningRepo, times(2)).createInvoice(eq(null), eq(""), any(), any())
+        verify(lightningRepo, never()).createInvoice(eq(0uL), any(), any(), any())
+    }
+
+    @Test
+    fun `refreshBip21 creates an amountless invoice after the request is reset`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+
+        sut.resetReceiveRequest()
+        sut.refreshBip21().getOrThrow()
+
+        val state = sut.walletState.value
+        assertEquals(null, state.bip21AmountSats)
+        assertEquals("", state.bip21Description)
+        assertEquals(INVOICE_REPLACEMENT, state.bolt11)
+        assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT", state.bip21)
+        verify(lightningRepo).createInvoice(eq(null), eq(""), any(), any())
+    }
+
+    @Test
+    fun `refreshBip21 creates an amountless invoice after the paid request is closed`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+
+        sut.refreshBip21ForEvent(
+            Event.PaymentReceived(
+                paymentId = "testPaymentId",
+                paymentHash = "testPaymentHash",
+                amountMsat = 1_000_000uL,
+                customRecords = emptyList(),
+            ),
+            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
+        )
+        assertEquals("", sut.walletState.value.bolt11)
+        sut.resetReceiveRequest()
+        sut.refreshBip21().getOrThrow()
+
+        val state = sut.walletState.value
+        assertEquals(null, state.bip21AmountSats)
+        assertEquals(INVOICE_REPLACEMENT, state.bolt11)
+        assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT", state.bip21)
+        verify(lightningRepo, times(1)).createInvoice(eq(SATS), any(), any(), any())
+    }
+
+    @Test
+    fun `refreshReceiveState still resets the request when receive opens`() = test {
+        stubReceiveInvoices(INVOICE, INVOICE_REPLACEMENT)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+
+        sut.refreshReceiveState().getOrThrow()
+
+        val state = sut.walletState.value
+        assertEquals(null, state.bip21AmountSats)
+        assertEquals("", state.bip21Description)
+        assertEquals("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT", state.bip21)
+    }
+
+    @Test
+    fun `refreshBip21 flags the error and keeps the request when the new invoice fails`() = test {
+        stubReceiveInvoices(INVOICE)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
+
+        assertTrue(sut.refreshBip21().isFailure)
+
+        val state = sut.walletState.value
+        assertTrue(state.hasReceiveInvoiceError)
+        assertEquals(SATS, state.bip21AmountSats)
+        assertEquals("note", state.bip21Description)
+    }
+
+    @Test
+    fun `refreshBip21 keeps the savings request when the address check and new invoice fail`() = test {
+        stubReceiveInvoices(INVOICE)
+        sut.setOnchainAddress(ADDRESS)
+        sut.updateBip21Invoice(SATS, "note").getOrThrow()
+        whenever(coreService.isAddressUsed(any())).doSuspendableAnswer { throw AppError("electrum unavailable") }
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.failure(error))
+        val states = mutableListOf<WalletState>()
+        sut.walletState.onEach { states.add(it) }.launchIn(backgroundScope)
+        states.clear()
+
+        assertTrue(sut.refreshBip21().isFailure)
+
+        val savingsRequest = "bitcoin:$ADDRESS?amount=0.00001&message=note"
+        val state = sut.walletState.value
+        assertTrue(state.hasReceiveInvoiceError)
+        assertEquals(savingsRequest, getSavingsCopyText(state.bip21, state.onchainAddress))
+        assertTrue(states.isNotEmpty())
+        states.forEach {
+            assertEquals(savingsRequest, getSavingsCopyText(it.bip21, it.onchainAddress))
+            listOf(ReceiveTab.AUTO, ReceiveTab.SPENDING).forEach { tab ->
+                val invoice = getInvoiceForTab(
+                    tab = tab,
+                    bip21 = it.bip21,
+                    bolt11 = it.bolt11,
+                    canShowBolt11 = true,
+                    onchainAddress = it.onchainAddress,
+                    isReceiveInvoiceUpdating = it.isReceiveInvoiceUpdating,
+                )
+                val nearby = nearbyReceiveRequest(tab, invoice, it.hasReceiveInvoiceError, it.isReceiveInvoiceUpdating)
+                assertEquals(null, nearby)
+            }
+        }
+    }
+
+    @Test
+    fun `loadFromCache exposes the payment hash of the cached invoice and settling clears it`() = test {
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(bolt11 = INVOICE, bolt11PaymentHash = "cachedHash", onchainAddress = ADDRESS)),
+        )
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        sut = createSut()
+        sut.loadFromCache()
+        assertEquals("cachedHash", sut.walletState.value.bolt11PaymentHash)
+
+        sut.refreshBip21ForEvent(
+            Event.PaymentReceived(
+                paymentId = "testPaymentId",
+                paymentHash = "cachedHash",
+                amountMsat = 1_000_000uL,
+                customRecords = emptyList(),
+            ),
+            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
+        )
+
+        assertEquals("", sut.walletState.value.bolt11)
+        assertEquals("", sut.walletState.value.bolt11PaymentHash)
+    }
+
+    @Test
+    fun `loadFromCache parses the payment hash of an invoice cached without one`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(bolt11 = INVOICE, onchainAddress = ADDRESS)))
+        sut = createSut()
+
+        sut.loadFromCache()
+
+        assertEquals("parsedHashOf$INVOICE", sut.walletState.value.bolt11PaymentHash)
+    }
+
+    private suspend fun stubReceiveInvoices(vararg invoices: String) {
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(channels = channels)))
+        whenever(lightningRepo.getChannels()).thenReturn(channels)
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
+            .thenReturn(Result.success(invoices.first()), *invoices.drop(1).map { Result.success(it) }.toTypedArray())
     }
 
     @Test

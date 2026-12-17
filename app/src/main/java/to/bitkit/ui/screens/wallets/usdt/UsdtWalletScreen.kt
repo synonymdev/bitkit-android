@@ -1,7 +1,6 @@
 package to.bitkit.ui.screens.wallets.usdt
 
 import androidx.activity.compose.BackHandler
-import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -49,17 +48,20 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.usdtFormatAmount
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.ui.appViewModel
-import to.bitkit.ui.components.BiometricsView
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheet
 import to.bitkit.ui.components.Caption13Up
+import to.bitkit.ui.components.PaymentAuthentication
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TabBar
 import to.bitkit.ui.components.UsdtAmountHeader
@@ -71,7 +73,7 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityGroupTitleResource
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
-import to.bitkit.ui.screens.wallets.send.SendPinCheckScreen
+import to.bitkit.ui.screens.wallets.send.SendFundingSourceButton
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.UiConstants
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -79,7 +81,10 @@ import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.blockPointerInputPassthrough
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.utils.rememberBiometricAuthSupported
+import to.bitkit.viewmodels.SendFundingOption
+import to.bitkit.viewmodels.SendFundingSource
+import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendUiState
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
@@ -117,6 +122,7 @@ fun UsdtWalletScreen(
     initialTransferId: String? = null,
     initialRecipient: String = "",
     initialAmount: String = "",
+    onActivityDetail: (String) -> Unit = {},
     viewModel: UsdtViewModel = hiltViewModel()
 ) {
     val app = appViewModel
@@ -132,9 +138,21 @@ fun UsdtWalletScreen(
     var selectedTransferId by rememberSaveable(initialTransferId) { mutableStateOf(initialTransferId) }
     var recipient by rememberSaveable { mutableStateOf(initialRecipient) }
     var amount by rememberSaveable { mutableStateOf(initialAmount) }
+    // The recipient whose scanned or linked request named the amount; the payee set it, so it cannot be edited.
+    var fixedAmountRecipient by rememberSaveable {
+        mutableStateOf(initialRecipient.takeIf { isPositiveUsdtAmount(initialAmount) })
+    }
+    val isAmountFixed = fixedAmountRecipient != null
     var maximumAmount by rememberSaveable { mutableStateOf<String?>(null) }
     val destinations by viewModel.destinations.collectAsStateWithLifecycle()
+    val sparkSendableSats by viewModel.spendingSendableSats.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf(UsdtDestination.ARBITRUM) }
+    InitialUsdtQuoteEffect(
+        payment = InitialUsdtPayment(page, recipient, amount, destination, hasQuote = state.hasQuote),
+        initialRecipient = initialRecipient,
+        initialAmount = initialAmount,
+        onQuote = { viewModel.quote(recipient, amount, destination, isAmountFixed) },
+    )
     val dismissalBlocked = state.busy || state.authenticationRequired
     val dismiss = {
         if (!dismissalBlocked) {
@@ -147,7 +165,11 @@ fun UsdtWalletScreen(
             state.busy -> Unit
             state.authenticationRequired -> viewModel.cancelAuthentication()
             state.submitted -> dismiss()
-            state.quote != null -> viewModel.edit()
+            state.hasQuote -> {
+                viewModel.edit()
+                // Amount cannot change a fixed amount, so Back leaves it as well.
+                if (isAmountFixed) page = UsdtPage.MANUAL
+            }
             page in listOf(UsdtPage.AMOUNT, UsdtPage.MANUAL) -> {
                 viewModel.edit()
                 page = if (page == UsdtPage.AMOUNT) UsdtPage.MANUAL else UsdtPage.RECIPIENT
@@ -191,6 +213,7 @@ fun UsdtWalletScreen(
                 app?.requestUsdtEnable {
                     recipient = ""
                     amount = ""
+                    fixedAmountRecipient = null
                     viewModel.edit()
                     page = UsdtPage.RECIPIENT
                 }
@@ -230,18 +253,18 @@ fun UsdtWalletScreen(
                     .padding(bottom = 16.dp)
             ) {
                 when {
-                    state.authenticationRequired -> Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        UsdtAuthentication(
-                            useBiometrics = settings.isBiometricEnabled,
-                            onCancel = viewModel::cancelAuthentication,
-                            onVerified = viewModel::authenticationVerified,
-                        )
-                    }
+                    state.authenticationRequired -> PaymentAuthentication(
+                        useBiometrics = settings.isBiometricEnabled,
+                        onCancel = viewModel::cancelAuthentication,
+                        onVerify = viewModel::authenticationVerified,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
 
                     else -> UsdtPaymentContent(
                         wallet = wallet, state = state, page = page, recipient = recipient, amount = amount,
                         destination = destination,
                         destinations = destinations,
+                        onSpendingOutcomeShown = viewModel::spendingOutcomeShown,
                         onDestinationChange = {
                             if (destination != it) {
                                 if (amount == maximumAmount) amount = ""
@@ -267,9 +290,15 @@ fun UsdtWalletScreen(
                         onRecipientContinue = { value ->
                             viewModel.validateRecipient(value, destination) { request ->
                                 if (request.chainId != null) destination = UsdtDestination.ARBITRUM
+                                val requestAmount = request.amount?.let { usdtFormatAmount(it) }
+                                fixedAmountRecipient =
+                                    fixedUsdtAmountRecipient(request.recipient, requestAmount, fixedAmountRecipient)
                                 recipient = request.recipient
-                                amount = request.amount?.let { usdtFormatAmount(it) } ?: amount
+                                amount = requestAmount ?: amount
                                 page = UsdtPage.AMOUNT
+                                if (fixedAmountRecipient != null) {
+                                    viewModel.quote(recipient, amount, destination, isAmountFixed = true)
+                                }
                             }
                         },
                         onPageChange = {
@@ -278,7 +307,7 @@ fun UsdtWalletScreen(
                                 page = it
                             }
                         },
-                        onBack = back, onReview = { viewModel.quote(recipient, amount, destination) },
+                        onBack = back, onReview = { viewModel.quote(recipient, amount, destination, isAmountFixed) },
                         onMaximum = {
                             viewModel.quoteMaximum(recipient, destination) {
                                 amount = it
@@ -288,9 +317,17 @@ fun UsdtWalletScreen(
                         onConfirm = { viewModel.confirm() }, onRetryRecovery = { viewModel.retryRecovery() },
                         onDone = dismiss,
                         hideBalance = settings.hideBalance,
+                        amountEditable = !isAmountFixed,
+                        isScannedAmount = isAmountFixed,
                         onDetails = {
+                            // A Spending payment has no USDT quote, so only its activity opens.
+                            val spendingPaymentId = state.spendingPayment?.id
                             selectedTransferId = state.quote?.id
                             dismiss()
+                            spendingPaymentId?.let(onActivityDetail)
+                        },
+                        fundingSource = usdtPaySourceSlot(state, sparkSendableSats) {
+                            viewModel.selectSource(it, recipient, amount, destination, isAmountFixed)
                         },
                     )
                 }
@@ -300,8 +337,52 @@ fun UsdtWalletScreen(
 }
 
 @Composable
+private fun InitialUsdtQuoteEffect(
+    payment: InitialUsdtPayment,
+    initialRecipient: String,
+    initialAmount: String,
+    onQuote: () -> Unit,
+) {
+    var isRequested by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (isRequested) return@LaunchedEffect
+        isRequested = true
+        val isInitialPayment = payment.page == UsdtPage.AMOUNT && payment.recipient == initialRecipient &&
+            payment.amount == initialAmount && payment.destination == UsdtDestination.ARBITRUM && !payment.hasQuote
+        if (isInitialPayment && shouldQuoteInitialUsdtPayment(initialRecipient, initialAmount)) onQuote()
+    }
+}
+
+private data class InitialUsdtPayment(
+    val page: UsdtPage,
+    val recipient: String,
+    val amount: String,
+    val destination: UsdtDestination,
+    val hasQuote: Boolean,
+)
+
+/** A payment request with a recipient and a positive amount opens on its review, as tapping Review would. */
+internal fun shouldQuoteInitialUsdtPayment(recipient: String, amount: String): Boolean =
+    recipient.isNotEmpty() && isPositiveUsdtAmount(amount)
+
+internal fun isPositiveUsdtAmount(amount: String): Boolean =
+    runCatching { PaykitAmount.parseInput(PaykitAsset.USDT, amount) }.isSuccess
+
+/**
+ * The recipient whose request fixes the amount. A positive requested amount fixes it for that recipient.
+ * Continuing with the same recipient and no amount, as after Back from review, keeps it; any other recipient
+ * clears it.
+ */
+internal fun fixedUsdtAmountRecipient(recipient: String, requestAmount: String?, fixedRecipient: String?): String? =
+    when {
+        requestAmount != null -> recipient.takeIf { isPositiveUsdtAmount(requestAmount) }
+        fixedRecipient.equals(recipient, ignoreCase = true) -> fixedRecipient
+        else -> null
+    }
+
+@Composable
 internal fun rememberUsdtPage(initialRecipient: String, state: UsdtSendState): MutableState<UsdtPage> {
-    val paymentInProgress = state.submitted || (state.busy && state.quote != null)
+    val paymentInProgress = state.submitted || (state.busy && state.hasQuote)
     return rememberSaveable(
         stateSaver = Saver(
             save = { if (paymentInProgress) UsdtPage.WALLET.name else it.name },
@@ -383,6 +464,49 @@ internal fun UsdtCoinIllustration(modifier: Modifier = Modifier) {
     )
 }
 
+/** The review's funding source slot: the USDT/Spending picker while Spending can pay, else none. */
+private fun usdtPaySourceSlot(
+    state: UsdtSendState,
+    spendingSats: ULong,
+    onSelect: (UsdtPaySource) -> Unit,
+): (@Composable () -> Unit)? {
+    if (!state.canPayFromSpending && state.source != UsdtPaySource.SPENDING) return null
+    return {
+        UsdtPaySourceButton(
+            source = state.source,
+            spendingSats = spendingSats,
+            enabled = !state.busy && !state.submitted,
+            onSelect = onSelect,
+        )
+    }
+}
+
+/** Pays a USDT address from USDT or from Spending, in the existing funding source picker. */
+@Composable
+private fun UsdtPaySourceButton(
+    source: UsdtPaySource,
+    spendingSats: ULong,
+    enabled: Boolean,
+    onSelect: (UsdtPaySource) -> Unit,
+) {
+    val uiState = remember(source, spendingSats) {
+        SendUiState(
+            canSwitchFundingSource = true,
+            fundingOptions = persistentListOf(
+                SendFundingOption(SendFundingSource.Usdt, enabled = true),
+                SendFundingOption(SendFundingSource.Spending, balance = spendingSats, enabled = true),
+            ),
+            paykitUsesUsdt = source == UsdtPaySource.USDT,
+            payMethod = SendMethod.LIGHTNING,
+        )
+    }
+    SendFundingSourceButton(
+        uiState = uiState,
+        onClick = { onSelect(if (it == SendFundingSource.Spending) UsdtPaySource.SPENDING else UsdtPaySource.USDT) },
+        interactionsEnabled = enabled,
+    )
+}
+
 internal val UsdtDestination.label: String get() = when (this) {
     UsdtDestination.STABLE -> "Stable"
     UsdtDestination.ETHEREUM -> "Ethereum"
@@ -439,23 +563,6 @@ internal fun UsdtRefreshEffect(
                 delay(if (isReceiving || isPending) 10.seconds else 30.seconds)
             }
         }
-    }
-}
-
-@Composable
-internal fun UsdtAuthentication(
-    useBiometrics: Boolean,
-    onCancel: () -> Unit,
-    onVerified: () -> Unit,
-    @StringRes pinDescriptionRes: Int = R.string.security__pin_send,
-) {
-    val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
-    val supported = rememberBiometricAuthSupported() && canUseBiometrics
-    var fallbackToPin by remember { mutableStateOf(false) }
-    if (useBiometrics && supported && !fallbackToPin) {
-        BiometricsView(onSuccess = onVerified, onFailure = { fallbackToPin = true })
-    } else {
-        SendPinCheckScreen(onBack = onCancel, onSuccess = onVerified, descriptionRes = pinDescriptionRes)
     }
 }
 

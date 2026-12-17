@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -39,7 +38,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -76,12 +74,12 @@ import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
-import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.QrCodeImage
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.TertiaryButton
+import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.Tooltip
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.rememberQrBitmap
@@ -89,14 +87,18 @@ import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.usdt.UsdtDepositReceiveScreen
 import to.bitkit.ui.shared.effects.SetMaxBrightness
+import to.bitkit.ui.shared.effects.offerPaymentNearby
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.shared.util.shareQrCode
 import to.bitkit.ui.shared.util.shareText
 import to.bitkit.ui.theme.AppShapes
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.utils.withAccent
+
+/** The spacing the screen keeps above its bottom button. */
+private val BUTTON_TOP_SPACING = 24.dp
 
 @OptIn(FlowPreview::class)
 @Composable
@@ -105,7 +107,6 @@ fun ReceiveQrScreen(
     walletState: WalletState,
     lightningState: LightningState,
     onClickEditInvoice: (ReceiveTab) -> Unit,
-    onClickReceiveCjit: () -> Unit,
     modifier: Modifier = Modifier,
     onClickHardwareEditInvoice: () -> Unit = { onClickEditInvoice(ReceiveTab.HARDWARE) },
     initialTab: ReceiveTab? = null,
@@ -122,6 +123,7 @@ fun ReceiveQrScreen(
     onVerifyHardwareAddress: () -> Unit = {},
     showPaymentRequestContacts: Boolean = false,
     onClickPaymentRequestContacts: () -> Unit = {},
+    canReceiveWithSpark: Boolean = false,
 ) {
     SetMaxBrightness()
 
@@ -134,8 +136,9 @@ fun ReceiveQrScreen(
         hasReadyChannels,
         readyInboundLiquiditySats,
         walletState.bip21AmountSats,
+        canReceiveWithSpark,
     ) {
-        ReceiveLiquidityDecision.canCreateLightningInvoice(
+        canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels = hasReadyChannels,
             inboundCapacitySats = readyInboundLiquiditySats,
             invoiceAmountSats = walletState.bip21AmountSats,
@@ -152,10 +155,11 @@ fun ReceiveQrScreen(
                 add(ReceiveTab.HARDWARE)
             }
             add(ReceiveTab.SAVINGS)
+            // Without a usable Spark wallet or channel there is no Lightning invoice, so Auto and Spending hide.
             if (canCreateLightningInvoice) {
                 add(ReceiveTab.AUTO)
+                add(ReceiveTab.SPENDING)
             }
-            add(ReceiveTab.SPENDING)
             if (usdtEnabled) add(ReceiveTab.USDT)
         }.toImmutableList()
     }
@@ -163,12 +167,17 @@ fun ReceiveQrScreen(
         initialTab?.takeIf { it in visibleTabs } ?: visibleTabs.defaultReceiveTab()
     }
 
+    val canShowBolt11 = canShowBolt11(
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        canReceiveWithSpark = canReceiveWithSpark,
+        isBolt11OnSpark = walletState.isBolt11OnSpark,
+    )
     val invoicesByTab = remember(
         visibleTabs,
         walletState.bip21,
         walletState.bolt11,
         walletState.onchainAddress,
-        lightningState.nodeLifecycleState,
+        canShowBolt11,
         hardwareReceiveState.address,
         walletState.bip21AmountSats,
         walletState.bip21Description,
@@ -179,7 +188,7 @@ fun ReceiveQrScreen(
                 tab = tab,
                 bip21 = walletState.bip21,
                 bolt11 = walletState.bolt11,
-                isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                canShowBolt11 = canShowBolt11,
                 canCreateLightningInvoice = canCreateLightningInvoice,
                 onchainAddress = walletState.onchainAddress,
                 hardwareAddress = hardwareReceiveState.address?.address.orEmpty(),
@@ -294,10 +303,6 @@ fun ReceiveQrScreen(
         }
     }
 
-    val showingCjitOnboarding = remember(lightningState, canCreateLightningInvoice) {
-        !canCreateLightningInvoice && lightningState.nodeLifecycleState.isRunning()
-    }
-
     fun selectReceiveTab(tab: ReceiveTab) {
         val wrapsToFirst = selectedTab == visibleTabs.last() && tab == visibleTabs.first()
         selectedTab = tab
@@ -317,6 +322,16 @@ fun ReceiveQrScreen(
     val tabLabels = remember(hardwareTabLabel) {
         hardwareTabLabel?.let { persistentMapOf(ReceiveTab.HARDWARE to it) } ?: persistentMapOf()
     }
+
+    val canTapToPay = offerPaymentNearby(
+        nearbyReceiveRequest(
+            tab = selectedTab,
+            request = invoicesByTab[selectedTab],
+            hasInvoiceError = walletState.hasReceiveInvoiceError,
+            isUpdating = walletState.isReceiveInvoiceUpdating,
+        ),
+        isUpdating = walletState.isReceiveInvoiceUpdating && selectedTab.usesLightningInvoice(),
+    )
 
     if (selectedTab == ReceiveTab.USDT) {
         Column(
@@ -421,12 +436,6 @@ fun ReceiveQrScreen(
                             .fillParentMaxHeight()
                     ) {
                         when {
-                            showingCjitOnboarding && tab == ReceiveTab.SPENDING -> {
-                                CjitOnBoardingView(
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
                             tab == ReceiveTab.HARDWARE && hardwareReceiveState.address == null -> {
                                 HardwareAddressLoadingView(
                                     isLoading = hardwareReceiveState.isLoadingAddress,
@@ -448,7 +457,7 @@ fun ReceiveQrScreen(
                                 ReceiveDetailsView(
                                     tab = tab,
                                     walletState = walletState,
-                                    isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                                    canShowBolt11 = canShowBolt11,
                                     onClickEditInvoice = { onClickEditInvoice(tab) },
                                     onClickHardwareEditInvoice = onClickHardwareEditInvoice,
                                     hardwareAddress = hardwareReceiveState.address?.address,
@@ -482,6 +491,7 @@ fun ReceiveQrScreen(
                                             { onClickEditInvoice(tab) }
                                         },
                                         accentColor = tab.accentColor,
+                                        showsTapToPay = canTapToPay,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -491,11 +501,9 @@ fun ReceiveQrScreen(
                 }
             }
 
-            VerticalSpacer(24.dp)
+            VerticalSpacer(BUTTON_TOP_SPACING)
 
-            val showCjitButton = showingCjitOnboarding && selectedTab == ReceiveTab.SPENDING
             val buttonVariant = when {
-                showCjitButton -> BottomButtonVariant.CJIT
                 showDetails -> BottomButtonVariant.SHOW_QR
                 else -> BottomButtonVariant.SHOW_DETAILS
             }
@@ -504,25 +512,6 @@ fun ReceiveQrScreen(
                 label = "ReceiveBottomButtonCrossfade",
             ) { variant ->
                 when (variant) {
-                    BottomButtonVariant.CJIT -> PrimaryButton(
-                        text = stringResource(R.string.wallet__receive__cjit),
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_lightning_alt),
-                                tint = Colors.Purple,
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            onClickReceiveCjit()
-                            showDetails = false
-                        },
-                        fullWidth = true,
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .testTag("ShowDetails")
-                    )
-
                     BottomButtonVariant.SHOW_QR -> Column(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.padding(horizontal = 16.dp)
@@ -602,10 +591,12 @@ fun ReceiveQrView(
     onClickEditInvoice: (() -> Unit)?,
     accentColor: Color,
     modifier: Modifier = Modifier,
+    showsTapToPay: Boolean = false,
     shareContent: String = copyText,
     copyMessage: String = stringResource(R.string.wallet__receive_copied),
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val qrButtonTooltipState = rememberTooltipState()
     val coroutineScope = rememberCoroutineScope()
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -659,6 +650,7 @@ fun ReceiveQrView(
                         enabled = copyText.isNotBlank(),
                         onClick = {
                             context.setClipboardText(copyText)
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                             coroutineScope.launch { qrButtonTooltipState.show() }
                         },
                         fullWidth = true,
@@ -697,49 +689,30 @@ fun ReceiveQrView(
             )
         }
         VerticalSpacer(16.dp)
+        if (showsTapToPay) {
+            TapToPayLabel()
+            VerticalSpacer(16.dp)
+        }
     }
 }
 
 @Composable
-fun CjitOnBoardingView(modifier: Modifier = Modifier) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(AppShapes.small)
-            .background(color = Colors.Black)
-            .padding(32.dp)
+private fun TapToPayLabel(modifier: Modifier = Modifier) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.testTag("ReceiveTapToPay")
     ) {
-        Display(stringResource(R.string.wallet__receive_onboarding_title).withAccent(accentColor = Colors.Purple))
-        VerticalSpacer(8.dp)
-        BodyM(
-            stringResource(R.string.wallet__receive_onboarding_description),
-            color = Colors.White64,
-            modifier = Modifier.fillMaxWidth()
+        Icon(
+            painter = painterResource(R.drawable.ic_broadcast),
+            contentDescription = null,
+            tint = Colors.White64,
+            modifier = Modifier.size(16.dp)
         )
-        VerticalSpacer(32.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_lightning_alt),
-                tint = Colors.Purple,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(64.dp)
-                    .align(Alignment.TopCenter)
-            )
-            Icon(
-                painter = painterResource(R.drawable.arrow),
-                tint = Colors.Purple,
-                contentDescription = null,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 32.dp)
-                    .fillMaxHeight()
-            )
-        }
+        Text13Up(
+            text = stringResource(R.string.wallet__receive_scan_or_tap),
+            color = Colors.White64,
+        )
     }
 }
 
@@ -747,7 +720,7 @@ fun CjitOnBoardingView(modifier: Modifier = Modifier) {
 private fun ReceiveDetailsView(
     tab: ReceiveTab,
     walletState: WalletState,
-    isNodeRunning: Boolean,
+    canShowBolt11: Boolean,
     onClickEditInvoice: () -> Unit,
     modifier: Modifier = Modifier,
     onClickHardwareEditInvoice: () -> Unit = onClickEditInvoice,
@@ -795,7 +768,7 @@ private fun ReceiveDetailsView(
                             testTag = "ReceiveOnchainAddress",
                         )
                     }
-                    if (walletState.bolt11.isNotEmpty()) {
+                    if (walletState.bolt11.isNotEmpty() && canShowBolt11) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
                             address = walletState.bolt11,
@@ -807,7 +780,7 @@ private fun ReceiveDetailsView(
                 }
 
                 ReceiveTab.SPENDING -> {
-                    val lightningInvoice = walletState.bolt11.takeIf { isNodeRunning }
+                    val lightningInvoice = walletState.bolt11.takeIf { canShowBolt11 }
                     if (!lightningInvoice.isNullOrEmpty()) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
@@ -903,7 +876,7 @@ private fun ReceiveInvoiceErrorView(
     }
 }
 
-private enum class BottomButtonVariant { CJIT, SHOW_QR, SHOW_DETAILS }
+private enum class BottomButtonVariant { SHOW_QR, SHOW_DETAILS }
 
 enum class CopyAddressType { ONCHAIN, LIGHTNING }
 
@@ -922,6 +895,7 @@ fun CopyAddressCard(
     copyMessage: String = stringResource(R.string.wallet__receive_copied),
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val shareBitmap = shareQrContent?.let { rememberQrBitmap(it, 400.dp) }
 
     val tooltipState = rememberTooltipState()
@@ -938,7 +912,8 @@ fun CopyAddressCard(
         Caption13Up(text = title, color = Colors.White64)
         VerticalSpacer(16.dp)
         BodyS(
-            text = (body ?: address),
+            text = body ?: address,
+            style = AppTextStyles.BodyS.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = testTag?.let { Modifier.testTag(it) } ?: Modifier
@@ -977,6 +952,7 @@ fun CopyAddressCard(
                             size = ButtonSize.Small,
                             onClick = {
                                 context.setClipboardText(address)
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 coroutineScope.launch { tooltipState.show() }
                             },
                             fullWidth = true,
@@ -1031,7 +1007,6 @@ private fun PreviewSavingsMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SAVINGS,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1102,7 +1077,6 @@ private fun PreviewAutoMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.AUTO,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1168,7 +1142,6 @@ private fun PreviewSpendingMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SPENDING,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1184,7 +1157,6 @@ private fun PreviewNodeNotReady() {
                 lightningState = LightningState(
                     nodeLifecycleState = NodeLifecycleState.Starting,
                 ),
-                onClickReceiveCjit = {},
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
             )
@@ -1204,7 +1176,6 @@ private fun PreviewSmall() {
                 ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1228,7 +1199,7 @@ private fun PreviewDetailsMode() {
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                isNodeRunning = true,
+                canShowBolt11 = true,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)
             )
@@ -1247,14 +1218,14 @@ private fun PreviewDetailsModeSpendingLoading() {
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
-            // Cached bolt11 with a node that is not running: the stale invoice is withheld in favor of loading
+            // Cached node bolt11 with a node that is not running: the stale invoice is withheld in favor of loading
             ReceiveDetailsView(
                 tab = ReceiveTab.SPENDING,
                 walletState = WalletState(
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                isNodeRunning = false,
+                canShowBolt11 = false,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)
             )

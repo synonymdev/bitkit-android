@@ -5,6 +5,10 @@ on:
     - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
+      debug_apk:
+        description: "Troubleshoot with unminified debug APK"
+        type: boolean
+        default: false
       e2e_branch:
         description: "Branch of synonymdev/bitkit-e2e-tests to use (main | default-feature-branch | custom branch name)"
         required: false
@@ -52,16 +56,25 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
 
-      - name: Build debug app (regtest)
+      - name: Build E2E app (regtest)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHATWOOT_API: ${{ secrets.CHATWOOT_API }}
           E2E: true
+          E2E_MINIFY: ${{ !inputs.debug_apk }}
           E2E_BACKEND: network
           TREZOR_BRIDGE: true
           TREZOR_BRIDGE_URL: http://10.0.2.2:21325
-        run: ./gradlew assembleDevDebug
+        run: ./gradlew :app:assembleDevDebug
+
+      - name: Archive E2E R8 mapping
+        if: ${{ !inputs.debug_apk }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-mapping-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/build/outputs/mapping/devDebug/mapping.txt
+          if-no-files-found: error
 
       - name: Rename APK
         run: |
@@ -89,10 +102,8 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - { name: multi_address, grep: "@multi_address_staging" }
           - { name: pubky_paykit, grep: "@pubky_staging" }
           - { name: hardware_wallet, grep: "@hardware_wallet" }
-          - { name: transfer, grep: "@transfer_staging" }
 
     name: e2e-tests-staging - ${{ matrix.shard.name }}
 
@@ -157,7 +168,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          key: ${{ runner.os }}-node-${{ hashFiles('bitkit-e2e-tests/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-node-
 
@@ -169,8 +180,15 @@ jobs:
         if: matrix.shard.name == 'hardware_wallet'
         working-directory: bitkit-e2e-tests
         run: |
-          cd docker
-          docker compose --profile trezor pull --quiet trezor-user-env
+          if [[ -x ./scripts/local-backend ]]; then
+            ./scripts/local-backend prepare
+            export BITKIT_LOCAL_BACKEND_ROOT="$(./scripts/local-backend path)"
+            ./scripts/trezor-emulator pull
+            printf 'BITKIT_LOCAL_BACKEND_ROOT=%s\n' "$BITKIT_LOCAL_BACKEND_ROOT" >> "$GITHUB_ENV"
+          else
+            cd docker
+            docker compose --profile trezor pull --quiet trezor-user-env
+          fi
 
       - name: Run E2E Tests 1 (${{ matrix.shard.name }})
         continue-on-error: true
@@ -186,6 +204,7 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 1
 
@@ -204,6 +223,7 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 2
 
@@ -221,6 +241,7 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 3
 

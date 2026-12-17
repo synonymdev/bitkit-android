@@ -192,6 +192,21 @@ class PinVerifierTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a malformed attempt counter permits neither PIN nor biometrics and starts no wipe`() = test {
+        for (invalid in listOf("", "unreadable", "-1", "9", "2147483648")) {
+            store.attempts = invalid
+
+            assertFalse(sut.canUseBiometrics.first())
+            assertEquals(PinResult.Unavailable, sut.verify(PIN))
+            assertEquals(invalid, store.attempts)
+        }
+        verify(keychain, never()).loadString(Keychain.Key.PIN.name)
+        verify(keychain, never()).upsertString(any(), any())
+        verify(keychain, never()).saveWipePending(any())
+        verify(walletRepo, never()).wipeWallet(any())
+    }
+
+    @Test
     fun `legacy exhausted counter with a PIN present is promoted to a pending wipe`() = test {
         store.attempts = "0"
 

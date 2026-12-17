@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -29,6 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -37,14 +39,17 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import to.bitkit.R
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.supportPaymentRequest
 import to.bitkit.ext.toSendFailureDetails
 import to.bitkit.ext.withPaymentReview
+import to.bitkit.models.MSat
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
@@ -56,6 +61,8 @@ import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.repositories.PaykitSubscriptionId
+import to.bitkit.repositories.SparkState
+import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.SyncNodeVariant
 import to.bitkit.ui.components.SyncNodeView
@@ -98,6 +105,7 @@ import to.bitkit.ui.utils.composableWithDefaultTransitions
 import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.LnurlParams
+import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -107,8 +115,135 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
 
-/** A peer reconnecting makes a channel usable again without any node event, so the overlay polls. */
+/** A peer reconnecting makes a channel usable again without any node event, so the sheet polls. */
 private val CHANNELS_REFRESH_INTERVAL = 1.seconds
+
+/** Whether Spark can pay a Lightning invoice's amount: its own, or for an amountless one the amount entered. */
+internal fun sparkCanPayInvoice(payMethod: SendMethod, invoiceSats: ULong?, sparkState: SparkState): Boolean =
+    payMethod == SendMethod.LIGHTNING && invoiceSats != null && invoiceSats > 0uL && sparkState.canSend(invoiceSats)
+
+/**
+ * The amount Spark would pay for the scanned invoice: its own amount, or for an amountless one the amount entered, so
+ * the review of an amountless invoice Spark can pay goes ahead without the node too.
+ */
+internal fun sendInvoiceSats(invoiceSats: ULong?, enteredSats: ULong): ULong? =
+    invoiceSats?.takeIf { it > 0uL } ?: enteredSats.takeIf { invoiceSats != null && it > 0uL }
+
+/**
+ * Whether the amount of an amountless Lightning invoice can be entered without the node: Spark can send, so an amount
+ * within its balance pays without channels. An LNURL payment still waits for the node.
+ */
+internal fun sparkCanTakeAmount(
+    payMethod: SendMethod,
+    invoiceSats: ULong?,
+    isLnurl: Boolean,
+    sparkState: SparkState,
+): Boolean = payMethod == SendMethod.LIGHTNING && invoiceSats == 0uL && !isLnurl &&
+    sparkState.isUsable && sparkState.sendableSats > 0uL
+
+/** Until a channel is usable only Spark pays, so Available stays at Spark's limit while channels reconnect. */
+internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, hasUsableChannels: Boolean): ULong = when {
+    sparkMax == null -> cachedMax
+    hasUsableChannels -> maxOf(cachedMax, sparkMax)
+    else -> sparkMax
+}
+
+/**
+ * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount of at least a
+ * sat, so a withdrawal under a sat, or a fixed amount with a sub-sat part, waits for the node's channels. A running
+ * node's channels may take it instead.
+ */
+internal fun sparkTakesWithdraw(lnurl: LnurlParams?, sparkState: SparkState, isNodeRunning: Boolean): Boolean {
+    val withdraw = (lnurl as? LnurlParams.LnurlWithdraw)?.data ?: return false
+    val isWholeSat = withdraw.maxWithdrawable >= MSat.PER_SAT &&
+        (!withdraw.isFixedAmount() || withdraw.maxWithdrawable % MSat.PER_SAT == 0uL)
+    return !isNodeRunning && sparkState.isUsable && isWholeSat
+}
+
+/** Whether Spark can pay a Quick Pay invoice; an LNURL one still waits for the node. */
+internal fun sparkCanPayQuickPay(data: QuickPayData, sparkState: SparkState): Boolean =
+    data is QuickPayData.Bolt11 && sparkCanPayInvoice(SendMethod.LIGHTNING, data.sats, sparkState)
+
+/**
+ * Whether a send can go ahead now: the node runs, a hardware wallet signs it, or Spark pays it without the node. A send
+ * already submitted keeps its progress, since Spark's balance can drop below it before the result arrives.
+ */
+internal fun canSendWithoutWaiting(
+    isNodeRunning: Boolean,
+    isHardwareWallet: Boolean,
+    sparkCanPay: Boolean,
+    isSubmitted: Boolean = false,
+): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
+
+/**
+ * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
+ * payment waits for a usable one. With no channels at all there is nothing to sync into, so validation reports the
+ * missing capacity instead.
+ */
+internal fun waitsForNode(
+    isNodeRunning: Boolean,
+    hasAnyChannels: Boolean,
+    hasUsableChannels: Boolean,
+    sparkCanPay: Boolean,
+): Boolean {
+    if (sparkCanPay) return false
+    if (!isNodeRunning) return true
+    return hasAnyChannels && !hasUsableChannels
+}
+
+/** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
+private val recipientRoutes = setOf(
+    SendRoute.Recipient::class,
+    SendRoute.Address::class,
+    SendRoute.ContactSelect::class,
+    SendRoute.QrScanner::class,
+    SendRoute.ComingSoon::class,
+)
+
+/**
+ * Whether [route] comes before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the
+ * node, and a Lightning invoice Spark can pay must reach it, so the sync overlay waits for the next step.
+ */
+internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipientRoutes
+
+internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
+
+/** Suspends until [entry] leaves the back stack, the moment a pop commits. */
+internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
+    val route = checkNotNull(entry.destination.route)
+    currentBackStackEntryFlow.first {
+        runCatching { getBackStackEntry(route) }.getOrNull()?.id != entry.id
+    }
+}
+
+/**
+ * A Max quote from an Amount screen already left (still composed while it animates out) must not reprice the amount
+ * Continue accepted, or it can disable Confirm without a word.
+ */
+internal fun forwardsAmountEvent(event: SendEvent, isAmountActive: Boolean): Boolean =
+    event !is SendEvent.EstimateMaxRoutingFee || isAmountActive
+
+/** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
+internal fun NavDestination.isPastReview(): Boolean =
+    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
+        hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
+
+/** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
+internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
+    isPastReview || isSendSwipeRunning
+
+/**
+ * Whether the sheet polls channels: while its overlay waits for a usable one, and while a running node's channels
+ * reconnect behind Amount, whose Spark cap lifts only once the list shows a usable channel. A submitted send has
+ * nothing left that reads them.
+ */
+internal fun pollsChannels(
+    isNodeRunning: Boolean,
+    isPastSubmission: Boolean,
+    shouldShowSyncOverlay: Boolean,
+    hasAnyChannels: Boolean,
+    hasUsableChannels: Boolean,
+): Boolean = isNodeRunning && !isPastSubmission && (shouldShowSyncOverlay || hasAnyChannels && !hasUsableChannels)
 
 internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
@@ -117,6 +252,14 @@ internal fun NavDestination.isPaymentReview(): Boolean =
 internal fun NavController.navigateToCoinSelection() {
     currentBackStackEntry?.savedStateHandle?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
     navigateTo(SendRoute.CoinSelection)
+}
+
+/** Shows [route] after a failed swipe, resetting the confirmation it covers so Back finds it ready to swipe. */
+internal fun NavController.navigateToSendError(route: SendRoute.Error) {
+    currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
+        ?.savedStateHandle
+        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+    navigateTo(route)
 }
 
 internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
@@ -142,26 +285,70 @@ fun SendSheet(
     startDestination: SendRoute = SendRoute.Recipient,
     hardwareWalletId: String? = null,
     preparingRequest: PaykitPaymentRequest? = null,
+    onConfirmLockChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
     val isOffline by remember { derivedStateOf { connectivityState != ConnectivityState.CONNECTED } }
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
+    val isWaitingForNode by appViewModel.isSendWaitingForNode.collectAsStateWithLifecycle()
+    val isSendSwipeRunning by appViewModel.isSendSwipeRunning.collectAsStateWithLifecycle()
     val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
     val hasAnyChannels = lightningState.channels.isNotEmpty()
     val syncNodeVariant = if (hasAnyChannels) SyncNodeVariant.LIGHTNING else SyncNodeVariant.BITCOIN
+    val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
+    val invoiceSats = sendUiState.decodedInvoice?.amountSatoshis
+    val sparkCanPay = sparkCanPayInvoice(
+        sendUiState.payMethod,
+        sendInvoiceSats(invoiceSats, sendUiState.amount),
+        sparkState,
+    )
+    val sparkTakesAmount = sparkCanTakeAmount(
+        payMethod = sendUiState.payMethod,
+        invoiceSats = invoiceSats,
+        isLnurl = sendUiState.lnurl != null,
+        sparkState = sparkState,
+    )
+    val sparkTakesWithdraw = sparkTakesWithdraw(
+        lnurl = sendUiState.lnurl,
+        sparkState = sparkState,
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+    )
+    val navController = rememberNavController()
+    val entry by navController.currentBackStackEntryAsState()
+    // Until navigation settles the entry is null, and the sheet shows its start destination
+    val isRecipientStep = entry?.destination?.isRecipientStep() ?: isRecipientStep(startDestination)
+    val isAmountStep = entry?.destination?.hasRoute<SendRoute.Amount>() ?: (startDestination == SendRoute.Amount)
+    // On the destination, not Amount's composition: Back during Confirm's transition keeps Amount composed. Recorded
+    // before the NavHost, so it runs before Amount's own effects and its first Max quote on return is applied.
+    DisposableEffect(isAmountStep) {
+        if (isAmountStep) appViewModel.onAmountShown()
+        onDispose {}
+    }
+    // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
+    val isPastReview = entry?.destination?.isPastReview() == true
     val shouldShowSyncOverlay = run {
         if (preparingRequest != null || sendUiState.paykitUsesUsdt) return@run false
-        if (sendUiState.hardwareWalletId != null) return@run false
-        if (!lightningState.nodeLifecycleState.isRunning()) return@run true
-        hasAnyChannels && lightningState.channels.none { it.isUsable }
+        if (sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)) return@run false
+        waitsForNode(
+            isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+            hasAnyChannels = hasAnyChannels,
+            hasUsableChannels = lightningState.channels.any { it.isUsable },
+            sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
+        )
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val isWaitingForUsableChannel = shouldShowSyncOverlay && lightningState.nodeLifecycleState.isRunning()
+    val isWaitingForUsableChannel = pollsChannels(
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
+        shouldShowSyncOverlay = shouldShowSyncOverlay,
+        hasAnyChannels = hasAnyChannels,
+        hasUsableChannels = lightningState.channels.any { it.isUsable },
+    )
     LaunchedEffect(isWaitingForUsableChannel) {
         if (!isWaitingForUsableChannel) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -194,12 +381,15 @@ fun SendSheet(
                 .imePadding()
                 .testTag("SendSheet"),
         ) {
-            val navController = rememberNavController()
-            val entry by navController.currentBackStackEntryAsState()
             val reviewing = entry?.destination?.isPaymentReview() == true
             LaunchedEffect(reviewing, lifecycle, appViewModel) {
                 if (!reviewing) return@LaunchedEffect
                 lifecycle.withPaymentReview(appViewModel::beginPaymentReview)
+            }
+            // The entry is null until navigation settles, also after the activity is recreated
+            val hasEntry = entry != null
+            LaunchedEffect(hasEntry, reviewing, appViewModel) {
+                if (hasEntry) appViewModel.onSendReviewVisible(reviewing)
             }
             fun showHardwareSuccess(txId: String, amountSats: ULong, walletId: String, isShopPayment: Boolean) {
                 appViewModel.onSendSuccess(
@@ -298,7 +488,15 @@ fun SendSheet(
                             }
                             navController.navigateTo(it.route) { popUpTo(replaced) { inclusive = true } }
                         }
-                        is SendEffect.NavigateToHardwareSign -> navController.navigateTo(SendRoute.HardwareSign)
+                        is SendEffect.NavigateToHardwareSign -> {
+                            // The last step before signing: every warning and PIN check has passed by now.
+                            val state = appViewModel.sendUiState.value
+                            state.retainedSendToReplace?.let { walletId ->
+                                hwSendViewModel.consentToNewSignature(walletId, state.address, state.amount)
+                            }
+                            appViewModel.consumeRetainedSendConsent()
+                            navController.navigateTo(SendRoute.HardwareSign)
+                        }
                         is SendEffect.PopBack -> navController.popBackStack(it.route, inclusive = false)
                         is SendEffect.PaymentSuccess -> {
                             val details = appViewModel.successSendUiState.value
@@ -328,11 +526,13 @@ fun SendSheet(
                                 observeResolution = it.observeResolution,
                                 isOnchain = it.isOnchain,
                                 refusalReason = it.refusalReason,
+                                retryRoute = it.retryRoute,
                             )
                         )
-                        is SendEffect.NavigateToError -> navController.navigateTo(
+                        is SendEffect.NavigateToError -> navController.navigateToSendError(
                             SendRoute.errorFromFailure(
                                 failure = it.failure,
+                                retryRoute = it.retryRoute,
                             )
                         )
                     }
@@ -350,25 +550,34 @@ fun SendSheet(
                 }
                 composableWithDefaultTransitions<SendRoute.Address> {
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
+                    DisposableEffect(Unit) { onDispose { appViewModel.cancelAddressValidation() } }
+                    val back = {
+                        appViewModel.onAddressBack()
+                        navController.popBackStack()
+                    }
+                    BackHandler(onBack = { back() })
                     SendAddressScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { back() },
                         onEvent = { appViewModel.setSendEvent(it) },
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.ContactSelect> {
+                    val back = {
+                        appViewModel.onContactPickerBack()
+                        navController.popBackStack()
+                    }
+                    BackHandler(onBack = { back() })
                     SendContactSelectScreen(
                         viewModel = hiltViewModel<SendContactSelectViewModel>(),
-                        onBack = {
-                            appViewModel.clearActiveContactPaymentContext()
-                            navController.popBackStack()
-                        },
+                        onBack = { back() },
                         onOpenPayment = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
                             appViewModel.openContactPayment(
                                 paymentRequest,
                                 publicKey,
                                 privatePaymentContext,
-                                endpoints = endpoints
+                                endpoints = endpoints,
+                                fromSendVisit = true,
                             )
                         },
                     )
@@ -400,33 +609,60 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.Amount> {
+                composableWithDefaultTransitions<SendRoute.Amount> { entry ->
+                    // Any Back pops Amount, a predictive gesture included, and keeps the navigation preview.
+                    LaunchedEffect(entry.id) {
+                        navController.awaitPopped(entry)
+                        appViewModel.onAmountLeft()
+                    }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
+                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
+                    // wallet does
+                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
                     SendAmountScreen(
                         uiState = uiState,
-                        nodeLifecycleState = if (uiState.hardwareWalletId != null) {
+                        nodeLifecycleState = if (isWithoutNode) {
                             NodeLifecycleState.Running
                         } else {
                             lightningState.nodeLifecycleState
                         },
                         canGoBack = startDestination != SendRoute.Amount || uiState.isPaymentRequest,
                         syncNodeVariant = syncNodeVariant,
+                        balances = LocalBalances.current.let { balances ->
+                            balances.copy(
+                                maxSendLightningSats = lightningAmountLimit(
+                                    cachedMax = balances.maxSendLightningSats,
+                                    sparkMax = sparkState.sendableSats.takeIf { sparkTakesAmount },
+                                    hasUsableChannels = lightningState.nodeLifecycleState.isRunning() &&
+                                        lightningState.channels.any { it.isUsable },
+                                ),
+                            )
+                        },
                         onBack = {
                             if (!navController.popBackStack()) {
                                 appViewModel.hideSheet()
                             }
                         },
-                        onEvent = { appViewModel.setSendEvent(it) }
+                        onEvent = { event ->
+                            val isAmountActive = navController.currentDestination?.hasRoute<SendRoute.Amount>() == true
+                            if (forwardsAmountEvent(event, isAmountActive)) appViewModel.setSendEvent(event)
+                        }
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.QrScanner> {
                     QrScanningScreen(
+                        readsNearby = true,
                         onBack = { navController.popBackStack() },
                         onScanSuccess = { payload ->
                             payload.text?.let {
                                 navController.popBackStack()
-                                appViewModel.onScanResult(data = it, routePubkyKeys = true)
+                                appViewModel.onScanResult(
+                                    data = it,
+                                    routePubkyKeys = true,
+                                    suppressQuickPay = payload.isNearby,
+                                    fromSendScanner = true,
+                                )
                             }
                         },
                     )
@@ -484,31 +720,59 @@ fun SendSheet(
                     }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
+                    val isSwipeRunning by appViewModel.isSendSwipeRunning.collectAsStateWithLifecycle()
                     val initialSubscriptionId = uiState.incomingPaymentRequestId
                         ?.takeIf { uiState.isInitialSubscriptionPayment }
                         ?.let { id -> PaykitSubscriptionId(id.paymentRequestId, id.counterparty) }
                     val initialSubscription = remember(initialSubscriptionId) {
                         initialSubscriptionId?.let(appViewModel::subscription)
                     }
+                    LaunchedEffect(
+                        uiState.hardwareWalletId,
+                        uiState.address,
+                        uiState.amount,
+                        uiState.incomingPaymentRequestId,
+                    ) {
+                        val walletId = uiState.hardwareWalletId ?: return@LaunchedEffect
+                        val status = hwSendViewModel.retainedSendStatus(
+                            uiState.address,
+                            uiState.amount,
+                            walletId,
+                            hasIncomingRequest = uiState.incomingPaymentRequestId != null,
+                        )
+                        appViewModel.applyRetainedSendStatus(walletId, uiState.address, uiState.amount, status)
+                    }
 
+                    // Leaving the review of a prepared fee cancels that send instead of editing it
+                    BackHandler(enabled = uiState.isPreparedFeeReview) { appViewModel.hideSheet() }
                     SendConfirmScreen(
                         savedStateHandle = it.savedStateHandle,
                         uiState = uiState,
-                        isNodeRunning = uiState.hardwareWalletId != null ||
-                            lightningState.nodeLifecycleState.isRunning(),
+                        isNodeRunning = canSendWithoutWaiting(
+                            isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                            isHardwareWallet = uiState.hardwareWalletId != null,
+                            sparkCanPay = sparkCanPay,
+                            isSubmitted = isSendSwipeRunning,
+                        ),
                         canAutoStart = !isOffline && !shouldShowSyncOverlay,
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {
-                            val didPopToAmount = navController.popBackStack(SendRoute.Amount, inclusive = false)
-                            if (!didPopToAmount && !navController.popBackStack()) {
-                                appViewModel.hideSheet()
-                            }
+                            val didPop = !uiState.isPreparedFeeReview && (
+                                navController.popBackStack(SendRoute.Amount, inclusive = false) ||
+                                    navController.popBackStack()
+                                )
+                            if (!didPop) appViewModel.hideSheet()
                         },
                         onEvent = { e -> appViewModel.setSendEvent(e) },
-                        onClickAddTag = { navController.navigateTo(SendRoute.AddTag) },
+                        onClickAddTag = {
+                            // The prepared send under review already saved its tags
+                            if (!uiState.isPreparedFeeReview) navController.navigateTo(SendRoute.AddTag)
+                        },
                         onClickTag = { tag -> appViewModel.removeTag(tag) },
                         onNavigateToPin = { navController.navigateTo(SendRoute.PinCheck) },
+                        isSwipeRunning = isSwipeRunning,
+                        onLockChange = onConfirmLockChange,
                         autoPayContent = initialSubscription?.let { subscription ->
                             {
                                 SubscriptionFirstPaymentProgress(
@@ -569,6 +833,8 @@ fun SendSheet(
                                 ?.savedStateHandle
                                 ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
                             appViewModel.onHardwareSignCancelled()
+                            // The review reads the record as soon as it recomposes, before this screen is disposed.
+                            hwSendViewModel.cancel()
                             if (!navController.popBackStack()) appViewModel.hideSheet()
                         },
                     )
@@ -673,6 +939,8 @@ fun SendSheet(
                         SendQuickPayScreen(
                             quickPayData = request.data,
                             isRequestActive = quickPayRequest?.id == request.id,
+                            canPayWithoutNode = sparkCanPayQuickPay(request.data, sparkState),
+                            canStart = { appViewModel.canStartQuickPay(request) },
                             onPaymentComplete = { paymentHash, amountWithFee ->
                                 appViewModel.onSendSuccess(
                                     NewTransactionSheetDetails(
@@ -696,7 +964,7 @@ fun SendSheet(
                                 )
                             },
                             onFallBackToConfirm = {
-                                appViewModel.resetQuickPay()
+                                appViewModel.fallBackFromQuickPay()
                                 navController.navigateTo(SendRoute.Confirm) {
                                     popUpTo<SendRoute.QuickPay> { inclusive = true }
                                 }
@@ -742,6 +1010,7 @@ fun SendSheet(
                             )
                         },
                         onPaymentSuccess = { paymentHash, amountWithFee ->
+                            // A success shown before the send went pending is the same payment, so it shows again.
                             appViewModel.onSendSuccess(
                                 NewTransactionSheetDetails(
                                     type = NewTransactionSheetType.LIGHTNING,
@@ -749,6 +1018,7 @@ fun SendSheet(
                                     paymentHashOrTxId = paymentHash,
                                     sats = amountWithFee,
                                 ),
+                                allowDuplicateHash = true,
                             )
                         },
                         onPaymentError = { failure ->
@@ -858,7 +1128,8 @@ fun SendSheet(
         }
 
         AnimatedVisibility(
-            visible = shouldShowSyncOverlay && !isOffline,
+            // A recipient step shows it only while a scanned payment waits for the node
+            visible = (if (isRecipientStep) isWaitingForNode else shouldShowSyncOverlay) && !isOffline,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -1002,6 +1273,7 @@ sealed interface SendRoute {
 
 @Serializable
 enum class SendRetryRoute(val sendRoute: SendRoute) {
+    Amount(SendRoute.Amount),
     Confirm(SendRoute.Confirm),
     QuickPay(SendRoute.QuickPay),
 }
@@ -1009,7 +1281,7 @@ enum class SendRetryRoute(val sendRoute: SendRoute) {
 private fun SendRoute.Error.failureTitle(payMethod: SendMethod): Int {
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> R.string.wallet__send_instant_failed
-        SendRetryRoute.Confirm -> when (payMethod) {
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> when (payMethod) {
             SendMethod.LIGHTNING -> R.string.wallet__send_instant_failed
             SendMethod.ONCHAIN -> R.string.wallet__send_error_tx_failed
         }
@@ -1028,7 +1300,7 @@ private fun SendRoute.Error.shouldResetRoutingCaches(routingCacheResetAttempted:
 private fun SendRoute.Error.supportPaymentMethod(sendPayMethod: SendMethod): SendMethod {
     return when (retryRoute) {
         SendRetryRoute.QuickPay -> SendMethod.LIGHTNING
-        SendRetryRoute.Confirm -> sendPayMethod
+        SendRetryRoute.Amount, SendRetryRoute.Confirm -> sendPayMethod
     }
 }
 

@@ -13,13 +13,22 @@ import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.FeeRates
+import com.synonym.bitkitcore.IBtInfo
+import com.synonym.bitkitcore.IBtInfoOnchain
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlAddressData
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
+import com.synonym.bitkitcore.PaykitEndpoint
+import com.synonym.bitkitcore.PaykitRoute
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.PubkySwapRoutePayment
+import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.Scanner
+import com.synonym.bitkitcore.ServiceRouteLeg
 import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
@@ -39,6 +48,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -56,6 +66,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -67,6 +78,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -108,6 +120,7 @@ import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.UsdtPreference
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.PlatformDetails
@@ -115,13 +128,18 @@ import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
+import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.callbackAmountMsats
+import to.bitkit.ext.createChannelDetails
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.ext.toSendFailureDetails
 import to.bitkit.models.BalanceState
 import to.bitkit.models.ConvertedAmount
@@ -157,18 +175,23 @@ import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.HealthRepo
+import to.bitkit.repositories.HwRetainedSend
+import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.IncomingPaykitPaymentRequestFailureReason
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
+import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptUnreadableError
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.repositories.PaykitAllowanceEvent
 import to.bitkit.repositories.PaykitAllowanceRepo
 import to.bitkit.repositories.PaykitBillingPeriod
@@ -184,7 +207,10 @@ import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitPaymentRequestRefreshMode
 import to.bitkit.repositories.PaykitPaymentRequestRepo
 import to.bitkit.repositories.PaykitPaymentRequestTarget
+import to.bitkit.repositories.PaykitReceiptRepo
 import to.bitkit.repositories.PaykitRecurrenceUnit
+import to.bitkit.repositories.PaykitRouteRepo
+import to.bitkit.repositories.PaykitSparkWithdrawalRelease
 import to.bitkit.repositories.PaykitSubscription
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.repositories.PaykitSubscriptionMetadata
@@ -196,11 +222,14 @@ import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
+import to.bitkit.repositories.PrivatePaykitError
 import to.bitkit.repositories.PrivatePaykitPaymentContext
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.PubkySwapClaimTimeoutException
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.PublicPaykitPaymentResult
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.QuickPayCompletionKind
@@ -210,10 +239,15 @@ import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
 import to.bitkit.repositories.SettledReceiveAddress
 import to.bitkit.repositories.SettledReceiveInvoice
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
+import to.bitkit.repositories.SparkWithdrawalOutcome
+import to.bitkit.repositories.SparkWithdrawalSettlement
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.UsdtWalletState
+import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WidgetsRepo
@@ -231,34 +265,45 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PendingChannelMigration
+import to.bitkit.services.PublicEndpointSync
+import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.screens.paymentrequests.paymentRequestLifecycleStatusRes
+import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
+import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastQueueManager
+import to.bitkit.ui.sheets.SendRetryRoute
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.usecases.FormatMoneyValue
+import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -275,6 +320,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val walletRepo = mock<WalletRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
+    private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
     private val settingsStore = mock<SettingsStore>()
     private val currencyRepo = mock<CurrencyRepo>()
     private val connectivityRepo = mock<ConnectivityRepo>()
@@ -286,11 +332,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val blocktankRepo = mock<BlocktankRepo>()
     private val appUpdaterService = mock<AppUpdaterService>()
     private val notifyPaymentReceivedHandler = mock<NotifyPaymentReceivedHandler>()
-    private val notifyChannelReadyHandler = mock<NotifyChannelReadyHandler>()
     private val cacheStore = mock<CacheStore>()
     private val quickPayRepo = mock<QuickPayRepo>()
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
+    private val sparkExitRepo = mock<SparkExitRepo>()
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
@@ -308,12 +354,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val paykitPaymentProofRepo = mock<PaykitPaymentProofRepo>()
     private val paykitPaymentRequestDiagnostics = mock<PaykitPaymentRequestDiagnostics>()
     private val usdtRepo = mock<UsdtRepo>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
+    private val paykitRouteRepo = mock<PaykitRouteRepo>()
     private val usdtState = MutableStateFlow(UsdtWalletState(balance = 1_000_000u))
     private val paykitUsdtPayments = mock<PaykitUsdtPaymentRepo>()
+    private val paykitReceiptRepo = mock<PaykitReceiptRepo>()
     private val samRockRepo = mock<SamRockRepo>()
     private val widgetsRepo = mock<WidgetsRepo>()
+    private val wakeRepo = mock<WakeRepo>()
     private val formatMoneyValue = mock<FormatMoneyValue>()
     private val refreshContactPaykitLink = mock<RefreshContactPaykitLinkUseCase>()
+    private val keepContactPaymentsOn = mock<KeepContactPaymentsOnUseCase>()
     private val clipboardManager = mock<ClipboardManager>()
     private val toastManager = mock<ToastQueueManager>()
     private val toastState = MutableStateFlow<Toast?>(null)
@@ -332,7 +383,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         ContactPaymentSettingsRepo(settingsStore, publicPaykitRepo, privatePaykitRepo, pubkyRepo, testDispatcher)
     }
     private val isRecoveryMode = MutableStateFlow(false)
+    private val isSparkReady = MutableStateFlow(false)
     private val isPaykitEnabled = MutableStateFlow(false)
+    private val areAllowancesEnabled = MutableStateFlow(true)
     private val walletState = MutableStateFlow(WalletState())
     private val nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>()
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
@@ -341,12 +394,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val isProfileDeletionInProgress = MutableStateFlow(false)
     private val pubkyContactsLoadVersion = MutableStateFlow(0L)
     private val pubkyContactsLoadCompletionVersion = MutableStateFlow(0L)
+    private val pubkyIsLoadingContacts = MutableStateFlow(false)
     private val pubkyContactImportFailure = MutableStateFlow<Throwable?>(null)
     private val pendingPaykitPaymentRequests = MutableStateFlow<List<PaykitPaymentRequest>>(emptyList())
     private val expiredPaykitProposals = MutableSharedFlow<List<PaykitPaymentRequest>>(extraBufferCapacity = 8)
     private val paykitPaymentRequestHistory = MutableStateFlow<List<PaykitPaymentRequest>>(emptyList())
     private val paykitSubscriptions = MutableStateFlow<List<PaykitSubscription>>(emptyList())
     private val onchainPaymentResolutions = MutableStateFlow<List<PaykitOnchainPaymentProofResolution>>(emptyList())
+    private val sparkWithdrawalReleases = MutableStateFlow<List<PaykitSparkWithdrawalRelease>>(emptyList())
+    private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val proofStateVersion = MutableStateFlow(0L)
     private val usdtStateVersion = MutableStateFlow(0L)
     private val surfacedPaykitPaymentRequestIds = mutableSetOf<PaykitPaymentRequestId>()
@@ -365,6 +421,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val watchPairSheet = mock<WatchPairTimedSheet> {
+        on { type } doReturn TimedSheetType.WATCH_PAIR
+        on { priority } doReturn TimedSheetType.WATCH_PAIR.priority
+        on { watchChanges() } doReturn watchChanges
+        onBlocking { shouldShow() } doReturn false
+    }
     private fun presentTimedSheet(type: TimedSheetType): Boolean {
         val method = AppViewModel::class.java.getDeclaredMethod("tryShowTimedSheet", TimedSheetType::class.java)
         method.isAccessible = true
@@ -374,6 +437,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
+        whenever { lightningRepo.isOwnSparkInvoice(any(), any()) }.thenReturn(false)
         whenever { privatePaykitAddressReservationRepo.needsPublicAddressRotation(any()) }
             .thenReturn(Result.success(false))
         whenever(privatePaykitRepo.isProfileDeletionInProgress).thenReturn(isProfileDeletionInProgress)
@@ -394,6 +458,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun tearDown() {
         sut.stopPaykitPaymentRequestPolling()
         App.currentActivity = null
+    }
+
+    @Test
+    fun `a tapped exit notification stays requested until the exit loaded`() = test {
+        val loaded = CompletableDeferred<Unit>()
+        whenever(sparkExitRepo.state).thenReturn(MutableStateFlow(SparkExitState()))
+        whenever(sparkExitRepo.load(anyOrNull())).doSuspendableAnswer {
+            loaded.await()
+            Result.success(null)
+        }
+        sut.onSparkExitNotificationTapped()
+
+        val opened = async { sut.onSparkExitOpened() }
+        runCurrent()
+
+        // Clearing it earlier recomposes the screen that waits on it, which cancels the open before it navigates.
+        assertTrue(sut.isSparkExitRequested.value)
+        loaded.complete(Unit)
+        assertFalse(opened.await())
+        assertFalse(sut.isSparkExitRequested.value)
     }
 
     @Test
@@ -705,6 +789,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private var walletGeneration = 0L
 
     private fun stubRepositories() {
+        whenever { hwRetainedSendRepo.record(any()) }.thenReturn(Result.success(null))
+        // The router pays the endpoint of the selected source: Lightning from Spending, on-chain from Savings.
+        // Result is an inline class, so a suspend answer returns its value unboxed.
+        whenever { paykitRouteRepo.route(any(), any(), any(), any(), any()) }.thenAnswer {
+            val endpoints = it.getArgument<List<PaykitEndpoint>>(1)
+            val fromSpending = it.getArgument<Long>(3) == 0L
+            val picked = endpoints.firstOrNull { endpoint ->
+                MethodId.fromRawValue(endpoint.methodId)?.isOnchain != fromSpending
+            } ?: endpoints.firstOrNull()
+            picked?.let { endpoint -> PaykitRoute.Direct(endpoint) } ?: PaykitRoute.None("No endpoint")
+        }
         whenever(connectionRecovery.currentGeneration()).thenAnswer { walletGeneration }
         whenever(connectionRecovery.isCurrentGeneration(anyOrNull())).thenAnswer {
             it.getArgument<Long?>(0) == walletGeneration
@@ -712,6 +807,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         wipeState.value = WipeState.Idle
         whenever(wipeCoordinator.state).thenReturn(wipeState)
         whenever(pinVerifier.canUseBiometrics).thenReturn(flowOf(true))
+        whenever(pinVerifier.storedAttempts).thenReturn(flowOf(Env.PIN_ATTEMPTS))
+        doReturn({ true }).whenever(pubkyRepo).storedIdentityGuard()
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(context.getString(any())).thenReturn("")
         whenever(context.getSystemService(Context.CLIPBOARD_SERVICE)).thenReturn(clipboardManager)
@@ -719,6 +816,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(healthRepo.healthState).thenReturn(MutableStateFlow(mock()))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(lightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
+        whenever(lightningRepo.isSparkReady).thenReturn(isSparkReady)
+        whenever(lightningRepo.sparkWithdrawalSettlements).thenReturn(sparkWithdrawalSettlements)
         whenever(lightningRepo.nodeEventUpdates).thenReturn(nodeEventUpdates)
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
@@ -743,6 +842,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }.thenReturn(QuickPayCompletionOutcome.None)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("activity not found")))
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
@@ -750,12 +850,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
         whenever { migrationService.needsPostMigrationSync() }.thenReturn(false)
         whenever { migrationService.isMigrationChecked() }.thenReturn(true)
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.sessionRestorationNeedsUpdate).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.contactImportFailure).thenReturn(pubkyContactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
+        whenever(pubkyRepo.isLoadingContacts).thenReturn(pubkyIsLoadingContacts)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { pubkyPublicKey.value?.let { PubkySignIn(it, 0L) } }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
             pubkyPublicKey.value == it.getArgument<PubkySignIn>(0).publicKey
@@ -769,7 +873,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { pubkyRepo.refreshContacts() }.thenReturn(true)
         whenever { pubkyRepo.importShopContacts() }.thenReturn(Result.success(Unit))
         whenever { refreshContactPaykitLink(any()) }.thenReturn(Result.success(Unit))
-        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }
+        whenever { keepContactPaymentsOn() }.thenReturn(Unit)
+        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), eq(Priority.Background), anyOrNull()) }
             .thenReturn(Result.success(Unit))
         whenever(pubkyRepo.contactsLoadVersion).thenReturn(pubkyContactsLoadVersion)
         whenever(pubkyRepo.contactsLoadCompletionVersion).thenReturn(pubkyContactsLoadCompletionVersion)
@@ -811,6 +916,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(paykitPaymentRequestRepo.isPending(any())).thenReturn(true)
         whenever { paykitPaymentRequestRepo.ensurePaymentAllowed(any()) }.thenReturn(Result.success(Unit))
         whenever { paykitPaymentRequestRepo.claimForPayment(any()) }.thenReturn(Result.success(Unit))
+        whenever { lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .doSuspendableAnswer {
+                val check = it.getArgument<suspend () -> Boolean>(4)
+                when {
+                    !check() -> Result.failure(PaymentAbortedBeforeSend())
+                    !check() -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
+                    else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
+                }
+            }
         whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
             if (it.getArgument<suspend () -> Boolean>(3)()) {
                 lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
@@ -821,7 +935,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(paykitPaymentRequestRepo.isExpired(any())).thenReturn(false)
         whenever(paykitPaymentRequestRepo.isProcessing(any())).thenReturn(false)
         whenever(paykitPaymentProofRepo.onchainPaymentResolutions).thenReturn(onchainPaymentResolutions)
+        whenever(paykitPaymentProofRepo.sparkWithdrawalReleases).thenReturn(sparkWithdrawalReleases)
         whenever(paykitAllowanceRepo.events).thenReturn(MutableSharedFlow())
+        whenever(paykitAllowanceRepo.pendingFilterVersion).thenReturn(MutableStateFlow(0L))
+        whenever(paykitAllowanceRepo.handlingRequestIds).thenReturn(MutableStateFlow(emptySet()))
         whenever(paykitAllowanceRepo.isUpdatingFlow).thenReturn(allowanceUpdating)
         whenever(paykitAllowanceRepo.offersToAnnounce).thenReturn(MutableStateFlow(emptyList()))
         whenever { paykitAllowanceRepo.refresh() }.thenReturn(Result.success(Unit))
@@ -829,6 +946,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { paykitAllowanceRepo.acceptOffersFromAllowers(any(), any()) }.thenReturn(emptyList())
         whenever { paykitAllowanceRepo.processIncomingRequests(any()) }.thenReturn(false)
         whenever { paykitAllowanceRepo.isAutomaticallyHandling(any()) }.thenReturn(false)
+        whenever { paykitAllowanceRepo.keepsOffPending(any()) }.thenReturn(false)
         whenever(paykitAllowanceRepo.isUpdating).thenReturn(false)
         doReturn(noCoverageRelease).whenever(paykitAllowanceRepo).beginCoverageUpdate()
         whenever { paykitPaymentProofRepo.captureOriginalOnchainPayer(any()) }
@@ -879,7 +997,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(any()) }
             .thenReturn(null)
-        whenever { publicPaykitRepo.refreshPublishedBolt11ForPayment(any(), any()) }
+        whenever { publicPaykitRepo.refreshPublishedBolt11ForPayment(any(), any(), any()) }
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.handleReceivedPayment(any()) }
             .thenReturn(Result.success(Unit))
@@ -900,7 +1018,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success(Unit))
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(Exception("not mocked")))
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(100uL))
         whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }
             .thenReturn(Result.success(2u))
@@ -914,7 +1032,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun stubSettingsStore() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
-        whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(areAllowancesEnabled)
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -926,6 +1044,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         timedSheetManagerProvider: (CoroutineScope) -> TimedSheetManager = { timedSheetManager },
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
+        receiveHandler: NotifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
     ) = AppViewModel(
         connectivityRepo = connectivityRepo,
         healthRepo = healthRepo,
@@ -942,6 +1061,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pendingPaymentRepo = pendingPaymentRepo,
         walletRepo = walletRepo,
         hwWalletRepo = hwWalletRepo,
+        hwRetainedSendRepo = hwRetainedSendRepo,
         backupRepo = backupRepo,
         settingsStore = settingsStore,
         currencyRepo = currencyRepo,
@@ -949,8 +1069,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         preActivityMetadataRepo = preActivityMetadataRepo,
         blocktankRepo = blocktankRepo,
         appUpdaterService = appUpdaterService,
-        notifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
-        notifyChannelReadyHandler = notifyChannelReadyHandler,
+        notifyPaymentReceivedHandler = receiveHandler,
         cacheStore = cacheStore,
         quickPayRepo = quickPayRepo,
         transferRepo = transferRepo,
@@ -961,26 +1080,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         privatePaykitRepo = privatePaykitRepo,
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         contactPaymentSettingsRepo = contactPaymentSettingsRepo,
+        keepContactPaymentsOn = keepContactPaymentsOn,
         paykitPaymentRequestRepo = paykitPaymentRequestRepo,
         paykitAllowanceRepo = paykitAllowanceRepo,
         paykitPaymentProofRepo = paykitPaymentProofRepo,
         paykitPaymentRequestDiagnostics = paykitPaymentRequestDiagnostics,
         refreshContactPaykitLink = refreshContactPaykitLink,
         usdtRepo = usdtRepo,
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+        paykitRouteRepo = paykitRouteRepo,
         paykitUsdtPayments = paykitUsdtPayments,
+        paykitReceiptRepo = paykitReceiptRepo,
         samRockRepo = samRockRepo,
         appUpdateSheet = mock { on { type } doReturn TimedSheetType.APP_UPDATE },
         backupSheet = backupSheet,
         notificationsSheet = mock { on { type } doReturn TimedSheetType.NOTIFICATIONS },
         quickPaySheet = mock { on { type } doReturn TimedSheetType.QUICK_PAY },
+        nfcSheet = mock { on { type } doReturn TimedSheetType.NFC },
         usdtSheet = usdtSheet,
 
         usdtPreferences = usdtPreferences,
         highBalanceSheet = mock { on { type } doReturn TimedSheetType.HIGH_BALANCE },
+        watchPairSheet = watchPairSheet,
+        watchInstallSheet = mock { on { type } doReturn TimedSheetType.WATCH_INSTALL },
         formatMoneyValue = formatMoneyValue,
         widgetsRepo = widgetsRepo,
+        wakeRepo = wakeRepo,
         pubkyRepo = pubkyRepo,
         timeSource = testDispatcher.scheduler.timeSource,
+        sparkExitRepo = sparkExitRepo,
     )
 
     private suspend fun emitNodeEvent(
@@ -1024,6 +1152,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.onAppResumed()
         verify(pubkyRepo).restoreSessionIfNeeded()
+    }
+
+    @Test
+    fun `app resume shows a pending paykit update prompt`() = test {
+        val needsUpdate = MutableStateFlow(true)
+        whenever(pubkyRepo.sessionRestorationNeedsUpdate).thenReturn(needsUpdate)
+        whenever(pubkyRepo.clearSessionRestorationNeedsUpdate()).thenAnswer { needsUpdate.value = false }
+        whenever(context.getString(R.string.profile__update_required)).thenReturn("Update Bitkit")
+        clearInvocations(toastManager)
+
+        sut.onAppResumed()
+        runCurrent()
+
+        verify(toastManager).enqueue(check { assertEquals("Update Bitkit", it.description) })
+        assertFalse(needsUpdate.value)
+    }
+
+    @Test
+    fun `a sent toast reaches the queue with its replace key`() = test {
+        val progressToast = Toast(
+            type = Toast.ToastType.INFO,
+            title = "Applying changes",
+            autoHide = false,
+            replaceKey = "AddressType",
+        )
+        clearInvocations(toastManager)
+
+        sut.toast(progressToast)
+
+        verify(toastManager).enqueue(progressToast)
     }
 
     @Test
@@ -1348,6 +1506,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `maintenance discovers targets and refreshes inbox without joining all contact preparation`() = test {
         enablePaykitUi()
         pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
         sut.setIsAuthenticated(true)
         whenever(paykitPaymentRequestRepo.refresh(any())).thenReturn(Result.success(Unit))
         sut.startPaykitPaymentRequestPolling()
@@ -1561,6 +1720,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `payment requests refresh promptly without repeating maintenance on each poll`() = test {
         isPaykitEnabled.value = true
         pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
         whenever(paykitPaymentRequestRepo.refresh(any())).thenReturn(Result.success(Unit))
         runCurrent()
         clearInvocations(paykitPaymentRequestRepo)
@@ -2640,6 +2800,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual request whose resolution fails stops loading at once`() = test {
+        sut.setIsAuthenticated(true)
+        val request = paymentRequest()
+        whenever(context.getString(R.string.wallet__payment_request)).thenReturn("Payment Request")
+        whenever(context.getString(R.string.slashtags__error_pay_waiting_msg)).thenReturn("Try again")
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).thenReturn(
+            Result.failure(AppError("Pubky shared state remains locked; retry later"))
+        )
+        pendingPaykitPaymentRequests.value = listOf(request)
+        enablePaykitUi()
+        pubkyPublicKey.value = testPublicKey
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.showPaymentRequests()
+        sut.openIncomingPaymentRequest(request.id)
+        advanceTimeBy(TRANSITION_SCREEN_MS)
+        runCurrent()
+        advanceTimeBy(30.seconds.inWholeMilliseconds)
+        runCurrent()
+
+        assertEquals(Sheet.PaymentRequests, sut.currentSheet.value)
+        verify(privatePaykitRepo, times(1)).beginPaymentRequest(request)
+        assertNull(sut.requestedPaymentRequestId.value)
+        val toast = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toast.capture())
+        assertEquals("Try again", toast.firstValue.description)
+    }
+
+    @Test
     fun `opened request with an invalid target returns to the request sheet`() = test {
         sut.setIsAuthenticated(true)
         val request = paymentRequest()
@@ -2763,11 +2953,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `duplicated bip21 request target leaves terminal feedback visible`() = test {
+    fun `core rejected bip21 request target leaves terminal feedback visible`() = test {
         sut.setIsAuthenticated(true)
         val request = paymentRequest()
         val first = "bitcoin:bcrt1qfirst?amount=0.00000001"
         val duplicatedBip21 = first + "bitcoin:bcrt1qsecond?amount=0.00000001"
+        whenever(coreService.decode(duplicatedBip21)).doSuspendableAnswer { throw AppError("Invalid payment URI") }
         whenever(context.getString(R.string.wallet__payment_request)).thenReturn("Payment Request")
         whenever(context.getString(R.string.wallet__payment_request_waiting_for_details)).thenReturn("Waiting")
         whenever(context.getString(R.string.wallet__payment_request_unavailable)).thenReturn(
@@ -3251,7 +3442,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `failed request opened from the full screen does not replace it with the request sheet`() = test {
+    fun `failed request opened from the full screen stops loading in place`() = test {
         sut.setIsAuthenticated(true)
         val request = paymentRequest()
         whenever(context.getString(R.string.wallet__payment_request)).thenReturn("Payment Request")
@@ -3274,16 +3465,65 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertNull(sut.currentSheet.value)
         verify(paykitPaymentRequestRepo).markPresented(request)
-        verify(privatePaykitRepo, times(15)).beginPaymentRequest(request)
-        verify(paykitPaymentRequestDiagnostics, times(15)).logPresentationRejection(
+        verify(privatePaykitRepo, times(1)).beginPaymentRequest(request)
+        verify(paykitPaymentRequestDiagnostics).logPresentationRejection(
             request.counterparty,
             IncomingPaykitPaymentRequestFailureReason.NoSupportedEndpoint,
         )
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager, times(2)).enqueue(toastCaptor.capture())
-        val (waitingToast, terminalToast) = toastCaptor.allValues
-        assertNull(waitingToast.testTag)
-        assertEquals("PaymentRequestUnavailableToast", terminalToast.testTag)
+        verify(toastManager).enqueue(toastCaptor.capture())
+        assertEquals("PaymentRequestWaitingForDetailsToast", toastCaptor.firstValue.testTag)
+    }
+
+    @Test
+    fun `contact activation cannot reopen allowances after switching off`() = test {
+        val activationStarted = CompletableDeferred<Unit>()
+        val finishActivation = CompletableDeferred<Unit>()
+        whenever(paykitPaymentRequestRepo.activate(testPublicKey)).doSuspendableAnswer {
+            activationStarted.complete(Unit)
+            finishActivation.await()
+        }
+        enablePaykitUi()
+        pubkyPublicKey.value = testPublicKey
+        activationStarted.await()
+
+        areAllowancesEnabled.value = false
+        runCurrent()
+        verify(paykitAllowanceRepo).pause()
+        clearInvocations(paykitAllowanceRepo)
+
+        finishActivation.complete(Unit)
+        runCurrent()
+
+        verify(paykitAllowanceRepo, never()).activate(anyOrNull(), any())
+    }
+
+    @Test
+    fun `allowance admission rechecks deletion after the settings read`() = test {
+        val settingsReadStarted = CompletableDeferred<Unit>()
+        val finishSettingsRead = CompletableDeferred<Unit>()
+        var admitted: Boolean? = null
+        whenever { paykitAllowanceRepo.activate(anyOrNull(), any()) }.doSuspendableAnswer {
+            val admission = it.getArgument<suspend () -> Boolean>(1)
+            whenever(settingsStore.areAllowancesEnabled).thenReturn(
+                flow {
+                    settingsReadStarted.complete(Unit)
+                    finishSettingsRead.await()
+                    emit(true)
+                }
+            )
+            admitted = admission()
+        }
+        pubkyPublicKey.value = testPublicKey
+        isPaykitEnabled.value = true
+        pubkyContactsLoadVersion.value = 1L
+        runCurrent()
+        settingsReadStarted.await()
+        isProfileDeletionInProgress.value = true
+        finishSettingsRead.complete(Unit)
+        runCurrent()
+
+        assertEquals(false, admitted)
     }
 
     @Test
@@ -3636,24 +3876,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
         assertTrue(sut.sendUiState.value.isPaymentRequest)
         verify(privatePaykitRepo, times(2)).beginPaymentRequest(request)
-    }
-
-    @Test
-    fun `scanned gift code shows the unsupported code error and opens no sheet`() = test {
-        val giftCode = "bitkit://gift-abc123-3000"
-        whenever(context.getString(R.string.other__qr_error_header)).thenReturn("Unsupported QR")
-        whenever(context.getString(R.string.other__qr_error_text)).thenReturn("Bitkit can't read this QR.")
-        whenever(coreService.decode(giftCode)).thenReturn(Scanner.Gift(code = "abc123", amount = 3_000uL))
-        clearInvocations(toastManager)
-
-        sut.onScanResult(giftCode)
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
-        assertEquals("Unsupported QR", toastCaptor.lastValue.title)
-        assertEquals("Bitkit can't read this QR.", toastCaptor.lastValue.description)
-        assertNull(sut.currentSheet.value)
     }
 
     @Test
@@ -4197,6 +4419,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `amount Spark can pay is valid above a stale spending limit`() = test {
+        // The cached limit is only re-derived once the node runs, so it can trail Spark's balance
+        balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(5_000u)).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING))
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `canSwitchWallet is false when not unified`() = test {
         sut.setSendEvent(SendEvent.AmountChange(1000u))
         advanceUntilIdle()
@@ -4239,6 +4475,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
         )
         verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `nfc tag launch rewrites a bip 321 request without an address`() = test {
+        val bolt11 = "lnbcrt1nfctap"
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        sut.setIsAuthenticated(true)
+
+        sut.handleDeeplinkIntent(nfcTagIntent("bitcoin:?lightning=$bolt11"))
+        advanceUntilIdle()
+
+        val decoded = argumentCaptor<String>()
+        verify(coreService, atLeastOnce()).decode(decoded.capture())
+        assertTrue(decoded.allValues.none { it.startsWith("bitcoin:?") }, decoded.allValues.toString())
+    }
+
+    @Test
+    fun `nfc tag launch with a required parameter shows the nfc error without decoding`() = test {
+        sut.setIsAuthenticated(true)
+
+        sut.handleDeeplinkIntent(nfcTagIntent("bitcoin:$REGTEST_ADDRESS?amount=0.001&req-pop=callback%3a"))
+        advanceUntilIdle()
+
+        verify(coreService, never()).decode(any())
+        verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.ERROR, it.type) })
+        assertNull(sut.currentSheet.value)
     }
 
     @Test
@@ -4407,6 +4669,61 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 verify(blocktankRepo, never()).refreshInfo()
             }
         }
+    }
+
+    @Test
+    fun `back from the contact picker cancels the contact payment it started`() = test {
+        val input = "lnbcrt1contactpickerback"
+        sut.setIsAuthenticated(true)
+        stubLightningScan(bolt11 = input, amountSats = 600u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            false
+        }
+        sut.showSheet(Sheet.Send())
+        runCurrent()
+        val scan = sut.openContactPayment(input, testPublicKey, fromSendVisit = true)
+        runCurrent()
+        assertTrue(entered.isCompleted)
+
+        sut.onContactPickerBack()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(scan?.isCancelled == true)
+        verify(coreService, never()).decode(input)
+        assertTrue(sut.currentSheet.value is Sheet.Send)
+    }
+
+    @Test
+    fun `closing send cancels a contact payment picked in it`() = test {
+        val input = "lnbcrt1contactpickedinsend"
+        sut.setIsAuthenticated(true)
+        stubLightningScan(bolt11 = input, amountSats = 600u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            false
+        }
+        sut.showSheet(Sheet.Send())
+        runCurrent()
+        val scan = sut.openContactPayment(input, testPublicKey, fromSendVisit = true)
+        runCurrent()
+        assertTrue(entered.isCompleted)
+
+        sut.hideSheet()
+        sut.showSheet(Sheet.Send())
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(scan?.isCancelled == true)
+        verify(coreService, never()).decode(input)
+        assertNull(activeContactPaymentContext())
     }
 
     @Test
@@ -5017,6 +5334,87 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `clipboard HTTP wrappers with interior terminators do not invoke core before confirmation`() = test {
+        val lnurl = "lnurl1dp68gurn8ghj7mrww4exctnrdakj7"
+        for (terminator in listOf("\r", "\u0085", "\u2028", "\u2029")) {
+            for (prefix in listOf("", "bitkit://", "lightning:bitkit://")) {
+                assertTrue(sut.canDecodeClipboard("${prefix}https://example.com/$terminator?lightning=$lnurl"))
+            }
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `clipboard normalization variants do not invoke core before confirmation`() = test {
+        val lnurl = "lnurl1dp68gurn8ghj7mrww4exctnrdakj7"
+        for (input in listOf(
+            "\u0085$lnurl",
+            "bitkit://lightning: $lnurl",
+            "bitkit://bitkbitkit://it://$lnurl",
+            "bitkit://lightning: alice@example.com",
+        )) {
+            assertTrue(sut.canDecodeClipboard(input), input)
+        }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `refused bip21 inputs show decoding errors while other scans keep generic warning`() = test {
+        val first = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&message=Bitkit"
+        val doubled = first + "bitcoin:$REGTEST_ADDRESS?amount=0.00005&message=Bitkit"
+        for (input in listOf(doubled, "BITCOIN:$REGTEST_ADDRESS?amount=1&AMOUNT=2", "ordinary unsupported text")) {
+            whenever(coreService.decode(input)).doSuspendableAnswer { throw AppError("Invalid payment URI") }
+            whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+            whenever(context.getString(R.string.other__qr_error_header)).thenReturn("Unable To Read QR")
+            sut.setIsAuthenticated(true)
+            clearInvocations(toastManager)
+            sut.onScanResult(input)
+            advanceUntilIdle()
+            val captor = argumentCaptor<Toast>()
+            verify(toastManager, atLeastOnce()).enqueue(captor.capture())
+            val expected = if (input.startsWith("bitcoin:", ignoreCase = true)) {
+                Triple(Toast.ToastType.ERROR, "Decoding Error", "InvalidAddressToast")
+            } else {
+                Triple(Toast.ToastType.WARNING, "Unable To Read QR", null)
+            }
+            assertEquals(expected, Triple(captor.lastValue.type, captor.lastValue.title, captor.lastValue.testTag))
+        }
+    }
+
+    @Test
+    fun `clipboard network candidates do not invoke core before confirmation`() = test {
+        for (input in listOf(
+            "lnurl1dp68gurn8ghj7mrww4exctnrdakj7",
+            "LNURL1DP68GURN8GHJ7MRWW4EXCTNRDAKJ7",
+            "lightning:lnurl1dp68gurn8ghj7mrww4exctnrdakj7",
+            "alice@example.com",
+            "bitkit://lightning:alice@example.com",
+            "lightning:bitkit://alice@example.com",
+            "bitkit:// alice@example.com",
+            "https://example.com/pay?lightning=lnurl1dp68gurn8ghj7mrww4exctnrdakj7",
+        )) {
+            assertTrue(sut.canDecodeClipboard(input), input)
+        }
+        verify(coreService, never()).decode(any())
+        sut.mainScreenEffect.test {
+            sut.onClipboardAutoRead("alice@example.com")
+            assertEquals(MainScreenEffect.ProcessClipboardAutoRead("alice@example.com"), awaitItem())
+        }
+    }
+
+    @Test
+    fun `clipboard bip21 with LNURL metadata still uses local core validation`() = test {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&lightning=lnurl1dp68gurn8ghj7mrww4exctnrdakj7"
+        whenever(coreService.decode(uri)).thenReturn(mock())
+        assertTrue(sut.canDecodeClipboard(uri))
+        verify(coreService).decode(uri)
+        val malformed = "$uri&AMOUNT=0.00005"
+        whenever(coreService.decode(malformed)).doSuspendableAnswer { throw AppError("Invalid payment URI") }
+        assertFalse(sut.canDecodeClipboard(malformed))
+        verify(coreService).decode(malformed)
+    }
+
+    @Test
     fun `canDecodeClipboard accepts SamRock setup without core decode`() = test {
         val setupUrl = "https://btcpay.example.com/plugins/store/samrock/protocol?setup=btc-chain&otp=secret"
         clearInvocations(coreService)
@@ -5107,7 +5505,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.showScannerSheet()
         advanceUntilIdle()
 
-        assertEquals(Sheet.QrScanner(showBackButton = true), sut.currentSheet.value)
+        assertEquals(Sheet.QrScanner(showBackButton = true, readsNearby = true), sut.currentSheet.value)
 
         sut.hideScannerSheet()
         advanceUntilIdle()
@@ -5116,11 +5514,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `scanner sheet opened for a setting does not read nearby payments`() = test {
+        sut.showScannerSheet { }
+        advanceUntilIdle()
+        assertEquals(Sheet.QrScanner(readsNearby = false), sut.currentSheet.value)
+
+        sut.showScannerSheet(isPubkyScan = true) { }
+        advanceUntilIdle()
+        assertEquals(Sheet.QrScanner(isPubkyScan = true, readsNearby = false), sut.currentSheet.value)
+    }
+
+    @Test
     fun `scanner sheet can hide back button for tab bar entry`() = test {
         sut.showScannerSheet(showBackButton = false)
         advanceUntilIdle()
 
-        assertEquals(Sheet.QrScanner(showBackButton = false), sut.currentSheet.value)
+        assertEquals(Sheet.QrScanner(showBackButton = false, readsNearby = true), sut.currentSheet.value)
     }
 
     @Test
@@ -5216,6 +5625,374 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertFalse(sut.sendUiState.value.isAddressInputValid)
         }
         verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `manual invoice Spark cannot cover waits for the node before checking capacity`() = test {
+        val bolt11 = "lnbcrt1manualwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `manual invoice waits for a running node's channels to reconnect`() = test {
+        val bolt11 = "lnbcrt1manualreconnect"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `manual invoice with usable channels refreshes node state once`() = test {
+        val bolt11 = "lnbcrt1manualusable"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "usable", isUsable = true)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, times(1)).syncState()
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo).canSend(50_000u)
+    }
+
+    @Test
+    fun `manual invoice refreshes channels a dropped peer left marked usable`() = test {
+        val bolt11 = "lnbcrt1manualstale"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "dropped", isUsable = true)
+        val state = MutableStateFlow(
+            LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+        )
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        doAnswer {
+            state.value = state.value.copy(channels = persistentListOf(usable.copy(isUsable = false)))
+            null
+        }.whenever(lightningRepo).syncState()
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).syncState()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `scanned invoice Spark cannot cover waits for a pending node start before checking capacity`() = test {
+        val bolt11 = "lnbcrt1scanwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `a home-scanner invoice waiting for the node shows a wait toast until the wait ends`() = test {
+        val bolt11 = "lnbcrt1scantoast"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeStarted = CompletableDeferred<Unit>()
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        whenever(context.getString(R.string.lightning__sync_connecting))
+            .thenReturn("<accent>Connecting</accent>\nto network")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(bolt11)
+        advanceTimeBy(2.seconds.inWholeMilliseconds)
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag)
+                assertEquals("Connecting to network", it.title)
+            }
+        )
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        // Dismissed before the scan goes on to a result toast, which would otherwise re-queue it
+        inOrder(toastManager, lightningRepo) {
+            verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `manual invoice Spark covers skips the queued node start`() = test {
+        val bolt11 = "lnbcrt1manualspark"
+        stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).waitForUsableChannels(awaitUsable = true)
+    }
+
+    @Test
+    fun `manual invoice with the node running checks capacity without waiting`() = test {
+        val bolt11 = "lnbcrt1manualrunning"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo).canSend(50_000u)
+    }
+
+    @Test
+    fun `closing Send cancels a typed invoice's node wait`() = test {
+        val bolt11 = "lnbcrt1manualclosed"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeReady = CompletableDeferred<Unit>()
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
+        sut.showSheet(Sheet.Send())
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        sut.hideSheet()
+        runCurrent()
+        nodeReady.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `amount Spark can pay keeps the routing fee reserve`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(lightningRepo.canSendWithSpark(9_950u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, estimatedRoutingFee = 100u))
+
+        sut.setSendEvent(SendEvent.AmountChange(9_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(9_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `amount over Spark's reserve is refused while a running node's channels reconnect`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11 = "lnbcrt1amountless", amountSats = 0u),
+                estimatedRoutingFee = 100u,
+            )
+        )
+
+        sut.setSendEvent(SendEvent.AmountChange(39_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(39_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
+        val bolt11 = "lnbcrt1maxspark"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        val quote = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.AmountMax(40_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
+        runCurrent()
+        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        quote.complete(Result.success(120u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
+
+        assertEquals(120uL, sut.sendUiState.value.estimatedRoutingFee)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
+        val bolt11 = "lnbcrt1maxaccepted"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+        sut.setSendEvent(SendEvent.AmountChange(194_999u))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        // Back to Amount: it is asked for a new quote even with unchanged keys, and that quote applies
+        val request = sut.sendUiState.value.maxQuoteRequest
+        sut.onAmountShown()
+        assertEquals(request + 1, sut.sendUiState.value.maxQuoteRequest)
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `max quote holds Continue with the node running too`() = test {
+        val bolt11 = "lnbcrt1maxrunning"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 40_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val quote = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.AmountMax(40_000u))
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
+        runCurrent()
+
+        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        quote.complete(Result.success(120u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
+    }
+
+    @Test
+    fun `a delayed Max quote cannot update another invoice or a reopened Send`() = test {
+        val bolt11 = "lnbcrt1maxfirst"
+        val first = SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u))
+        for (reopen in listOf(false, true)) {
+            sut.showSheet(Sheet.Send())
+            advanceUntilIdle()
+            setSendState(first)
+            val quote = CompletableDeferred<Result<ULong>>()
+            whenever(lightningRepo.estimateMaxSendFee(bolt11, 1000u)).doSuspendableAnswer { quote.await() }
+            sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 1000u))
+            runCurrent()
+            if (reopen) {
+                sut.hideSheet()
+                sut.showSheet(Sheet.Send())
+                advanceUntilIdle()
+            }
+            val nextInvoice = if (reopen) bolt11 else "lnbcrt1maxsecond"
+            setSendState(first.copy(decodedInvoice = lightningInvoice(nextInvoice, 0u), estimatedRoutingFee = 10u))
+            quote.complete(if (reopen) Result.failure(IllegalStateException("old quote")) else Result.success(76u))
+            advanceUntilIdle()
+            assertEquals(10uL, sut.sendUiState.value.estimatedRoutingFee)
+        }
     }
 
     @Test
@@ -5613,6 +6390,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(Sheet.PubkyAuth(authUrl), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `pubky auth deeplink for another pubky is refused before the Ring hint`() = test {
+        enablePaykitUi()
+        pubkyPublicKey.value = testPublicKey
+        whenever(pubkyRepo.hasSecretKey()).thenReturn(false)
+        val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/v0/:rw" +
+            "&spk=8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+        whenever(pubkyRepo.validExpectedSigner(authUrl))
+            .thenReturn("8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty")
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, authUrl.toUri()))
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(context).getString(R.string.profile__auth_error_other_pubky, "8um7...1dty")
+        verify(context, never()).getString(R.string.pubky_auth__use_ring)
+    }
+
+    @Test
+    fun `pubky auth deeplink that is invalid is not reported as meant for another pubky`() = test {
+        enablePaykitUi()
+        pubkyPublicKey.value = testPublicKey
+        whenever(pubkyRepo.hasSecretKey()).thenReturn(true)
+        val invalidLinks = listOf(
+            "pubkyauth://signin_grant?caps=/pub/paykit/v0/:rw&spk=ye${"y".repeat(50)}",
+            "pubkyauth://signin_grant?caps=/pub/paykit/v0/:rw&relay=ftp%3A%2F%2Frelay.example%2Finbox%2F" +
+                "&spk=8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty",
+        )
+
+        invalidLinks.forEach { authUrl ->
+            whenever(pubkyRepo.validExpectedSigner(authUrl)).thenReturn(null)
+
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, authUrl.toUri()))
+            advanceUntilIdle()
+
+            assertEquals(Sheet.PubkyAuth(authUrl), sut.currentSheet.value)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        verify(context, never()).getString(eq(R.string.profile__auth_error_other_pubky), any())
     }
 
     @Test
@@ -6225,7 +7044,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         sut.showScannerSheet()
         advanceUntilIdle()
-        assertEquals(Sheet.QrScanner(), sut.currentSheet.value)
+        assertEquals(Sheet.QrScanner(readsNearby = true), sut.currentSheet.value)
 
         sut.onScannerSheetResult(authUrl)
         advanceUntilIdle()
@@ -6464,6 +7283,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(sut.sendUiState.value.canSwitchWallet)
+    }
+
+    @Test
+    fun `switching to savings restores the scanned onchain amount over a typed one`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        setUnifiedState(amount = 5_000u, payMethod = SendMethod.LIGHTNING)
+        setSendState(sut.sendUiState.value.copy(fixedOnchainAmount = 10_000u))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
     }
 
     @Test
@@ -6826,7 +7658,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val feeEstimateStarted = CompletableDeferred<Unit>()
         val finishFeeEstimate = CompletableDeferred<Unit>()
         hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .doSuspendableAnswer {
                 feeEstimateStarted.complete(Unit)
                 finishFeeEstimate.await()
@@ -7215,6 +8047,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
         )
 
+        applyRetainedStatus(HwRetainedSendStatus.None)
         sut.setSendEvent(SendEvent.SwipeToPay)
         advanceUntilIdle()
 
@@ -7223,6 +8056,984 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.PayConfirmed)
             assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
         }
+    }
+
+    @Test
+    fun `a blocking retained send warns before every other sanity check`() = test {
+        stubRetainedReviewFiatValue()
+        setSendState(retainedReviewState().copy(hardwareAvailableSats = 1_000uL))
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.RETAINED_HARDWARE_SEND))
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+    }
+
+    @Test
+    fun `cancelling the retained send warning stays on the review without consent`() = test {
+        stubRetainedReviewFiatValue()
+        setSendState(retainedReviewState())
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
+
+            sut.setSendEvent(SendEvent.DismissAmountWarning)
+            advanceUntilIdle()
+
+            assertNull(sut.sendUiState.value.showSanityWarningDialog)
+            assertFalse(sut.sendUiState.value.shouldConfirmPay)
+            assertNull(sut.sendUiState.value.retainedSendToReplace)
+            assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
+            expectNoEvents()
+
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `consent to replace a retained send does not carry to another wallet address or amount`() = test {
+        stubRetainedReviewFiatValue()
+        val changes = listOf<(SendUiState) -> SendUiState>(
+            { it.copy(hardwareWalletId = "another-wallet") },
+            { it.copy(address = "bcrt1qother") },
+            { it.copy(amount = 2_000uL) },
+        )
+        for (change in changes) {
+            setSendState(retainedReviewState())
+            applyRetainedStatus(HwRetainedSendStatus.Blocking)
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.RETAINED_HARDWARE_SEND))
+            advanceUntilIdle()
+            assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.retainedSendToReplace)
+
+            setSendState(change(sut.sendUiState.value).copy(shouldConfirmPay = false))
+
+            assertNull(sut.sendUiState.value.retainedSendToReplace)
+            assertTrue(sut.sendUiState.value.isRetainedSendCheckPending)
+
+            applyRetainedStatus(HwRetainedSendStatus.Blocking)
+
+            assertNull(sut.sendUiState.value.retainedSendToReplace)
+            assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
+        }
+    }
+
+    @Test
+    fun `consent to replace a retained send is handed over once to the sign flow`() = test {
+        stubRetainedReviewFiatValue()
+        setSendState(retainedReviewState())
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.RETAINED_HARDWARE_SEND))
+        advanceUntilIdle()
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.retainedSendToReplace)
+
+        // Returning from the PIN screen reads the same record again, before anything was signed.
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.retainedSendToReplace)
+
+        sut.consumeRetainedSendConsent()
+
+        assertNull(sut.sendUiState.value.retainedSendToReplace)
+        assertFalse(SanityWarning.RETAINED_HARDWARE_SEND in sut.sendUiState.value.confirmedWarnings)
+        assertTrue(sut.sendUiState.value.isRetainedSendCheckPending)
+
+        setSendState(sut.sendUiState.value.copy(shouldConfirmPay = false, showSanityWarningDialog = null))
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+
+        assertNull(sut.sendUiState.value.retainedSendToReplace)
+        assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertEquals(SanityWarning.RETAINED_HARDWARE_SEND, sut.sendUiState.value.showSanityWarningDialog)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
+    fun `a near-max retained payment reaches its review without composing`() = test {
+        stubRetainedRecord()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(AppError("insufficient funds")))
+        setSendState(nearMaxRetainedState())
+
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+        val state = sut.sendUiState.value
+        assertTrue(state.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Custom(RETAINED_RETRY.feeRate.toUInt()), state.speed)
+        assertEquals(OnchainFeeUi(FeeRate.CUSTOM, RETAINED_RETRY.miningFeeSats.toLong()), state.onchainFeeUi)
+        assertFalse(state.isRetainedSendCheckPending)
+    }
+
+    @Test
+    fun `a payment that does not match the retained send still composes and can fail`() = test {
+        stubRetainedRecord()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(AppError("insufficient funds")))
+        val changes = listOf<(SendUiState) -> SendUiState>(
+            { it.copy(amount = 40_000uL) },
+            { it.copy(address = "bcrt1qother", amount = 40_000uL) },
+        )
+        for (change in changes) {
+            clearInvocations(hwWalletRepo)
+            val state = change(nearMaxRetainedState())
+            setSendState(state)
+
+            sut.setSendEvent(SendEvent.AmountChange(state.amount))
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.AmountContinue)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+
+            verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), any(), any())
+            assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+        }
+
+        setSendState(nearMaxRetainedState())
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS - 1uL))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        setSendState(nearMaxRetainedState().copy(address = "bcrt1qother"))
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `a refused retained retry gets no amount or fee exception`() = test {
+        stubRetainedRecord(retryWasRefused = true)
+        setSendState(nearMaxRetainedState())
+
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS))
+        sut.refreshRetainedRetryAmount()
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        assertNull(sut.sendUiState.value.retainedRetryAmountSats)
+    }
+
+    @Test
+    fun `an observed retained send gets no amount or fee exception`() = test {
+        stubRetainedRecord(observed = true)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(AppError("insufficient funds")))
+        setSendState(nearMaxRetainedState())
+
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS))
+        sut.refreshRetainedRetryAmount()
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        assertNull(sut.sendUiState.value.retainedRetryAmountSats)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), any(), any())
+        assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+    }
+
+    @Test
+    fun `a shop payment never reads the retained send record`() = test {
+        stubRetainedRecord()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(AppError("insufficient funds")))
+        setSendState(
+            nearMaxRetainedState().copy(
+                incomingPaymentRequestId = PaykitPaymentRequestId("request", "counterparty"),
+            )
+        )
+
+        sut.setSendEvent(SendEvent.AmountChange(RETAINED_AMOUNT_SATS))
+        sut.refreshRetainedRetryAmount()
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        assertNull(sut.sendUiState.value.retainedRetryAmountSats)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), any(), any())
+        verify(hwRetainedSendRepo, never()).record(any())
+        assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+    }
+
+    @Test
+    fun `the amount input cap reaches only a retained amount for the same address`() = test {
+        stubRetainedRecord()
+        setSendState(nearMaxRetainedState())
+
+        sut.refreshRetainedRetryAmount()
+        assertEquals(RETAINED_AMOUNT_SATS, sut.sendUiState.value.retainedRetryAmountSats)
+
+        setSendState(nearMaxRetainedState().copy(address = "bcrt1qother"))
+        sut.refreshRetainedRetryAmount()
+        assertNull(sut.sendUiState.value.retainedRetryAmountSats)
+    }
+
+    @Test
+    fun `switching to the hardware wallet accepts the retained amount`() = test {
+        stubRetainedRecord()
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = RETAINED_AMOUNT_SATS))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))
+            .thenReturn(Result.success(RETAINED_AMOUNT_SATS - 500uL))
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(AppError("insufficient funds")))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        setSendState(
+            SendUiState(address = REGTEST_ADDRESS, amount = RETAINED_AMOUNT_SATS, payMethod = SendMethod.ONCHAIN)
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `typing an address on a hardware send enables continue without composing the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(hwWalletRepo, never()).maxSpendableFunding(any(), any(), any())
+    }
+
+    @Test
+    fun `continue on a hardware send opens amount before the exact maximum is composed`() = test {
+        val finishExact = CompletableDeferred<Unit>()
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer {
+                finishExact.await()
+                Result.success(48_000uL)
+            }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.addressInput)
+            val estimate = sut.sendUiState.value.hardwareAvailableSats
+            assertTrue(estimate in 1uL until 50_000uL)
+
+            finishExact.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `typing an address on a balance below the fee reserve checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `typing an address with an amount above the estimate checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(49_800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 49_700uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `continue on a balance below the fee reserve opens amount with the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(800uL, sut.sendUiState.value.hardwareAvailableSats)
+            verify(hwWalletRepo, times(1)).maxSpendableFunding(any(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `continue again after leaving amount opens it while the exact maximum is still composing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    private suspend fun openHardwareAmount(exact: CompletableDeferred<Result<ULong>>) {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()) }
+            .doSuspendableAnswer { exact.await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+    }
+
+    @Test
+    fun `an amount picked with available follows the exact hardware maximum when it lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountMax(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `a typed amount equal to the hardware estimate stays when the exact maximum lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountChange(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(estimate, sut.sendUiState.value.amount)
+        assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+    }
+
+    @Test
+    fun `continue on a hardware max waits for the exact maximum before quoting the fee`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), eq(48_000uL), any())
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.AmountReset)
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `leaving amount while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.onAmountLeft()
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `closing send while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.hideSheet()
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `switching hardware wallets after max keeps the amount`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        hwWallets.value = persistentListOf(
+            hardwareWallet(fundingBalanceSats = 50_000uL),
+            hardwareWallet(fundingBalanceSats = 100_000uL, id = OTHER_HARDWARE_WALLET_ID),
+        )
+        whenever(hwWalletRepo.maxSpendableFunding(eq(OTHER_HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(98_000uL))
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(48_000uL))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(OTHER_HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+
+        assertEquals(OTHER_HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertEquals(98_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `switching to savings after a hardware max does not wait for the hardware maximum`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertNull(sut.sendUiState.value.hardwareWalletId)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isLoading)
+        exact.complete(Result.success(48_000uL))
+    }
+
+    @Test
+    fun `a hardware maximum composed for an earlier speed is dropped`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+        // Only the first compose stays pending; the speed change composes its own maximum.
+        whenever(hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(45_000uL))
+
+        sut.setTransactionSpeed(TransactionSpeed.Custom(50u))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(TransactionSpeed.Custom(50u), sut.sendUiState.value.speed)
+        assertEquals(45_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(45_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
+        stubRetainedRecord()
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))
+            .thenReturn(Result.success(RETAINED_AMOUNT_SATS - 500uL))
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        whenever(coreService.decode(any())).thenAnswer {
+            val sats = it.getArgument<String>(0).substringAfter("sats=").toULong()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, sats, null, null, null))
+        }
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        whenever(formatMoneyValue(any())).thenReturn("499 sats")
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.onScanResult("bitcoin:$REGTEST_ADDRESS?sats=${RETAINED_AMOUNT_SATS - 1uL}")
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        clearInvocations(toastManager)
+
+        sut.onScanResult("bitcoin:$REGTEST_ADDRESS?sats=$RETAINED_AMOUNT_SATS")
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(any())
+        assertEquals(RETAINED_AMOUNT_SATS, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a home scan of a near-max retained payment picks its wallet and retries at the original fee`() = test {
+        val input = stubHomeNearMaxRetainedScan(scanSats = NEAR_MAX_RETAINED.amountSats)
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        val state = sut.sendUiState.value
+        assertEquals(HARDWARE_WALLET_ID, state.hardwareWalletId)
+        assertEquals(NEAR_MAX_RETAINED.amountSats, state.amount)
+        assertTrue(state.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Custom(NEAR_MAX_RETAINED.feeRate.toUInt()), state.speed)
+        assertEquals(OnchainFeeUi(FeeRate.CUSTOM, NEAR_MAX_RETAINED.miningFeeSats.toLong()), state.onchainFeeUi)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a home scan of a new near-max payment is still held to today's fee`() = test {
+        val cases = listOf(
+            NEAR_MAX_RETAINED.amountSats - 1uL to NEAR_MAX_RETAINED,
+            NEAR_MAX_RETAINED.amountSats to NEAR_MAX_RETAINED.copy(observed = true),
+            NEAR_MAX_RETAINED.amountSats to NEAR_MAX_RETAINED.copy(retryWasRefused = true),
+        )
+        for ((scanSats, record) in cases) {
+            sut.hideSheet()
+            advanceUntilIdle()
+            clearInvocations(toastManager)
+            val input = stubHomeNearMaxRetainedScan(scanSats = scanSats, record = record)
+
+            sut.showScannerSheet()
+            sut.onScannerSheetResult(input)
+            advanceUntilIdle()
+
+            assertFalse(sut.currentSheet.value is Sheet.Send)
+            assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+            val toasts = argumentCaptor<Toast>()
+            verify(toastManager, atLeast(1)).enqueue(toasts.capture())
+            assertTrue(toasts.allValues.any { it.testTag == "InsufficientSavingsToast" })
+        }
+    }
+
+    /** The retained send spent the whole wallet at 1 sat/vB; today's Fast rate is 3 sat/vB. */
+    private suspend fun stubHomeNearMaxRetainedScan(
+        scanSats: ULong,
+        record: HwRetainedSend = NEAR_MAX_RETAINED,
+    ): String {
+        val input = stubOnchainAmountScan(amountSats = scanSats)
+        val onchainInfo = mock<IBtInfoOnchain>()
+        val btInfo = mock<IBtInfo>()
+        whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 3u, mid = 2u, slow = 1u))
+        whenever(btInfo.onchain).thenReturn(onchainInfo)
+        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+        settingsData.value = SettingsData(defaultTransactionSpeed = TransactionSpeed.Fast)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = record.totalSpent))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))
+            .thenReturn(Result.success(record.totalSpent - 1_350uL))
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(Exception("insufficient funds for amount and fee")))
+        whenever(hwRetainedSendRepo.record(any())).thenReturn(Result.success(record))
+        return input
+    }
+
+    @Test
+    fun `going back to amount releases the ordinary fee lock and the review locks it again`() = test {
+        stubRetainedRecord()
+        settingsData.value = SettingsData(coinSelectAuto = false, defaultTransactionSpeed = TransactionSpeed.Fast)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = RETAINED_AMOUNT_SATS))
+        setSendState(nearMaxRetainedState())
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isRetainedHardwarePayment)
+        assertFalse(sut.sendUiState.value.canSwitchFundingSource)
+
+        sut.releaseRetainedFeeLock()
+
+        val released = sut.sendUiState.value
+        assertFalse(released.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Fast, released.speed)
+        assertEquals(OnchainFeeUi(FeeRate.fromSpeed(TransactionSpeed.Fast)), released.onchainFeeUi)
+        assertTrue(released.isAmountInputValid)
+        assertTrue(released.canSwitchFundingSource)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        val relocked = sut.sendUiState.value
+        assertTrue(relocked.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Custom(RETAINED_RETRY.feeRate.toUInt()), relocked.speed)
+    }
+
+    @Test
+    fun `an edited payment is estimated at the default speed instead of the locked rate`() = test {
+        stubRetainedRecord()
+        settingsData.value = SettingsData(coinSelectAuto = false, defaultTransactionSpeed = TransactionSpeed.Slow)
+        val feeRates = FeeRates(fast = 30u, mid = 20u, slow = 10u)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(111uL))
+        val changes = listOf<(SendUiState) -> SendUiState>(
+            { it.copy(amount = RETAINED_AMOUNT_SATS - 1uL) },
+            { it.copy(address = "bcrt1qother") },
+        )
+        for (change in changes) {
+            clearInvocations(hwWalletRepo)
+            setSendState(nearMaxRetainedState().copy(feeRates = feeRates, hardwareAvailableSats = 100_000uL))
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.isRetainedHardwarePayment)
+
+            setSendState(change(sut.sendUiState.value))
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+            assertEquals(TransactionSpeed.Slow, sut.sendUiState.value.speed)
+            verify(hwWalletRepo, atLeast(1)).estimateFundingMiningFee(any(), any(), any(), eq(10uL))
+            verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), eq(RETAINED_RETRY.feeRate))
+        }
+    }
+
+    @Test
+    fun `a Shop payment keeps its lock when going back to amount`() = test {
+        reopenRetainedHardwareRequest(balanceSats = 1_000_000uL, amountSats = 30_000uL)
+        val state = sut.sendUiState.value
+        assertTrue(state.isRetainedHardwarePayment)
+        clearInvocations(settingsStore)
+
+        sut.releaseRetainedFeeLock()
+
+        assertEquals(state, sut.sendUiState.value)
+        verify(settingsStore, never()).data
+    }
+
+    @Test
+    fun `a blocking answer clears the fee lock before the warning so yes send signs the shown fee`() = test {
+        stubRetainedReviewFiatValue()
+        settingsData.value = SettingsData(coinSelectAuto = false, defaultTransactionSpeed = TransactionSpeed.Fast)
+        setSendState(retainedReviewState())
+        applyRetainedStatus(RETAINED_RETRY)
+        assertTrue(sut.sendUiState.value.isRetainedHardwarePayment)
+        assertFalse(sut.sendUiState.value.needsRetainedSendWarning)
+
+        // The watcher marked the record while the review was open: the next read answers Blocking.
+        applyRetainedStatus(HwRetainedSendStatus.Blocking)
+
+        assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Fast, sut.sendUiState.value.speed)
+        assertTrue(sut.sendUiState.value.needsRetainedSendWarning)
+    }
+
+    @Test
+    fun `a stale retained lock is revalidated when the record has gone`() = test {
+        stubRetainedRecord()
+        settingsData.value = SettingsData(coinSelectAuto = false)
+        setSendState(nearMaxRetainedState())
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        whenever(hwRetainedSendRepo.record(any())).thenReturn(Result.success(null))
+        applyRetainedStatus(HwRetainedSendStatus.None)
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `a retry status locks the original fee and the fee cannot be edited`() = test {
+        setSendState(retainedReviewState())
+        applyRetainedStatus(RETAINED_RETRY)
+
+        val locked = sut.sendUiState.value
+        assertTrue(locked.isRetainedHardwarePayment)
+        assertEquals(TransactionSpeed.Custom(RETAINED_RETRY.feeRate.toUInt()), locked.speed)
+        assertEquals(OnchainFeeUi(FeeRate.CUSTOM, RETAINED_RETRY.miningFeeSats.toLong()), locked.onchainFeeUi)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            sut.onSelectSpeed(TransactionSpeed.Custom(0u))
+            sut.onSelectSpeed(TransactionSpeed.Fast)
+            sut.setTransactionSpeed(TransactionSpeed.Fast)
+            advanceUntilIdle()
+
+            assertEquals(locked, sut.sendUiState.value)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `moving to another amount or address releases the fee lock`() = test {
+        settingsData.value = SettingsData(coinSelectAuto = false, defaultTransactionSpeed = TransactionSpeed.Fast)
+        val changes = listOf<(SendUiState) -> SendUiState>(
+            { it.copy(amount = 2_000uL) },
+            { it.copy(address = "bcrt1qother") },
+        )
+        for (change in changes) {
+            setSendState(retainedReviewState())
+            applyRetainedStatus(RETAINED_RETRY)
+            assertTrue(sut.sendUiState.value.isRetainedHardwarePayment)
+
+            setSendState(change(sut.sendUiState.value))
+            applyRetainedStatus(HwRetainedSendStatus.Blocking)
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.isRetainedHardwarePayment)
+            assertEquals(TransactionSpeed.Fast, sut.sendUiState.value.speed)
+            assertEquals(FeeRate.fromSpeed(TransactionSpeed.Fast), sut.sendUiState.value.onchainFeeUi.rate)
+        }
+    }
+
+    @Test
+    fun `retained status reads settings only when a fee lock is released`() = test {
+        setSendState(retainedReviewState())
+        clearInvocations(settingsStore)
+
+        applyRetainedStatus(HwRetainedSendStatus.None)
+        applyRetainedStatus(RETAINED_RETRY)
+
+        verify(settingsStore, never()).data
+
+        applyRetainedStatus(HwRetainedSendStatus.None)
+
+        verify(settingsStore, atLeast(1)).data
+    }
+
+    @Test
+    fun `reopened Shop hardware request keeps its exact retained state and ignores the status`() = test {
+        val (request, signed) = reopenRetainedHardwareRequest(balanceSats = 1_000_000uL, amountSats = 30_000uL)
+        val state = sut.sendUiState.value
+
+        assertEquals(
+            state.copy(
+                isRetainedHardwarePayment = true,
+                address = REGTEST_ADDRESS,
+                addressInput = REGTEST_ADDRESS,
+                isAddressInputValid = true,
+                amount = request.amount.atomic,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Custom(signed.feeRate.toUInt()),
+                onchainFeeUi = OnchainFeeUi(rate = FeeRate.CUSTOM, sats = signed.miningFeeSats.toLong()),
+            ),
+            state,
+        )
+        clearInvocations(settingsStore)
+
+        sut.applyRetainedSendStatus(
+            HARDWARE_WALLET_ID,
+            state.address,
+            state.amount,
+            HwRetainedSendStatus.Blocking,
+        )
+
+        assertEquals(state, sut.sendUiState.value)
+        assertFalse(state.isRetainedSendCheckPending)
+        verify(settingsStore, never()).data
+    }
+
+    @Test
+    fun `swipe and confirm do nothing while the retained record check is pending`() = test {
+        stubRetainedReviewFiatValue()
+        setSendState(retainedReviewState())
+        assertTrue(sut.sendUiState.value.isRetainedSendCheckPending)
+        assertFalse(sut.sendUiState.value.isHardwareReviewReady)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            assertFalse(sut.sendUiState.value.shouldConfirmPay)
+            assertNull(sut.sendUiState.value.showSanityWarningDialog)
+
+            setSendState(sut.sendUiState.value.copy(shouldConfirmPay = true))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            expectNoEvents()
+
+            setSendState(sut.sendUiState.value.copy(shouldConfirmPay = false))
+            applyRetainedStatus(HwRetainedSendStatus.None)
+            assertTrue(sut.sendUiState.value.isHardwareReviewReady)
+
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.shouldConfirmPay)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            assertEquals(SendEffect.NavigateToHardwareSign, awaitItem())
+        }
+    }
+
+    private fun retainedReviewState() = SendUiState(
+        address = REGTEST_ADDRESS,
+        amount = 1_000uL,
+        isAmountInputValid = true,
+        hardwareWalletId = HARDWARE_WALLET_ID,
+        hardwareAvailableSats = 100_000uL,
+        payMethod = SendMethod.ONCHAIN,
+        onchainFeeUi = OnchainFeeUi(sats = 100L),
+    )
+
+    private fun nearMaxRetainedState() = retainedReviewState().copy(
+        amount = RETAINED_AMOUNT_SATS,
+        isAmountInputValid = false,
+        hardwareAvailableSats = RETAINED_AMOUNT_SATS - 500uL,
+        speed = TransactionSpeed.Fast,
+    )
+
+    private suspend fun stubRetainedRecord(retryWasRefused: Boolean = false, observed: Boolean = false) {
+        whenever(hwRetainedSendRepo.record(any())).thenReturn(
+            Result.success(
+                HwRetainedSend(
+                    walletId = HARDWARE_WALLET_ID,
+                    address = REGTEST_ADDRESS,
+                    amountSats = RETAINED_AMOUNT_SATS,
+                    serializedTx = "00",
+                    miningFeeSats = RETAINED_RETRY.miningFeeSats,
+                    feeRate = RETAINED_RETRY.feeRate,
+                    totalSpent = RETAINED_AMOUNT_SATS + RETAINED_RETRY.miningFeeSats,
+                    retryWasRefused = retryWasRefused,
+                    observed = observed,
+                )
+            )
+        )
+    }
+
+    private suspend fun applyRetainedStatus(status: HwRetainedSendStatus) {
+        val state = sut.sendUiState.value
+        sut.applyRetainedSendStatus(requireNotNull(state.hardwareWalletId), state.address, state.amount, status)
+    }
+
+    private fun stubRetainedReviewFiatValue() {
+        settingsData.value = SettingsData(coinSelectAuto = false)
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenReturn(
+            Result.success(
+                ConvertedAmount(
+                    value = BigDecimal.ZERO,
+                    formatted = "0.00",
+                    symbol = "$",
+                    currency = USD,
+                    flag = "",
+                    sats = 1_000,
+                )
+            )
+        )
     }
 
     @Test
@@ -7527,13 +9338,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(sheet, sut.currentSheet.value)
             assertFalse(sut.sendUiState.value.isLoading)
             assertFalse(sut.sendUiState.value.shouldConfirmPay)
-            verify(lightningRepo, never()).calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+            verify(lightningRepo, never()).calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any())
             assertNoNativeSend()
 
             blocked = false
             advanceUntilIdle()
             expectNoEvents()
-            verify(lightningRepo, never()).calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+            verify(lightningRepo, never()).calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any())
 
             sut.setSendEvent(SendEvent.AmountChange(2_000u))
             advanceUntilIdle()
@@ -7581,7 +9392,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
         }
         if (coinSelection) {
-            whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()))
+            whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()))
                 .doSuspendableAnswer { estimate() }
         } else {
             whenever(lightningRepo.estimateRoutingFeesForAmount(any(), any())).doSuspendableAnswer { estimate() }
@@ -7610,7 +9421,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             if (cancelScope) assertTrue(estimateCancelled)
             assertNoNativeSend()
 
-            whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()))
+            whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()))
                 .thenReturn(Result.success(100u))
             whenever(lightningRepo.estimateRoutingFeesForAmount(any(), any())).thenReturn(Result.success(7u))
             sut.setSendEvent(SendEvent.AmountChange(2_000u))
@@ -7637,7 +9448,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).sendOnChain(
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
             anyOrNull(), any(), any(), any(), any(), anyOrNull(),
-            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
         )
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
     }
@@ -7922,6 +9733,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             billingPeriod = PaykitBillingPeriod(Clock.System.now(), Clock.System.now() + 60.seconds),
         )
         whenever { paykitAllowanceRepo.isAutomaticallyHandling(covered) }.thenReturn(true)
+        whenever { paykitAllowanceRepo.keepsOffPending(covered) }.thenReturn(true)
         whenever(privatePaykitRepo.beginPaymentRequest(manual))
             .thenReturn(Result.success(PublicPaykitPaymentResult.PrivateLinkPending))
 
@@ -8031,6 +9843,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request kept off pending never lists or shows as unavailable`() = test {
+        val request = paymentRequest()
+        val settled = request.copy(paymentRequestId = "settled-id")
+        whenever(paykitAllowanceRepo.hasSentPayment(request)).thenReturn(true)
+        pendingPaykitPaymentRequests.value = listOf(request)
+        paykitPaymentRequestHistory.value = listOf(request, settled)
+        runCurrent()
+
+        val pending = sut.pendingPaymentRequests.value
+        // As PaymentRequestsScreen.kt builds its rows.
+        val row = (pending + sut.listedPaymentRequestHistory.value).distinctBy { it.id }
+            .firstOrNull { it.id == request.id }
+        // As IncomingPaymentRequestDetailsScreen looks the request up, so open details stay readable.
+        val detail = sut.allPendingPaymentRequests.value.firstOrNull { it.id == request.id }
+            ?: sut.paymentRequestHistory.value.firstOrNull { it.id == request.id }
+        val listed = sut.listedPaymentRequestHistory.value
+        // As IncomingPaymentRequestDetailsScreen derives the status line.
+        val isStatusPending = sut.allPendingPaymentRequests.value.any { it.id == request.id }
+        sut.viewModelScope.cancel()
+        assertTrue(pending.none { it.id == request.id })
+        assertEquals(request, detail)
+        assertEquals(listOf(settled), listed, "History keeps the requests pending does not hide")
+        assertNull(row, "A paid request hidden from pending lists in History as $row")
+        assertEquals(
+            R.string.wallet__payment_request_waiting,
+            paymentRequestLifecycleStatusRes(requireNotNull(detail), isStatusPending),
+            "Open details of a request still pending show another status",
+        )
+    }
+
+    @Test
     fun `opening a request an allowance is paying shows a notice and restores the requests sheet`() = test {
         enablePaykitUi()
         pubkyPublicKey.value = testPublicKey
@@ -8038,6 +9881,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         val request = paymentRequest()
         whenever { paykitAllowanceRepo.isAutomaticallyHandling(request) }.thenReturn(true)
+        whenever { paykitAllowanceRepo.keepsOffPending(request) }.thenReturn(true)
         pendingPaykitPaymentRequests.value = listOf(request)
         runCurrent()
         sut.showSheet(Sheet.PaymentRequests)
@@ -8085,6 +9929,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(activityRepo).handlePaymentEvent(paymentHash)
         }
         verify(pendingPaymentRepo, never()).resolve(any())
+    }
+
+    @Test
+    fun `a spark retry's success is not overwritten by the node's earlier failure`() = test {
+        val paymentHash = "spark_retry_hash"
+        whenever(lightningRepo.isSparkSend(paymentHash)).thenReturn(true)
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+
+        emitNodeEvent(
+            Event.PaymentSuccessful(
+                paymentId = paymentHash,
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            ),
+        )
+        advanceUntilIdle()
+
+        verify(activityRepo, never()).handlePaymentEvent(paymentHash)
+        verify(pendingPaymentRepo).resolve(
+            PendingPaymentResolution.Success(paymentHash = paymentHash, amountWithFeeSats = null),
+        )
     }
 
     @Test
@@ -8501,8 +10367,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `received lightning payment closes the active receive sheet after wallet invoice is cleared`() = test {
-        walletState.value = WalletState(bolt11 = "settled-invoice")
         sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "settled-invoice")
         advanceUntilIdle()
         walletState.value = WalletState(bolt11 = "")
         advanceUntilIdle()
@@ -8522,6 +10389,267 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(activityRepo).notifyPaymentActivityChanged()
         verify(activityRepo, never()).handlePaymentEvent("payment-hash")
         verify(notifyPaymentReceivedHandler).invoke(any())
+    }
+
+    @Test
+    fun `late payment of a refreshed receive invoice closes the receive sheet and resets the request`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "first-invoice", bolt11PaymentHash = "first-hash")
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "refreshed-invoice", bolt11PaymentHash = "refreshed-hash")
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "first-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(walletRepo).resetReceiveRequest()
+    }
+
+    @Test
+    fun `late payment of any invoice issued while receive is open closes the receive sheet`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "opened-invoice", bolt11PaymentHash = "opened-hash")
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "edited-invoice", bolt11PaymentHash = "edited-hash")
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "refreshed-invoice", bolt11PaymentHash = "refreshed-hash")
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "edited-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `payment of an invoice issued for an earlier receive visit preserves the receive sheet`() = test {
+        walletState.value = WalletState(bolt11 = "earlier-invoice", bolt11PaymentHash = "earlier-hash")
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "replaced-invoice", bolt11PaymentHash = "replaced-hash")
+        advanceUntilIdle()
+        sut.hideSheet()
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "current-invoice", bolt11PaymentHash = "current-hash")
+        val sheet = Sheet.Receive()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "replaced-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `onchain payment to an address issued while receive is open closes the receive sheet`() = test {
+        walletState.value = WalletState(onchainAddress = "bcrt1qfirst")
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(onchainAddress = "bcrt1qrotated")
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            event = Event.OnchainTransactionReceived(
+                txid = "txid",
+                details = TransactionDetails(amountSats = 4_000L, inputs = emptyList(), outputs = emptyList()),
+            ),
+            settledReceiveAddress = SettledReceiveAddress("bcrt1qrotated"),
+        )
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `payment of the invoice cached before receive opened preserves the receive sheet`() = test {
+        walletState.value = WalletState(
+            bolt11 = "cached-invoice",
+            bolt11PaymentHash = "cached-hash",
+            onchainAddress = "bcrt1qfirst",
+        )
+        val sheet = Sheet.Receive()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+        walletState.value = walletState.value.copy(onchainAddress = "bcrt1qrotated")
+        advanceUntilIdle()
+        walletState.value = WalletState(
+            bolt11 = "opened-invoice",
+            bolt11PaymentHash = "opened-hash",
+            onchainAddress = "bcrt1qrotated",
+        )
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "cached-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
+        verify(walletRepo, never()).resetReceiveRequest()
+    }
+
+    @Test
+    fun `payment of an invoice the cache load publishes after receive opened preserves the receive sheet`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(bolt11 = "cached-invoice")))
+        val sheet = Sheet.Receive()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "cached-invoice", bolt11PaymentHash = "cached-hash")
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "opened-invoice", bolt11PaymentHash = "opened-hash")
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "cached-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `pairing code requested while the receive sheet reads the cache replaces the pending receive`() = test {
+        val releaseCache = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                releaseCache.await()
+                emit(AppCacheData())
+            },
+        )
+        sut.showSheet(Sheet.Receive())
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        needsPairingCode.value = true
+        pairingCodeRequestId.value = 1L
+        runCurrent()
+        val pairingSheet = sut.currentSheet.value
+        assertTrue(pairingSheet is Sheet.Hardware)
+        releaseCache.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(pairingSheet, sut.currentSheet.value)
+        verify(walletRepo, never()).setBip21AmountSats(null)
+    }
+
+    @Test
+    fun `payment of an invoice shown by a replaced receive sheet closes the receive sheet replacing it`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "shown-invoice", bolt11PaymentHash = "shown-hash")
+        advanceUntilIdle()
+        val replacement = Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient)
+        sut.showSheet(replacement)
+        advanceUntilIdle()
+        assertEquals(replacement, sut.currentSheet.value)
+
+        emitNodeEvent(
+            Event.PaymentReceived(
+                paymentId = "payment-id",
+                paymentHash = "shown-hash",
+                amountMsat = 4_000_000uL,
+                customRecords = emptyList(),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `onchain payment seen only in the outputs closes the receive sheet after the address rotated`() = test {
+        walletState.value = WalletState(onchainAddress = "bcrt1qfirst")
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(onchainAddress = "bcrt1qrotated")
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            event = Event.OnchainTransactionReceived(
+                txid = "txid",
+                details = TransactionDetails(
+                    amountSats = 4_000L,
+                    inputs = emptyList(),
+                    outputs = listOf(TxOutput("", null, "bcrt1qfirst", 4_000L, 0u)),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `hideSheet resets the receive request of the closed receive sheet`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        verify(walletRepo, never()).resetReceiveRequest()
+
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        verify(walletRepo).resetReceiveRequest()
+    }
+
+    @Test
+    fun `showSheet resets the receive request of the receive sheet it replaces`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+
+        sut.showSheet(Sheet.Pin())
+        advanceUntilIdle()
+
+        assertTrue(sut.currentSheet.value is Sheet.Pin)
+        verify(walletRepo).resetReceiveRequest()
+    }
+
+    @Test
+    fun `receive request is kept while the receive sheet stays open and other sheets close`() = test {
+        sut.showSheet(Sheet.Pin())
+        advanceUntilIdle()
+        sut.hideSheet()
+        advanceUntilIdle()
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "refreshed-invoice", bolt11PaymentHash = "refreshed-hash")
+        advanceUntilIdle()
+
+        verify(walletRepo, never()).resetReceiveRequest()
     }
 
     @Test
@@ -8592,13 +10720,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val sdk = mock<PaykitSdkService>()
         val publications = mutableListOf<String>()
         var failPublication = false
-        whenever(sdk.syncPublicEndpoints(any(), any())).doSuspendableAnswer {
+        whenever(sdk.syncPublicEndpointsWithEpoch(any(), any(), anyOrNull())).doSuspendableAnswer {
             if (!it.getArgument<suspend () -> Boolean>(1)()) return@doSuspendableAnswer null
             check(!failPublication)
             val address = it.getArgument<List<Endpoint>>(0).single().value
             assertEquals(address, ledger.value.publicAssignments.values.single().address)
             publications += address
-            EndpointSyncReport(emptyList(), emptyList(), emptyList())
+            PublicEndpointSync(EndpointSyncReport(emptyList(), emptyList(), emptyList()), epoch = 0L)
         }
         val publisher = PublicPaykitRepo(
             ioDispatcher = testDispatcher,
@@ -8892,6 +11020,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `local RBF publication during receipt lookup cannot interrupt the boost success toast`() = test {
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        var published = false
+        whenever(activityRepo.isReceivedTransaction("original")).doSuspendableAnswer {
+            entered.complete(Unit)
+            resume.await()
+            false
+        }
+        whenever(activityRepo.isLocalRbfBoost("original")).thenAnswer { published }
+        advanceUntilIdle()
+        emitNodeEvent(Event.OnchainTransactionReplaced("original", listOf("replacement")))
+        runCurrent()
+        assertTrue(entered.isCompleted)
+        published = true
+        resume.complete(Unit)
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(argThat { testTag == "TransactionReplacedToast" })
+        verify(activityRepo).handleOnchainTransactionReplaced("original", listOf("replacement"))
+    }
+
+    @Test
+    fun `external replacement still shows incoming and outgoing notifications`() = test {
+        advanceUntilIdle()
+        for (received in listOf(false, true)) {
+            val txid = "external-$received"
+            whenever(activityRepo.isReceivedTransaction(txid)).thenReturn(received)
+            whenever(activityRepo.isLocalRbfBoost(txid)).thenReturn(false)
+            emitNodeEvent(Event.OnchainTransactionReplaced(txid, listOf("replacement-$received")))
+            advanceUntilIdle()
+            val expectedTag = if (received) "ReceivedTransactionReplacedToast" else "TransactionReplacedToast"
+            verify(toastManager).enqueue(argThat { testTag == expectedTag })
+        }
+    }
+
+    @Test
     fun `confirmed-only onchain receive shows the sheet after updating the activity`() = test {
         val sheetDetails = NewTransactionSheetDetails(
             type = NewTransactionSheetType.ONCHAIN,
@@ -8944,6 +11108,130 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         assertFalse(settingsData.value.pendingRestoreActivitySeen)
         assertEquals(100L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `restore marks activities seen only once the extra wallets synced too`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+        assertTrue(settingsData.value.pendingRestoreActivitySeen)
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertFalse(settingsData.value.pendingRestoreActivitySeen)
+        assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `migration completes only once the extra wallets synced too`() = test {
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.LIGHTNING_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo, never()).getPayments()
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(lightningRepo, atLeastOnce()).getPayments()
+    }
+
+    @Test
+    fun `restore waits for the wallet sync when the extra wallets sync first`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `restore waits again for extra wallets added back after all were removed`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(false))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(2)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertEquals(101L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `restore does not count syncs from before a node restart or when the wallets are unknown`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+        advanceUntilIdle()
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.failure(AppError("node not set up")))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+        assertTrue(settingsData.value.pendingRestoreActivitySeen)
+    }
+
+    @Test
+    fun `restore prunes empty address types only once the extra wallets synced too`() = test {
+        settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
+        assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo).pruneEmptyAddressTypesAfterRestore()
+        assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
     }
 
     @Test
@@ -9075,6 +11363,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
         verify(migrationService, never()).consumePendingChannelMigration()
     }
@@ -9135,6 +11425,246 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(notifyPaymentReceivedHandler).present(any(), any(), any())
         assertEquals(details, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `contact invoice refresh cannot delay or repeat a foreground lightning receipt`() = test {
+        val paymentHash = "payment-hash"
+        val paymentId = "payment-id"
+        val contactKey = "contact-key"
+        val resumePublicRefresh = CompletableDeferred<Unit>()
+        val resumePrivateRotation = CompletableDeferred<Unit>()
+        val signIn = PubkySignIn(testPublicKey, 1L)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
+        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        whenever(privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(paymentHash)).thenReturn(contactKey)
+        whenever(publicPaykitRepo.refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())).doSuspendableAnswer {
+            resumePublicRefresh.await()
+            Result.failure<Unit>(AppError("Public invoice refresh failed"))
+        }
+        whenever(privatePaykitRepo.handleReceivedPayment(paymentHash)).doSuspendableAnswer {
+            resumePrivateRotation.await()
+            Result.success(Unit)
+        }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, paymentHash, 11_000uL, emptyList())
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(
+            NewTransactionSheetDetails(
+                type = NewTransactionSheetType.LIGHTNING,
+                direction = NewTransactionSheetDirection.RECEIVED,
+                paymentHashOrTxId = paymentHash,
+                sats = 11L,
+            ),
+            sut.transactionSheet.value,
+        )
+        inOrder(activityRepo, publicPaykitRepo) {
+            verify(activityRepo).notifyPaymentActivityChanged()
+            verify(activityRepo).markActivityAsSeen(paymentId)
+            verify(activityRepo).setContact(contactKey, paymentHash, syncLdkPayments = false)
+            verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())
+        }
+        verify(privatePaykitRepo, never()).handleReceivedPayment(paymentHash)
+
+        sut.hideNewTransactionSheet()
+        resumePublicRefresh.complete(Unit)
+        advanceUntilIdle()
+        verify(privatePaykitRepo).handleReceivedPayment(paymentHash)
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+
+        resumePrivateRotation.complete(Unit)
+        advanceUntilIdle()
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+    }
+
+    @Test
+    fun `lightning receipt cannot present or refresh contacts after wallet replacement`() = test {
+        val paymentId = "payment-id"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, "payment-hash", 1_000uL, emptyList())
+        emitNodeEvent(event)
+        runCurrent()
+        verify(activityRepo).notifyPaymentActivityChanged()
+        walletGeneration++
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).isActivitySeen(paymentId)
+        verify(activityRepo, never()).markActivityAsSeen(any(), any())
+        verify(privatePaykitRepo, never()).contactPublicKeyForPrivateInvoicePaymentHash(any())
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+        verify(privatePaykitRepo, never()).handleReceivedPayment(any())
+    }
+
+    @Test
+    fun `distinct lightning receipts wait in order for transfer progress and sheet dismissal`() = test {
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        val nextPaymentId = "next-payment-id"
+        val nextPaymentHash = "next-payment-hash"
+        val laterPaymentId = "later-payment-id"
+        val laterPaymentHash = "later-payment-hash"
+        val resumeRotation = CompletableDeferred<Unit>()
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        whenever(activityRepo.isActivitySeen(nextPaymentId)).thenReturn(false)
+        whenever(activityRepo.isActivitySeen(laterPaymentId)).thenReturn(false)
+        whenever(privatePaykitRepo.handleReceivedPayment(paymentHash)).doSuspendableAnswer {
+            resumeRotation.await()
+            Result.success(Unit)
+        }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList())
+        val nextEvent = Event.PaymentReceived(nextPaymentId, nextPaymentHash, 2_000uL, emptyList())
+        emitNodeEvent(event)
+        runCurrent()
+        sut.enabledTransactionSheet(false)
+        emitNodeEvent(nextEvent)
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo, never()).markActivityAsSeen(any(), any())
+        verify(privatePaykitRepo, times(2)).handleReceivedPayment(paymentHash)
+
+        sut.enabledTransactionSheet(true)
+        advanceUntilIdle()
+        emitNodeEvent(Event.PaymentReceived(laterPaymentId, laterPaymentHash, 3_000uL, emptyList()))
+        advanceUntilIdle()
+
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+        verify(activityRepo, never()).markActivityAsSeen(nextPaymentId)
+        verify(activityRepo, never()).markActivityAsSeen(laterPaymentId)
+        sut.hideNewTransactionSheet()
+        advanceUntilIdle()
+
+        assertEquals(nextPaymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(nextPaymentId)
+        sut.hideNewTransactionSheet()
+        advanceUntilIdle()
+
+        assertEquals(laterPaymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(laterPaymentId)
+        sut.hideNewTransactionSheet()
+        resumeRotation.complete(Unit)
+        emitNodeEvent(event)
+        emitNodeEvent(nextEvent)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+        verify(activityRepo).markActivityAsSeen(nextPaymentId)
+        verify(activityRepo).markActivityAsSeen(laterPaymentId)
+    }
+
+    @Test
+    fun `settled public invoice can refresh when the saved identity restores during the receipt`() = test {
+        var signIn: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        isRestoringPubkySession.value = true
+        useRealReceiveHandler()
+
+        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        advanceUntilIdle()
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+
+        signIn = PubkySignIn(testPublicKey, 1L)
+        isRestoringPubkySession.value = false
+        advanceUntilIdle()
+
+        val canPublish = argumentCaptor<() -> Boolean>()
+        val isStillCurrent = argumentCaptor<() -> Boolean>()
+        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(
+            eq(paymentHash),
+            canPublish.capture(),
+            isStillCurrent.capture(),
+        )
+        assertTrue(canPublish.firstValue())
+        assertTrue(isStillCurrent.firstValue())
+        verify(privatePaykitRepo).handleReceivedPayment(paymentHash)
+    }
+
+    @Test
+    fun `settled public invoice cannot refresh for a new identity while the original is signed out`() = test {
+        var signIn: PubkySignIn? = null
+        var isStoredIdentityCurrent = true
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        doReturn({ isStoredIdentityCurrent }).whenever(pubkyRepo).storedIdentityGuard()
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        useRealReceiveHandler()
+
+        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        runCurrent()
+        isStoredIdentityCurrent = false
+        signIn = PubkySignIn(testPublicKey, 1L)
+        advanceUntilIdle()
+
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+        verify(privatePaykitRepo, never()).handleReceivedPayment(any())
+    }
+
+    @Test
+    fun `contact invoice refresh cannot continue under a replacement sign-in for the same key`() = test {
+        var signIn = PubkySignIn(testPublicKey, 1L)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
+        val refreshAdmission = CompletableDeferred<() -> Boolean>()
+        val resumeRefresh = CompletableDeferred<Unit>()
+        val paymentHash = "payment-hash"
+        whenever(publicPaykitRepo.refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())).doSuspendableAnswer {
+            refreshAdmission.complete(it.getArgument(2))
+            resumeRefresh.await()
+            Result.success(Unit)
+        }
+
+        emitNodeEvent(Event.PaymentReceived("payment-id", paymentHash, 1_000uL, emptyList()))
+        val isStillCurrent = refreshAdmission.await()
+        assertTrue(isStillCurrent())
+
+        signIn = PubkySignIn(testPublicKey, 2L)
+        assertFalse(isStillCurrent())
+        resumeRefresh.complete(Unit)
+        advanceUntilIdle()
+
+        verify(privatePaykitRepo, never()).handleReceivedPayment(paymentHash)
+    }
+
+    private fun useRealReceiveHandler() {
+        sut.viewModelScope.cancel()
+        sut = createViewModel(
+            receiveHandler = NotifyPaymentReceivedHandler(
+                ioDispatcher = testDispatcher,
+                activityRepo = activityRepo,
+                backupRepo = backupRepo,
+                migrationService = migrationService,
+                settingsStore = settingsStore,
+                clock = Clock.System,
+                receivedNotificationContent = mock(),
+                sparkRepo = mock(),
+            ),
+        )
     }
 
     @Test
@@ -9202,8 +11732,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             processingStarted.complete(Unit)
             resumeProcessing.await()
         }
-        walletState.value = WalletState(bolt11 = "settled-invoice")
         sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "settled-invoice")
         advanceUntilIdle()
 
         emitNodeEvent(
@@ -9235,9 +11766,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             processingStarted.complete(Unit)
             resumeProcessing.await()
         }
-        walletState.value = WalletState(bolt11 = "settled-invoice")
         val receiveSheet = Sheet.Receive()
         sut.showSheet(receiveSheet)
+        advanceUntilIdle()
+        walletState.value = WalletState(bolt11 = "settled-invoice")
         advanceUntilIdle()
 
         emitNodeEvent(
@@ -9339,6 +11871,1050 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `main scanner onchain scan with payable amount opens confirm sheet`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        val state = sut.sendUiState.value
+        assertEquals(10_000uL, state.amount)
+        assertEquals(SendMethod.ONCHAIN, state.payMethod)
+        assertTrue(state.isAmountInputValid)
+        assertFalse(state.isAmountEditable)
+    }
+
+    @Test
+    fun `main scanner onchain scan without amount opens amount sheet`() = test {
+        val input = stubOnchainAmountScan(amountSats = 0u)
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Amount), sut.currentSheet.value)
+        assertTrue(sut.sendUiState.value.isAmountEditable)
+    }
+
+    @Test
+    fun `main scanner onchain scan with dust amount shows the minimum without opening send`() = test {
+        val input = stubOnchainAmountScan(amountSats = Defaults.dustLimit.toULong())
+        whenever(formatMoneyValue(any())).thenReturn("547 sats")
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertFalse(sut.currentSheet.value is Sheet.Send)
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager, atLeast(1)).enqueue(toasts.capture())
+        assertTrue(toasts.allValues.any { it.testTag == "AmountTooLowToast" })
+    }
+
+    @Test
+    fun `main scanner onchain scan with amount opens confirm sheet for manual coin selection`() = test {
+        settingsData.update { it.copy(coinSelectAuto = false) }
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isAmountEditable)
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `send sheet onchain address with payable amount navigates to confirm`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse(sut.sendUiState.value.isAmountEditable)
+    }
+
+    @Test
+    fun `nearby read still decoding does not route after enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `duplicate nearby read keeps the decoding read cancellable by enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.AddressContinue(input, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `nfc read still decoding does not route after enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input, isNearbyRead = true))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `camera scan still decoding does not route after enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `duplicate camera scan keeps the decoding scan cancellable by enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `paste still decoding does not route after enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        stubClipboard(input)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.Paste)
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `camera scan still decoding does not route after contacts`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+        isPaykitEnabled.value = true
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.Contacts)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToContacts, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `paste still preparing does not reopen send after the sheet closes`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        stubClipboard(input)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Result.success(Unit)
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.Paste)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(coreService, never()).decode(input)
+    }
+
+    @Test
+    fun `the same code scanned again after enter manually routes`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val release = CompletableDeferred<Unit>()
+        var decodes = 0
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            if (decodes++ == 0) release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            sut.onSendRecipientShown()
+            sut.setSendEvent(SendEvent.AddressContinue(input, isRecipientRead = true))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(2, decodes)
+    }
+
+    @Test
+    fun `a paste replacing a camera scan still decoding routes and the replaced scan does not`() = test {
+        val scanned = stubOnchainAmountScan(amountSats = 10_000u)
+        val pasted = "bitcoin:$REGTEST_ADDRESS?amount=20000"
+        stubClipboard(pasted)
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(scanned)).doSuspendableAnswer {
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+        whenever(coreService.decode(pasted)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 20_000u, null, null, null)),
+        )
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(scanned))
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.Paste)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(20_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `login request from the recipient camera opens its sheet`() = test {
+        val lnurl = "lnurl1recipientcameraauth"
+        val data = com.synonym.bitkitcore.LnurlAuthData(uri = lnurl, tag = "login", k1 = "k1", domain = "example.com")
+        // Decoding suspends, as it does on device, so the scan is still running once its handle is kept.
+        val decoded = CompletableDeferred<Unit>()
+        whenever { coreService.decode(lnurl) }.doSuspendableAnswer {
+            decoded.await()
+            Scanner.LnurlAuth(data)
+        }
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(lnurl))
+        advanceUntilIdle()
+        decoded.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.LnurlAuth(domain = "example.com", lnurl = lnurl, k1 = "k1"), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `pasted login request opens its sheet`() = test {
+        val lnurl = "lnurl1recipientpasteauth"
+        val data = com.synonym.bitkitcore.LnurlAuthData(uri = lnurl, tag = "login", k1 = "k1", domain = "example.com")
+        stubClipboard(lnurl)
+        val decoded = CompletableDeferred<Unit>()
+        whenever { coreService.decode(lnurl) }.doSuspendableAnswer {
+            decoded.await()
+            Scanner.LnurlAuth(data)
+        }
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.Paste)
+        advanceUntilIdle()
+        decoded.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.LnurlAuth(domain = "example.com", lnurl = lnurl, k1 = "k1"), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a camera frame delivered after enter manually does not route`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.onSendRecipientShown()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(input, isRecipientRead = true))
+            sut.setSendEvent(SendEvent.AddressContinue(input, isNearbyRead = true))
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(coreService, never()).decode(input)
+    }
+
+    @Test
+    fun `a camera frame delivered after contacts does not route`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        isPaykitEnabled.value = true
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.onSendRecipientShown()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.Contacts)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToContacts, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(input, isRecipientRead = true))
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(coreService, never()).decode(input)
+    }
+
+    @Test
+    fun `a camera frame delivered after send closes does not reopen it`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.onSendRecipientShown()
+        sut.hideSheet()
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(input, isRecipientRead = true))
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(coreService, never()).decode(input)
+    }
+
+    @Test
+    fun `the recipient screen reads again once it is shown after enter manually`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            sut.onSendRecipientShown()
+            sut.setSendEvent(SendEvent.AddressContinue(input, isRecipientRead = true))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `an address continued after enter manually routes`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.EnterManually)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAddress, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `a pasted contact's refresh is not cancelled by a later send visit`() = test {
+        enablePaykitUi()
+        pubkyContacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
+        stubClipboard(testPublicKey)
+        val release = CompletableDeferred<Unit>()
+        var isRefreshed = false
+        whenever { refreshContactPaykitLink(any()) }.doSuspendableAnswer {
+            release.await()
+            isRefreshed = true
+            Result.success(Unit)
+        }
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.Paste)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.EnterManually)
+        advanceUntilIdle()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(isRefreshed, "A later Send visit cancelled the contact's refresh")
+    }
+
+    @Test
+    fun `nearby read still decoding does not route after contacts`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+        isPaykitEnabled.value = true
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.Contacts)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToContacts, awaitItem())
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `nfc read still preparing does not reopen send after the sheet closes`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Result.success(Unit)
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(input, isNearbyRead = true))
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(coreService, never()).decode(input)
+    }
+
+    @Test
+    fun `read from the send scanner still preparing does not reopen send after the sheet closes`() = test {
+        val bolt11 = "lnbcrt1nestedscanner"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { blocktankRepo.refreshInfo() }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Result.success(Unit)
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.onScanResult(bolt11, routePubkyKeys = true, fromSendScanner = true)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        assertNull(sut.quickPayData.value)
+        verify(coreService, never()).decode(bolt11)
+    }
+
+    @Test
+    fun `login request from the send scanner opens its sheet`() = test {
+        val lnurl = "lnurl1sendscannerauth"
+        val data = com.synonym.bitkitcore.LnurlAuthData(uri = lnurl, tag = "login", k1 = "k1", domain = "example.com")
+        // Decoding suspends, as it does on device, so the scan is still running once its handle is kept.
+        val decoded = CompletableDeferred<Unit>()
+        whenever { coreService.decode(lnurl) }.doSuspendableAnswer {
+            decoded.await()
+            Scanner.LnurlAuth(data)
+        }
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.onScanResult(lnurl, routePubkyKeys = true, fromSendScanner = true)
+        advanceUntilIdle()
+        decoded.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.LnurlAuth(domain = "example.com", lnurl = lnurl, k1 = "k1"), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `existing contact scanned from the send scanner still refreshes its Paykit receivers`() = test {
+        enablePaykitUi()
+        pubkyContacts.value = listOf(PubkyProfile.placeholder(testPublicKey))
+        var refreshedWhileActive = false
+        whenever { refreshContactPaykitLink(any()) }.doSuspendableAnswer {
+            refreshedWhileActive = kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true
+            Result.success(Unit)
+        }
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+
+        // The delay stands in for the suspension before routing, so the scan's handle is kept as on device.
+        sut.onScanResult(testPublicKey, startDelay = 1.seconds, routePubkyKeys = true, fromSendScanner = true)
+        advanceUntilIdle()
+
+        assertTrue(refreshedWhileActive)
+    }
+
+    @Test
+    fun `second bluetooth read does not replace the first one still preparing`() = test {
+        val first = stubOnchainAmountScan(amountSats = 10_000u)
+        val second = "bitcoin:$REGTEST_ADDRESS?amount=0.0002"
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(first)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(first, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.AddressContinue(second, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        verify(coreService, never()).decode(second)
+    }
+
+    @Test
+    fun `bluetooth read does not replace a scanned request still preparing`() = test {
+        val scanned = stubOnchainAmountScan(amountSats = 10_000u)
+        val nearby = "bitcoin:$REGTEST_ADDRESS?amount=0.0002"
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(scanned)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(scanned))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.setSendEvent(SendEvent.AddressContinue(nearby, suppressQuickPay = true, isNearbyRead = true))
+            advanceUntilIdle()
+
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        verify(coreService, never()).decode(nearby)
+    }
+
+    @Test
+    fun `hardware send sheet onchain address with payable amount estimates its fee and opens confirm`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        stubHardwareFunding()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(hwWalletRepo).estimateFundingMiningFee(eq(HARDWARE_WALLET_ID), eq(REGTEST_ADDRESS), eq(10_000uL), any())
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertFalse(sut.sendUiState.value.isAmountEditable)
+    }
+
+    @Test
+    fun `hardware send sheet onchain address stays on the address when its fee estimate fails`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        stubHardwareFunding()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+            .thenReturn(Result.failure(Exception("fee estimate failed")))
+
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager, atLeast(1)).enqueue(toasts.capture())
+        assertTrue(toasts.allValues.isNotEmpty())
+    }
+
+    @Test
+    fun `main scanner onchain scan only a hardware wallet covers opens confirm on it`() = test {
+        val input = stubOnchainAmountScan(amountSats = 20_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u)
+        stubHardwareFunding()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(input)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertEquals(20_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `main scanner onchain scan the hardware balance but not its spendable covers shows insufficient funds`() =
+        test {
+            val input = stubOnchainAmountScan(amountSats = 9_000u)
+            val onchainInfo = mock<IBtInfoOnchain>()
+            val btInfo = mock<IBtInfo>()
+            whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 5u, mid = 3u, slow = 1u))
+            whenever(btInfo.onchain).thenReturn(onchainInfo)
+            whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+            balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+            hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 10_000uL))
+            whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(8_000uL))
+            whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()))
+                .thenReturn(Result.failure(Exception("insufficient funds for amount and fee")))
+
+            sut.showScannerSheet()
+            sut.onScannerSheetResult(input)
+            advanceUntilIdle()
+
+            assertFalse(sut.currentSheet.value is Sheet.Send)
+            verify(hwWalletRepo, atLeast(1)).estimateFundingMiningFee(any(), any(), eq(9_000uL), any())
+            val toasts = argumentCaptor<Toast>()
+            verify(toastManager, atLeast(1)).enqueue(toasts.capture())
+            assertTrue(toasts.allValues.any { it.testTag == "InsufficientSavingsToast" })
+        }
+
+    @Test
+    fun `speed change keeps a scanned hardware amount that equals the hardware maximum`() = test {
+        val input = stubOnchainAmountScan(amountSats = 48_000u)
+        stubHardwareFunding()
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+        assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(46_000uL))
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(46_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+    }
+
+    private fun stubHardwareFunding() {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(48_000uL))
+    }
+
+    private fun stubClipboard(text: String) {
+        val item = mock<ClipData.Item> { on { this.text } doReturn text }
+        val clipData = mock<ClipData> { on { getItemAt(0) } doReturn item }
+        whenever(clipboardManager.primaryClip).thenReturn(clipData)
+    }
+
+    private suspend fun stubOnchainAmountScan(amountSats: ULong): String {
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.setIsAuthenticated(true)
+        val input = "bitcoin:$REGTEST_ADDRESS?amount=$amountSats"
+        whenever(coreService.decode(input)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, amountSats, null, null, null)),
+        )
+        return input
+    }
+
+    @Test
+    fun `a below minimum bitcoin uri is refused on its amount without waiting for savings`() = test {
+        val input = stubOnchainAmountScan(amountSats = 100u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Minimum: {amount}")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toasts.capture())
+        assertEquals(listOf("AmountTooLowToast"), toasts.allValues.map { it.testTag })
+        verify(walletRepo, never()).syncNodeAndWallet()
+    }
+
+    @Test
+    fun `manual validation cancelled during its savings refresh publishes nothing`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        val write = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            // As WalletRepo does, the cache write's cancellation is caught
+            runCatching { write.await() }
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+        verify(walletRepo).syncBalances()
+        sut.setSendEvent(SendEvent.AddressChange(""))
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `an address refused by savings cached while the node is down waits for fresh balances`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 50_000u)
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo, walletRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(walletRepo).syncNodeAndWallet()
+        }
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `an address refused by savings a just-started node has not synced waits for fresh balances`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+        )
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        verify(walletRepo).syncNodeAndWallet()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a savings refusal waits for a sync already running to apply the deposit`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        val lightning = MutableStateFlow(
+            LightningState(
+                nodeLifecycleState = NodeLifecycleState.Running,
+                lastSuccessfulSyncAt = 1L,
+                isSyncingWallet = true,
+            ),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(lightning)
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            if (!lightning.value.isSyncingWallet) balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Unit
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+
+        lightning.value = lightning.value.copy(isSyncingWallet = false)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
+        val first = stubOnchainAmountScan(amountSats = 12_000u)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(first))
+        advanceUntilIdle()
+        assertEquals(12_000uL, sut.sendUiState.value.amount)
+
+        val replacement = "bitcoin:$REGTEST_ADDRESS?amount=0.0012"
+        whenever(coreService.decode(replacement)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 120_000u, null, null, null)),
+        )
+        val synced = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            synced.await()
+            balanceState.value = BalanceState(maxSendOnchainSats = 200_000u)
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.AddressContinue(replacement))
+        advanceUntilIdle()
+        sut.onAddressBack()
+        synced.complete(Unit)
+        advanceUntilIdle()
+
+        assertNotEquals(120_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back from manual entry drops the request its continue was preparing`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.onAddressBack()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -9520,6 +13096,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `lightning scan skips the channel wait when spark covers the amount and the node is stopped`() = test {
+        val input = "lnbcrt1sparkscan"
+        stubLightningScan(bolt11 = input, amountSats = 500u)
+        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(input)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels()
+    }
+
+    @Test
+    fun `lightning scan refreshes a running node's channels without waiting when spark covers the amount`() = test {
+        val input = "lnbcrt1runningscan"
+        stubLightningScan(bolt11 = input, amountSats = 500u)
+        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(input)
+        advanceUntilIdle()
+
+        verify(lightningRepo).waitForUsableChannels(awaitUsable = false)
+    }
+
+    @Test
+    fun `lightning scan waits for channels when spark does not cover the amount`() = test {
+        val input = "lnbcrt1ldkscan"
+        stubLightningScan(bolt11 = input, amountSats = 500u)
+        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(input)
+        advanceUntilIdle()
+
+        verify(lightningRepo).waitForUsableChannels()
+    }
+
+    @Test
     fun `lightning channel wait cannot continue during required recovery`() = test {
         val input = "lnbcrt1heldscan"
         stubLightningScan(bolt11 = input, amountSats = 500u)
@@ -9696,6 +13313,71 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `lightning scan of own spark invoice shows self payment toast without paying`() = test {
+        val bolt11 = "lnbcrt1ownsparkquickpay"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        val toastCaptor = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toastCaptor.capture())
+        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
+        verify(lightningRepo, never()).canSend(any())
+        verify(quickPayRepo, never()).canApply(any<ULong>())
+        assertNull(sut.quickPayData.value)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `unified scan with own spark invoice falls back to onchain`() = test {
+        val bolt11 = "lnbcrt1ownsparkunified"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+        assertFalse(sut.sendUiState.value.isUnified)
+        verify(lightningRepo, never()).canSend(any())
+    }
+
+    @Test
+    fun `unified scan with own spark invoice and no savings shows self payment toast`() = test {
+        val bolt11 = "lnbcrt1ownsparkunifiednosavings"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        val toastCaptor = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toastCaptor.capture())
+        assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
+        verify(lightningRepo, never()).canSend(any())
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
     fun `lightning scan of foreign invoice still uses QuickPay`() = test {
         val bolt11 = "lnbcrt1foreignquickpay"
         enableQuickPay()
@@ -9732,7 +13414,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(quickPayRepo, never()).canApply(any<ULong>())
         assertNull(sut.quickPayData.value)
@@ -9755,7 +13437,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(lightningRepo, never()).waitForUsableChannels()
         verify(lightningRepo, never()).canSend(any())
@@ -9818,6 +13500,59 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `unified fallback reads savings published during its lightning wait`() = test {
+        val bolt11 = "lnbcrt1foreignunifiedfreshsavings"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.009&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 900_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        balanceState.value = BalanceState(maxSendOnchainSats = 799_821u)
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 1_099_753u)
+            Unit
+        }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(900_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a refusal after the node synced derives savings the sync has not yet published`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `unified scan with foreign lightning invoice and no savings keeps insufficient savings toast`() = test {
         val bolt11 = "lnbcrt1foreignunifiednosavings"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
@@ -9838,6 +13573,88 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val toastCaptor = argumentCaptor<Toast>()
         verify(toastManager).enqueue(toastCaptor.capture())
         assertEquals("InsufficientSavingsToast", toastCaptor.lastValue.testTag)
+    }
+
+    @Test
+    fun `manual bip21 with bitcoin text delegates to core and stays valid`() = test {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&message=bitcoin:donation"
+        stubBip21Scan(uri)
+
+        sut.setSendEvent(SendEvent.AddressChange(uri))
+        advanceUntilIdle()
+
+        verify(coreService).decode(uri)
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        assertTrue(sut.canDecodeClipboard(uri))
+    }
+
+    @Test
+    fun `manual bip21 rejected by core stays invalid`() = test {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&amount=0.00005"
+        whenever(coreService.decode(uri)).doSuspendableAnswer { throw AppError("Invalid payment URI") }
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(uri))
+        advanceUntilIdle()
+
+        verify(coreService).decode(uri)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager).enqueue(check { assertEquals("InvalidAddressToast", it.testTag) })
+    }
+
+    @Test
+    fun `scanned bip21 with bitcoin text reaches send state`() = test {
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&message=bitcoin:donation"
+        stubBip21Scan(uri)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(coreService).decode(uri)
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertEquals(uri, sut.sendUiState.value.addressInput)
+        assertEquals(3500uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `scanned concatenated bip21 rejected by core clears previous payment`() = test {
+        val first = "bitcoin:$REGTEST_ADDRESS?amount=0.000035&message=Bitkit"
+        val uri = first + "bitcoin:$REGTEST_ADDRESS?amount=0.00005&message=Bitkit"
+        whenever(coreService.decode(uri)).doSuspendableAnswer { throw AppError("Invalid payment URI") }
+        setSendState(SendUiState(address = REGTEST_ADDRESS, amount = 3500uL))
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(coreService).decode(uri)
+        assertEquals("", sut.sendUiState.value.address)
+        assertEquals(0uL, sut.sendUiState.value.amount)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `manual input reads the node's savings when the published balance still refuses it`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
     }
 
     @Test
@@ -9875,6 +13692,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
         assertTrue(sut.sendUiState.value.isUnified)
+    }
+
+    @Test
+    fun `unified scan offers only savings when spending cannot pay`() = test {
+        val bolt11 = "lnbcrt1spendingempty"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+        assertFalse(sut.sendUiState.value.isUnified)
+        assertFalse(sut.sendUiState.value.canSwitchFundingSource)
     }
 
     @Test
@@ -9956,6 +13793,89 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a scan while the node starts waits for the channels when Spark covers less than the amount`() = test {
+        val bolt11 = "lnbcrt1quickpaysparkshort"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(false)
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        var canSend = false
+        whenever(lightningRepo.canSend(500uL)).thenAnswer { canSend }
+        var isQuickPaySetBeforeWait = false
+        whenever(lightningRepo.waitForUsableChannels()).thenAnswer {
+            isQuickPaySetBeforeWait = sut.quickPayData.value != null
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            canSend = true
+            Unit
+        }
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        verify(lightningRepo).waitForUsableChannels()
+        assertFalse(isQuickPaySetBeforeWait)
+        assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
+    }
+
+    @Test
+    fun `lightning scan skips QuickPay for an amount spending cannot send`() = test {
+        val bolt11 = "lnbcrt1quickpayshort"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 25_000u)
+        whenever(lightningRepo.canSend(25_000uL)).thenReturn(false)
+        whenever(formatMoneyValue(any())).thenReturn("1,387 sats")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        val toastCaptor = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toastCaptor.capture())
+        assertEquals("InsufficientSpendingToast", toastCaptor.lastValue.testTag)
+        verify(quickPayRepo, never()).canApply(any<ULong>())
+        assertNull(sut.quickPayData.value)
+    }
+
+    @Test
+    fun `lightning scan reopens an open QuickPay payment that spending can no longer cover`() = test {
+        val bolt11 = "lnbcrt1quickpayopenshort"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
+        assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a suppressed scan of an open QuickPay payment that spending cannot cover shows the shortfall`() = test {
+        val bolt11 = "lnbcrt1quickpayopensuppressed"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        whenever(formatMoneyValue(any())).thenReturn("500 sats")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("InsufficientSpendingToast", it.testTag) })
+        assertNull(sut.quickPayData.value)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `lightning scan uses QuickPay when hash is already open`() = test {
         val bolt11 = "lnbcrt1quickpayopen"
         enableQuickPay(canApply = false)
@@ -10009,6 +13929,445 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `paying an invoice already paid this session shows its success again`() = test {
+        val bolt11 = "lnbcrt1alreadypaid"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        val state = SendUiState(
+            address = bolt11,
+            amount = 1_000u,
+            payMethod = SendMethod.LIGHTNING,
+            decodedInvoice = invoice,
+        )
+
+        sut.sendEffect.test {
+            setSendState(state)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            stubEarlierSend(paymentHash, bolt11, 1_000u)
+
+            setSendState(state)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `repaying an amountless invoice with another amount shows the amount sent`() = test {
+        val bolt11 = "lnbcrt1amountless"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 1_000u)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 1_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            stubEarlierSend(paymentHash, bolt11, 1_000u)
+
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+        assertEquals(1_000L, sut.successSendUiState.value.sats)
+        verify(lightningRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `repaying an invoice with no earlier send on record says it is already paid`() = test {
+        val bolt11 = "lnbcrt1unrecorded"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(context.getString(R.string.wallet__send_quickpay__already_paid)).thenReturn("Already paid")
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        val state = SendUiState(
+            address = bolt11,
+            amount = 1_000u,
+            payMethod = SendMethod.LIGHTNING,
+            decodedInvoice = invoice,
+        )
+
+        sut.sendEffect.test {
+            setSendState(state)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+
+            setSendState(state)
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val error = assertIs<SendEffect.NavigateToError>(awaitItem())
+            assertEquals("Already paid", error.failure.message)
+        }
+        verify(lightningRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+        verify(paykitPaymentProofRepo, never()).failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
+    }
+
+    @Test
+    fun `repaying an invoice paid before a restart shows the amount its earlier send paid`() = test {
+        val bolt11 = "lnbcrt1beforerestart"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        stubEarlierSend(paymentHash, bolt11, 1_000u)
+        setSendState(
+            SendUiState(address = bolt11, amount = 2_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+        assertEquals(1_000L, sut.successSendUiState.value.sats)
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a failed earlier send of another invoice with the same hash does not refuse the payment`() = test {
+        val bolt11 = "lnbcrt1afterfailed"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        stubEarlierSend(paymentHash, "lnbcrt1otherpayee", 1_000u, PaymentState.FAILED)
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+    }
+
+    @Test
+    fun `an earlier send recorded without its invoice lets the payment go ahead`() = test {
+        val bolt11 = "lnbcrt1migratedsend"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        stubEarlierSend(paymentHash, "migrated:42", 1_000u)
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `an invoice sharing the payment hash of another paid invoice is refused before sending`() = test {
+        val bolt11 = "lnbcrt1samehash"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(context.getString(R.string.wallet__send_quickpay__already_paid)).thenReturn("Already paid")
+        stubEarlierSend(paymentHash, "lnbcrt1otherpayee", 1_000u)
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val error = assertIs<SendEffect.NavigateToError>(awaitItem())
+            assertEquals("Already paid", error.failure.message)
+        }
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `repaying an invoice to a contact keeps its payment steps`() = test {
+        val bolt11 = "lnbcrt1contactrepeat"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        stubEarlierSend(paymentHash, bolt11, 1_000u)
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+        setActiveContactPaymentContext("pubkycontact")
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a send left while its earlier payment is looked up sends nothing`() = test {
+        val bolt11 = "lnbcrt1leftduringlookup"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        val lookup = CompletableDeferred<Unit>()
+        whenever(activityRepo.getActivity(paymentHash)).doSuspendableAnswer {
+            lookup.await()
+            Result.success(null)
+        }
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            sut.hideSheet()
+            lookup.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    private suspend fun stubEarlierSend(
+        paymentHash: String,
+        bolt11: String,
+        sats: ULong,
+        state: PaymentState = PaymentState.SUCCEEDED,
+    ) {
+        val earlier = mock<LightningActivity> {
+            on { value } doReturn sats
+            on { txType } doReturn PaymentType.SENT
+            on { status } doReturn state
+            on { invoice } doReturn bolt11
+        }
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(BitkitActivity.Lightning(earlier)))
+    }
+
+    @Test
+    fun `repaying an amountless invoice still pending with another amount shows the pending amount`() = test {
+        val bolt11 = "lnbcrt1amountlesspending"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        val earlier = mock<LightningActivity> {
+            on { value } doReturn 1_000u
+            on { txType } doReturn PaymentType.SENT
+            on { status } doReturn PaymentState.PENDING
+        }
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(BitkitActivity.Lightning(earlier)))
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val pending = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+            assertEquals(1_000L, pending.amount)
+        }
+    }
+
+    @Test
+    fun `repaying an amountless invoice held by spark without activity shows the held amount`() = test {
+        val bolt11 = "lnbcrt1amountlessheld"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(null))
+        val attempt = SparkSendAttempt(attempt = 0, expiresAt = Long.MAX_VALUE, amountSats = 1_000u)
+        val cache = AppCacheData(
+            sparkSendAttempts = mapOf(paymentHash to attempt),
+            sparkUncertainSends = mapOf(paymentHash to 0L),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val pending = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+            assertEquals(1_000L, pending.amount)
+        }
+    }
+
+    @Test
+    fun `repaying an amountless invoice after a failed spark attempt without activity shows the new amount`() = test {
+        val bolt11 = "lnbcrt1amountlessdropped"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(null))
+        val attempt = SparkSendAttempt(attempt = 1, expiresAt = Long.MAX_VALUE, amountSats = 6_000u)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(sparkSendAttempts = mapOf(paymentHash to attempt))))
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val pending = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+            assertEquals(2_000L, pending.amount)
+        }
+    }
+
+    @Test
+    fun `repaying an amountless invoice held by spark after a failed row shows the held amount`() = test {
+        val bolt11 = "lnbcrt1amountlessheldfailed"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        val failed = mock<LightningActivity> {
+            on { value } doReturn 5_000u
+            on { txType } doReturn PaymentType.SENT
+            on { status } doReturn PaymentState.FAILED
+        }
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(BitkitActivity.Lightning(failed)))
+        val attempt = SparkSendAttempt(attempt = 1, expiresAt = Long.MAX_VALUE, amountSats = 6_000u)
+        val cache = AppCacheData(
+            sparkSendAttempts = mapOf(paymentHash to attempt),
+            sparkUncertainSends = mapOf(paymentHash to 0L),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val pending = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+            assertEquals(6_000L, pending.amount)
+        }
+    }
+
+    @Test
+    fun `repaying an amountless invoice whose earlier payment failed shows the new amount as pending`() = test {
+        val bolt11 = "lnbcrt1amountlessfailed"
+        val invoice = lightningInvoice(bolt11, 0u)
+        val paymentHash = invoice.paymentHash.toHex()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = 2_000u))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        val earlier = mock<LightningActivity> {
+            on { value } doReturn 1_000u
+            on { txType } doReturn PaymentType.SENT
+            on { status } doReturn PaymentState.FAILED
+        }
+        whenever(activityRepo.getActivity(paymentHash)).thenReturn(Result.success(BitkitActivity.Lightning(earlier)))
+        val failedAttempt = SparkSendAttempt(attempt = 0, expiresAt = Long.MAX_VALUE, amountSats = 1_000u)
+        val cache = AppCacheData(sparkSendAttempts = mapOf(paymentHash to failedAttempt))
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+        val state = SendUiState(address = bolt11, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+
+        sut.sendEffect.test {
+            setSendState(state.copy(amount = 2_000u))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            val pending = assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+            assertEquals(2_000L, pending.amount)
+        }
+    }
+
+    @Test
+    fun `a payment shown by its event during the swipe shows its success once`() = test {
+        val bolt11 = "lnbcrt1eventfirst"
+        val invoice = lightningInvoice(bolt11, 1_000u)
+        val paymentHash = invoice.paymentHash.toHex()
+        val details = NewTransactionSheetDetails(
+            type = NewTransactionSheetType.LIGHTNING,
+            direction = NewTransactionSheetDirection.SENT,
+            paymentHashOrTxId = paymentHash,
+            sats = 1_000L,
+        )
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).doSuspendableAnswer {
+            sut.onSendSuccess(details)
+            Result.success(paymentHash)
+        }
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = "payment_id",
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        )
+        setSendState(
+            SendUiState(address = bolt11, amount = 1_000u, payMethod = SendMethod.LIGHTNING, decodedInvoice = invoice)
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `QuickPay eligible scan remains deferred and confirms after authenticating`() = test {
         val bolt11 = "lnbcrt1lockedscan"
         enableQuickPay()
@@ -10034,6 +14393,67 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `scan still decoding when the wallet locks does not use QuickPay after unlocking`() = test {
+        val bolt11 = "lnbcrt1lockedmidscan"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { coreService.decode(bolt11) }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.Lightning(lightningInvoice(bolt11, 500u))
+        }
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(bolt11)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        sut.setIsAuthenticated(false)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `wallet locking during the QuickPay checks does not use QuickPay`() = test {
+        val bolt11 = "lnbcrt1lockedquickpaycheck"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { quickPayRepo.canApply(any<ULong>()) }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Result.success(true)
+        }
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(bolt11)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        sut.setIsAuthenticated(false)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+    }
+
+    @Test
     fun `payment deeplink is queued until authenticated when PIN is enabled`() = test {
         val bolt11 = "lnbcrt1lockeddeeplink"
         settingsData.value = SettingsData(isPinEnabled = true)
@@ -10048,6 +14468,87 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `scan still decoding when the app locks on background does not use QuickPay after the PIN`() = test {
+        val bolt11 = "lnbcrt1backgroundlock"
+        enableQuickPay()
+        settingsData.value = settingsData.value.copy(isPinEnabled = true)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { coreService.decode(bolt11) }.doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.Lightning(lightningInvoice(bolt11, 500u))
+        }
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(bolt11)
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        // The real lock: the app moves to the background, then the PIN screen unlocks it.
+        sut.lockOnBackground()
+        assertFalse(sut.isAuthenticated.value)
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `QuickPay published before the app locks on background does not start after the PIN`() = test {
+        val bolt11 = "lnbcrt1lockafterpublish"
+        enableQuickPay()
+        settingsData.value = settingsData.value.copy(isPinEnabled = true)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(bolt11)
+        advanceUntilIdle()
+        val request = assertNotNull(sut.quickPayData.value)
+        assertTrue(sut.canStartQuickPay(request))
+
+        // The QuickPay screen is still waiting (navigation, funds) when the app locks; the PIN then unlocks it.
+        sut.lockOnBackground()
+        assertFalse(sut.canStartQuickPay(request))
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.canStartQuickPay(request))
+    }
+
+    @Test
+    fun `QuickPay falling back to review leaves a fixed invoice ready to swipe`() = test {
+        val bolt11 = "lnbcrt1fallbacktoreview"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        // The spending limit may not be published yet when QuickPay falls back.
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        advanceUntilIdle()
+
+        sut.showScannerSheet()
+        sut.onScannerSheetResult(bolt11)
+        advanceUntilIdle()
+        assertNotNull(sut.quickPayData.value)
+
+        sut.fallBackFromQuickPay()
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(500uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "Swipe to Pay needs a valid amount")
     }
 
     @Test
@@ -10754,6 +15255,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
+        clearInvocations(timedSheetManager)
+
+        watchChanges.emit(Unit)
+        runCurrent()
+
+        verify(timedSheetManager).reevaluate()
+    }
+
+    @Test
+    fun `pair on the prompt opens the watch sheet on the watch it offered`() = test {
+        whenever(watchPairSheet.takeOfferedNodeId()).thenReturn("node")
+
+        sut.pairPromptedWatch()
+
+        assertEquals(Sheet.Watch(pairNodeId = "node"), sut.currentSheet.value)
+    }
+
+    @Test
     fun `unseen USDT intro retries after a scan fails without opening a sheet`() = test {
         val sheet = useRealTimedSheets()
         val finishScan = CompletableDeferred<Unit>()
@@ -11026,6 +15546,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `onchain and USDT contact keeps the spark leg whatever the USDT preference`() = test {
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        balanceState.value = BalanceState(maxSendLightningSats = 50_000u)
+        for (enabled in listOf(true, false)) {
+            usdtEnabled.value = enabled
+            sut.openContactPayment(
+                paymentRequest = REGTEST_ADDRESS,
+                publicKey = testPublicKey,
+                endpoints = listOf(
+                    Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+                    Endpoint(MethodId.UsdtArbitrum, "0x1111111111111111111111111111111111111111", rawPayload = ""),
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(true, sut.sendUiState.value.paykitRoute?.offersSparkLeg, "USDT enabled: $enabled")
+        }
+    }
+
+    @Test
     fun `hardware mixed contact uses only its onchain endpoint`() = test {
         val bolt11 = "lnbcrt1contactfixed"
         stubLightningScan(bolt11, amountSats = 10_000u)
@@ -11230,6 +15773,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a below minimum request is refused without waiting for savings`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description))
+            .thenReturn("The minimum amount for this invoice is ₿ {amount}.")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val request = paymentRequest().copy(amount = PaykitAmount(PaykitAsset.BTC, 100uL))
+        stubIncomingOnchainRequest(request)
+
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        runCurrent()
+
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestAmountTooLowToast", it.testTag) })
+        assertNull(activeContactPaymentContext())
+        verify(walletRepo, never()).syncNodeAndWallet()
+    }
+
+    @Test
     fun `below minimum request closes preparation and does not block another request`() = test {
         val request = paymentRequest().copy(amount = PaykitAmount(PaykitAsset.BTC, 100uL))
         stubIncomingOnchainRequest(request)
@@ -11322,6 +15889,79 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         assertNull(activeContactPaymentContext())
         verify(context, never()).getString(R.string.wallet__lnurl_pay__error_min__description)
+    }
+
+    @Test
+    fun `incoming onchain request funded by hardware composes the payment once`() = test {
+        val request = paymentRequest()
+        stubIncomingOnchainRequest(request)
+        val onchainInfo = mock<IBtInfoOnchain>()
+        val btInfo = mock<IBtInfo>()
+        whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 5u, mid = 3u, slow = 1u))
+        whenever(btInfo.onchain).thenReturn(onchainInfo)
+        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+        balanceState.value = BalanceState(maxSendOnchainSats = 1_000u)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(250uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .thenReturn(Result.success(48_000uL))
+        sut.setIsAuthenticated(true)
+        runCurrent()
+
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        advanceUntilIdle()
+
+        val state = sut.sendUiState.value
+        assertEquals(HARDWARE_WALLET_ID, state.hardwareWalletId)
+        assertEquals(SendMethod.ONCHAIN, state.payMethod)
+        assertEquals(49_750uL, state.hardwareAvailableSats)
+        assertFalse(state.onchainFeeUi.isLoading)
+        assertTrue(state.onchainFeeUi.estimates.isEmpty())
+        verify(hwWalletRepo, never()).maxSpendableFunding(any(), any(), any())
+        verify(hwWalletRepo, times(2)).estimateFundingMiningFee(
+            eq(HARDWARE_WALLET_ID),
+            eq(REGTEST_ADDRESS),
+            eq(request.amount.atomic),
+            any(),
+        )
+    }
+
+    @Test
+    fun `hardware funded request keeps its amount when the speed changes`() = test {
+        val request = paymentRequest()
+        stubIncomingOnchainRequest(request)
+        val onchainInfo = mock<IBtInfoOnchain>()
+        val btInfo = mock<IBtInfo>()
+        whenever(onchainInfo.feeRates).thenReturn(FeeRates(fast = 5u, mid = 3u, slow = 1u))
+        whenever(btInfo.onchain).thenReturn(onchainInfo)
+        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(info = btInfo)))
+        balanceState.value = BalanceState(maxSendOnchainSats = 1_000u)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        // A change-free exact payment spending every coin: balance minus its fee equals the amount.
+        whenever { hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any()) }
+            .thenReturn(Result.success(50_000uL - request.amount.atomic))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .thenReturn(Result.success(48_000uL))
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        advanceUntilIdle()
+        assertEquals(request.amount.atomic, sut.sendUiState.value.hardwareAvailableSats)
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(request.amount.atomic, sut.sendUiState.value.amount)
+        assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
     }
 
     @Test
@@ -11441,6 +16081,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `payment request too long to send asks to shorten the note`() = test {
+        val target = PaykitPaymentRequestTarget("pubkyrecipient")
+        val draft = PaykitPaymentRequestDraft(
+            amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+            note = "💜".repeat(256),
+            expiresAt = Clock.System.now() + 60.seconds,
+        )
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(context.getString(R.string.wallet__payment_request_note_too_long))
+            .thenReturn("Shorten the note and try again.")
+        whenever(paykitPaymentRequestRepo.propose(draft, target, emptyList()))
+            .thenReturn(Result.failure(PaykitPaymentRequestError.RequestTooLong))
+        var created = false
+
+        sut.createPaymentRequest(draft, target) { created = true }
+        runCurrent()
+
+        assertFalse(created)
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(Toast.ToastType.ERROR, it.type)
+                assertEquals("Shorten the note and try again.", it.description)
+            }
+        )
+    }
+
+    @Test
     fun `incoming payment request closes when it is no longer pending`() = test {
         val request = paymentRequest()
         val bolt11 = "lnbcrt1removedpaymentrequest"
@@ -11489,6 +16156,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
                     paymentDeadlineAt = anyOrNull(),
                     contactPublicKey = anyOrNull(),
+                    approvedMiningFeeSats = anyOrNull(),
+                    reviewHigherFee = anyOrNull(),
+                    recheckBeforeSubmission = any(),
                 ),
             ).doSuspendableAnswer {
                 entered.complete(Unit)
@@ -11517,8 +16187,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             runCurrent()
             assertTrue(paymentSubmissionActive.value)
-            sut.setSendEvent(SendEvent.PayConfirmed)
-            runCurrent()
             release.complete(Unit)
             runCurrent()
             assertFalse(paymentSubmissionActive.value)
@@ -11611,6 +16279,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
         verify(
             paykitPaymentProofRepo
@@ -11687,6 +16358,1964 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(privatePaykitRepo).consumePrivatePaymentList(contactKey, privateContext)
     }
+
+    @Test
+    fun `a higher prepared fee is not sent under the first approval`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+
+        confirmPreparedPayment()
+
+        assertEquals(0, broadcasts)
+        val review = sut.sendUiState.value
+        assertTrue(review.isPreparedFeeReview)
+        assertEquals(212L, review.onchainFeeUi.sats)
+        assertEquals(1_000uL, review.amount)
+        assertFalse(review.shouldConfirmPay)
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(Toast.ToastType.INFO, it.type)
+                assertEquals("Fees changed", it.title)
+                assertEquals("Fees are ₿ 9 higher", it.description)
+            },
+        )
+        verify(formatMoneyValue).invoke(9uL)
+
+        // A confirmation that no swipe on the actual fee asked for approves nothing.
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        settlePreparedPayment()
+        assertEquals(0, broadcasts)
+        assertTrue(sut.sendUiState.value.isPreparedFeeReview)
+    }
+
+    @Test
+    fun `renewed approval sends the prepared candidate once`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        settlePreparedPayment()
+        assertEquals(0, broadcasts)
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        settlePreparedPayment()
+
+        assertEquals(1, broadcasts)
+        assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+        assertEquals("txid", sut.successSendUiState.value.paymentHashOrTxId)
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `the review of a prepared fee cannot be edited into another send`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        val review = sut.sendUiState.value
+
+        for (event in listOf(SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.PaymentMethodSwitch)) {
+            sut.setSendEvent(event)
+            settlePreparedPayment()
+        }
+
+        sut.addTagToSelected("late")
+
+        assertEquals(review, sut.sendUiState.value)
+        assertEquals(0, broadcasts)
+    }
+
+    @Test
+    fun `dismissing the review of a higher prepared fee sends nothing and frees the next send`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        clearInvocations(toastManager)
+
+        sut.hideSheet()
+        settlePreparedPayment()
+
+        assertEquals(0, broadcasts)
+        assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+        verify(paykitPaymentProofRepo).reconcile()
+        verify(toastManager, never()).enqueue(any())
+
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 212)
+        confirmPreparedPayment()
+
+        assertEquals(1, broadcasts)
+        verifyOnchainSendCount(2)
+    }
+
+    @Test
+    fun `cancelling the review of a request's prepared fee fails its started proof without sending`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        var broadcasts = 0
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203, request = request, privateContext = privateContext)
+        confirmPreparedPayment()
+        assertTrue(sut.sendUiState.value.isPreparedFeeReview)
+
+        sut.hideSheet()
+        settlePreparedPayment()
+
+        assertEquals(0, broadcasts)
+        verify(paykitPaymentProofRepo).failOnchainPayment(request)
+        verify(paykitPaymentProofRepo).reconcile()
+        verify(privatePaykitRepo, times(1)).consumePrivatePaymentList(testPublicKey, privateContext)
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `a request that ended during the review of its prepared fee is not paid`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        var broadcasts = 0
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203, request = request, privateContext = privateContext)
+        confirmPreparedPayment()
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request))
+            .thenReturn(Result.failure(PaykitPaymentRequestError.RequestUnavailable))
+
+        confirmPreparedPayment()
+
+        assertEquals(0, broadcasts)
+        verify(paykitPaymentProofRepo).failOnchainPayment(request)
+        verifyOnchainSendCount(1)
+    }
+
+    @Test
+    fun `an equal or lower prepared fee sends without a second approval`() = test {
+        for (preparedFeeSats in listOf(203uL, 190uL)) {
+            var broadcasts = 0
+            stubPreparedOnchainSend(preparedFeeSats) { broadcasts++ }
+            openOnchainConfirm(reviewedFeeSats = 203)
+
+            confirmPreparedPayment()
+
+            assertEquals(1, broadcasts, "Fee $preparedFeeSats")
+            assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+            assertEquals(203L, sut.sendUiState.value.onchainFeeUi.sats)
+        }
+    }
+
+    @Test
+    fun `fee warnings of a renewed approval use the prepared fee`() = test {
+        var broadcasts = 0
+        sut.setIsAuthenticated(true)
+        stubPreparedOnchainSend(preparedFeeSats = 600uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        assertNull(sut.sendUiState.value.showSanityWarningDialog)
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        settlePreparedPayment()
+
+        // 600 of fee is over half the 1 000 sent, which the 203 first reviewed was not.
+        assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        settlePreparedPayment()
+        assertEquals(0, broadcasts)
+
+        sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.FEE_OVER_HALF_VALUE))
+        settlePreparedPayment()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        settlePreparedPayment()
+
+        assertEquals(1, broadcasts)
+    }
+
+    @Test
+    fun `starting another send during the review of a prepared fee sends nothing`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        assertTrue(sut.sendUiState.value.isPreparedFeeReview)
+        clearInvocations(toastManager)
+
+        assertTrue(sut.resetSendState(hardwareWalletId = null))
+        settlePreparedPayment()
+
+        assertEquals(0, broadcasts)
+        assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+        assertNull(sut.sendUiState.value.onchainFeeUi.sats)
+        verify(paykitPaymentProofRepo).reconcile()
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a prepared fee left unapproved is cancelled with a notice`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        clearInvocations(toastManager)
+
+        advanceTimeBy(100.seconds)
+        runCurrent()
+        assertTrue(sut.sendUiState.value.isPreparedFeeReview)
+        advanceTimeBy(20.seconds)
+        runCurrent()
+
+        assertEquals(0, broadcasts)
+        assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+        assertNull(sut.currentSheet.value)
+        verify(paykitPaymentProofRepo).reconcile()
+        verifyFeeChangedNotSentToast()
+    }
+
+    @Test
+    fun `a send dismissed before its prepared fee could be reviewed is reported as not sent`() = test {
+        for (leave in listOf<() -> Unit>({ sut.hideSheet() }, { sut.onSendReviewVisible(false) })) {
+            var broadcasts = 0
+            stubPreparedOnchainSend(preparedFeeSats = 212uL, beforeReview = leave) { broadcasts++ }
+            openOnchainConfirm(reviewedFeeSats = 203)
+            sut.onSendReviewVisible(true)
+            clearInvocations(toastManager)
+
+            confirmPreparedPayment()
+
+            assertEquals(0, broadcasts)
+            assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+            assertEquals(203L, sut.sendUiState.value.onchainFeeUi.sats)
+            verifyFeeChangedNotSentToast()
+        }
+    }
+
+    @Test
+    fun `approving a review that no longer shows the prepared send reports it as not sent`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        clearInvocations(toastManager)
+        setSendState(sut.sendUiState.value.copy(amount = 2_000uL))
+
+        confirmPreparedPayment()
+
+        assertEquals(0, broadcasts)
+        assertNull(sut.currentSheet.value)
+        verifyFeeChangedNotSentToast()
+    }
+
+    @Test
+    fun `leaving the confirmation during the review of a prepared fee reports the send as not sent`() = test {
+        var broadcasts = 0
+        stubPreparedOnchainSend(preparedFeeSats = 212uL) { broadcasts++ }
+        openOnchainConfirm(reviewedFeeSats = 203)
+        sut.onSendReviewVisible(true)
+        confirmPreparedPayment()
+        assertTrue(sut.sendUiState.value.isPreparedFeeReview)
+        clearInvocations(toastManager)
+
+        sut.onSendReviewVisible(false)
+        settlePreparedPayment()
+
+        assertEquals(0, broadcasts)
+        assertFalse(sut.sendUiState.value.isPreparedFeeReview)
+        verifyFeeChangedNotSentToast()
+    }
+
+    @Test
+    fun `a review ended by its node stopping reports the send as not sent`() = test {
+        stubOnchainSend(
+            PREPARED_FEE_ADDRESS,
+            1_000uL,
+            Result.failure(OnchainSendNotDispatchedError(OnchainSendReviewInterruptedError())),
+        )
+        openOnchainConfirm(reviewedFeeSats = 203)
+        clearInvocations(toastManager)
+
+        confirmPreparedPayment()
+
+        assertNull(sut.currentSheet.value)
+        verify(paykitPaymentProofRepo).reconcile()
+        verifyFeeChangedNotSentToast()
+    }
+
+    @Test
+    fun `a review ended by its node stopping does not close a send opened during its cleanup`() = test {
+        val cleanup = CompletableDeferred<Unit>()
+        whenever { paykitPaymentProofRepo.reconcile() }.doSuspendableAnswer { cleanup.await() }
+        stubOnchainSend(
+            PREPARED_FEE_ADDRESS,
+            1_000uL,
+            Result.failure(OnchainSendNotDispatchedError(OnchainSendReviewInterruptedError())),
+        )
+        openOnchainConfirm(reviewedFeeSats = 203)
+        confirmPreparedPayment()
+        clearInvocations(toastManager)
+
+        sut.hideSheet()
+        val next = Sheet.Send(SendRoute.Amount)
+        sut.showSheet(next)
+        settlePreparedPayment()
+        assertEquals(next, sut.currentSheet.value)
+        cleanup.complete(Unit)
+        settlePreparedPayment()
+
+        assertEquals(next, sut.currentSheet.value)
+        verifyFeeChangedNotSentToast()
+    }
+
+    @Test
+    fun `a review ended in the background reports the send once the app is back and unlocked`() = test {
+        stubOnchainSend(
+            PREPARED_FEE_ADDRESS,
+            1_000uL,
+            Result.failure(OnchainSendNotDispatchedError(OnchainSendReviewInterruptedError())),
+        )
+        openOnchainConfirm(reviewedFeeSats = 203)
+        sut.stopPaykitPaymentRequestPolling()
+        clearInvocations(toastManager)
+
+        confirmPreparedPayment()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+
+        // The app locked when it went to the background.
+        sut.setIsAuthenticated(false)
+        sut.startPaykitPaymentRequestPolling()
+        try {
+            runCurrent()
+            verify(toastManager, never()).enqueue(any())
+
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            verifyFeeChangedNotSentToast()
+        } finally {
+            sut.stopPaykitPaymentRequestPolling()
+        }
+    }
+
+    @Test
+    fun `fee warnings of a max send use the drain fee it shows`() = test {
+        sut.setIsAuthenticated(true)
+        openOnchainConfirm(reviewedFeeSats = 600)
+        setSendState(sut.sendUiState.value.copy(isMaxAmount = true))
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
+        verify(lightningRepo, never())
+            .calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a max send shows the fee of the drain it is prepared as`() = test {
+        val feeRates = FeeRates(fast = 5u, mid = 2u, slow = 1u)
+        whenever {
+            lightningRepo.estimateSendAllFee(PREPARED_FEE_ADDRESS, TransactionSpeed.Medium, feeRates)
+        }.thenReturn(Result.success(331uL))
+        whenever { lightningRepo.estimateSendAllFee(any(), eq(TransactionSpeed.Fast), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("no drain")))
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.success(203uL))
+        for (isMaxAmount in listOf(true, false)) {
+            openOnchainConfirm(reviewedFeeSats = 1)
+            setSendState(sut.sendUiState.value.copy(isMaxAmount = isMaxAmount, feeRates = feeRates))
+
+            sut.setSendEvent(SendEvent.SpeedAndFee)
+            advanceUntilIdle()
+
+            val feeUi = sut.sendUiState.value.onchainFeeUi
+            assertEquals(if (isMaxAmount) 331L else 203L, feeUi.sats, "Max $isMaxAmount")
+            // A drain that cannot be estimated falls back to the fixed-amount estimate.
+            assertEquals(203L, feeUi.estimates[FeeRate.FAST], "Max $isMaxAmount")
+        }
+    }
+
+    @Test
+    fun `spark route pays the contact while spending is the source`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        whenever(paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success("txid"))
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+
+        verify(paykitRouteRepo).payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `spark route stays unused once savings is the source`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        stubSuccessfulOnchainSend(leg.endpoint.value, leg.deliveredSat)
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+
+        verify(paykitRouteRepo, never()).payServiceLeg(any(), anyOrNull(), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `router direct pays the lightning endpoint it picks`() = test {
+        val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1routed")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        setSendState(
+            SendUiState(
+                amount = 1_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(bolt11, onchain)),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(paykitRouteRepo).route(eq(1_000uL), eq(listOf(bolt11, onchain)), any(), eq(0uL), eq(false))
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertNull(sut.sendUiState.value.paykitRoute?.serviceLeg)
+    }
+
+    @Test
+    fun `a reroute from lnurl back to bolt11 pays the contact's invoice`() = test {
+        val (bolt11, lnurl) = openLightningContact()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(lnurl)))
+        continueWithAmount(2_000u)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        continueWithAmount(3_000u)
+
+        assertEquals(bolt11.value, sut.sendUiState.value.decodedInvoice?.bolt11)
+        assertNull(sut.sendUiState.value.lnurl)
+    }
+
+    @Test
+    fun `a reroute from bolt11 back to lnurl pays the contact's lnurl`() = test {
+        val (bolt11, lnurl) = openLightningContact()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        continueWithAmount(2_000u)
+        assertNull(sut.sendUiState.value.lnurl)
+
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(lnurl)))
+        continueWithAmount(3_000u)
+
+        assertEquals(lnurl.value, (sut.sendUiState.value.lnurl as? LnurlParams.LnurlPay)?.data?.uri)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
+    fun `a reroute from bolt11 to lnurl below its minimum shows the minimum toast`() = test {
+        val (bolt11, lnurl) = openLightningContact()
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(1_000uL)).thenReturn("1000")
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        continueWithAmount(2_000u)
+        assertNull(sut.sendUiState.value.lnurl)
+
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(lnurl)))
+        sut.sendEffect.test {
+            continueWithAmount(500u)
+
+            assertEquals(lnurl.value, (sut.sendUiState.value.lnurl as? LnurlParams.LnurlPay)?.data?.uri)
+            expectNoEvents()
+        }
+        verify(toastManager).enqueue(check { assertEquals("LnurlPayAmountTooLowToast", it.testTag) })
+    }
+
+    @Test
+    fun `a reroute from bolt11 to lnurl above its maximum shows the maximum toast`() = test {
+        val (bolt11, lnurl) = openLightningContact()
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_max__title)).thenReturn("Amount Too High")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_max__description)).thenReturn("Max")
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        continueWithAmount(2_000u)
+        assertNull(sut.sendUiState.value.lnurl)
+
+        balanceState.value = BalanceState(maxSendLightningSats = 200_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(lnurl)))
+        sut.sendEffect.test {
+            continueWithAmount(150_000u)
+
+            assertEquals(lnurl.value, (sut.sendUiState.value.lnurl as? LnurlParams.LnurlPay)?.data?.uri)
+            expectNoEvents()
+        }
+        verify(toastManager).enqueue(check { assertEquals("LnurlPayAmountTooHighToast", it.testTag) })
+    }
+
+    @Test
+    fun `router direct pays the onchain endpoint it picks from savings`() = test {
+        val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1routed")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = REGTEST_ADDRESS)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(onchain)))
+        setSendState(
+            SendUiState(
+                amount = 1_000u,
+                payMethod = SendMethod.ONCHAIN,
+                paykitRoute = PaykitRouteUi(persistentListOf(bolt11, onchain)),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(paykitRouteRepo).route(eq(1_000uL), eq(listOf(onchain)), eq(0uL), eq(100_000uL), eq(false))
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+    }
+
+    @Test
+    fun `a spark withdrawal is weighed against spark's balance, not the lightning limit`() = test {
+        val leg = sparkRouteLeg(
+            "bcrt1qroutedcontact"
+        ).copy(delivered = paykitSats(999_000uL), debit = paykitSats(999_500uL))
+        balanceState.value = BalanceState(maxSendLightningSats = 997_506u)
+        whenever(lightningRepo.canWithdrawWithSpark(leg.deliveredSat)).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(leg.debitSat)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountChange(leg.deliveredSat))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "continue asks spark for a quote")
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "the quoted debit fits spark's balance")
+
+        whenever(lightningRepo.canWithdrawWithSpark(leg.debitSat)).thenReturn(false)
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid, "a debit past spark's balance can't be swiped")
+    }
+
+    @Test
+    fun `a contact whose lnurl minimum lightning pays still takes spark past the lightning limit`() = test {
+        val lnurl = LnurlPayData(
+            uri = "lnurl1sparkpastlimit",
+            callback = "https://example.com/pay",
+            minSendable = 1_000_000u,
+            maxSendable = 2_000_000_000u,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(999_000uL), debit = paykitSats(999_500uL))
+        whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(leg.deliveredSat)).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(leg.debitSat)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        balanceState.value = BalanceState(maxSendLightningSats = 997_506u)
+        usdtEnabled.value = false
+        sut.openContactPayment(
+            paymentRequest = lnurl.uri,
+            publicKey = testPublicKey,
+            endpoints = listOf(
+                Endpoint(MethodId.Lnurl, lnurl.uri, rawPayload = ""),
+                Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+                Endpoint(MethodId.UsdtArbitrum, "0x1111111111111111111111111111111111111111", rawPayload = ""),
+            ),
+        )
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountChange(leg.deliveredSat))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "spark covers what lightning can't")
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        verify(paykitRouteRepo).route(any(), any(), any(), any(), eq(true))
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+    }
+
+    @Test
+    fun `router none after the node limit drops the only lnurl says the balance is short`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(emptyList()), eq(30_000uL), eq(0uL), eq(false))
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    @Test
+    fun `router none for a contact with an endpoint left after the node limit drops its lnurl says no route`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteNoneToast", it.testTag) })
+    }
+
+    @Test
+    fun `a settling withdrawal still says so when the node limit drops the lnurl`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalPending()))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteSettlingToast", it.testTag) })
+    }
+
+    @Test
+    fun `a mixed contact below its lnurl minimum takes spark's onchain leg`() = test {
+        openMixedContact()
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+
+        sut.setSendEvent(SendEvent.AmountChange(leg.deliveredSat))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "spark covers what the lnurl minimum refuses")
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+
+            assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg, "the spark onchain leg pays")
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a mixed contact below its lnurl minimum offers the router only its onchain endpoint`() = test {
+        openMixedContact()
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+
+        continueWithAmount(leg.deliveredSat)
+
+        // An LNURL whose minimum refuses the amount would win over an affordable Spark leg.
+        verify(paykitRouteRepo).route(
+            eq(leg.deliveredSat),
+            eq(listOf(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
+            any(),
+            any(),
+            any(),
+        )
+    }
+
+    @Test
+    fun `a mixed contact no route pays below its lnurl minimum shows the lnurl minimum`() = test {
+        openMixedContact()
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(5_000uL)).thenReturn("5000")
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Spark can't cover the fee")))
+
+        continueWithAmount(2_000u)
+
+        verify(toastManager).enqueue(check { assertEquals("LnurlPayAmountTooLowToast", it.testTag) })
+    }
+
+    @Test
+    fun `a savings payment to a mixed contact below its lnurl minimum is not blocked by the lnurl`() = test {
+        openMixedContact()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        whenever(formatMoneyValue(any())).thenReturn("5,000 sats")
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            continueWithAmount(2_000u)
+
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            verify(toastManager, never()).enqueue(argThat { testTag == "LnurlPayAmountTooLowToast" })
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+    }
+
+    @Test
+    fun `a savings payment to a mixed contact below its lnurl minimum sends on-chain without the lnurl`() = test {
+        openMixedContact()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        whenever(formatMoneyValue(any())).thenReturn("5,000 sats")
+        whenever(lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(AppError("Amount is below the LNURL minimum")))
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 2_000uL)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        continueWithAmount(2_000u)
+
+        confirmCurrentPayment()
+
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+        verify(lightningRepo).sendOnChain(
+            address = eq(REGTEST_ADDRESS),
+            sats = any(),
+            speed = anyOrNull(),
+            utxosToSpend = anyOrNull(),
+            feeRates = anyOrNull(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            isMaxAmount = any(),
+            tags = any(),
+            beforeSendAttempt = any(),
+            onBroadcast = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            transferContext = anyOrNull(),
+            payerIdentity = anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+        )
+    }
+
+    @Test
+    fun `a direct lnurl pick after a spark leg drops the leg's withdrawal fee`() = test {
+        val lnurl = openMixedContact()
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        continueWithAmount(2_000u)
+        assertEquals(300L, sut.sendUiState.value.lightningFeeSats)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.Lnurl.rawValue, lnurl.uri))))
+
+        continueWithAmount(6_000u)
+
+        assertNull(sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertNull(
+            sut.sendUiState.value.lightningFeeSats,
+            "Confirm must not show the Spark withdrawal fee for the LNURL",
+        )
+    }
+
+    @Test
+    fun `a direct bolt11 pick after a spark leg drops the leg's withdrawal fee`() = test {
+        val bolt11 = "lnbcrt1legthenbolt11"
+        stubLightningScan(bolt11, amountSats = 0u)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtEnabled.value = false
+        sut.openContactPayment(
+            paymentRequest = bolt11,
+            publicKey = testPublicKey,
+            endpoints = listOf(
+                Endpoint(MethodId.Bolt11, bolt11, rawPayload = ""),
+                Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+            ),
+        )
+        advanceUntilIdle()
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        continueWithAmount(2_000u)
+        assertEquals(300L, sut.sendUiState.value.lightningFeeSats)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.Bolt11.rawValue, bolt11))))
+
+        continueWithAmount(6_000u)
+
+        assertNull(sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+        assertNull(
+            sut.sendUiState.value.lightningFeeSats,
+            "Confirm must not show the Spark withdrawal fee for the BOLT11 invoice",
+        )
+    }
+
+    @Test
+    fun `a mixed contact lightning can pay routes direct`() = test {
+        val lnurl = openMixedContact()
+        val direct = PaykitEndpoint(MethodId.Lnurl.rawValue, lnurl.uri)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(direct)))
+
+        continueWithAmount(6_000u)
+
+        verify(paykitRouteRepo).route(eq(6_000uL), any(), any(), any(), any())
+        assertNull(sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    /** A contact offering LNURL with a 5,000-sat minimum and on-chain, no USDT, with Spark funded and Savings empty. */
+    private suspend fun TestScope.openMixedContact(): LnurlPayData {
+        val lnurl = LnurlPayData(
+            uri = "lnurl1mixedcontact",
+            callback = "https://example.com/pay",
+            minSendable = 5_000_000u,
+            maxSendable = 100_000_000u,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtEnabled.value = false
+        sut.openContactPayment(
+            paymentRequest = lnurl.uri,
+            publicKey = testPublicKey,
+            endpoints = listOf(
+                Endpoint(MethodId.Lnurl, lnurl.uri, rawPayload = ""),
+                Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+            ),
+        )
+        advanceUntilIdle()
+        return lnurl
+    }
+
+    @Test
+    fun `a request paid by a spark leg keeps the leg's fee over the invoice's estimate`() = test {
+        val bolt11 = "lnbcrt1requestspark"
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
+        val endpoints = listOf(
+            Endpoint(MethodId.Bolt11, bolt11, rawPayload = ""),
+            Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+        )
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, 2_000uL),
+            acceptedPaymentEndpointIdentifiers = endpoints.map { it.methodId.rawValue },
+        )
+        stubLightningScan(bolt11, amountSats = 2_000u)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(lightningRepo.estimateRoutingFees(any())).thenReturn(Result.success(7uL))
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtEnabled.value = false
+
+        sut.openContactPayment(bolt11, testPublicKey, incomingPaymentRequest = request, endpoints = endpoints)
+        advanceUntilIdle()
+
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertEquals(
+            300L,
+            sut.sendUiState.value.lightningFeeSats,
+            "Confirm shows the withdrawal's fee, not the fee of the invoice the leg doesn't pay",
+        )
+    }
+
+    @Test
+    fun `a request above a routed lnurl's maximum does not open a swipeable confirm`() = test {
+        val lnurl = LnurlPayData(
+            uri = "lnurl1requestpastmax",
+            callback = "https://example.com/pay",
+            minSendable = 1_000_000u,
+            maxSendable = 100_000_000u,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        val endpoints = listOf(
+            Endpoint(MethodId.Lnurl, lnurl.uri, rawPayload = ""),
+            Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+            Endpoint(MethodId.UsdtArbitrum, "0x1111111111111111111111111111111111111111", rawPayload = ""),
+        )
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, 150_000uL),
+            acceptedPaymentEndpointIdentifiers = endpoints.map { it.methodId.rawValue },
+        )
+        whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(150_000uL)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.Lnurl.rawValue, lnurl.uri))))
+        balanceState.value = BalanceState(maxSendLightningSats = 200_000u)
+        usdtEnabled.value = false
+
+        sut.openContactPayment(lnurl.uri, testPublicKey, incomingPaymentRequest = request, endpoints = endpoints)
+        advanceUntilIdle()
+
+        val state = sut.sendUiState.value
+        assertEquals(150_000uL, state.amount)
+        assertEquals(lnurl.uri, (state.lnurl as? LnurlParams.LnurlPay)?.data?.uri)
+        assertNull(state.routedPaykitRoute?.serviceLeg)
+        assertFalse(
+            sut.currentSheet.value == Sheet.Send(SendRoute.Confirm) && state.isAmountInputValid,
+            "confirm opened swipeable for 150,000 sats past the lnurl's 100,000-sat maximum " +
+                "(sheet=${sut.currentSheet.value}, isAmountInputValid=${state.isAmountInputValid})",
+        )
+    }
+
+    @Test
+    fun `router service leg opens the confirm screen with the leg's fee`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        setSendState(
+            SendUiState(
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+            assertEquals(300L, sut.sendUiState.value.lightningFeeSats)
+        }
+        verify(paykitRouteRepo).route(eq(leg.deliveredSat), eq(listOf(leg.endpoint)), any(), eq(0uL), eq(true))
+    }
+
+    @Test
+    fun `router gets the Spark capacity Amount accepted above a stale spending limit`() = test {
+        // 20,000 sats cached, 40,000 live on Spark with the node stopped, 30,000 entered.
+        val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1amountless")
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(bolt11, lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        // The LNURL pays through the node, whose limit is below the amount, so only the invoice is offered.
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(listOf(bolt11)), eq(30_000uL), eq(0uL), eq(false))
+    }
+
+    @Test
+    fun `router none with a short balance says the balance is short`() = test {
+        routerNone(maxSendLightningSats = 500u)
+
+        verify(toastManager).enqueue(
+            check {
+                assertEquals("PaykitRouteBalanceToast", it.testTag)
+                assertFalse(it.description.orEmpty().contains("Nothing can pay this contact"))
+            },
+        )
+    }
+
+    @Test
+    fun `router none with enough balance says the contact cannot be paid`() = test {
+        routerNone(maxSendLightningSats = 100_000u)
+
+        verify(toastManager).enqueue(
+            check {
+                assertEquals("PaykitRouteNoneToast", it.testTag)
+                assertFalse(it.description.orEmpty().contains("Nothing can pay this contact"))
+            },
+        )
+    }
+
+    @Test
+    fun `a spark leg refused while an earlier withdrawal settles says it is still settling`() = test {
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalPending()))
+        setSendState(
+            SendUiState(
+                amount = 9_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteSettlingToast", it.testTag) })
+        assertNull(sut.sendUiState.value.paykitRoute?.serviceLeg)
+    }
+
+    @Test
+    fun `a spark leg whose fee the balance can't cover says the balance is short`() = test {
+        // A Spark-only wallet with 10,000 sendable pays an on-chain-only contact 9,000, and the leg fee is about 2,190.
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalOverBalance()))
+        setSendState(
+            SendUiState(
+                amount = 9_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    private suspend fun TestScope.routerNone(maxSendLightningSats: ULong) {
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = maxSendLightningSats)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 1_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertNull(sut.sendUiState.value.paykitRoute?.serviceLeg)
+    }
+
+    @Test
+    fun `spark route pays an onchain request and completes its proof`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val txid = "ab".repeat(32)
+        val deadline = Instant.parse("2099-01-01T00:00:00Z")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+            paymentDeadlineAt = deadline,
+        )
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.captureOriginalOnchainPayer(request)).thenReturn(Result.success(testPublicKey))
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(
+            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), any()),
+        )
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.verifyOriginalOnchainPayer(request, testPublicKey))
+            .thenReturn(Result.success(Unit))
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            if (onBeforeSend()) Result.success(txid) else Result.failure(AppError("refused"))
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+        advanceUntilIdle()
+
+        inOrder(paykitPaymentRequestRepo, paykitPaymentProofRepo).apply {
+            verify(paykitPaymentRequestRepo).ensurePaymentAllowed(request)
+            verify(paykitPaymentProofRepo).markSparkOnchainPaymentStarted(
+                eq(request),
+                eq(leg.endpoint.value),
+                eq(leg.deliveredSat),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+            )
+            verify(paykitPaymentProofRepo).completeSparkOnchainPayment(request, txid)
+        }
+        // Spark checks the request's deadline right before it sends.
+        verify(paykitRouteRepo).payServiceLeg(eq(leg), eq(testPublicKey), any(), eq(deadline), any(), any())
+    }
+
+    @Test
+    fun `a pending spark send of a request fails once its withdrawal is found unsent`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val release = PaykitSparkWithdrawalRelease(testPublicKey, request.id)
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.captureOriginalOnchainPayer(request)).thenReturn(Result.success(testPublicKey))
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(request)).thenReturn(false)
+        whenever(lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unknown)
+        whenever(
+            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), any()),
+        )
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.verifyOriginalOnchainPayer(request, testPublicKey))
+            .thenReturn(Result.success(Unit))
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            onBeforeSend()
+            Result.failure(AppError("send outcome lost"))
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+        val effects = mutableListOf<SendEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.sendEffect.collect { effects += it } }
+
+        confirmCurrentPayment()
+        val pending = assertIs<SendEffect.NavigateToPending>(effects.last())
+        sut.showSheet(Sheet.Send(SendRoute.Pending(pending.paymentHash, pending.amount, false, isOnchain = true)))
+        pubkyPublicKey.value = testPublicKey
+        sparkWithdrawalReleases.value = listOf(release)
+        runCurrent()
+
+        assertIs<SendEffect.NavigateToError>(effects.last(), "a withdrawal that never sent can be tried again")
+        verify(paykitPaymentProofRepo).consumeSparkWithdrawalRelease(release)
+    }
+
+    @Test
+    fun `a route that returns after its payment was dismissed never lands on the next payment`() = test {
+        val legA = sparkRouteLeg("bcrt1qcontacta")
+        val endpointB = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qcontactb")
+        val quote = CompletableDeferred<Result<PaykitRoute>>()
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any())).doSuspendableAnswer { quote.await() }
+        setActiveContactPaymentContext("pubkycontacta", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = legA.endpoint.value,
+                amount = legA.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(legA.endpoint), offersSparkLeg = true),
+            ),
+        )
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        sut.setSendEvent(SendEvent.AmountContinue)
+        runCurrent()
+
+        sut.hideSheet()
+        setActiveContactPaymentContext("pubkycontactb", privatePaymentContext(8uL))
+        val stateB = SendUiState(
+            address = endpointB.value,
+            amount = 2_000uL,
+            payMethod = SendMethod.LIGHTNING,
+            paykitRoute = PaykitRouteUi(persistentListOf(endpointB), offersSparkLeg = true),
+        )
+        setSendState(stateB)
+        quote.complete(Result.success(PaykitRoute.Service(legA)))
+        advanceUntilIdle()
+
+        assertEquals(
+            stateB.paykitRoute,
+            sut.sendUiState.value.paykitRoute,
+            "contact A's quote must not route B's payment",
+        )
+        assertEquals(endpointB.value, sut.sendUiState.value.address)
+    }
+
+    @Test
+    fun `a route quoted for an amount that changed meanwhile never lands`() = test {
+        val leg = sparkRouteLeg("bcrt1qcontact")
+        val quote = CompletableDeferred<Result<PaykitRoute>>()
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any())).doSuspendableAnswer { quote.await() }
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        val route = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = route,
+            ),
+        )
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        sut.setSendEvent(SendEvent.AmountContinue)
+        runCurrent()
+
+        // A request's rate refresh writes a new amount while Spark quotes the old one.
+        setSendState(sut.sendUiState.value.copy(amount = 2_000uL))
+        quote.complete(Result.success(PaykitRoute.Service(leg)))
+        advanceUntilIdle()
+
+        assertNull(
+            sut.sendUiState.value.paykitRoute?.serviceLeg,
+            "a leg quoted for the old amount must not pay the new one",
+        )
+        assertEquals(2_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `an uncertain spark send to a contact that spark already lists opens success`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Sent("ab".repeat(32)))
+
+        assertEquals(SendEffect.PaymentSuccess, effects.last())
+        assertEquals("ab".repeat(32), sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `an uncertain spark send to a contact settles from the spark journal`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown)
+        val pending = assertIs<SendEffect.NavigateToPending>(effects.last())
+        sut.showSheet(Sheet.Send(SendRoute.Pending(pending.paymentHash, pending.amount, false, isOnchain = true)))
+
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement("bcrt1qother", leg.deliveredSat, null))
+        runCurrent()
+        assertIs<SendEffect.NavigateToPending>(effects.last(), "another withdrawal's close leaves the screen")
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+        runCurrent()
+
+        assertIs<SendEffect.NavigateToError>(effects.last(), "a withdrawal that never sent can be tried again")
+    }
+
+    @Test
+    fun `a late spark settlement leaves a send sheet opened after its pending one closed`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown)
+        val pending = assertIs<SendEffect.NavigateToPending>(effects.last())
+        sut.showSheet(Sheet.Send(SendRoute.Pending(pending.paymentHash, pending.amount, false, isOnchain = true)))
+        sut.hideSheet()
+        runCurrent()
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        val before = effects.size
+
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+        runCurrent()
+
+        assertEquals(before, effects.size, "the settlement belongs to the closed pending screen")
+    }
+
+    @Test
+    fun `a journal that settles while the outcome is read still resolves the send`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown) {
+            sut.showSheet(Sheet.Send(SendRoute.Confirm))
+            sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+            // Reading the outcome suspends, so the settlement is handled before it returns.
+            yield()
+        }
+
+        assertIs<SendEffect.NavigateToError>(
+            effects.last(),
+            "the screen must not stay pending after the journal closed",
+        )
+    }
+
+    @Test
+    fun `a failed spark outcome read leaves the send pending until its journal settles`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val effects = uncertainContactSparkSend(leg, SparkWithdrawalOutcome.Unknown) {
+            throw AppError("payment list read failed")
+        }
+        val pending = assertIs<SendEffect.NavigateToPending>(effects.last())
+        sut.showSheet(Sheet.Send(SendRoute.Pending(pending.paymentHash, pending.amount, false, isOnchain = true)))
+
+        sparkWithdrawalSettlements.emit(SparkWithdrawalSettlement(leg.endpoint.value, leg.deliveredSat, null))
+        runCurrent()
+
+        assertIs<SendEffect.NavigateToError>(effects.last(), "a withdrawal that never sent can be tried again")
+    }
+
+    private suspend fun TestScope.uncertainContactSparkSend(
+        leg: ServiceRouteLeg,
+        outcome: SparkWithdrawalOutcome,
+        whileOutcomeIsRead: suspend () -> Unit = {},
+    ): List<SendEffect> {
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, emptySet()))
+            .doSuspendableAnswer {
+                whileOutcomeIsRead()
+                outcome
+            }
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            onBeforeSend()
+            Result.failure(AppError("send outcome lost"))
+        }
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+        val effects = mutableListOf<SendEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.sendEffect.collect { effects += it } }
+        confirmCurrentPayment()
+        return effects
+    }
+
+    @Test
+    fun `a spark leg to the onchain endpoint ignores the unselected lnurl's limits`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val lnurl = LnurlPayData(
+            uri = "lnurl1contact",
+            callback = "https://example.com/callback",
+            minSendable = 5_000_000uL,
+            maxSendable = 100_000_000uL,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        whenever(paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success("txid"))
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                lnurl = LnurlParams.LnurlPay(lnurl),
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg, "the lnurl's minimum is not the leg's")
+        confirmCurrentPayment()
+
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+        verify(paykitRouteRepo).payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a request's spark send that reconcile finds sent opens success`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val txid = "ab".repeat(32)
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.captureOriginalOnchainPayer(request)).thenReturn(Result.success(testPublicKey))
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Sent(txid))
+        whenever(
+            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), any()),
+        )
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.verifyOriginalOnchainPayer(request, testPublicKey))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.consumeOnchainPaymentResolution(any())).then { call ->
+            onchainPaymentResolutions.update { it - call.getArgument<PaykitOnchainPaymentProofResolution>(0) }
+        }
+        // Reconcile completes the proof and publishes its only resolution before the send is marked uncertain.
+        whenever(paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(request)).doSuspendableAnswer {
+            onchainPaymentResolutions.value = listOf(
+                PaykitOnchainPaymentProofResolution(testPublicKey, request.id, txid),
+            )
+            yield()
+            false
+        }
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            onBeforeSend()
+            Result.failure(AppError("send outcome lost"))
+        }
+        pubkyPublicKey.value = testPublicKey
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                incomingPaymentRequestId = request.id,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+        val effects = mutableListOf<SendEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.sendEffect.collect { effects += it } }
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+
+        confirmCurrentPayment()
+
+        assertEquals(
+            listOf<SendEffect>(SendEffect.PaymentSuccess),
+            effects,
+            "Spark lists it, so the request never waits on Pending",
+        )
+    }
+
+    @Test
+    fun `spark route saves the tags picked on confirmation`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), eq(listOf("rent")), anyOrNull(), any(), any())
+        )
+            .thenReturn(Result.success("txid"))
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                selectedTags = persistentListOf("rent"),
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+
+        verify(
+            paykitRouteRepo
+        ).payServiceLeg(eq(leg), eq("pubkycontact"), eq(listOf("rent")), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a spark leg refused at its deadline releases the request proof without a spark sync`() = test {
+        refuseSparkLeg(ServiceError.PaymentDeadlineExpired())
+    }
+
+    @Test
+    fun `a spark leg spark refuses before sending releases the request proof without a spark sync`() = test {
+        refuseSparkLeg(SparkError.SendRefused("Spark balance can't cover the withdrawal"))
+    }
+
+    @Test
+    fun `a spark leg refused at its last authorization check releases the request proof without a spark sync`() = test {
+        refuseSparkLeg(ServiceError.PaymentStoppedAtSubmission(), isBlockedBeforeSend = true)
+    }
+
+    private suspend fun TestScope.refuseSparkLeg(error: Throwable, isBlockedBeforeSend: Boolean = false) {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.captureOriginalOnchainPayer(request)).thenReturn(Result.success(testPublicKey))
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(
+            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), any()),
+        )
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.verifyOriginalOnchainPayer(request, testPublicKey))
+            .thenReturn(Result.success(Unit))
+        // Spark hasn't synced, so it can't yet say the withdrawal never sent.
+        whenever(lightningRepo.sparkWithdrawalOutcome(any(), any(), any())).thenReturn(SparkWithdrawalOutcome.Unknown)
+        whenever(paykitPaymentProofRepo.releaseRefusedSparkOnchainProof(request)).thenReturn(true)
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            onBeforeSend()
+            if (isBlockedBeforeSend) {
+                // The contact is blocked once the proof is started, so the last check refuses it.
+                whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request))
+                    .thenReturn(Result.failure(PaykitPaymentRequestError.RequestUnavailable))
+                check(!it.getArgument<suspend () -> Boolean>(4)())
+            }
+            Result.failure(error)
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo).releaseRefusedSparkOnchainProof(request)
+        verify(lightningRepo, never()).sparkWithdrawalOutcome(any(), any(), any())
+    }
+
+    @Test
+    fun `a failed spark leg releases a request proof spark never sent`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(AppError("send failed")))
+        whenever(paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(request)).thenReturn(true)
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo).releaseUnsentSparkOnchainProof(request)
+    }
+
+    @Test
+    fun `a source switch on confirmation reroutes a contact payment`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+    }
+
+    @Test
+    fun `a refused reroute on confirmation blocks the swipe before the private list is consumed`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val privateContext = privatePaymentContext(7uL)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 10_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+        setActiveContactPaymentContext(testPublicKey, privateContext)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Spark can't cover the fee")))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        // SendConfirmScreen sends PayConfirmed only once the swipe set shouldConfirmPay.
+        if (sut.sendUiState.value.shouldConfirmPay) sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAmountInputValid, "a refused route must keep the swipe disabled")
+        verify(privatePaykitRepo, never()).consumePrivatePaymentList(any(), any())
+    }
+
+    @Test
+    fun `switching back after a refused reroute pays the contact from its private list`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        val privateContext = privatePaymentContext(7uL)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 10_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        stubSuccessfulOnchainSend(leg.endpoint.value, leg.deliveredSat)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+        setActiveContactPaymentContext(testPublicKey, privateContext)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Spark can't cover the fee")))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "switching back must re-enable the swipe")
+        confirmCurrentPayment()
+
+        verify(privatePaykitRepo).consumePrivatePaymentList(testPublicKey, privateContext)
+        verify(lightningRepo).sendOnChain(
+            address = eq(leg.endpoint.value),
+            sats = any(),
+            speed = anyOrNull(),
+            utxosToSpend = anyOrNull(),
+            feeRates = anyOrNull(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            isMaxAmount = any(),
+            tags = any(),
+            beforeSendAttempt = any(),
+            onBroadcast = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            transferContext = anyOrNull(),
+            payerIdentity = anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+        )
+    }
+
+    @Test
+    fun `spending retried after a refused reroute and a switch back routes through spark again`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 10_000u)
+        whenever(paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success("txid"))
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+        setActiveContactPaymentContext(testPublicKey, privatePaymentContext(7uL))
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true),
+            ),
+        )
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Spark quote failed")))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(leg.endpoint)))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        assertEquals(
+            leg,
+            sut.sendUiState.value.routedPaykitRoute?.serviceLeg,
+            "the quote recovered, so Spark carries it",
+        )
+        confirmCurrentPayment()
+        verify(paykitRouteRepo).payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `spark leg fees count in the payment warnings`() = test {
+        val leg = sparkRouteLeg(
+            "bcrt1qroutedcontact"
+        ).copy(delivered = paykitSats(1_000uL), debit = paykitSats(2_000uL))
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isAmountInputValid = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
+    }
+
+    @Test
+    fun `a spark proof whose payer check fails is released so the request can be retried`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedrequest")
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, leg.deliveredSat),
+            acceptedPaymentEndpointIdentifiers = listOf(MethodId.P2wpkh.rawValue),
+        )
+        val privateContext = privatePaymentContext(7uL)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.captureOriginalOnchainPayer(request)).thenReturn(Result.success(testPublicKey))
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(
+            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(any(), any(), any(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentProofRepo.verifyOriginalOnchainPayer(request, testPublicKey))
+            .thenReturn(Result.failure(PaykitPaymentRequestError.RequestUnavailable))
+        whenever(paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(request)).thenReturn(true)
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq(testPublicKey), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            runSuspendCatching { onBeforeSend() }.map { "never" }
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo).releaseUnsentSparkOnchainProof(request)
+        verify(lightningRepo, never()).sparkWithdrawalOutcome(any(), any(), any())
+        verify(privatePaykitRepo).releasePrivatePaymentList(any(), any())
+    }
+
+    @Test
+    fun `an uncertain spark send keeps the request in flight`() = test {
+        val leg = sparkRouteLeg("bcrt1qroutedcontact")
+        whenever(lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)).thenReturn(emptySet())
+        whenever(lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unknown)
+        whenever(
+            paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            val onBeforeSend = it.getArgument<suspend () -> Boolean>(5)
+            onBeforeSend()
+            Result.failure(AppError("send outcome lost"))
+        }
+        val privateContext = privatePaymentContext(7uL)
+        whenever(privatePaykitRepo.consumePrivatePaymentList("pubkycontact", privateContext))
+            .thenReturn(Result.success(Unit))
+        setActiveContactPaymentContext("pubkycontact", privateContext)
+        setSendState(
+            SendUiState(
+                address = leg.endpoint.value,
+                amount = leg.deliveredSat,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(leg.endpoint), offersSparkLeg = true, serviceLeg = leg),
+            ),
+        )
+
+        confirmCurrentPayment()
+        advanceUntilIdle()
+
+        verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
+    }
+
+    private suspend fun TestScope.openLightningContact(): Pair<PaykitEndpoint, PaykitEndpoint> {
+        val bolt11 = "lnbcrt1contactreroute"
+        val lnurl = LnurlPayData(
+            uri = "lnurl1contactreroute",
+            callback = "https://example.com/pay",
+            minSendable = 1_000_000u,
+            maxSendable = 100_000_000u,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        stubLightningScan(bolt11, amountSats = 0u)
+        whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        sut.openContactPayment(
+            paymentRequest = bolt11,
+            publicKey = testPublicKey,
+            endpoints = listOf(
+                Endpoint(MethodId.Bolt11, bolt11, rawPayload = ""),
+                Endpoint(MethodId.Lnurl, lnurl.uri, rawPayload = ""),
+                // A USDT endpoint has the router pick the contact's bitcoin endpoint.
+                Endpoint(MethodId.UsdtArbitrum, "0x1111111111111111111111111111111111111111", rawPayload = ""),
+            ),
+        )
+        advanceUntilIdle()
+        return PaykitEndpoint(MethodId.Bolt11.rawValue, bolt11) to PaykitEndpoint(MethodId.Lnurl.rawValue, lnurl.uri)
+    }
+
+    private fun TestScope.continueWithAmount(amount: ULong) {
+        sut.setSendEvent(SendEvent.AmountChange(amount))
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+    }
+
+    private fun sparkRouteLeg(address: String) = ServiceRouteLeg(
+        service = "spark",
+        endpoint = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = address),
+        delivered = paykitSats(1_000uL),
+        debit = paykitSats(1_300uL),
+        atomicity = "trusted",
+        validUntilUnix = 0uL,
+    )
 
     @Test
     fun `incoming payment request consumes its private list before it is accepted`() = test {
@@ -11776,6 +18405,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -11826,6 +18458,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
         verify(paykitPaymentProofRepo, never()).markOnchainPaymentStarted(
             any(),
@@ -12010,16 +18645,174 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
             if (preparationSucceeds) {
                 verify(paykitPaymentRequestRepo).accept(request)
-                verify(paykitPaymentProofRepo).failLightningPayment(paymentHash)
+                verify(paykitPaymentProofRepo).failLightningPayment(paymentHash, request.id)
                 verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
             } else {
                 verify(paykitPaymentRequestRepo, never()).accept(request)
                 verify(privatePaykitRepo, never()).consumePrivatePaymentList(any(), any())
                 verify(paykitPaymentProofRepo, never()).associateLightningPayment(any(), any(), any(), eq("bitkit"))
-                verify(paykitPaymentProofRepo, never()).failLightningPayment(any())
+                verify(paykitPaymentProofRepo, never()).failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
             }
             clearInvocations(lightningRepo, paykitPaymentProofRepo, paykitPaymentRequestRepo, privatePaykitRepo)
         }
+    }
+
+    @Test
+    fun `a payment request refused at submission journals the refusal before clearing its proof`() = test {
+        val request = paymentRequest()
+        val bolt11 = "lnbcrt1refusedrequest"
+        val paymentHash = "010203"
+        val privateContext = privatePaymentContext(7uL)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(
+            paykitPaymentProofRepo.prepare(
+                request,
+                MethodId.Bolt11.rawValue,
+                "bitkit",
+                PaykitPaymentProofKind.Lightning
+            ),
+        ).doSuspendableAnswer {
+            setSendState(sut.sendUiState.value.copy(decodedInvoice = lightningInvoice(bolt11, request.amount.atomic)))
+            Result.success(Unit)
+        }
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(paykitAllowanceRepo.beginManualPayment(eq(request), any(), anyOrNull()))
+            .thenReturn(Result.success("refused-attempt"))
+        whenever(
+            paykitPaymentProofRepo.associateLightningPayment(request, paymentHash, MethodId.Bolt11.rawValue, "bitkit")
+        ).doSuspendableAnswer {
+            whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request))
+                .thenReturn(Result.success(Unit), Result.failure(PaykitPaymentRequestError.RequestUnavailable))
+            Result.success(Unit)
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = request.amount.atomic,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
+        verify(paykitAllowanceRepo).finishManualPayment("refused-attempt", false, null)
+        // Journaled unsent before the cleanup, so recovery after a kill in between fails the attempt.
+        val order = inOrder(paykitAllowanceRepo, paykitPaymentProofRepo)
+        order.verify(paykitAllowanceRepo).manualLightningPaymentRefused("refused-attempt")
+        order.verify(paykitPaymentProofRepo).failLightningPayment(paymentHash, request.id)
+    }
+
+    @Test
+    fun `a payment request blocked right before submission sends nothing and clears the proof`() = test {
+        val request = paymentRequest()
+        val bolt11 = "lnbcrt1paymentrequest"
+        val paymentHash = "010203"
+        val privateContext = privatePaymentContext(7uL)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(
+            paykitPaymentProofRepo.prepare(
+                request,
+                MethodId.Bolt11.rawValue,
+                "bitkit",
+                PaykitPaymentProofKind.Lightning
+            ),
+        ).doSuspendableAnswer {
+            setSendState(sut.sendUiState.value.copy(decodedInvoice = lightningInvoice(bolt11, request.amount.atomic)))
+            Result.success(Unit)
+        }
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(
+            paykitPaymentProofRepo.associateLightningPayment(request, paymentHash, MethodId.Bolt11.rawValue, "bitkit")
+        ).doSuspendableAnswer {
+            // Allowed at the check before the send, blocked by the time it is submitted.
+            whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request))
+                .thenReturn(Result.success(Unit), Result.failure(PaykitPaymentRequestError.RequestUnavailable))
+            Result.success(Unit)
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = request.amount.atomic,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
+        verify(paykitPaymentProofRepo).failLightningPayment(paymentHash, request.id)
+        verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
+        verify(pendingPaymentRepo, never()).track(any())
+    }
+
+    @Test
+    fun `a payment request blocked before a spark resend stays pending and keeps its proof`() = test {
+        val request = paymentRequest()
+        val bolt11 = "lnbcrt1paymentrequest"
+        val paymentHash = "010203"
+        val privateContext = privatePaymentContext(7uL)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(
+            paykitPaymentProofRepo.prepare(
+                request,
+                MethodId.Bolt11.rawValue,
+                "bitkit",
+                PaykitPaymentProofKind.Lightning
+            ),
+        ).doSuspendableAnswer {
+            setSendState(sut.sendUiState.value.copy(decodedInvoice = lightningInvoice(bolt11, request.amount.atomic)))
+            Result.success(Unit)
+        }
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        whenever(
+            paykitPaymentProofRepo.associateLightningPayment(request, paymentHash, MethodId.Bolt11.rawValue, "bitkit")
+        ).doSuspendableAnswer {
+            // Allowed before the send and at submission, blocked before Spark resends after a leaf failure.
+            whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).thenReturn(
+                Result.success(Unit),
+                Result.success(Unit),
+                Result.failure(PaykitPaymentRequestError.RequestUnavailable),
+            )
+            Result.success(Unit)
+        }
+        setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = request.amount.atomic,
+                payMethod = SendMethod.LIGHTNING,
+                isPaymentRequest = true,
+            ),
+        )
+
+        whenever(lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .doSuspendableAnswer {
+                val check = it.getArgument<suspend () -> Boolean>(4)
+                // The first try may have committed a transfer, so the refused resend leaves the send uncertain.
+                repeat(3) { check() }
+                Result.failure(PaymentPendingException(paymentHash))
+            }
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo, never())
+            .failLightningPayment(eq(paymentHash), anyOrNull<PaykitPaymentRequestId>())
+        verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
+        verify(pendingPaymentRepo).track(paymentHash)
     }
 
     @Test
@@ -12075,7 +18868,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
             verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = null)
         }
-        verify(paykitPaymentProofRepo, never()).failLightningPayment(any())
+        verify(paykitPaymentProofRepo, never()).failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
         verify(paykitPaymentProofRepo, never()).cancelPreparation(any())
         verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
     }
@@ -12107,7 +18900,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success(Unit))
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
             .thenReturn(Result.failure(error))
-        whenever(paykitPaymentProofRepo.failLightningPayment(invoicePaymentHash, error)).thenReturn(true)
+        whenever(paykitPaymentProofRepo.failLightningPayment(eq(invoicePaymentHash), eq(error), eq(request.id)))
+            .thenReturn(true)
         setActiveContactPaymentContext(testPublicKey, privateContext, request)
         setSendState(
             SendUiState(
@@ -12134,7 +18928,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 "bitkit",
             )
             verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = null)
-            verify(paykitPaymentProofRepo).failLightningPayment(invoicePaymentHash, error)
+            verify(paykitPaymentProofRepo).failLightningPayment(invoicePaymentHash, error, request.id)
             verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
             verify(paykitPaymentProofRepo).cancelPreparation(request)
         }
@@ -12235,7 +19029,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
             .thenReturn(Result.success(Unit))
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.failure(error))
-        whenever(paykitPaymentProofRepo.failLightningPayment(paymentHash, error)).thenReturn(false)
+        whenever(paykitPaymentProofRepo.failLightningPayment(eq(paymentHash), eq(error), anyOrNull())).thenReturn(false)
         setActiveContactPaymentContext(testPublicKey, privateContext, request)
         setSendState(
             SendUiState(
@@ -12253,7 +19047,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendEffect.NavigateToPending(paymentHash, request.amount.atomic.toLong()), awaitItem())
         }
         verify(pendingPaymentRepo).track(paymentHash)
-        verify(paykitPaymentProofRepo, never()).failLightningPayment(any())
+        verify(paykitPaymentProofRepo, never()).failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
         verify(paykitPaymentProofRepo, never()).cancelPreparation(any())
         verify(privatePaykitRepo, never()).releasePrivatePaymentList(any(), any())
     }
@@ -12780,6 +19574,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -12925,6 +19722,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -13017,6 +19817,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -13454,7 +20257,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `initial onchain subscription payment stops at the fee warning`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(600uL))
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenReturn(
             Result.success(
@@ -13491,7 +20294,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `initial onchain subscription payment shows the fee warning without a usd rate`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(600uL))
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("no rate")))
@@ -13525,9 +20328,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             finishSelection.await()
             selectedUtxos
         }
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(150uL))
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), eq(selectedUtxos), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), eq(selectedUtxos), anyOrNull(), any()) }
             .thenReturn(Result.success(600uL))
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenReturn(
             Result.success(
@@ -14049,6 +20852,51 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an onchain request blocked while its send is prepared sends nothing and releases it`() = test {
+        val request = paymentRequest()
+        val privateContext = privatePaymentContext(7uL)
+        var isBlocked = false
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+        whenever(paykitPaymentRequestRepo.ensurePaymentAllowed(request)).doSuspendableAnswer {
+            if (isBlocked) Result.failure(PaykitPaymentRequestError.RequestUnavailable) else Result.success(Unit)
+        }
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext))
+            .thenReturn(Result.success(Unit))
+        stubOnchainSend(
+            address = "bcrt1qblockedwhileprepared",
+            sats = request.amount.atomic,
+            result = Result.success(OnchainSendOutcome.Accepted("txid")),
+            beforeRecheck = { isBlocked = true },
+        )
+        setActiveContactPaymentContext(
+            testPublicKey,
+            privateContext,
+            incomingPaymentRequest = request,
+            isInitialSubscriptionPayment = true,
+        )
+        setSendState(
+            SendUiState(
+                address = "bcrt1qblockedwhileprepared",
+                amount = request.amount.atomic,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                isPaymentRequest = true,
+                isInitialSubscriptionPayment = true,
+            )
+        )
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+
+            assertTrue(awaitItem() is SendEffect.NavigateToError)
+        }
+        assertTrue(isBlocked)
+        verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
+        verify(paykitPaymentProofRepo).failOnchainPayment(request)
+    }
+
+    @Test
     fun `uncertain onchain failure resolves the matching pending payment`() = test {
         val request = paymentRequest()
         val privateContext = privatePaymentContext(7uL)
@@ -14273,6 +21121,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -14319,6 +21170,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -14385,6 +21239,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -14467,11 +21324,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
 
-        verify(paykitPaymentProofRepo).failLightningPayment("010203")
+        verify(paykitPaymentProofRepo).failLightningPayment("010203", request.id)
         verify(paykitPaymentProofRepo).cancelPreparation(request)
         verify(privatePaykitRepo).releasePrivatePaymentList(testPublicKey, privateContext)
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
-        verify(lightningRepo).payInvoice(any(), anyOrNull(), eq(Instant.parse(quote.expiresAt)), any())
+        verify(
+            lightningRepo
+        ).payInvoiceRecheckedAtSubmission(any(), anyOrNull(), eq(Instant.parse(quote.expiresAt)), anyOrNull(), any())
     }
 
     @Test
@@ -14513,6 +21372,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -14531,6 +21393,533 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
 
         confirmCurrentPayment()
+    }
+
+    @Test
+    fun `max onchain send drains at the max for the newly selected speed`() = test {
+        val address = "bcrt1qmaxsend"
+        val cachedMax = 100_000uL
+        val maxAtFast = 99_500uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = cachedMax)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.thenReturn(Result.success(maxAtFast))
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        stubSuccessfulOnchainSend(address, maxAtFast)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = cachedMax,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(maxAtFast, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isMaxAmount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        // same rates must back the max refresh and the send
+        verify(lightningRepo).estimateMaxSendOnchain(
+            address = address,
+            speed = TransactionSpeed.Fast,
+            feeRates = feeRates,
+        )
+        verifyOnchainSend(
+            address = address,
+            sats = maxAtFast,
+            speed = TransactionSpeed.Fast,
+            feeRates = feeRates,
+            isMaxAmount = true,
+        )
+    }
+
+    @Test
+    fun `max refresh marks a max at the dust limit invalid`() = test {
+        val address = "bcrt1qmaxdust"
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(address = address, speed = TransactionSpeed.Fast, feeRates = feeRates)
+        }.thenReturn(Result.success(Defaults.dustLimit.toULong()))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 100_000uL,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(Defaults.dustLimit.toULong(), sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `onchain send below the max is not a drain`() = test {
+        val address = "bcrt1qbelowmax"
+        val amount = 50_000uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.thenReturn(Result.success(99_500uL))
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        stubSuccessfulOnchainSend(address, amount)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = amount,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(amount, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyOnchainSend(
+            address = address,
+            sats = amount,
+            speed = TransactionSpeed.Fast,
+            feeRates = feeRates,
+            isMaxAmount = false,
+        )
+    }
+
+    @Test
+    fun `exact onchain amount above the max at the selected speed is not lowered into a drain`() = test {
+        val address = "bcrt1qexactamount"
+        val requested = 99_800uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(address = address, speed = TransactionSpeed.Fast, feeRates = feeRates)
+        }.thenReturn(Result.success(99_500uL))
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        whenever(formatMoneyValue(any())).thenReturn("300 sats")
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = requested,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(requested, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        val toastCaptor = argumentCaptor<Toast>()
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
+        assertTrue(toastCaptor.allValues.any { it.testTag == "InsufficientSavingsToast" })
+    }
+
+    @Test
+    fun `max tap marks an onchain send as max until the amount is edited`() = test {
+        val amount = 100_000uL
+        balanceState.value = BalanceState(maxSendOnchainSats = amount)
+        setSendState(
+            SendUiState(
+                address = "bcrt1qmaxtap",
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountMax(amount))
+        sut.setSendEvent(SendEvent.AmountChange(amount))
+        advanceUntilIdle()
+
+        assertEquals(amount, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isMaxAmount)
+
+        sut.setSendEvent(SendEvent.AmountChange(1_000uL))
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+    }
+
+    @Test
+    fun `max onchain send pays the exact amount when the max cannot be estimated`() = test {
+        val address = "bcrt1qmaxsendfailure"
+        val cachedMax = 100_000uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = cachedMax)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.thenReturn(Result.failure(AppError("no estimate")))
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        stubSuccessfulOnchainSend(address, cachedMax)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = cachedMax,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(cachedMax, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyOnchainSend(
+            address = address,
+            sats = cachedMax,
+            speed = TransactionSpeed.Fast,
+            feeRates = feeRates,
+            isMaxAmount = false,
+        )
+    }
+
+    @Test
+    fun `onchain send confirmed during a max refresh keeps the confirmed amount`() = test {
+        val address = "bcrt1qmaxsendrace"
+        val cachedMax = 100_000uL
+        val maxAtFast = 99_500uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        val finishEstimate = CompletableDeferred<Unit>()
+        balanceState.value = BalanceState(maxSendOnchainSats = cachedMax)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.doSuspendableAnswer {
+            finishEstimate.await()
+            Result.success(maxAtFast)
+        }
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        stubSuccessfulOnchainSend(address, cachedMax)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = cachedMax,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        finishEstimate.complete(Unit)
+        advanceUntilIdle()
+
+        // the repo rechecks the max after its sync, so the flag alone does not drain
+        verifyOnchainSend(
+            address = address,
+            sats = cachedMax,
+            speed = TransactionSpeed.Fast,
+            feeRates = feeRates,
+            isMaxAmount = true,
+        )
+    }
+
+    @Test
+    fun `max refresh does not change the amount after switching to lightning`() = test {
+        val address = "bcrt1qmaxsendswitch"
+        val amount = 100_000uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        val finishEstimate = CompletableDeferred<Unit>()
+        balanceState.value = BalanceState(maxSendOnchainSats = amount)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.doSuspendableAnswer {
+            finishEstimate.await()
+            Result.success(99_500uL)
+        }
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = amount,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+        sut.switchToLightning()
+        advanceUntilIdle()
+        finishEstimate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(amount, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+    }
+
+    @Test
+    fun `switching to lightning clears max when the invoice amount replaces it`() = test {
+        val bolt11 = "lnbcrt1maxswitch"
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 10_000u),
+                amount = 100_000uL,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+
+        sut.switchToLightning()
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+    }
+
+    @Test
+    fun `returning to savings keeps the invoice amount that replaced max on spending`() = test {
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 99_000uL, maxSendLightningSats = 100_000uL)
+        whenever(lightningRepo.estimateMaxSendOnchain(anyOrNull(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.success(99_000uL))
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                decodedInvoice = lightningInvoice("lnbcrt1maxfixed", amountSats = 10_000u),
+                amount = 99_000uL,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `selecting savings keeps a max the selected speed affords above the cached max`() = test {
+        val address = "bcrt1qmaxsavings"
+        val maxAtSlow = 100_100uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL, maxSendLightningSats = 200_000uL)
+        whenever(
+            lightningRepo.estimateMaxSendOnchain(address = address, speed = TransactionSpeed.Slow, feeRates = feeRates)
+        ).thenReturn(Result.success(maxAtSlow))
+        setSendState(
+            SendUiState(
+                address = address,
+                isUnified = true,
+                amount = maxAtSlow,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Slow,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(maxAtSlow, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isMaxAmount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `selecting savings marks an exact amount above the selected speed max invalid`() = test {
+        val address = "bcrt1qexactsavings"
+        val requested = 99_800uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL, maxSendLightningSats = 200_000uL)
+        whenever(
+            lightningRepo.estimateMaxSendOnchain(address = address, speed = TransactionSpeed.Fast, feeRates = feeRates)
+        ).thenReturn(Result.success(99_500uL))
+        whenever(formatMoneyValue(any())).thenReturn("300 sats")
+        setSendState(
+            SendUiState(
+                address = address,
+                isUnified = true,
+                amount = requested,
+                payMethod = SendMethod.LIGHTNING,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(requested, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `selecting savings checks the cached max when the selected speed max cannot be estimated`() = test {
+        val address = "bcrt1qsavingsnoestimate"
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever(
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            )
+        ).thenReturn(Result.failure(AppError("no estimate")))
+        setSendState(
+            SendUiState(
+                address = address,
+                isUnified = true,
+                amount = 50_000uL,
+                payMethod = SendMethod.LIGHTNING,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `max refresh does not restore the amount after it was edited`() = test {
+        val address = "bcrt1qmaxsendedited"
+        val cachedMax = 100_000uL
+        val feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        val finishEstimate = CompletableDeferred<Unit>()
+        balanceState.value = BalanceState(maxSendOnchainSats = cachedMax)
+        whenever {
+            lightningRepo.estimateMaxSendOnchain(
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+            )
+        }.doSuspendableAnswer {
+            finishEstimate.await()
+            Result.success(99_500uL)
+        }
+        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(20uL))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = cachedMax,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = feeRates,
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        sut.setSendEvent(SendEvent.AmountChange(1_000uL))
+        advanceUntilIdle()
+        finishEstimate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+    }
+
+    @Test
+    fun `hardware max send keeps its available amount and skips the onchain max estimate`() = test {
+        val available = 50_000uL
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = available))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.thenReturn(Result.success(available))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = available,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                hardwareWalletId = HARDWARE_WALLET_ID,
+                hardwareWalletName = "Trezor",
+                hardwareAvailableSats = available,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                feeRates = FeeRates(fast = 20u, mid = 10u, slow = 5u),
+            ),
+        )
+
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        advanceUntilIdle()
+
+        assertEquals(available, sut.sendUiState.value.amount)
+        assertEquals(available, sut.sendUiState.value.hardwareAvailableSats)
+        assertTrue(sut.sendUiState.value.isMaxAmount)
+        verify(lightningRepo, never()).estimateMaxSendOnchain(anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test
@@ -14724,6 +22113,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             paymentDeadlineAt = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
         )
     }
 
@@ -14949,9 +22341,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
             sut.onRecoveredTransfer(original)
             advanceUntilIdle()
-            assertEquals(MainScreenEffect.Navigate(Routes.OrderDetail("original-order")), awaitItem())
+            assertEquals(MainScreenEffect.Navigate(Routes.ChannelDetail("original-order")), awaitItem())
         }
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `completed original spark funding closes payment pending and hands the deposit to spark`() = test {
+        val original = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "original-spark-funding", requestId = null,
+            orderId = null, address = "bcrt1qspark", amountSats = 1_000uL,
+            isMaxAmount = false, feeRateSatsPerVByte = 2uL, isTransfer = true,
+            channelId = null, tags = emptyList(), evidence = OnchainSendEvidence.Observed,
+            txid = "ab".repeat(32), localFollowupComplete = true,
+        )
+        sut.showPendingTransfer(original.copy(localFollowupComplete = false))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+
+        sut.mainScreenEffect.test {
+            sut.onRecoveredTransfer(original)
+            advanceUntilIdle()
+
+            assertEquals(MainScreenEffect.Navigate(Routes.Home, clearStack = true), expectMostRecentItem())
+        }
+        assertNull(sut.currentSheet.value)
+        verify(lightningRepo).followRecoveredSparkFunding(original)
+    }
+
+    @Test
+    fun `a recovered spark funding the funding screen settles only closes payment pending`() = test {
+        val original = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "original-spark-funding", requestId = null,
+            orderId = null, address = "bcrt1qspark", amountSats = 1_000uL,
+            isMaxAmount = false, feeRateSatsPerVByte = 2uL, isTransfer = true,
+            channelId = null, tags = emptyList(), evidence = OnchainSendEvidence.Observed,
+            txid = "ab".repeat(32), localFollowupComplete = true,
+        )
+        sut.showPendingTransfer(original.copy(localFollowupComplete = false))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(lightningRepo.isFundingFollowedOnScreen("original-spark-funding")).thenReturn(true)
+
+        sut.mainScreenEffect.test {
+            sut.onRecoveredTransfer(original)
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertNull(sut.currentSheet.value)
+        verify(lightningRepo, never()).followRecoveredSparkFunding(any())
     }
 
     @Test
@@ -14991,6 +22428,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `send pending pays a Spark exit's funding again only while the exit asks for it`() = test {
+        val original = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "exit-funding", requestId = null, orderId = null,
+            address = "bcrt1qexitfunding", amountSats = 5_000uL, isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+        )
+        var dispatched = 0
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
+            .doSuspendableAnswer { invocation ->
+                val authorize = invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)
+                runCatching {
+                    authorize(original)
+                    dispatched++
+                    OnchainSendOutcome.Accepted("ab".repeat(32))
+                }
+            }
+
+        assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isSuccess)
+        verify(sparkExitRepo).authorizePayAgain(original)
+        whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
+        assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
+        assertEquals(1, dispatched, "Paid again once the exit no longer asked")
+    }
+
+    @Test
     fun `recovery of a Blocktank order shows the sheet and broadcasts nothing`() = test {
         val order = to.bitkit.ext.mockOrder().copy(
             orderExpiresAt = (Clock.System.now() + 60.seconds).toString(),
@@ -15019,6 +22482,78 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(lightningRepo, never()).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
         assertEquals(Sheet.TransferUnavailable, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `ordinary lightning failure is shown while unrelated proof cleanup is unavailable`() = test {
+        val bolt11 = "lnbcrt1ordinaryfailure"
+        val cleanup = CompletableDeferred<Unit>()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
+            .thenReturn(Result.failure(NodeException.PaymentSendingFailed("no route")))
+        whenever(
+            paykitPaymentProofRepo.failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
+        ).doSuspendableAnswer {
+            cleanup.await()
+            Result.success(Unit)
+        }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+        try {
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertTrue(awaitItem() is SendEffect.NavigateToError)
+                verify(paykitPaymentProofRepo, never()).failLightningPayment(any(), anyOrNull<PaykitPaymentRequestId>())
+                verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = null)
+            }
+        } finally {
+            cleanup.complete(Unit)
+        }
+    }
+
+    @Test
+    fun `ordinary lightning pending state is shown while unrelated proof reconciliation is unavailable`() = test {
+        val bolt11 = "lnbcrt1ordinarypending"
+        val paymentHash = "pending_hash"
+        val reconciliation = CompletableDeferred<Unit>()
+        var submitted = false
+        isPaykitEnabled.value = true
+        pubkyPublicKey.value = testPublicKey
+        runCurrent()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).doSuspendableAnswer {
+            submitted = true
+            Result.failure(PaymentPendingException(paymentHash))
+        }
+        whenever(paykitPaymentProofRepo.reconcile()).doSuspendableAnswer {
+            if (submitted) reconciliation.await()
+        }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+        try {
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertEquals(SendEffect.NavigateToPending(paymentHash, 1000), awaitItem())
+                verify(pendingPaymentRepo).track(paymentHash)
+                verify(lightningRepo).payInvoice(bolt11 = bolt11, sats = null)
+            }
+        } finally {
+            reconciliation.complete(Unit)
+        }
     }
 
     @Test
@@ -15054,6 +22589,110 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(privatePaykitRepo).consumePrivatePaymentList(contactKey, privateContext)
+    }
+
+    @Test
+    fun `spark send that settled before the watch started completes without pending`() = test {
+        val bolt11 = "lnbcrt1sparktospark"
+        val paymentHash = "spark_hash"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = paymentHash,
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            ),
+        )
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT.inWholeMilliseconds + 1_000)
+        runCurrent()
+
+        verify(pendingPaymentRepo, never()).track(paymentHash)
+    }
+
+    @Test
+    fun `pending spark send whose success was handled before it was tracked resolves as sent`() = test {
+        val bolt11 = "lnbcrt1sparkpending"
+        val paymentHash = "spark_hash"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        // Spark's success was handled after the send returned pending, before the send screen tracked it.
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenReturn(
+            Event.PaymentSuccessful(
+                paymentId = paymentHash,
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            ),
+        )
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(pendingPaymentRepo).track(paymentHash)
+        verify(pendingPaymentRepo).resolve(PendingPaymentResolution.Success(paymentHash))
+    }
+
+    @Test
+    fun `pending spark send resolved as sent leaves the next send's contact alone`() = test {
+        val bolt11 = "lnbcrt1sparkpending"
+        val paymentHash = "spark_hash"
+        val nextContactKey = "pubkynext"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
+            .thenReturn(Result.failure(PaymentPendingException(paymentHash)))
+        // The send screen moved on to a payment to a contact before the pending send's success was read.
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).thenAnswer {
+            setActiveContactPaymentContext(nextContactKey)
+            Event.PaymentSuccessful(
+                paymentId = paymentHash,
+                paymentHash = paymentHash,
+                paymentPreimage = "preimage",
+                feePaidMsat = 0uL,
+            )
+        }
+        whenever(pendingPaymentRepo.isPending(paymentHash)).thenReturn(true)
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verify(pendingPaymentRepo).resolve(PendingPaymentResolution.Success(paymentHash))
+        assertEquals(nextContactKey, activeContactPaymentContext()?.publicKey)
+        verify(activityRepo, never()).setContact(
+            contactPublicKey = eq(nextContactKey),
+            forPaymentId = eq(paymentHash),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
     }
 
     @Test
@@ -15323,6 +22962,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark becoming ready republishes the paykit lightning endpoints`() = test {
+        enablePublicPaykitSharing()
+        advanceUntilIdle()
+        clearInvocations(publicPaykitRepo, privatePaykitRepo)
+
+        isSparkReady.value = true
+        advanceUntilIdle()
+
+        verify(publicPaykitRepo).requestLightningRefresh(anyOrNull(), anyOrNull())
+        verify(privatePaykitRepo).refreshKnownSavedContactEndpoints(
+            eq("spark ready"),
+            eq(true),
+            any(),
+            anyOrNull(),
+        )
+    }
+
+    @Test
     fun `forced public refresh survives deferred initial restoration without another channel event`() = test {
         enablePublicPaykitSharing()
         pubkyPublicKey.value = null
@@ -15548,7 +23205,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `changing speed resets selected utxos from previous rate`() = test {
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .thenReturn(Result.success(200uL))
         whenever { lightningRepo.determineUtxosToSpend(any(), any()) }
             .thenReturn(null)
@@ -15579,7 +23236,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `changing speed keeps previous onchain fee while estimates refresh`() = test {
         val feeEstimateStarted = CompletableDeferred<Unit>()
         val finishFeeEstimate = CompletableDeferred<Unit>()
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .doSuspendableAnswer {
                 feeEstimateStarted.complete(Unit)
                 finishFeeEstimate.await()
@@ -15651,7 +23308,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyPublicKey.value = testPublicKey
         advanceUntilIdle()
 
-        verify(publicPaykitRepo).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
         verify(privatePaykitRepo, never()).scheduleSavedContactPreparation(any<Collection<String>>(), any())
         verify(privatePaykitRepo, never()).pruneUnsavedContactState(any<Collection<String>>(), any())
 
@@ -15667,7 +23324,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(privatePaykitRepo).scheduleSavedContactPreparation(any<Collection<String>>(), any())
         verify(privatePaykitRepo).pruneUnsavedContactState(any<Collection<String>>(), any())
         verify(paykitPaymentRequestRepo).refreshEligibleTargets(any(), eq(true))
-        verify(publicPaykitRepo, never()).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo, never()).syncPaykitApp(isNull(), eq(Priority.Background), any())
     }
 
     @Test
@@ -15676,23 +23333,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true)
         advanceUntilIdle()
         clearInvocations(publicPaykitRepo)
-        whenever(publicPaykitRepo.syncPaykitApp(isNull(), canSync = any())).thenReturn(
+        whenever(publicPaykitRepo.syncPaykitApp(isNull(), eq(Priority.Background), any())).thenReturn(
             Result.failure(IllegalStateException("network unavailable")),
             Result.success(Unit),
         )
 
         pubkyPublicKey.value = testPublicKey
         advanceUntilIdle()
-        verify(publicPaykitRepo).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
 
         pubkyContactsLoadVersion.value = 1L
         advanceUntilIdle()
-        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), eq(Priority.Background), any())
 
         val contact = PubkyProfile.placeholder("pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg")
         pubkyContacts.value = listOf(contact)
         advanceUntilIdle()
-        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), eq(Priority.Background), any())
         verify(privatePaykitRepo).scheduleSavedContactPreparation(eq(setOf(contact.publicKey)), any())
     }
 
@@ -15702,7 +23359,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         settingsData.update { it.copy(sharesPrivatePaykitEndpoints = true) }
         advanceUntilIdle()
         val publication = CompletableDeferred<Unit>()
-        whenever(publicPaykitRepo.syncPaykitApp(isNull(), canSync = any())).doSuspendableAnswer {
+        whenever(publicPaykitRepo.syncPaykitApp(isNull(), eq(Priority.Background), any())).doSuspendableAnswer {
             publication.await()
             Result.success(Unit)
         }
@@ -15710,7 +23367,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         pubkyPublicKey.update { testPublicKey }
         runCurrent()
-        verify(publicPaykitRepo).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
 
         val contact = PubkyProfile.placeholder("pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg")
         pubkyContacts.update { listOf(contact) }
@@ -15763,14 +23420,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         val publication = CompletableDeferred<Unit>()
         var canSync: (suspend () -> Boolean)? = null
-        whenever(publicPaykitRepo.syncPaykitApp(isNull(), canSync = any())).doSuspendableAnswer {
-            canSync = it.getArgument(1)
+        whenever(publicPaykitRepo.syncPaykitApp(isNull(), eq(Priority.Background), any())).doSuspendableAnswer {
+            canSync = it.getArgument(2)
             publication.await()
             Result.success(Unit)
         }
         pubkyPublicKey.update { testPublicKey }
         runCurrent()
-        verify(publicPaykitRepo).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
         assertTrue(checkNotNull(canSync).invoke())
 
         whenever(pubkyRepo.isCurrent(any())).thenReturn(false)
@@ -15787,7 +23444,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             listOf(PubkyProfile.placeholder("pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"))
         }
         advanceUntilIdle()
-        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo, times(2)).syncPaykitApp(isNull(), eq(Priority.Background), any())
     }
 
     @Test
@@ -15881,6 +23538,110 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         } finally {
             sut.stopPaykitPaymentRequestPolling()
         }
+    }
+
+    @Test
+    fun `payment request picker checks recipients only after saved contacts load`() = test {
+        enablePaykitUi()
+        pubkyPublicKey.update { testPublicKey }
+        pubkyIsLoadingContacts.update { true }
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo)
+
+        sut.showPaymentRequestRecipient()
+        runCurrent()
+        verify(paykitPaymentRequestRepo, never()).refreshEligibleTargets(any(), any())
+        verify(paykitPaymentRequestRepo, never()).markEligibleTargetsUnknown()
+
+        pubkyContactsLoadCompletionVersion.update { 1L }
+        pubkyIsLoadingContacts.update { false }
+        runCurrent()
+        verify(paykitPaymentRequestRepo, never()).refreshEligibleTargets(any(), any())
+        verify(paykitPaymentRequestRepo, atLeastOnce()).markEligibleTargetsUnknown()
+
+        pubkyContactsLoadVersion.update { 1L }
+        sut.showPaymentRequestRecipient()
+        runCurrent()
+        verify(paykitPaymentRequestRepo, atLeastOnce()).refreshEligibleTargets(any(), eq(true))
+    }
+
+    @Test
+    fun `recipient picker fails when the contacts load it waits for is cancelled`() = test {
+        enablePaykitUi()
+        pubkyPublicKey.update { testPublicKey }
+        pubkyIsLoadingContacts.update { true }
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo)
+
+        sut.showSubscriptionCreator()
+        runCurrent()
+        verify(paykitPaymentRequestRepo, never()).markEligibleTargetsUnknown()
+
+        pubkyIsLoadingContacts.update { false }
+        runCurrent()
+
+        verify(paykitPaymentRequestRepo).markEligibleTargetsUnknown()
+        verify(paykitPaymentRequestRepo, never()).refreshEligibleTargets(any(), any())
+    }
+
+    @Test
+    fun `subscription recipient picker without a profile shows no eligible contact`() = test {
+        enablePaykitUi()
+        isRestoringPubkySession.update { false }
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo)
+
+        sut.showSubscriptionCreator()
+        runCurrent()
+
+        verify(paykitPaymentRequestRepo).markNoEligibleTargets()
+        verify(paykitPaymentRequestRepo, never()).refreshEligibleTargets(any(), any())
+    }
+
+    @Test
+    fun `recipient picker while the profile is still signing in fails at once`() = test {
+        enablePaykitUi()
+        isRestoringPubkySession.update { true }
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo)
+
+        sut.showPaymentRequestRecipient()
+        runCurrent()
+
+        verify(paykitPaymentRequestRepo).markEligibleTargetsUnknown()
+        verify(paykitPaymentRequestRepo, never()).markNoEligibleTargets()
+    }
+
+    @Test
+    fun `recipient picker for a profile whose session failed to restore fails instead of showing no contacts`() = test {
+        enablePaykitUi()
+        isRestoringPubkySession.update { false }
+        whenever(pubkyRepo.hasIdentity()).thenReturn(true)
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo)
+
+        sut.showSubscriptionCreator()
+        runCurrent()
+
+        verify(paykitPaymentRequestRepo).markEligibleTargetsUnknown()
+        verify(paykitPaymentRequestRepo, never()).markNoEligibleTargets()
+    }
+
+    @Test
+    fun `reopening the recipient picker retries a failed contacts load`() = test {
+        enablePaykitUi()
+        pubkyPublicKey.update { testPublicKey }
+        pubkyContactsLoadCompletionVersion.update { 1L }
+        runCurrent()
+        clearInvocations(paykitPaymentRequestRepo, pubkyRepo)
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { pubkyContactsLoadVersion.update { 1L } }
+
+        sut.showPaymentRequestRecipient()
+        runCurrent()
+
+        verify(paykitPaymentRequestRepo).markEligibleTargetsLoading()
+        verify(pubkyRepo).loadContacts()
+        verify(paykitPaymentRequestRepo, atLeastOnce()).refreshEligibleTargets(any(), eq(true))
     }
 
     @Test
@@ -16029,7 +23790,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(privatePaykitRepo).handleReceivedPayment("received-hash")
         verify(paykitPaymentRequestRepo, never()).refresh(any(), any())
         val publicationAdmission = argumentCaptor<() -> Boolean>()
-        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(eq("received-hash"), publicationAdmission.capture())
+        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(
+            eq("received-hash"),
+            publicationAdmission.capture(),
+            any(),
+        )
         assertFalse(publicationAdmission.firstValue())
         isProfileDeletionInProgress.value = false
         assertTrue(publicationAdmission.firstValue())
@@ -16273,7 +24038,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(publicPaykitRepo).syncPublishedEndpoints(eq(false), eq(Priority.Ordered), any())
-        verify(publicPaykitRepo, never()).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo, never()).syncPaykitApp(isNull(), eq(Priority.Background), any())
         assertFalse(settingsData.value.publicPaykitCleanupPending)
         verify(privatePaykitRepo).retryPendingEndpointRemoval(eq(emptyList()), any())
     }
@@ -16319,7 +24084,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.refreshPrivatePaykitEndpoints()
         advanceUntilIdle()
 
-        verify(publicPaykitRepo).syncPaykitApp(isNull(), canSync = any())
+        verify(publicPaykitRepo).syncPaykitApp(isNull(), eq(Priority.Background), any())
     }
 
     private suspend fun TestScope.confirmCurrentPayment() {
@@ -16329,16 +24094,69 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
     }
 
-    private suspend fun stubSuccessfulOnchainSend(address: String, sats: ULong, txId: String = "txid") {
-        stubOnchainSend(address, sats, Result.success(OnchainSendOutcome.Accepted(txId)), broadcastTxId = txId)
+    private suspend fun TestScope.openOnchainConfirm(
+        reviewedFeeSats: Long,
+        request: PaykitPaymentRequest? = null,
+        privateContext: PrivatePaykitPaymentContext? = null,
+    ) {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(formatMoneyValue(any())).thenReturn("9")
+        whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_title))
+            .thenReturn("Fees changed")
+        whenever(context.getString(R.string.lightning__spending_confirm__fees_changed_network))
+            .thenReturn("Fees are {amount} higher")
+        whenever(context.getString(R.string.wallet__send_fee_changed_not_sent))
+            .thenReturn("Fee changed, payment not sent")
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        if (request != null) {
+            whenever(paykitPaymentRequestRepo.accept(request)).thenReturn(Result.success(Unit))
+            setActiveContactPaymentContext(testPublicKey, privateContext, request)
+        }
+        setSendState(
+            SendUiState(
+                address = PREPARED_FEE_ADDRESS,
+                amount = request?.amount?.atomic ?: 1_000uL,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                isPaymentRequest = request != null,
+                onchainFeeUi = OnchainFeeUi(sats = reviewedFeeSats),
+            ),
+        )
     }
 
-    private suspend fun stubOnchainSend(
-        address: String,
-        sats: ULong,
-        result: Result<OnchainSendOutcome>,
-        invokeBeforeSendAttempt: Boolean = true,
-        broadcastTxId: String? = null,
+    /**
+     * Stands in for the repository's prepared send: a mining fee above the approved one is handed to the reviewer,
+     * and only its return lets the same prepared transaction be broadcast.
+     */
+    private fun TestScope.settlePreparedPayment() {
+        // Short of the review's own timeout, which advanceUntilIdle would run into.
+        advanceTimeBy(5.seconds)
+        runCurrent()
+    }
+
+    private fun TestScope.confirmPreparedPayment() {
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        settlePreparedPayment()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        settlePreparedPayment()
+    }
+
+    private fun verifyFeeChangedNotSentToast() {
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(Toast.ToastType.WARNING, it.type)
+                assertEquals("Fees changed", it.title)
+                assertEquals("Fee changed, payment not sent", it.description)
+            },
+        )
+    }
+
+    private suspend fun stubPreparedOnchainSend(
+        preparedFeeSats: ULong,
+        beforeReview: () -> Unit = {},
+        onBroadcast: () -> Unit,
     ) {
         whenever {
             lightningRepo.sendOnChain(
@@ -16359,12 +24177,134 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 payerIdentity = anyOrNull(),
                 paymentDeadlineAt = anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+            )
+        }.doSuspendableAnswer { invocation ->
+            runSuspendCatching {
+                invocation.getArgument<suspend () -> Unit>(9)()
+                val approvedFeeSats = requireNotNull(invocation.getArgument<ULong?>(17))
+                if (preparedFeeSats > approvedFeeSats) {
+                    val receipt = OnchainPreparedReceipt(
+                        txid = "txid",
+                        inputs = listOf(OnchainSendInput("11".repeat(32), 0u)),
+                        address = invocation.getArgument(0),
+                        amountSats = invocation.getArgument<Long>(1).toULong(),
+                        feeRateSatsPerVByte = 1uL,
+                        miningFeeSats = preparedFeeSats,
+                    )
+                    val review = requireNotNull(invocation.getArgument<(suspend (OnchainPreparedReceipt) -> Unit)?>(18))
+                    beforeReview()
+                    runSuspendCatching { review(receipt) }.getOrElse { throw OnchainSendNotDispatchedError(it) }
+                }
+                onBroadcast()
+                OnchainSendOutcome.Accepted("txid")
+            }
+        }
+    }
+
+    private suspend fun verifyOnchainSendCount(count: Int) {
+        verify(lightningRepo, times(count)).sendOnChain(
+            address = any(),
+            sats = any(),
+            speed = anyOrNull(),
+            utxosToSpend = anyOrNull(),
+            feeRates = anyOrNull(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            isMaxAmount = any(),
+            tags = any(),
+            beforeSendAttempt = any(),
+            onBroadcast = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            transferContext = anyOrNull(),
+            payerIdentity = anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+        )
+    }
+
+    private suspend fun stubSuccessfulOnchainSend(address: String, sats: ULong, txId: String = "txid") {
+        stubOnchainSend(address, sats, Result.success(OnchainSendOutcome.Accepted(txId)), broadcastTxId = txId)
+    }
+
+    private suspend fun verifyOnchainSend(
+        address: String,
+        sats: ULong,
+        speed: TransactionSpeed,
+        feeRates: FeeRates,
+        isMaxAmount: Boolean,
+    ) {
+        verify(lightningRepo).sendOnChain(
+            address = eq(address),
+            sats = eq(sats),
+            speed = eq(speed),
+            utxosToSpend = isNull(),
+            feeRates = eq(feeRates),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            isMaxAmount = eq(isMaxAmount),
+            tags = any(),
+            beforeSendAttempt = any(),
+            onBroadcast = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            transferContext = anyOrNull(),
+            payerIdentity = anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+        )
+    }
+
+    private suspend fun stubOnchainSend(
+        address: String,
+        sats: ULong,
+        result: Result<OnchainSendOutcome>,
+        invokeBeforeSendAttempt: Boolean = true,
+        broadcastTxId: String? = null,
+        beforeRecheck: (() -> Unit)? = null,
+    ) {
+        whenever {
+            lightningRepo.sendOnChain(
+                address = any(),
+                sats = any(),
+                speed = anyOrNull(),
+                utxosToSpend = anyOrNull(),
+                feeRates = anyOrNull(),
+                isTransfer = any(),
+                channelId = anyOrNull(),
+                isMaxAmount = any(),
+                tags = any(),
+                beforeSendAttempt = any(),
+                onBroadcast = any(),
+                requestId = anyOrNull(),
+                orderId = anyOrNull(),
+                transferContext = anyOrNull(),
+                payerIdentity = anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
             )
         }.doSuspendableAnswer { invocation ->
             kotlin.check(invocation.getArgument<String>(0) == address)
             kotlin.check(invocation.getArgument<Long>(1).toULong() == sats)
             runSuspendCatching {
                 if (invokeBeforeSendAttempt) invocation.getArgument<suspend () -> Unit>(9)()
+                beforeRecheck?.let {
+                    it()
+                    runSuspendCatching { invocation.getArgument<suspend () -> Unit>(19)() }
+                        .getOrElse { error -> throw OnchainSendNotDispatchedError(error) }
+                }
                 if (broadcastTxId != null) invocation.getArgument<suspend (String) -> Unit>(10)(broadcastTxId)
                 result.getOrThrow()
             }
@@ -16437,6 +24377,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubLightningScan(bolt11 = bolt11, amountSats = amountSats, payeeNodeId = payeeNodeId)
     }
 
+    private suspend fun stubBip21Scan(uri: String) {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000uL)
+        whenever { coreService.decode(uri) }.thenReturn(
+            Scanner.OnChain(
+                OnChainInvoice(
+                    address = REGTEST_ADDRESS,
+                    amountSatoshis = 3500uL,
+                    label = null,
+                    message = "bitcoin:donation",
+                    params = mapOf("message" to "bitcoin:donation"),
+                )
+            )
+        )
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(
+                address = REGTEST_ADDRESS,
+                network = NetworkType.REGTEST,
+                addressType = AddressType.P2WPKH,
+            )
+        )
+    }
+
     private fun nonOnchainPaymentScans() = listOf(
         "lnbcrt1hardware" to Scanner.Lightning(lightningInvoice("lnbcrt1hardware", 1_000uL)),
         "lnurl1hardware" to Scanner.LnurlPay(
@@ -16479,6 +24441,1056 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         return privateContext
     }
+
+    @Test
+    fun `swap routed contact payment waits on its hold payment and tags it`() = test {
+        val activityV1 = mock<LightningActivity> {
+            on { value } doReturn SWAP_DEBIT_SATS
+            on { fee } doReturn 0u
+        }
+        val activity = mock<BitkitActivity.Lightning> { on { v1 } doReturn activityV1 }
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
+            .thenReturn(Result.success(activity))
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.success(SWAP_CLAIM_TXID))
+        whenever(
+            preActivityMetadataRepo.savePreActivityMetadata(
+                id = eq(SWAP_HOLD_HASH),
+                paymentHash = eq(SWAP_HOLD_HASH),
+                txId = anyOrNull(),
+                address = eq(REGTEST_ADDRESS),
+                isReceive = eq(false),
+                tags = eq(listOf("rent")),
+                feeRate = anyOrNull(),
+                isTransfer = any(),
+                channelId = anyOrNull(),
+                walletId = any(),
+            ),
+        ).thenReturn(Result.success(Unit))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            assertEquals(swapRouteQuote(), sut.sendUiState.value.paykitSwapRoute?.quote)
+            sut.addTagToSelected("rent")
+            confirmCurrentPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+
+            emitNodeEvent(
+                Event.PaymentSuccessful(
+                    paymentId = SWAP_HOLD_HASH,
+                    paymentHash = SWAP_HOLD_HASH,
+                    paymentPreimage = "preimage",
+                    feePaidMsat = 0uL,
+                ),
+            )
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        // The Pending screen shows Bitcoin Sent on the hold payment's resolution.
+        verify(pendingPaymentRepo).resolve(check { assertIs<PendingPaymentResolution.Success>(it) })
+        verify(activityRepo).setContact(
+            contactPublicKey = eq(testPublicKey),
+            forPaymentId = eq(SWAP_HOLD_HASH),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
+        verify(preActivityMetadataRepo).savePreActivityMetadata(
+            id = eq(SWAP_HOLD_HASH),
+            paymentHash = eq(SWAP_HOLD_HASH),
+            txId = anyOrNull(),
+            address = eq(REGTEST_ADDRESS),
+            isReceive = eq(false),
+            tags = eq(listOf("rent")),
+            feeRate = anyOrNull(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            walletId = any(),
+        )
+    }
+
+    @Test
+    fun `swap route pairs the address with the method of the endpoint it came from`() = test {
+        val taprootAddress = "bcrt1ptaproot"
+        whenever(coreService.decode(taprootAddress)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(taprootAddress, 0u, null, null, null)),
+        )
+        openSwapRoutedContactPayment(
+            endpoints = listOf(
+                Endpoint(MethodId.P2tr, taprootAddress, rawPayload = ""),
+                Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
+            ),
+        )
+
+        assertEquals(
+            PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS),
+            sut.sendUiState.value.paykitSwapRoute?.endpoint,
+        )
+    }
+
+    @Test
+    fun `spark balance short of a contact payment falls back to a swap quote`() = test {
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalOverBalance()))
+        openSwapRoutedContactPayment()
+        assertNull(sut.sendUiState.value.paykitSwapRoute)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+
+        verify(paykitRouteRepo).route(eq(SWAP_DELIVERED_SATS), any(), any(), eq(0uL), eq(true))
+        assertEquals(swapRouteQuote(), sut.sendUiState.value.paykitSwapRoute?.quote)
+        assertNull(sut.sendUiState.value.paykitRoute?.serviceLeg)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `smaller amount after a swap quote takes the spark leg and clears the quote`() = test {
+        val leg = sparkRouteLeg(REGTEST_ADDRESS)
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalOverBalance()))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            assertEquals(swapRouteQuote(), sut.sendUiState.value.paykitSwapRoute?.quote)
+
+            whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+                .thenReturn(Result.success(PaykitRoute.Service(leg)))
+            sut.setSendEvent(SendEvent.AmountChange(leg.deliveredSat))
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+
+        verify(paykitRouteRepo).route(eq(leg.deliveredSat), any(), any(), eq(0uL), eq(true))
+        assertNull(sut.sendUiState.value.paykitSwapRoute)
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        verify(pubkySwapsRouteRepo, times(1)).route(any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `spark withdrawal settling to another contact still falls back to a swap quote`() = test {
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any())).thenReturn(
+            Result.failure(SparkError.WithdrawalPending(address = "bcrt1qothercontact", contact = "other-contact")),
+        )
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+
+        assertEquals(swapRouteQuote(), sut.sendUiState.value.paykitSwapRoute?.quote)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `spark withdrawal settling to this contact keeps the swap fallback off`() = test {
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any())).thenReturn(
+            Result.failure(SparkError.WithdrawalPending(address = REGTEST_ADDRESS, contact = testPublicKey)),
+        )
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+        verify(pubkySwapsRouteRepo, never()).route(any(), any(), any(), any(), any())
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteSettlingToast", it.testTag) })
+    }
+
+    @Test
+    fun `swap route quote failure stays on the amount screen`() = test {
+        openSwapRoutedContactPayment(quote = Result.failure(AppError("no provider")))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+        assertFalse(sut.sendUiState.value.isLoading)
+        verify(pubkySwapsRouteRepo, never()).commit(any())
+    }
+
+    @Test
+    fun `swap route hold payment failure never awaits the claim`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.failure(AppError("no route")))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmCurrentPayment()
+            assertEquals(SendRetryRoute.Amount, assertIs<SendEffect.NavigateToError>(awaitItem()).retryRoute)
+            expectNoEvents()
+        }
+        verify(pubkySwapsRouteRepo, never()).awaitClaim(any(), any(), anyOrNull())
+        verify(pubkySwapsRouteRepo).dropFailedSwap(SWAP_ID)
+    }
+
+    @Test
+    fun `swap route hold payment with an unknown outcome stays pending`() = test {
+        val privateContext = PrivatePaykitPaymentContext(mapOf(MethodId.P2wpkh.rawValue to REGTEST_ADDRESS), 7uL)
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.failure(PaymentPendingException(SWAP_HOLD_HASH)))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment(privatePaymentContext = privateContext)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pendingPaymentRepo).track(SWAP_HOLD_HASH)
+        verify(pubkySwapsRouteRepo).awaitClaim(eq(SWAP_ID), any(), anyOrNull())
+        verify(privatePaykitRepo, never()).releasePrivatePaymentList(testPublicKey, privateContext)
+    }
+
+    @Test
+    fun `swap route hold payment failure event stops awaiting the claim`() = test {
+        var claimCancelled = false
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                claimCancelled = true
+            }
+        }
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            assertFalse(claimCancelled)
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+            expectNoEvents()
+        }
+        assertTrue(claimCancelled)
+        // The repo stops advancing the swap only on a hold payment that failed, never on a cancelled watch.
+        verify(pubkySwapsRouteRepo).awaitClaim(
+            eq(SWAP_ID),
+            any(),
+            check<Job> {
+                assertTrue(it.isCompleted)
+                assertFalse(it.isCancelled)
+            },
+        )
+        verify(pendingPaymentRepo).resolve(check { assertIs<PendingPaymentResolution.Failure>(it) })
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `swap route hold payment failing before it returns stays on its failure`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())).doSuspendableAnswer {
+            emitSwapHoldPaymentFailed()
+            Result.success(SWAP_HOLD_HASH)
+        }
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            val effects = cancelAndConsumeRemainingEvents()
+            assertFalse(swapHoldPending() in effects.map { (it as? app.cash.turbine.Event.Item)?.value }, "$effects")
+        }
+        verify(pendingPaymentRepo, never()).track(SWAP_HOLD_HASH)
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+    }
+
+    @Test
+    fun `swap route hold payment failing before it returns opens the error once its handler catches up`() = test {
+        val activityRefreshed = CompletableDeferred<Unit>()
+        whenever { activityRepo.handlePaymentEvent(SWAP_HOLD_HASH) }.doSuspendableAnswer { activityRefreshed.await() }
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())).doSuspendableAnswer {
+            emitSwapHoldPaymentFailed()
+            Result.success(SWAP_HOLD_HASH)
+        }
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            activityRefreshed.complete(Unit)
+            advanceBeforeHoldWatchDeadline()
+            assertIs<SendEffect.NavigateToError>(awaitItem())
+            expectNoEvents()
+        }
+        verify(pendingPaymentRepo, never()).track(SWAP_HOLD_HASH)
+    }
+
+    @Test
+    fun `swap route hold payment failure retries from the amount without recommitting the quote`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            // The Pending screen hands its retry route to the error screen.
+            assertEquals(swapHoldPending(), awaitItem())
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+            assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+
+            sut.setSendEvent(SendEvent.ClearPayConfirmation)
+            confirmSwapRoutedPayment()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+        }
+        verify(pubkySwapsRouteRepo, times(1)).commit(SWAP_QUOTE_ID)
+    }
+
+    @Test
+    fun `swap route retried after its hold payment fails keeps the contact`() = test {
+        val privateContext = PrivatePaykitPaymentContext(mapOf(MethodId.P2wpkh.rawValue to REGTEST_ADDRESS), 7uL)
+        var consumed = false
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)).doSuspendableAnswer {
+            if (consumed) {
+                Result.failure(PrivatePaykitError.PaymentListAlreadyConsumed)
+            } else {
+                consumed = true
+                Result.success(Unit)
+            }
+        }
+        whenever(privatePaykitRepo.releasePrivatePaymentList(testPublicKey, privateContext)).doSuspendableAnswer {
+            consumed = false
+            Result.success(Unit)
+        }
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment(privatePaymentContext = privateContext)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+
+            // Retry on the error screen goes back to Amount, which quotes afresh before confirming.
+            sut.setSendEvent(SendEvent.ClearPayConfirmation)
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            emitSwapHoldPaymentSuccessful()
+            advanceBeforeHoldWatchDeadline()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo, times(2)).commit(SWAP_QUOTE_ID)
+        verify(privatePaykitRepo, times(2)).consumePrivatePaymentList(testPublicKey, privateContext)
+        verify(activityRepo).setContact(
+            contactPublicKey = eq(testPublicKey),
+            forPaymentId = eq(SWAP_HOLD_HASH),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
+    }
+
+    @Test
+    fun `swap route retry after a refused commit pays from the same private payment list`() = test {
+        val privateContext = PrivatePaykitPaymentContext(mapOf(MethodId.P2wpkh.rawValue to REGTEST_ADDRESS), 7uL)
+        var consumed = false
+        whenever(privatePaykitRepo.consumePrivatePaymentList(testPublicKey, privateContext)).doSuspendableAnswer {
+            if (consumed) {
+                Result.failure(PrivatePaykitError.PaymentListAlreadyConsumed)
+            } else {
+                consumed = true
+                Result.success(Unit)
+            }
+        }
+        whenever(privatePaykitRepo.releasePrivatePaymentList(testPublicKey, privateContext)).doSuspendableAnswer {
+            consumed = false
+            Result.success(Unit)
+        }
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID))
+            .thenReturn(Result.failure(AppError("quote_expired")), Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment(privatePaymentContext = privateContext)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertIs<SendEffect.NavigateToError>(awaitItem())
+
+            // Retry from Amount quotes afresh for the same contact.
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            sut.setSendEvent(SendEvent.ClearPayConfirmation)
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(privatePaykitRepo, times(2)).consumePrivatePaymentList(testPublicKey, privateContext)
+        verify(pubkySwapsRouteRepo, times(2)).commit(SWAP_QUOTE_ID)
+        verify(lightningRepo).payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())
+    }
+
+    @Test
+    fun `swap route refused commit clears the quote and retries from the amount`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.failure(AppError("quote_expired")))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(SendRetryRoute.Amount, assertIs<SendEffect.NavigateToError>(awaitItem()).retryRoute)
+            expectNoEvents()
+        }
+        assertNotNull(sut.currentSheet.value)
+        assertNotNull(activeContactPaymentContext())
+        assertNotNull(sut.sendUiState.value.paykitSwapRoute)
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+    }
+
+    @Test
+    fun `swap route claim failure fails the pending send`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.failure(AppError("refunded")))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmCurrentPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            expectNoEvents()
+        }
+        verify(pendingPaymentRepo).resolve(PendingPaymentResolution.Failure(SWAP_HOLD_HASH))
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `swap route claim leaves a payment edited in the same sheet untouched`() = test {
+        val claim = CompletableDeferred<Result<String>>()
+        val editedQuote = swapRouteQuote().copy(quoteId = "edited-quote", deliveredSat = SWAP_DELIVERED_SATS + 1_000u)
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer { claim.await() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any()))
+                .thenReturn(Result.success(PaykitRoute.Swap(editedQuote)))
+            sut.setSendEvent(SendEvent.AmountChange(editedQuote.deliveredSat))
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals("edited-quote", sut.sendUiState.value.paykitSwapRoute?.quote?.quoteId)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        sut.sendEffect.test {
+            claim.complete(Result.success(SWAP_CLAIM_TXID))
+            advanceBeforeHoldWatchDeadline()
+            expectNoEvents()
+        }
+        assertEquals("edited-quote", sut.sendUiState.value.paykitSwapRoute?.quote?.quoteId)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `swap route claim wait running out keeps the send pending`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.failure(PubkySwapClaimTimeoutException(SWAP_ID, AppError("awaiting lockup"))))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmCurrentPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            expectNoEvents()
+        }
+        verify(pendingPaymentRepo).track(SWAP_HOLD_HASH)
+        verify(preActivityMetadataRepo, never()).deletePreActivityMetadata(SWAP_HOLD_HASH)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+
+        // The hold payment settling later finishes the pending send.
+        sut.onSendSuccess(
+            NewTransactionSheetDetails(
+                type = NewTransactionSheetType.LIGHTNING,
+                direction = NewTransactionSheetDirection.SENT,
+                paymentHashOrTxId = SWAP_HOLD_HASH,
+                sats = SWAP_DELIVERED_SATS.toLong(),
+            ),
+        )
+        assertEquals(SWAP_HOLD_HASH, sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `swap route send backed out of mid-commit pays the contact once`() = test {
+        val commit = CompletableDeferred<Result<PubkySwapRoutePayment>>()
+        val claim = CompletableDeferred<Result<String>>()
+        val editedQuote = swapRouteQuote().copy(quoteId = "edited-quote", deliveredSat = SWAP_DELIVERED_SATS + 1_000u)
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).doSuspendableAnswer { commit.await() }
+        whenever(pubkySwapsRouteRepo.commit("edited-quote")).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer { claim.await() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            // Backing out of Confirm while the provider is slow to commit quotes a new amount afresh.
+            whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any()))
+                .thenReturn(Result.success(PaykitRoute.Swap(editedQuote)))
+            sut.setSendEvent(SendEvent.AmountChange(editedQuote.deliveredSat))
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            commit.complete(Result.success(swapRoutePayment()))
+            advanceBeforeHoldWatchDeadline()
+            // Backups and Paykit's background work do not wait for the claim.
+            assertFalse(paymentSubmissionActive.value)
+
+            // The first swap's hold payment is out, so confirming the new quote shows it instead of paying again.
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo, never()).commit("edited-quote")
+        verify(lightningRepo, times(1)).payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())
+    }
+
+    @Test
+    fun `swap route send switched between sources mid-commit pays the contact once`() = test {
+        val commit = CompletableDeferred<Result<PubkySwapRoutePayment>>()
+        val claim = CompletableDeferred<Result<String>>()
+        val freshQuote = swapRouteQuote().copy(quoteId = "fresh-quote")
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).doSuspendableAnswer { commit.await() }
+        whenever(pubkySwapsRouteRepo.commit("fresh-quote")).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer { claim.await() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            // Backing out of Confirm while the provider is slow to commit, Savings then Spending quotes afresh.
+            whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any()))
+                .thenReturn(Result.success(PaykitRoute.Swap(freshQuote)))
+            sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+            advanceBeforeHoldWatchDeadline()
+            sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+            advanceBeforeHoldWatchDeadline()
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            commit.complete(Result.success(swapRoutePayment()))
+            advanceBeforeHoldWatchDeadline()
+
+            // The first swap's hold payment is out, so confirming the fresh quote shows it instead of paying again.
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo, never()).commit("fresh-quote")
+        verify(lightningRepo, times(1)).payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull())
+    }
+
+    @Test
+    fun `swap route hold failing after the claim wait ran out retries for the same contact`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.failure(PubkySwapClaimTimeoutException(SWAP_ID, AppError("awaiting lockup"))))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+
+            // Retry on the error screen goes back to Amount, which quotes afresh before confirming.
+            sut.setSendEvent(SendEvent.ClearPayConfirmation)
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            emitSwapHoldPaymentSuccessful()
+            advanceBeforeHoldWatchDeadline()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo, times(2)).commit(SWAP_QUOTE_ID)
+        // Each hold is recorded before it goes out, so the swaps repo stops the swap whose hold fails.
+        verify(pubkySwapsRouteRepo, times(2)).watchHold(SWAP_ID, SWAP_HOLD_HASH)
+        verify(activityRepo).setContact(
+            contactPublicKey = eq(testPublicKey),
+            forPaymentId = eq(SWAP_HOLD_HASH),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
+    }
+
+    @Test
+    fun `swap route claim after dismissal leaves the next contact send untouched`() = test {
+        val claim = CompletableDeferred<Result<String>>()
+        val contactPaymentContextB = startSwapRoutedPaymentThenOpenNextContactSend(claim)
+
+        sut.sendEffect.test {
+            claim.complete(Result.success(SWAP_CLAIM_TXID))
+            emitSwapHoldPaymentSuccessful()
+            advanceBeforeHoldWatchDeadline()
+            expectNoEvents()
+        }
+        assertSame(contactPaymentContextB, activeContactPaymentContext())
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+        verify(toastManager).enqueue(check { assertEquals("PendingPaymentSucceededToast", it.testTag) })
+        verify(activityRepo).setContact(
+            contactPublicKey = eq(testPublicKey),
+            forPaymentId = eq(SWAP_HOLD_HASH),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
+        verify(activityRepo, never()).setContact(
+            contactPublicKey = eq(SWAP_NEXT_CONTACT_PUBLIC_KEY),
+            forPaymentId = any(),
+            syncLdkPayments = any(),
+            walletId = any(),
+        )
+    }
+
+    @Test
+    fun `swap route claim failure after dismissal keeps the next send open`() = test {
+        val claim = CompletableDeferred<Result<String>>()
+        val contactPaymentContextB = startSwapRoutedPaymentThenOpenNextContactSend(claim)
+        val sheetB = sut.currentSheet.value
+
+        claim.complete(Result.failure(AppError("refunded")))
+        advanceBeforeHoldWatchDeadline()
+
+        assertTrue(sheetB is Sheet.Send)
+        assertSame(sheetB, sut.currentSheet.value)
+        assertSame(contactPaymentContextB, activeContactPaymentContext())
+    }
+
+    @Test
+    fun `swap route hold failing after its sheet closed leaves no contact behind`() = test {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .thenReturn(Result.failure(PubkySwapClaimTimeoutException(SWAP_ID, AppError("awaiting lockup"))))
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            assertEquals(swapHoldPending(), awaitItem())
+            sut.hideSheet()
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertNull(sut.currentSheet.value)
+        assertNull(activeContactPaymentContext())
+    }
+
+    @Test
+    fun `swap route commit after dismissal leaves its hold payment off the next send`() = test {
+        val commit = CompletableDeferred<Result<PubkySwapRoutePayment>>()
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).doSuspendableAnswer { commit.await() }
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull()))
+            .doSuspendableAnswer { awaitCancellation() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            cancelAndIgnoreRemainingEvents()
+        }
+        sut.hideSheet()
+        advanceBeforeHoldWatchDeadline()
+        openSwapRoutedContactPayment()
+        val sheetB = sut.currentSheet.value
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            commit.complete(Result.success(swapRoutePayment()))
+            advanceBeforeHoldWatchDeadline()
+            assertNotNull(sut.sendUiState.value.paykitSwapRoute)
+            assertNull(sut.sendUiState.value.paykitSwapRoute?.holdPaymentHash)
+            emitSwapHoldPaymentFailed()
+            advanceBeforeHoldWatchDeadline()
+            expectNoEvents()
+        }
+        assertTrue(sheetB is Sheet.Send)
+        assertSame(sheetB, sut.currentSheet.value)
+    }
+
+    @Test
+    fun `swap route claim wait after dismissal lets the next send pay`() = test {
+        val claim = CompletableDeferred<Result<String>>()
+        val commitB = CompletableDeferred<Result<PubkySwapRoutePayment>>()
+        var commits = 0
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).doSuspendableAnswer {
+            if (++commits == 1) Result.success(swapRoutePayment()) else commitB.await()
+        }
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer { claim.await() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo).awaitClaim(eq(SWAP_ID), any(), anyOrNull())
+        sut.hideSheet()
+        advanceBeforeHoldWatchDeadline()
+        openSwapRoutedContactPayment(settle = { advanceBeforeHoldWatchDeadline() })
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceBeforeHoldWatchDeadline()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo, times(2)).commit(SWAP_QUOTE_ID)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+
+        // The first payment ending must not lift the guard of the second while it still pays.
+        claim.complete(Result.success(SWAP_CLAIM_TXID))
+        emitSwapHoldPaymentSuccessful()
+        advanceBeforeHoldWatchDeadline()
+        verify(toastManager).enqueue(check { assertEquals("PendingPaymentSucceededToast", it.testTag) })
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceBeforeHoldWatchDeadline()
+        verify(pubkySwapsRouteRepo, times(2)).commit(SWAP_QUOTE_ID)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    private suspend fun TestScope.startSwapRoutedPaymentThenOpenNextContactSend(
+        claim: CompletableDeferred<Result<String>>,
+    ): ContactPaymentContext? {
+        whenever(pubkySwapsRouteRepo.commit(SWAP_QUOTE_ID)).thenReturn(Result.success(swapRoutePayment()))
+        whenever(lightningRepo.payInvoice(eq(SWAP_HOLD_INVOICE), anyOrNull()))
+            .thenReturn(Result.success(SWAP_HOLD_HASH))
+        whenever(pubkySwapsRouteRepo.awaitClaim(eq(SWAP_ID), any(), anyOrNull())).doSuspendableAnswer { claim.await() }
+        openSwapRoutedContactPayment()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            confirmSwapRoutedPayment()
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(pubkySwapsRouteRepo).awaitClaim(eq(SWAP_ID), any(), anyOrNull())
+        sut.hideSheet()
+        advanceBeforeHoldWatchDeadline()
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = SWAP_NEXT_CONTACT_PUBLIC_KEY,
+            endpoints = listOf(Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = "")),
+        )
+        advanceBeforeHoldWatchDeadline()
+        return activeContactPaymentContext().also {
+            assertEquals(SWAP_NEXT_CONTACT_PUBLIC_KEY, it?.publicKey)
+        }
+    }
+
+    private fun TestScope.advanceBeforeHoldWatchDeadline() {
+        advanceTimeBy(1.days)
+        runCurrent()
+    }
+
+    private fun TestScope.confirmSwapRoutedPayment() {
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceBeforeHoldWatchDeadline()
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceBeforeHoldWatchDeadline()
+    }
+
+    private fun swapHoldPending() = SendEffect.NavigateToPending(
+        paymentHash = SWAP_HOLD_HASH,
+        amount = SWAP_DELIVERED_SATS.toLong(),
+        retryRoute = SendRetryRoute.Amount,
+    )
+
+    private suspend fun emitSwapHoldPaymentSuccessful() = emitNodeEvent(
+        Event.PaymentSuccessful(
+            paymentId = SWAP_HOLD_HASH,
+            paymentHash = SWAP_HOLD_HASH,
+            paymentPreimage = "preimage",
+            feePaidMsat = 0uL,
+        ),
+    )
+
+    private suspend fun emitSwapHoldPaymentFailed() = emitNodeEvent(
+        Event.PaymentFailed(
+            paymentId = SWAP_HOLD_HASH,
+            paymentHash = SWAP_HOLD_HASH,
+            reason = PaymentFailureReason.ROUTE_NOT_FOUND,
+        ),
+    )
+
+    @Test
+    fun `swap route answered direct switches the payment to savings`() = test {
+        openSwapRoutedContactPayment(
+            quote = Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertNull(sut.sendUiState.value.paykitSwapRoute)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
+    fun `swap route quote for a replaced send is discarded`() = test {
+        val quoted = CompletableDeferred<Result<PaykitRoute>>()
+        openSwapRoutedContactPayment()
+        whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any())).doSuspendableAnswer { quoted.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            runCurrent()
+            sut.resetSendState()
+            quoted.complete(Result.success(PaykitRoute.Swap(swapRouteQuote())))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertNull(sut.sendUiState.value.paykitSwapRoute)
+    }
+
+    @Test
+    fun `swap route quote after a wallet change is discarded without blocking continue`() = test {
+        val quoted = CompletableDeferred<Result<PaykitRoute>>()
+        openSwapRoutedContactPayment()
+        whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any())).doSuspendableAnswer { quoted.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            runCurrent()
+            walletGeneration++
+            quoted.complete(Result.success(PaykitRoute.Swap(swapRouteQuote())))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(sut.sendUiState.value.isLoading)
+        assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+    }
+
+    @Test
+    fun `swap routed contact returns to spending after picking savings`() = test {
+        openSwapRoutedContactPayment()
+
+        val spending = sut.sendUiState.value.fundingOptions.single { it.source == SendFundingSource.Spending }
+        assertTrue(spending.enabled)
+        sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+        advanceUntilIdle()
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+        advanceUntilIdle()
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+        assertEquals(swapRouteQuote(), sut.sendUiState.value.paykitSwapRoute?.quote)
+    }
+
+    @Test
+    fun `swap route amount edited while quoting needs a new quote before paying`() = test {
+        val quoted = CompletableDeferred<Result<PaykitRoute>>()
+        openSwapRoutedContactPayment()
+        whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any())).doSuspendableAnswer { quoted.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            runCurrent()
+            sut.setSendEvent(SendEvent.AmountChange(2_000uL))
+            quoted.complete(Result.success(PaykitRoute.Swap(swapRouteQuote())))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            assertEquals(2_000uL, sut.sendUiState.value.amount)
+            assertNull(sut.sendUiState.value.paykitSwapRoute?.quote)
+            confirmCurrentPayment()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+        }
+        verify(pubkySwapsRouteRepo, never()).commit(any())
+    }
+
+    @Test
+    fun `swap route fee shows again when confirm returns to spending`() = test {
+        openSwapRoutedContactPayment()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+            advanceUntilIdle()
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            sut.setSendEvent(SendEvent.PaymentMethodSwitch)
+            advanceUntilIdle()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(swapRouteQuote(), sut.sendUiState.value.activePaykitSwapRoute?.quote)
+        assertEquals(swapRouteQuote().totalFeeSat.toLong(), sut.sendUiState.value.lightningFeeSats)
+    }
+
+    private suspend fun TestScope.openSwapRoutedContactPayment(
+        quote: Result<PaykitRoute> = Result.success(PaykitRoute.Swap(swapRouteQuote())),
+        endpoints: List<Endpoint> = listOf(Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = "")),
+        // `advanceUntilIdle` fires the hold watch's timer, which ends a swap payment still awaiting its claim.
+        settle: TestScope.() -> Unit = { advanceUntilIdle() },
+        privatePaymentContext: PrivatePaykitPaymentContext? = null,
+    ) {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
+        whenever(pubkySwapsRouteRepo.route(any(), any(), any(), any(), any())).thenReturn(quote)
+        // The swap send waits on its hold payment as a pending payment.
+        doAnswer { doReturn(true).whenever(pendingPaymentRepo).isPending(SWAP_HOLD_HASH) }
+            .whenever(pendingPaymentRepo).track(SWAP_HOLD_HASH)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(coreService.decode(SWAP_HOLD_INVOICE)).thenReturn(
+            Scanner.Lightning(lightningInvoice(SWAP_HOLD_INVOICE, amountSats = SWAP_DEBIT_SATS)),
+        )
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            privatePaymentContext = privatePaymentContext,
+            endpoints = endpoints,
+        )
+        settle()
+        sut.setSendEvent(SendEvent.AmountChange(SWAP_DELIVERED_SATS))
+        settle()
+    }
+
+    private fun swapRouteQuote() = PubkySwapRouteQuote(
+        providerPubky = testPublicKey,
+        quoteId = SWAP_QUOTE_ID,
+        endpoint = PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS),
+        deliveredSat = SWAP_DELIVERED_SATS,
+        lockSat = SWAP_DELIVERED_SATS,
+        debitSat = SWAP_DEBIT_SATS,
+        serviceFeeSat = 100u,
+        providerOnchainFeeSat = 0u,
+        claimFeeSat = 0u,
+        totalFeeSat = 100u,
+        atomicity = "htlc",
+        validUntilUnix = 0u,
+        providersQuoted = 1u,
+    )
+
+    private fun swapRoutePayment() = PubkySwapRoutePayment(
+        swapId = SWAP_ID,
+        invoice = SWAP_HOLD_INVOICE,
+        debitSat = SWAP_DEBIT_SATS,
+        deliveredSat = SWAP_DELIVERED_SATS,
+        destinationAddress = REGTEST_ADDRESS,
+        htlcAddress = REGTEST_ADDRESS,
+        timeoutBlockHeight = 0u,
+        providerTakesWake = false,
+    )
 
     private fun lightningInvoice(
         bolt11: String,
@@ -16557,6 +25569,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         return mock {
             on { action }.thenReturn(Intent.ACTION_VIEW)
+            on { data }.thenReturn(uri)
+        }
+    }
+
+    private fun nfcTagIntent(value: String): Intent {
+        val uri = mock<Uri> {
+            on { toString() }.thenReturn(value)
+            on { scheme }.thenReturn(value.substringBefore(':'))
+        }
+        return mock {
+            on { action }.thenReturn(NfcAdapter.ACTION_NDEF_DISCOVERED)
             on { data }.thenReturn(uri)
         }
     }
@@ -16644,6 +25667,154 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return contexts[paymentHash]
     }
 
+    @Test
+    fun `the swipe keeps running while its payment is in flight`() = test {
+        val bolt11 = "lnbcrt1lockedpayment"
+        val paid = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).doSuspendableAnswer { paid.await() }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 60_000uL,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, 60_000uL),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+        assertTrue(sut.isSendSwipeRunning.value)
+
+        paid.complete(Result.failure(Exception("route not found")))
+        advanceUntilIdle()
+
+        assertFalse(sut.isSendSwipeRunning.value)
+    }
+
+    @Test
+    fun `a swipe of a closed send holds nothing`() = test {
+        val bolt11 = "lnbcrt1closedpayment"
+        val paid = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).doSuspendableAnswer { paid.await() }
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 60_000uL,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, 60_000uL),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        runCurrent()
+        assertTrue(sut.isSendSwipeRunning.value)
+        sut.hideSheet()
+        // A payment still finishing for the closed send holds no later send's confirm
+        assertFalse(sut.isSendSwipeRunning.value)
+        paid.complete(Result.failure(Exception("route not found")))
+        advanceUntilIdle()
+
+        assertFalse(sut.isSendSwipeRunning.value)
+    }
+
+    @Test
+    fun `a hardware confirm while the fee refreshes clears the pay confirmation`() = test {
+        setSendState(
+            SendUiState(
+                address = "bcrt1qverifyhardware",
+                amount = 60_000uL,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                hardwareWalletId = "hardware-wallet",
+                onchainFeeUi = OnchainFeeUi(sats = 150, isLoading = true),
+                shouldConfirmPay = true,
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
+    fun `a scan while the node starts uses QuickPay without the channel wait when Spark covers the amount`() = test {
+        val bolt11 = "lnbcrt1quickpaysparkstarting"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.canSendWithSpark(500u)).thenReturn(true)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
+        assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a fixed lnurl scan while the node starts uses QuickPay without the channel wait when Spark covers`() = test {
+        val input = "lnurl1quickpaysparkstarting"
+        val data =
+            LnurlPayData(input, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        enableQuickPay()
+        whenever(coreService.decode(input)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(1_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(1_000u)).thenReturn(true)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+
+        sut.onScanResult(input)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        assertEquals(QuickPayData.LnurlPay(sats = 1_000u, data = data), sut.quickPayData.value?.data)
+    }
+
+    @Test
+    fun `a unified scan while the node starts uses QuickPay without the channel wait when Spark covers`() = test {
+        val bolt11 = "lnbcrt1quickpaysparkunified"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        whenever(lightningRepo.canSendWithSpark(20_000u)).thenReturn(true)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        assertEquals(QuickPayData.Bolt11(sats = 20_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+    }
+
+    @Test
+    fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
+        val bolt11 = "lnbcrt1quickpayoffpeeroffline"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 20_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        val offlinePeerChannel = mock<ChannelDetails> { on { isUsable } doReturn false }
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(offlinePeerChannel),
+                )
+            )
+        )
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
+        verify(lightningRepo, times(1)).waitForUsableChannels()
+        assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun setSendState(state: SendUiState) {
         val field = AppViewModel::class.java.getDeclaredField("_sendUiState")
@@ -16675,8 +25846,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         method.invoke(sut)
     }
 
-    private fun hardwareWallet(fundingBalanceSats: ULong) = HwWallet(
-        id = HARDWARE_WALLET_ID,
+    private fun hardwareWallet(fundingBalanceSats: ULong, id: String = HARDWARE_WALLET_ID) = HwWallet(
+        id = id,
         name = "Trezor",
         model = "Safe 7",
         transportType = TransportType.USB,
@@ -16837,6 +26008,211 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.sendUiState.value.shouldConfirmPay)
         verify(paykitPaymentRequestRepo, never()).accept(any<PaykitPaymentRequest>())
         verify(paykitPaymentProofRepo, never()).prepare(any(), any(), any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `request confirmation pays the endpoint the router picks`() = test {
+        enablePaykitUi()
+        usdtEnabled.value = false
+        pubkyPublicKey.value = testPublicKey
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.USD, 250u),
+            pricing = PaykitRequestPricing(PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.00001")))),
+            acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        val resolution = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).doSuspendableAnswer { resolution.await() }
+        pendingPaykitPaymentRequests.value = listOf(request)
+        runCurrent()
+        assertEquals(request, (sut.currentSheet.value as? Sheet.Send)?.preparingRequest)
+        resolution.complete(
+            Result.success(PublicPaykitPaymentResult.Opened(endpoint.value, endpoints = listOf(endpoint)))
+        )
+        runCurrent()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(2_500uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        assertFalse(sut.sendUiState.value.shouldAutomaticallyPay)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verify(paykitPaymentRequestRepo, never()).accept(any<PaykitPaymentRequest>())
+        verify(paykitRouteRepo).route(
+            eq(2_500uL),
+            eq(listOf(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
+            eq(0uL),
+            eq(100_000uL),
+            eq(false),
+        )
+    }
+
+    @Test
+    fun `an onchain request savings cannot cover goes to spark`() = test {
+        enablePaykitUi()
+        usdtEnabled.value = false
+        pubkyPublicKey.value = testPublicKey
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, 20_000u),
+            acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u, maxSendLightningSats = 50_000u)
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        val resolution = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).doSuspendableAnswer { resolution.await() }
+        pendingPaykitPaymentRequests.value = listOf(request)
+        runCurrent()
+        assertEquals(request, (sut.currentSheet.value as? Sheet.Send)?.preparingRequest)
+        resolution.complete(
+            Result.success(PublicPaykitPaymentResult.Opened(endpoint.value, endpoints = listOf(endpoint)))
+        )
+        runCurrent()
+
+        verify(paykitRouteRepo).route(
+            eq(20_000uL),
+            eq(listOf(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
+            any(),
+            eq(0uL),
+            eq(true),
+        )
+    }
+
+    @Test
+    fun `an onchain request routed to spark opens confirmation with the swipe on`() = test {
+        enablePaykitUi()
+        usdtEnabled.value = false
+        pubkyPublicKey.value = testPublicKey
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(20_000uL), debit = paykitSats(20_300uL))
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.BTC, 20_000u),
+            acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u, maxSendLightningSats = 50_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).thenReturn(
+            Result.success(PublicPaykitPaymentResult.Opened(endpoint.value, endpoints = listOf(endpoint))),
+        )
+
+        pendingPaykitPaymentRequests.value = listOf(request)
+        runCurrent()
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertTrue(
+            sut.sendUiState.value.isAmountInputValid,
+            "a spark leg that covers the request must enable the swipe",
+        )
+    }
+
+    @Test
+    fun `an onchain dollar request priced for onchain only goes to spark at its onchain rate`() = test {
+        enablePaykitUi()
+        usdtEnabled.value = false
+        pubkyPublicKey.value = testPublicKey
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_500uL), debit = paykitSats(2_800uL))
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.USD, 250u),
+            pricing = PaykitRequestPricing(
+                PaymentConversion.Fixed(
+                    listOf(ConversionRate(MethodId.P2wpkh.rawValue.substringBeforeLast("-"), "0.00001")),
+                ),
+            ),
+            acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u, maxSendLightningSats = 50_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(paykitRouteRepo.canRouteThroughSpark).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Service(leg)))
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).thenReturn(
+            Result.success(PublicPaykitPaymentResult.Opened(endpoint.value, endpoints = listOf(endpoint))),
+        )
+
+        pendingPaykitPaymentRequests.value = listOf(request)
+        runCurrent()
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.paykitRateUnavailable)
+        assertEquals(2_500uL, sut.sendUiState.value.amount)
+        assertEquals(leg, sut.sendUiState.value.routedPaykitRoute?.serviceLeg)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        verify(paykitRouteRepo).route(
+            eq(2_500uL),
+            eq(listOf(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
+            any(),
+            eq(0uL),
+            eq(true),
+        )
+    }
+
+    @Test
+    fun `fixed dollar request accepting USDT opens bitcoin confirmation while USDT is off`() = test {
+        enablePaykitUi()
+        usdtEnabled.value = false
+        pubkyPublicKey.value = testPublicKey
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val endpoints = listOf(
+            Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS),
+            Endpoint(MethodId.UsdtArbitrum, "0x1111111111111111111111111111111111111111", rawPayload = ""),
+        )
+        val request = paymentRequest().copy(
+            amount = PaykitAmount(PaykitAsset.USD, 250u),
+            pricing = PaykitRequestPricing(
+                PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.00001"), ConversionRate("usdt", "1"))),
+            ),
+            acceptedPaymentEndpointIdentifiers = endpoints.map { it.methodId.rawValue },
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
+        )
+        val resolution = CompletableDeferred<Result<PublicPaykitPaymentResult>>()
+        whenever(privatePaykitRepo.beginPaymentRequest(request)).doSuspendableAnswer { resolution.await() }
+        pendingPaykitPaymentRequests.value = listOf(request)
+        runCurrent()
+        assertEquals(request, (sut.currentSheet.value as? Sheet.Send)?.preparingRequest)
+        resolution.complete(
+            Result.success(PublicPaykitPaymentResult.Opened(REGTEST_ADDRESS, endpoints = endpoints))
+        )
+        runCurrent()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        val state = sut.sendUiState.value
+        assertFalse(state.paykitUsesUsdt)
+        assertEquals(SendMethod.ONCHAIN, state.payMethod)
+        assertEquals(2_500uL, state.amount)
+        assertTrue(state.isAmountInputValid)
+        assertFalse(state.shouldConfirmPay)
     }
 
     @Test
@@ -17115,6 +26491,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
+        // Below the minimum, the router gets no endpoint and the LNURL's minimum toast names the amount.
+        whenever(formatMoneyValue(any())).thenReturn("1,000 sats")
         for ((cents, route) in listOf(50uL to SendRoute.Amount, 250uL to SendRoute.Confirm)) {
             val request = paymentRequest().copy(
                 amount = PaykitAmount(PaykitAsset.USD, cents),
@@ -17332,7 +26710,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `no-rate pay from toast keeps the confirmation fee refresh running`() = test {
         whenever(context.getString(R.string.wallet__payment_request_rate_unavailable)).thenReturn("Rates unavailable")
         val finishFeeEstimate = CompletableDeferred<Unit>()
-        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
             .doSuspendableAnswer {
                 if (sut.currentSheet.value == Sheet.Send(SendRoute.Confirm)) finishFeeEstimate.await()
                 Result.success(150uL)
@@ -17755,7 +27133,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).sendOnChain(
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
             anyOrNull(), any(), any(), any(), any(), anyOrNull(),
-            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
         )
         verify(paykitPaymentRequestRepo, never()).accept(any<PaykitPaymentRequest>())
         verify(paykitPaymentProofRepo, never()).prepare(any(), any(), any(), any(), anyOrNull(), anyOrNull())
@@ -17906,6 +27284,31 @@ private const val SAMROCK_SETUP_URL =
 /** Stands in for the epoch second a seed restore began. */
 private const val RESTORE_STARTED_AT = 1_700_000_000L
 private const val HARDWARE_WALLET_ID = "trezor:wallet"
+private const val OTHER_HARDWARE_WALLET_ID = "trezor:other"
+private val RETAINED_RETRY = HwRetainedSendStatus.Retry(feeRate = 7uL, miningFeeSats = 300uL)
+private const val RETAINED_AMOUNT_SATS = 50_000uL
+private val NEAR_MAX_RETAINED = HwRetainedSend(
+    walletId = HARDWARE_WALLET_ID,
+    address = REGTEST_ADDRESS,
+    amountSats = 13_085_910uL,
+    serializedTx = "00",
+    miningFeeSats = 450uL,
+    feeRate = 1uL,
+    totalSpent = 13_086_360uL,
+    retryWasRefused = false,
+    observed = false,
+)
 private const val REGTEST_ADDRESS = "bcrt1qs04g2ka4pr9s3mv73nu32tvfy7r3cxd27wkyu8"
+private const val PREPARED_FEE_ADDRESS = "bcrt1qpreparedfee"
+private const val SWAP_QUOTE_ID = "swap-quote"
+private const val SWAP_ID = "swap"
+private const val SWAP_HOLD_INVOICE = "lnbcrt1swaphold"
+
+/** The hex of [lightningInvoice]'s payment hash. */
+private const val SWAP_HOLD_HASH = "010203"
+private const val SWAP_CLAIM_TXID = "claimtxid"
+private const val SWAP_DELIVERED_SATS = 20_000uL
+private const val SWAP_DEBIT_SATS = 20_100uL
+private const val SWAP_NEXT_CONTACT_PUBLIC_KEY = "pubky8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo"
 private const val OWN_NODE_ID = "02abababababababababababababababababababababababababababababababab"
 private const val FOREIGN_NODE_ID = "03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"

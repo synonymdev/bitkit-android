@@ -19,6 +19,7 @@ import kotlinx.serialization.Serializable
 import to.bitkit.R
 import to.bitkit.async.appScope
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.decodePinAttemptsRemaining
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.json
 import to.bitkit.env.Env
@@ -331,7 +332,7 @@ class WipeCoordinator @Inject constructor(
 
 /** Reads the stored PIN attempt counter; a missing counter means no failed attempts. */
 internal fun Keychain.loadPinAttemptsRemaining(): Int =
-    loadString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)?.toIntOrNull() ?: Env.PIN_ATTEMPTS
+    decodePinAttemptsRemaining(loadString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)) ?: Env.PIN_ATTEMPTS
 
 sealed interface WipeState {
     /** True while the root UI must show the wipe gate instead of the wallet, the PIN pad or biometrics. */

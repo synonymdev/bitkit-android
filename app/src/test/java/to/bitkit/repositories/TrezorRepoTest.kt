@@ -2,9 +2,12 @@ package to.bitkit.repositories
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.synonym.bitkitcore.AddressInfo
 import com.synonym.bitkitcore.CoinSelection
 import com.synonym.bitkitcore.ComposeOutput
 import com.synonym.bitkitcore.ComposeParams
+import com.synonym.bitkitcore.EventListener
+import com.synonym.bitkitcore.Network
 import com.synonym.bitkitcore.TrezorAddressResponse
 import com.synonym.bitkitcore.TrezorDeviceInfo
 import com.synonym.bitkitcore.TrezorException
@@ -14,12 +17,16 @@ import com.synonym.bitkitcore.TrezorSignedMessageResponse
 import com.synonym.bitkitcore.TrezorTransportType
 import com.synonym.bitkitcore.TrezorTransportWriteResult
 import com.synonym.bitkitcore.WalletSelection
+import com.synonym.bitkitcore.WatcherEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -56,6 +63,7 @@ import to.bitkit.services.TrezorTransport
 import to.bitkit.services.TrezorUiHandler
 import to.bitkit.services.TrezorWalletMode
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.screens.trezor.TrezorPreviewData
 import to.bitkit.utils.AppError
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -252,6 +260,52 @@ class TrezorRepoTest : BaseUnitTest() {
     )
 
     // region initialize
+
+    @Test
+    fun `a callback queued by a replaced watcher is dropped`() = test {
+        sut = createSut()
+        val events = mutableListOf<Pair<String, WatcherEvent>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.watcherEvents.toList(events) }
+        sut.startWatcher("w1", "zOld", Network.REGTEST, walletId = "wallet").getOrThrow()
+        sut.startWatcher("w1", "zNew", Network.REGTEST, walletId = "wallet").getOrThrow()
+        val listeners = argumentCaptor<EventListener>()
+        verify(trezorService, times(2)).startWatcher(any(), listeners.capture())
+        val event = WatcherEvent.TransactionsChanged(
+            activities = TrezorPreviewData.sampleWatcherActivities,
+            transactionDetails = emptyList(),
+            balance = TrezorPreviewData.sampleWalletBalance,
+            txCount = 3u,
+            blockHeight = 850_000u,
+            accountType = TrezorPreviewData.sampleTransactionHistoryResult.accountType,
+            nextUnusedExternalAddress = AddressInfo(address = "bcrt1qtest", path = "m/84'/1'/0'/0/0", transfers = 0u),
+        )
+
+        listeners.firstValue.onEvent("w1", event)
+        advanceUntilIdle()
+        assertEquals(0, events.size, "the replaced watcher's callback is dropped")
+        listeners.secondValue.onEvent("w1", event)
+        advanceUntilIdle()
+
+        assertEquals(1, events.size)
+    }
+
+    @Test
+    fun `an event read before its watcher is replaced is no longer current`() = test {
+        sut = createSut()
+        val events = mutableListOf<SourcedWatcherEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.sourcedWatcherEvents.toList(events) }
+        sut.startWatcher("w1", "zOld", Network.REGTEST, walletId = "wallet").getOrThrow()
+        val listener = argumentCaptor<EventListener>()
+        verify(trezorService).startWatcher(any(), listener.capture())
+
+        listener.firstValue.onEvent("w1", WatcherEvent.Reconnected)
+        advanceUntilIdle()
+        val read = events.single()
+        assertTrue(sut.isCurrent(read))
+        sut.startWatcher("w1", "zNew", Network.REGTEST, walletId = "wallet").getOrThrow()
+
+        assertFalse(sut.isCurrent(read))
+    }
 
     @Test
     fun `initialize should load known devices on success`() = test {

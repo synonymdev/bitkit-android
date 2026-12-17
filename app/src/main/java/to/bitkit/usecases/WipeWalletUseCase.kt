@@ -1,5 +1,7 @@
 package to.bitkit.usecases
 
+import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
@@ -23,13 +25,16 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PaykitReceiptRepo
 import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
+import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
-import to.bitkit.services.BoltzService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.PaykitSdkService
@@ -57,15 +62,19 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
+    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val firebaseMessaging: FirebaseMessaging,
+    private val firebaseInstallations: FirebaseInstallations,
     private val migrationService: MigrationService,
     private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
     private val paykitUsdtPaymentRepo: PaykitUsdtPaymentRepo,
+    private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
-    private val boltzService: BoltzService,
+    private val wakeRepo: WakeRepo,
+    private val watchLinkRepo: Provider<WatchLinkRepo>,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -82,7 +91,6 @@ class WipeWalletUseCase @Inject constructor(
         if (!wipeMutex.tryLock()) return Result.failure(WipeAlreadyInProgress())
         backupRepo.setWiping(true)
         lightningRepo.setWiping(true)
-        boltzService.setWiping(true)
         hwWalletRepo.setWiping(true)
         val result = try {
             runSuspendCatching {
@@ -97,7 +105,6 @@ class WipeWalletUseCase @Inject constructor(
             }
         } finally {
             hwWalletRepo.setWiping(false)
-            boltzService.setWiping(false)
             lightningRepo.setWiping(false)
             backupRepo.setWiping(false)
             wipeMutex.unlock()
@@ -112,8 +119,7 @@ class WipeWalletUseCase @Inject constructor(
 
     private suspend fun stopNode(): Result<Unit> {
         backupRepo.reset()
-        // The stream outlives a screen, so left running it would keep the wiped wallet's keys for the next one
-        return lightningRepo.stop().onSuccess { boltzService.stopUpdatesAndAwait() }
+        return lightningRepo.stop()
     }
 
     private suspend fun cleanupRemote() {
@@ -122,24 +128,41 @@ class WipeWalletUseCase @Inject constructor(
         }
         remoteStep("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
-        remoteStep("delete FCM token") { firebaseMessaging.deleteToken().await() }
+        remoteStep("unregister wake device") { wakeRepo.unregister() }
+        // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
+        // because the phone's wallet went.
+        step("unpair watch") { watchLinkRepo.get().forget() }
+        step("unregister from FCM") { firebaseMessaging.unregister().awaitWithinTimeout() }
+        step("delete Firebase installation") { firebaseInstallations.delete().awaitWithinTimeout() }
+    }
+
+    private suspend fun Task<Void>.awaitWithinTimeout() {
+        val finished = withTimeoutOrNull(FIREBASE_TIMEOUT) {
+            await()
+            true
+        }
+        checkNotNull(finished) { "Timed out waiting for Firebase" }
     }
 
     private suspend fun wipeLocal(walletIndex: Int, resetWalletState: () -> Unit) {
         requiredStep(WipeStep.LDK_STORAGE) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
+        pubkySwapsRouteRepo.resetForWipe()
         step("clear post-migration sync flag") { migrationService.setNeedsPostMigrationSync(false) }
         step("clear migration data") { migrationService.cleanupAfterMigration() }
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val usdtWipe = requiredStep(WipeStep.KEYCHAIN) { usdtRepo.wipe { keychain.wipe(retaining = RETAINED_KEYS) } }
             .onFailure { Logger.warn("Failed wipe step 'wipe USDT'", it, context = TAG) }
+        backupRepo.reset()
         if (usdtWipe.isSuccess) paykitUsdtPaymentRepo.resetForWipe()
+        step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }
         requiredStep(WipeStep.SETTINGS) { settingsStore.reset() }
         step("reset cache") { cacheStore.reset() }
         step("clear watch-only accounts") { watchOnlyAccountRepo.clear() }
         step("reset widgets") { widgetsStore.reset() }
+        step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }
         blocktankRepo.resetState()
         activityRepo.resetState()
         // A Trezor pairing credential left behind would outlive the wallet
@@ -194,6 +217,9 @@ class WipeWalletUseCase @Inject constructor(
 
         /** Kept through the bulk keychain wipe and deleted only once everything else is gone. */
         private val RETAINED_KEYS = setOf(Keychain.Key.PIN, Keychain.Key.PIN_ATTEMPTS_REMAINING)
+
+        /** How long the wipe waits for each Firebase call before it moves on. */
+        private val FIREBASE_TIMEOUT = 10.seconds
     }
 }
 

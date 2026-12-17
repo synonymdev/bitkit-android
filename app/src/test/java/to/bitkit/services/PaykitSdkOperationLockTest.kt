@@ -65,6 +65,23 @@ class PaykitSdkOperationLockTest {
     }
 
     @Test
+    fun `a cancelled wipe hands the granted lock back before a retry`() = runTest {
+        val lock = PaykitSdkOperationLock()
+        val releaseHolder = CompletableDeferred<Unit>()
+        val holder = launch(UnconfinedTestDispatcher(testScheduler)) { lock.withLock { releaseHolder.await() } }
+        val wipe = launch { lock.withWalletWipe(acquireTimeout = 15.seconds) { error("cancelled wipe ran") } }
+        runCurrent()
+
+        // The holder grants the lock inline, before the wipe's dispatcher resumes its waiter.
+        releaseHolder.complete(Unit)
+        assertTrue(holder.isCompleted)
+        wipe.cancel()
+        wipe.join()
+
+        assertEquals("next", lock.withWalletWipe(acquireTimeout = 15.seconds) { "next" })
+    }
+
+    @Test
     fun `interactive work overtakes only queued publication with bounded fairness`() = runTest {
         val lock = PaykitSdkOperationLock()
         val release = CompletableDeferred<Unit>()

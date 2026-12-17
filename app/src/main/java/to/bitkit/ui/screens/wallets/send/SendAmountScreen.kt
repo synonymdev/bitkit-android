@@ -150,6 +150,11 @@ fun SendAmountScreen(
         app?.refreshPaykitRequestAmount()
     }
 
+    LaunchedEffect(uiState.hardwareWalletId, uiState.address, uiState.incomingPaymentRequestId) {
+        app?.releaseRetainedFeeLock()
+        app?.refreshRetainedRetryAmount()
+    }
+
     LaunchedEffect(uiState.paykitUsesUsdt, uiState.payMethod, uiState.amount.takeIf { uiState.isPaymentRequest }) {
         if (!uiState.paykitUsesUsdt && uiState.amount > 0u) {
             amountInputViewModel.setSats(uiState.amount.toLong(), currencies)
@@ -158,6 +163,12 @@ fun SendAmountScreen(
 
     LaunchedEffect(amountInputUiState.sats) {
         if (!uiState.paykitUsesUsdt) currentOnEvent(SendEvent.AmountChange(amountInputUiState.sats.toULong()))
+    }
+
+    LaunchedEffect(uiState.amount, uiState.isHardwareMax) {
+        if (uiState.isHardwareMax && uiState.amount.toLong() != amountInputUiState.sats) {
+            amountInputViewModel.setSats(uiState.amount.toLong(), currencies)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -177,9 +188,10 @@ fun SendAmountScreen(
         }
     }
 
-    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod) {
+    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod, balances.maxSendLightningSats, uiState.maxQuoteRequest) {
         if (uiState.payMethod == SendMethod.LIGHTNING && uiState.decodedInvoice != null) {
-            currentOnEvent(SendEvent.EstimateMaxRoutingFee)
+            val quote = SendEvent.EstimateMaxRoutingFee(uiState.decodedInvoice.bolt11, balances.maxSendLightningSats)
+            currentOnEvent(quote)
         }
     }
 
@@ -189,6 +201,7 @@ fun SendAmountScreen(
         amountInputViewModel = amountInputViewModel,
         syncNodeVariant = syncNodeVariant,
         currencies = currencies,
+        balances = balances,
         onBack = {
             onEvent(SendEvent.AmountReset)
             onBack()
@@ -202,6 +215,7 @@ fun SendAmountScreen(
                 )
             }
             amountInputViewModel.setSats(maxSats, currencies)
+            onEvent(SendEvent.AmountMax(maxSats.toULong()))
         },
         onClickPayMethod = { onEvent(SendEvent.PaymentMethodSelect(it)) },
         onContinue = { onEvent(SendEvent.AmountContinue) },
@@ -299,7 +313,7 @@ private fun SendAmountNodeRunning(
 
         val maxAllowed = when (val lnurl = uiState.lnurl) {
             is LnurlParams.LnurlPay -> minOf(lnurl.data.maxSendableSat().toLong(), availableAmount)
-            else -> availableAmount
+            else -> maxOf(availableAmount, uiState.retainedRetryAmountSats?.toLong() ?: 0L)
         }
 
         LaunchedEffect(maxAllowed) {
@@ -356,8 +370,10 @@ private fun SendAmountNodeRunning(
             ) {
                 Column(
                     modifier = Modifier
+                        // While a hardware source loads, the shown maximum is an estimate the switch replaces.
                         .clickableAlpha(
-                            enabled = uiState.isAmountEditable && !uiState.paykitUsesUsdt
+                            enabled = uiState.isAmountEditable && !uiState.paykitUsesUsdt &&
+                                !uiState.isFundingSourceLoading
                         ) { onClickMax(availableAmount) }
                         .testTag("AvailableAmount")
                 ) {
@@ -457,7 +473,7 @@ private fun SendAmountNodeRunning(
 
             PrimaryButton(
                 text = stringResource(R.string.common__continue),
-                enabled = uiState.isAmountInputValid && !uiState.isFundingSourceLoading,
+                enabled = uiState.isAmountInputValid && !uiState.isFundingSourceLoading && !uiState.awaitsSparkMaxFee,
                 isLoading = uiState.isLoading,
                 onClick = onContinue,
                 textStyle = if (uiState.paykitUsesUsdt) AppTextStyles.BodySSB.copy(letterSpacing = 0.sp) else null,
@@ -615,10 +631,10 @@ private fun FundingSourceBalance(option: SendFundingOption) {
         )
     } else {
         MoneyMSB(
-            sats = when (source) {
+            sats = option.balance?.toLong() ?: when (source) {
                 SendFundingSource.Savings -> balances.maxSendOnchainSats.toLong()
                 SendFundingSource.Spending -> balances.maxSendLightningSats.toLong()
-                else -> option.balance.toLong()
+                else -> 0L
             },
             unit = PrimaryDisplay.BITCOIN,
             showSymbol = false,

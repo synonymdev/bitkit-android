@@ -7,11 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.synonym.bitkitcore.BoltzSwapEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -21,6 +19,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -32,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
+import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
@@ -51,23 +51,28 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.RecoveryModeError
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.security.WipeReason
-import to.bitkit.services.BoltzService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.isTxSyncTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
@@ -82,33 +87,44 @@ class WalletViewModel @Inject constructor(
     private val pubkyRepo: PubkyRepo,
     private val migrationService: MigrationService,
     private val connectivityRepo: ConnectivityRepo,
-    private val boltzService: BoltzService,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wipeCoordinator: WipeCoordinator,
+    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
+    private val nodeServiceFgState: NodeServiceFgState,
+    sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "WalletViewModel"
         private val TIMEOUT_RESTORE_WAIT = 30.seconds
 
-        /** Base backoff between swap updates stream attempts; scales linearly per attempt. */
-        private val SWAP_UPDATES_RETRY_DELAY = 5.seconds
-
-        /** Upper bound for the backoff between swap updates stream attempts. */
-        private val SWAP_UPDATES_RETRY_CAP = 60.seconds
-
-        /**
-         * Ceiling on swap updates stream start attempts per run (~14 min of backoff). Giving up is
-         * safe: the stream is retried on the next node start and when entering a swap flow.
-         */
-        private const val SWAP_UPDATES_MAX_ATTEMPTS = 20
+        /** Wait before a start retried on a returning network, doubled for each start that failed since one worked. */
+        private val START_RETRY_BACKOFF = 2.seconds
+        private val START_RETRY_BACKOFF_MAX = 1.minutes
+        private const val START_RETRY_BACKOFF_MAX_DOUBLINGS = 5
     }
 
     val lightningState = lightningRepo.lightningState
+    val sparkState = sparkRepo.state
     val walletState = walletRepo.walletState
     val balanceState = walletRepo.balanceState
 
     @Volatile
     private var isStarting = false
+    private val startLock = Any()
+
+    /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
+    private var isStartQueued = false
+
+    /** Whether the migration's own node start ended, started or not; none may run alongside it before. */
+    @Volatile
+    private var hasMigrationStartEnded = false
+
+    /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
+    @Volatile
+    private var isStopRequested = false
+
+    /** Starts that failed since the last one that worked. */
+    private val startFailureCount = AtomicInteger(0)
 
     var walletExists by mutableStateOf(walletState.value.walletExists)
         private set
@@ -341,29 +357,41 @@ class WalletViewModel @Inject constructor(
     }
 
     private var syncJob: Job? = null
+
+    @Volatile
     private var pendingWalletStart = false
 
     init {
         checkAndPerformRNMigration()
         collectStates()
         observeNetworkState()
-        resetSwapUpdatesOnWipe()
     }
 
     private fun observeNetworkState() = viewModelScope.launch(bgDispatcher) {
-        connectivityRepo.isOnline.collect { state ->
+        connectivityRepo.isOnline.collectLatest { state ->
             if (state == ConnectivityState.CONNECTED && pendingWalletStart) {
-                pendingWalletStart = false
                 val isChecked = migrationService.isMigrationChecked()
                 if (!isChecked && migrationService.hasRNWalletData()) {
+                    pendingWalletStart = false
                     Logger.info("Network restored, retrying RN migration...", context = TAG)
                     checkAndPerformRNMigration()
                 } else {
+                    // A network that drops again cancels the wait and keeps the start pending.
+                    delay(startRetryBackoff())
+                    // In the background the start is left to the next foreground.
+                    if (isStopRequested) return@collectLatest
                     Logger.info("Network restored, retrying wallet start...", context = TAG)
-                    start()
+                    launchStart()
                 }
             }
         }
+    }
+
+    private fun startRetryBackoff(): Duration {
+        val failures = startFailureCount.get()
+        if (failures == 0) return Duration.ZERO
+        val doublings = (failures - 1).coerceAtMost(START_RETRY_BACKOFF_MAX_DOUBLINGS)
+        return (START_RETRY_BACKOFF * (1 shl doublings)).coerceAtMost(START_RETRY_BACKOFF_MAX)
     }
 
     private suspend fun isNetworkConnected(): Boolean {
@@ -416,6 +444,11 @@ class WalletViewModel @Inject constructor(
                     return@runSuspendCatching
                 }
                 startNode(0)
+                hasMigrationStartEnded = true
+                // The loader's foreground may have come before this start ended and done nothing. On screen this
+                // runs a start that yielded and cancels a stop the loader's background deferred meanwhile, which
+                // would stop the node this started; a running node's start is skipped.
+                if (isAppOnScreen()) start()
             } else {
                 migrationService.setShowingMigrationLoading(false)
             }
@@ -503,6 +536,7 @@ class WalletViewModel @Inject constructor(
                 }
             }.onSuccess { failedCategories ->
                 _restoreState.update { RestoreState.Completed(failedCategories) }
+                restorePubkySwaps()
             }.onFailure {
                 Logger.error("Restore from backup failed", it, context = TAG)
                 ToastEventBus.send(it)
@@ -575,6 +609,45 @@ class WalletViewModel @Inject constructor(
             }
         }
         _restoreState.update { RestoreState.Settled }
+    }
+
+    private var pubkySwapsRestoreJob: Job? = null
+
+    /**
+     * Finishes swap routes a restored wallet left in flight: each is rebuilt from its provider's listing and claimed to
+     * Savings, since the contact's address did not survive the restore, so the user learns the payment came back.
+     */
+    private fun restorePubkySwaps() {
+        if (!pubkySwapsRouteRepo.isEnabled) return
+        // One restore watches the contacts at a time; a wipe ends it.
+        pubkySwapsRestoreJob?.cancel()
+        pubkySwapsRestoreJob = viewModelScope.launch(bgDispatcher) {
+            pubkySwapsRouteRepo.restoredSwaps().collect { swaps ->
+                Logger.info(
+                    "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
+                    context = TAG,
+                )
+                // A known swap keeps the destination it was committed with, such as the contact, so it is driven
+                // silently.
+                swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
+                swaps.restored.forEach { swapId ->
+                    launch {
+                        pubkySwapsRouteRepo.awaitClaim(swapId).onSuccess {
+                            // The claim also opens the received sheet above the toasts: stay until dismissed, with
+                            // later toasts waiting behind, so the user still sees why the money came back once that
+                            // sheet closes.
+                            ToastEventBus.send(
+                                type = Toast.ToastType.INFO,
+                                title = context.getString(R.string.wallet__swap_route_restored_title),
+                                description = context.getString(R.string.wallet__swap_route_restored_text),
+                                autoHide = false,
+                                interruptible = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun onRestoreRetry() = requestRecoveryRetry(owner = null, editorId = null)
@@ -685,14 +758,39 @@ class WalletViewModel @Inject constructor(
     fun setInitNodeLifecycleState() = lightningRepo.setInitNodeLifecycleState()
 
     fun start(walletIndex: Int = 0) {
+        isStopRequested = false
         // Cancel before the guards: a start that short-circuits never reaches LightningRepo.start,
         // so a stop deferred by an earlier background would fire while the app is foregrounded.
         lightningRepo.cancelPendingStop()
 
-        if (!walletExists || isStarting) return
+        launchStart(walletIndex)
+    }
+
+    /**
+     * Starts the node a migration left unstarted, as its start does when the app is off screen. The migration loader
+     * hides the wallet screen whose foreground starts the node, so the loader calls this on each of its own.
+     */
+    fun startAfterMigration() {
+        if (!hasMigrationStartEnded) return
+        // Also with the node running: this cancels the stop the loader's background deferred, and a running
+        // node's start is skipped.
+        start()
+    }
+
+    private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
+        if (!walletExists) return
+        synchronized(startLock) {
+            if (isStarting) {
+                isStartQueued = true
+                return
+            }
+            isStarting = true
+            isStartQueued = false
+        }
+        pendingWalletStart = false
 
         viewModelScope.launch(bgDispatcher) {
-            isStarting = true
+            var result: Result<Unit>? = null
             try {
                 if (!isNetworkConnected()) {
                     Logger.warn("Network offline, skipping wallet start", context = TAG)
@@ -706,9 +804,43 @@ class WalletViewModel @Inject constructor(
 
                 waitForRestoreIfNeeded()
 
-                startNode(walletIndex)
+                result = startNode(walletIndex)
             } finally {
-                isStarting = false
+                val isQueued = synchronized(startLock) {
+                    isStarting = false
+                    isStartQueued.also { isStartQueued = false }
+                }
+                onStartEnded(walletIndex, result, isQueued, isYieldRelaunch)
+            }
+        }
+    }
+
+    private fun onStartEnded(walletIndex: Int, result: Result<Unit>?, isQueued: Boolean, isYieldRelaunch: Boolean) {
+        // Null when the start waits for the network or was cancelled.
+        val error = (result ?: return).exceptionOrNull()
+        when {
+            error == null -> {
+                startFailureCount.set(0)
+                // A foreground asked for a start while this one ran. A stop deferred before it may stop this
+                // start's node past cancelling, and starting a node that runs is skipped.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
+            }
+
+            // A start that yielded to a background stop runs again on the next foreground, or now when that
+            // foreground came while it still ran.
+            error is NodeStartYieldedToStopError -> relaunchYieldedStart(walletIndex, isQueued, isYieldRelaunch)
+            error is RecoveryModeError || error is WipeInProgressError ||
+                error is ConnectionRecoveryOwnerChanged -> Unit
+
+            // The node started and a later step failed, which another start would skip.
+            lightningState.value.nodeLifecycleState.isRunning() -> Unit
+
+            else -> {
+                startFailureCount.incrementAndGet()
+                pendingWalletStart = true
+                // A foreground asked for a start while this one ran. With the network up nothing else would run
+                // it; a further one needs a new request, so this does not repeat on its own.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
             }
         }
     }
@@ -777,10 +909,33 @@ class WalletViewModel @Inject constructor(
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
+        // The app left the screen while this start waited. A foreground start cancels a deferred stop itself, so
+        // the node start leaves alone one deferred since: it stops the node this starts.
+        if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
+        // A server change in progress starts the node itself, and a stop can land while this start waits for it.
+        lightningRepo.awaitConfigChange()
+        // Read before the check below: the keep-alive service clears its flag before it stops the node, so a stop
+        // that check misses is counted after this reading and the start yields to it.
+        val stopRequests = lightningRepo.stopRequests()
+        // Off screen only the keep-alive service holds the node. Without it nothing would stop the node this
+        // starts, so the next foreground starts it.
+        if (!isAppOnScreen() && !nodeServiceFgState.isForegroundServiceRunning) {
+            return Result.failure(NodeStartYieldedToStopError(null))
+        }
         val result = if (isRestoreRetry) {
-            lightningRepo.restartNode(channelMigration, walletIndex)
+            lightningRepo.restartNode(
+                channelMigration,
+                walletIndex,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         } else {
-            lightningRepo.start(walletIndex, channelMigration = channelMigration)
+            lightningRepo.start(
+                walletIndex,
+                channelMigration = channelMigration,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         }
         return result
             .onSuccess {
@@ -790,94 +945,27 @@ class WalletViewModel @Inject constructor(
                 }
                 walletRepo.setWalletExistsState()
                 connectMigrationPeers()
-                migrationService.cleanupInvalidMigrationTransfers()
                 walletRepo.syncBalances()
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
                 }
-                ensureSwapUpdatesRunning()
+                if (pubkySwapsRouteRepo.isEnabled) pubkySwapsRouteRepo.resumeUnfinishedSwaps()
                 // checkForOrphanedChannelMonitorRecovery()
             }
     }
 
-    private var swapEventsCollected = false
-    private var swapUpdatesJob: Job? = null
-
-    @Volatile
-    private var swapUpdatesRunning = false
-
-    /**
-     * Ensure the swap updates stream is running so pending LN -> onchain swaps are tracked and
-     * auto-claimed. A live stream is left untouched: restarting it would abort bitkit-core's
-     * background tasks and could race an in-flight claim. New swaps are reconciled at creation
-     * inside bitkit-core, and the stream reconciles every pending swap periodically, so a
-     * running stream is always enough. Runs only where swaps are supported and enabled in dev
-     * settings, see [BoltzService.isSwapEnabled].
-     */
-    fun ensureSwapUpdatesRunning() {
-        if (!boltzService.isSwapSupported || wipeCoordinator.state.value.isGateUp) return
-        if (swapUpdatesRunning || swapUpdatesJob?.isActive == true) return
-        swapUpdatesJob = viewModelScope.launch {
-            if (!boltzService.isSwapEnabled()) return@launch
-            collectSwapEventsOnce()
-            startSwapUpdates()
-        }
+    private fun relaunchYieldedStart(walletIndex: Int, isQueued: Boolean, isYieldRelaunch: Boolean) {
+        // In the background the next foreground starts the node. No stop is requested when the keep-alive service
+        // holds the node there, so the screen is checked too: that service's own stop must not be undone.
+        if (isStopRequested || !isAppOnScreen()) return
+        // On screen the stop was not this app leaving it, so the node starts again: once on its own, and again
+        // only for a foreground start asked for meanwhile.
+        if (isQueued || !isYieldRelaunch) launchStart(walletIndex, isYieldRelaunch = true)
     }
 
-    /**
-     * Open the swap updates stream so any pending LN -> onchain swaps resume and auto-claim.
-     * Uses the wallet's current fee rate for the claim tx. Retries up to a ceiling: without the
-     * stream a paid swap has nothing to broadcast its claim, so give up only after
-     * [SWAP_UPDATES_MAX_ATTEMPTS] and leave the next trigger to retry. Once started, bitkit-core
-     * keeps the WebSocket alive with its own reconnect loop.
-     */
-    private suspend fun startSwapUpdates() {
-        var attempt = 0
-        while (attempt < SWAP_UPDATES_MAX_ATTEMPTS) {
-            val started = runSuspendCatching {
-                val speed = settingsStore.data.first().defaultTransactionSpeed
-                val feeRate = lightningRepo.getFeeRateForSpeed(speed).getOrNull()?.toDouble()
-                boltzService.startUpdates(feeRateSatPerVb = feeRate, acceptZeroConf = true)
-                // A stop made during the start has already reset the running state, which must stay reset
-                currentCoroutineContext().ensureActive()
-            }.onFailure {
-                Logger.warn("Failed to start swap updates, attempt '${attempt + 1}'", it, context = TAG)
-            }.isSuccess
+    private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
 
-            if (started) {
-                swapUpdatesRunning = true
-                return
-            }
-            attempt++
-            delay((SWAP_UPDATES_RETRY_DELAY * attempt).coerceAtMost(SWAP_UPDATES_RETRY_CAP))
-        }
-        Logger.warn("Gave up starting swap updates after '$attempt' attempts", context = TAG)
-    }
-
-    private fun resetSwapUpdatesOnWipe() = viewModelScope.launch {
-        // A wipe stops the stream itself, so the next wallet's start must not find this one still marked as running
-        wipeCoordinator.state.map { it.isGateUp }.distinctUntilChanged().collect { isGateUp ->
-            if (!isGateUp) return@collect
-            swapUpdatesJob?.cancel()
-            swapUpdatesRunning = false
-        }
-    }
-
-    /** Refresh balances when a swap lands on-chain so savings reflect it without a manual sync. */
-    private fun collectSwapEventsOnce() {
-        if (swapEventsCollected) return
-        swapEventsCollected = true
-        // UNDISPATCHED so we subscribe before the updates stream starts: the events flow has
-        // no replay, so a swap claimed early would otherwise leave balances stale.
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            boltzService.events.collect { event ->
-                if (event is BoltzSwapEvent.Claimed) {
-                    Logger.info("Savings swap claimed: ${event.swapId}", context = TAG)
-                    walletRepo.syncBalances()
-                }
-            }
-        }
-    }
+    private var openedReceivePresentationId: String? = null
 
     private suspend fun connectMigrationPeers() {
         val peerUris = migrationService.tryFetchMigrationPeersFromBackup()
@@ -894,17 +982,8 @@ class WalletViewModel @Inject constructor(
     fun stop() {
         if (!walletExists) return
 
-        swapUpdatesJob?.cancel()
-        swapUpdatesRunning = false
-        viewModelScope.launch(bgDispatcher) {
-            stopSwapUpdates()
-        }
+        isStopRequested = true
         lightningRepo.stopDebounced()
-    }
-
-    private suspend fun stopSwapUpdates() {
-        runSuspendCatching { boltzService.stopUpdates() }
-            .onFailure { Logger.error("Failed to stop swap updates", it, context = TAG) }
     }
 
     fun refreshState() = viewModelScope.launch {
@@ -977,8 +1056,11 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun updateBip21Invoice(amountSats: ULong? = walletState.value.bip21AmountSats) = viewModelScope.launch {
-        walletRepo.updateBip21Invoice(amountSats).onFailure { error ->
+    fun updateBip21Invoice(
+        amountSats: ULong? = walletState.value.bip21AmountSats,
+        description: String = walletState.value.bip21Description,
+    ) = viewModelScope.launch {
+        walletRepo.updateBip21Invoice(amountSats, description).onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__error_invoice_update),
@@ -1005,6 +1087,18 @@ class WalletViewModel @Inject constructor(
                 description = error.message ?: context.getString(R.string.common__error_body)
             )
         }
+    }
+
+    /**
+     * Resets the receive request once per sheet [presentationId], so an activity recreation keeps the open one.
+     * Returns whether this call opened it.
+     */
+    fun openReceive(presentationId: String): Boolean {
+        if (openedReceivePresentationId == presentationId) return false
+        openedReceivePresentationId = presentationId
+        resetPreActivityMetadataTagsForCurrentInvoice()
+        refreshReceiveState()
+        return true
     }
 
     fun refreshReceiveState() = viewModelScope.launch {

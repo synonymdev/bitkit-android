@@ -19,7 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
@@ -38,6 +40,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -50,6 +54,9 @@ import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
+import to.bitkit.models.WatchOnlyAccountRecord
+import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BiometricsView
@@ -69,6 +76,8 @@ import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SheetSize
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.settings.SettingsButtonRow
+import to.bitkit.ui.components.settings.SettingsButtonValue
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -104,9 +113,11 @@ fun PubkyAuthApprovalSheet(
             onApproveWatchOnly = {
                 if (uiState.authUrl == authUrl) viewModel.approveWatchOnlyConsent(authUrl)
             },
-            onBackToWatchOnly = {
-                if (uiState.authUrl == authUrl) viewModel.returnToWatchOnlyConsent(authUrl)
+            onBack = {
+                if (uiState.authUrl == authUrl) viewModel.returnToPreviousStep(authUrl)
             },
+            onSelectAccount = { viewModel.selectAccount(authUrl, it) },
+            onConfirmAccount = { viewModel.confirmAccountChoice(authUrl) },
             onRetryUsdt = { viewModel.loadUsdtAddress(authUrl) },
             onShareUsdt = viewModel::setShareUsdt,
             onCancel = { viewModel.dismiss() },
@@ -224,18 +235,20 @@ private fun Content(
     isCurrentRequest: Boolean,
     onAuthorize: () -> Unit,
     onApproveWatchOnly: () -> Unit,
-    onBackToWatchOnly: () -> Unit,
+    onBack: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
     onRetryUsdt: () -> Unit = {},
     onShareUsdt: (Boolean) -> Unit = {},
+    onSelectAccount: (String?) -> Unit = {},
+    onConfirmAccount: () -> Unit = {},
 ) {
     val approvalState = if (isCurrentRequest) uiState.state else ApprovalState.Loading
     val headerTitle = approvalHeaderTitle(approvalState)
-    val onBack = approvalBackAction(
+    val onBackAction = approvalBackAction(
         approvalState = approvalState,
         showsReceivingDetails = uiState.showsReceivingDetails,
-        onBackToWatchOnly = onBackToWatchOnly,
+        onBack = onBack,
         onCancel = onCancel,
         onDismiss = onDismiss,
     )
@@ -249,7 +262,7 @@ private fun Content(
     ) {
         SheetTopBar(
             titleText = headerTitle,
-            onBack = onBack,
+            onBack = onBackAction,
             titleStyle = if (approvalState == ApprovalState.WatchOnlyConsent) {
                 AppTextStyles.Subtitle.copy(letterSpacing = 0.sp, lineHeight = 22.sp)
             } else {
@@ -264,6 +277,12 @@ private fun Content(
                 onRetryUsdt = onRetryUsdt,
                 onShareUsdt = onShareUsdt,
                 onApprove = onApproveWatchOnly,
+                onCancel = onCancel,
+            )
+            ApprovalState.ChooseAccount -> ChooseAccountContent(
+                uiState = uiState,
+                onSelect = onSelectAccount,
+                onContinue = onConfirmAccount,
                 onCancel = onCancel,
             )
             ApprovalState.Authorize -> AuthorizeContent(
@@ -285,6 +304,7 @@ private fun Content(
 @Composable
 private fun approvalHeaderTitle(approvalState: ApprovalState): String = when (approvalState) {
     ApprovalState.WatchOnlyConsent -> stringResource(R.string.profile__auth_approval_watch_only_intro_nav_title)
+    ApprovalState.ChooseAccount -> stringResource(R.string.profile__auth_approval_account_nav_title)
     ApprovalState.Success -> stringResource(R.string.profile__auth_approval_success)
     else -> stringResource(R.string.profile__auth_approval_title)
 }
@@ -292,11 +312,12 @@ private fun approvalHeaderTitle(approvalState: ApprovalState): String = when (ap
 private fun approvalBackAction(
     approvalState: ApprovalState,
     showsReceivingDetails: Boolean,
-    onBackToWatchOnly: () -> Unit,
+    onBack: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
 ): (() -> Unit)? = when (approvalState) {
-    ApprovalState.Authorize if showsReceivingDetails -> onBackToWatchOnly
+    ApprovalState.ChooseAccount -> onBack
+    ApprovalState.Authorize if showsReceivingDetails -> onBack
     ApprovalState.Authorize, ApprovalState.Authenticating, ApprovalState.Authorizing -> onCancel
     ApprovalState.Success -> onDismiss
     else -> null
@@ -366,6 +387,64 @@ private fun ColumnScope.WatchOnlyConsentContent(
             enabled = uiState.canAuthorize,
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
             modifier = Modifier.weight(1f).testTag("PubkyAuthWatchOnlyApprove")
+        )
+    }
+    VerticalSpacer(16.dp)
+}
+
+@Composable
+private fun ColumnScope.ChooseAccountContent(
+    uiState: PubkyAuthApprovalUiState,
+    onSelect: (String?) -> Unit,
+    onContinue: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState())
+            .testTag("PubkyAuthChooseAccount")
+    ) {
+        VerticalSpacer(8.dp)
+        BodyM(
+            text = stringResource(R.string.profile__auth_approval_account_description),
+            color = Colors.White64,
+            letterSpacing = 0.sp,
+        )
+        VerticalSpacer(16.dp)
+        uiState.existingAccounts.forEach { account ->
+            SettingsButtonRow(
+                title = account.name,
+                subtitle = account.derivationPath,
+                value = SettingsButtonValue.BooleanValue(uiState.selectedAccountId == account.id),
+                onClick = { onSelect(account.id) },
+                modifier = Modifier
+                    .semantics { selected = uiState.selectedAccountId == account.id }
+                    .testTag("PubkyAuthAccount_${account.accountIndex}")
+            )
+        }
+        SettingsButtonRow(
+            title = stringResource(R.string.profile__auth_approval_account_new),
+            value = SettingsButtonValue.BooleanValue(uiState.selectedAccountId == null),
+            onClick = { onSelect(null) },
+            modifier = Modifier
+                .semantics { selected = uiState.selectedAccountId == null }
+                .testTag("PubkyAuthAccountNew")
+        )
+    }
+    VerticalSpacer(32.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SecondaryButton(
+            text = stringResource(R.string.common__cancel),
+            onClick = onCancel,
+            textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
+            modifier = Modifier.weight(1f).testTag("PubkyAuthAccountCancel")
+        )
+        PrimaryButton(
+            text = stringResource(R.string.common__continue),
+            onClick = onContinue,
+            textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
+            modifier = Modifier.weight(1f).testTag("PubkyAuthAccountContinue")
         )
     }
     VerticalSpacer(16.dp)
@@ -520,13 +599,16 @@ private fun ColumnScope.ApprovalDetails(
                     BodyM(text = stringResource(R.string.profile__auth_approval_usdt_disabled), color = Colors.White64)
                     VerticalSpacer(24.dp)
                 }
+                val showsPaykitAccess = uiState.bitkitClaim?.includesPaykitAccess == true
                 if (uiState.permissions.isNotEmpty()) {
                     PermissionsSection(permissions = uiState.permissions)
+                    if (uiState.relayUrl != null || showsPaykitAccess) SectionDivider()
                 }
-                if (uiState.bitkitClaim?.includesPaykitAccess == true) {
-                    VerticalSpacer(32.dp)
-                    PaykitAccessSection()
+                uiState.relayUrl?.let {
+                    RelaySection(relayUrl = it)
+                    if (showsPaykitAccess) SectionDivider()
                 }
+                if (showsPaykitAccess) PaykitAccessSection()
             }
 
             Column {
@@ -676,6 +758,31 @@ private fun PermissionsSection(permissions: ImmutableList<PubkyAuthPermission>) 
 }
 
 @Composable
+private fun RelaySection(relayUrl: String) {
+    Section(title = stringResource(R.string.profile__auth_approval_relay)) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Icon(
+                painter = painterResource(R.drawable.ic_globe),
+                contentDescription = null,
+                tint = Colors.White,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(16.dp)
+            )
+            HorizontalSpacer(4.dp)
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                BodySSB(text = relayUrl.asLiteralRequestText(), modifier = Modifier.testTag("PubkyAuthRelayOrigin"))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(color = Colors.White10, modifier = Modifier.padding(vertical = 12.dp))
+}
+
+@Composable
 private fun PermissionRow(permission: PubkyAuthPermission) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -807,13 +914,53 @@ private fun WatchOnlyConsentPreview() {
                 isCurrentRequest = true,
                 onAuthorize = {},
                 onApproveWatchOnly = {},
-                onBackToWatchOnly = {},
+                onBack = {},
                 onCancel = {},
                 onDismiss = {},
             )
         }
     }
 }
+
+@Preview(showSystemUi = true)
+@Composable
+private fun ChooseAccountPreview() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            Content(
+                uiState = PubkyAuthApprovalUiState(
+                    state = ApprovalState.ChooseAccount,
+                    serviceName = "paykit",
+                    bitkitClaim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+                    existingAccounts = persistentListOf(
+                        previewAccount(id = "1", accountIndex = 1, name = "paykit server"),
+                        previewAccount(id = "2", accountIndex = 2, name = "shop server"),
+                    ),
+                    selectedAccountId = "1",
+                ),
+                isCurrentRequest = true,
+                onAuthorize = {},
+                onApproveWatchOnly = {},
+                onBack = {},
+                onCancel = {},
+                onDismiss = {},
+            )
+        }
+    }
+}
+
+private fun previewAccount(id: String, accountIndex: Int, name: String) = WatchOnlyAccountRecord(
+    id = id,
+    walletIndex = 0,
+    accountIndex = accountIndex,
+    addressType = WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE,
+    xpub = "",
+    requestFingerprint = "",
+    createdAt = 0,
+    name = name,
+    isTrackingEnabled = true,
+    setupState = WatchOnlyAccountSetupState.Active,
+)
 
 @Preview(showSystemUi = true)
 @Composable
@@ -828,6 +975,7 @@ private fun AuthorizePreview() {
                     permissions = persistentListOf(
                         PubkyAuthPermission(path = "/pub/paykit/", accessLevel = "rw"),
                     ),
+                    relayUrl = "https://httprelay.pubky.app/inbox/",
                     bitkitClaim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
                     profile = PubkyProfile(
                         publicKey = "pk8e3qm5f4kgczagxhertyuiop1gxag",
@@ -841,7 +989,7 @@ private fun AuthorizePreview() {
                 isCurrentRequest = true,
                 onAuthorize = {},
                 onApproveWatchOnly = {},
-                onBackToWatchOnly = {},
+                onBack = {},
                 onCancel = {},
                 onDismiss = {},
             )
@@ -863,7 +1011,7 @@ private fun SuccessPreview() {
                 isCurrentRequest = true,
                 onAuthorize = {},
                 onApproveWatchOnly = {},
-                onBackToWatchOnly = {},
+                onBack = {},
                 onCancel = {},
                 onDismiss = {},
             )

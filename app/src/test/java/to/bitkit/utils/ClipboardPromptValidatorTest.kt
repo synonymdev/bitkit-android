@@ -1,0 +1,73 @@
+package to.bitkit.utils
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.fail
+
+class ClipboardPromptValidatorTest {
+    private val lnurl = "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3e"
+
+    @Test
+    fun `an address-less request with an lnurl is offered without decoding`() = runTest {
+        for (input in listOf(
+            "bitcoin:?lightning=$lnurl",
+            "BITCOIN:?lightning=$lnurl",
+            "bitkit://bitcoin:?lightning=$lnurl",
+            "lightning:bitcoin:?lightning=$lnurl",
+            "LIGHTNING:bitcoin:?lightning=$lnurl",
+            "lnurl:bitcoin:?lightning=$lnurl",
+            "lightning:lightning:bitcoin:?lightning=$lnurl",
+            "lightning: bitkit://bitcoin:?lightning=$lnurl",
+        )) {
+            val supported = ClipboardPromptValidator.isSupported(input) {
+                fail("An address-less LNURL request must not be resolved before consent: $input")
+            }
+            assertEquals(true, supported, input)
+        }
+    }
+
+    @Test
+    fun `a request the decoder reads only through its lnurl fallback is not offered or decoded`() = runTest {
+        val address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        var decoded = 0
+        for (input in listOf(
+            "lightning: bitcoin:$address?lightning=$lnurl",
+            "lightning: bitcoin:?bcrt=$address&lightning=$lnurl",
+            "lightning: bitcoin:$address?lightning=$lnurl&req-pop=callback",
+        )) {
+            val supported = ClipboardPromptValidator.isSupported(input) { decoded++ }
+            assertEquals(false, supported, input)
+        }
+        assertEquals(0, decoded, "A request the decoder reads through its LNURL fallback must not be decoded")
+    }
+
+    @Test
+    fun `an address-less request with a segwit fallback or two invoices is not resolved early`() = runTest {
+        var decoded = 0
+        val fallback = ClipboardPromptValidator.isSupported(
+            "bitcoin:?bcrt=bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk&lightning=$lnurl"
+        ) { decoded++ }
+        assertEquals(true, fallback)
+        assertEquals(1, decoded)
+
+        val refused = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") { decoded++ }
+        assertEquals(false, refused)
+        assertEquals(1, decoded, "A refused request must not be decoded")
+    }
+
+    @Test
+    fun `a lightning address or lnurl behind any-case wrappers is offered without decoding`() = runTest {
+        for (input in listOf(
+            "LIGHTNING:alice@example.com",
+            "Lightning:alice@example.com",
+            "bitkit://LIGHTNING:alice@example.com",
+            "LIGHTNING:bitkit://$lnurl",
+        )) {
+            val supported = ClipboardPromptValidator.isSupported(input) {
+                fail("A remote request must not be resolved before consent: $input")
+            }
+            assertEquals(true, supported, input)
+        }
+    }
+}

@@ -98,6 +98,12 @@ sealed interface Sheet {
     data object ForceTransfer : Sheet
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
+
+    /**
+     * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [pairNodeId] the sheet opens on a
+     * pairing with that connected watch, as from the prompt to pair it.
+     */
+    data class Watch(val pairNodeId: String? = null) : Sheet
     data class BTCPayConnection(
         val setup: SamRockSetupRequest,
         val isConnecting: Boolean = false,
@@ -106,6 +112,8 @@ sealed interface Sheet {
     data class QrScanner(
         val isPubkyScan: Boolean = false,
         val showBackButton: Boolean = true,
+        /** Whether the scanner also takes payment requests over NFC and Bluetooth: only when it opens to pay. */
+        val readsNearby: Boolean = false,
     ) : Sheet
     data class PubkyAuth(val authUrl: String) : Sheet
 
@@ -118,8 +126,11 @@ enum class TimedSheetType(val priority: Int) {
     USDT(priority = 5),
     BACKUP(priority = 4),
     NOTIFICATIONS(priority = 3),
+    NFC(priority = 2),
     QUICK_PAY(priority = 2),
-    HIGH_BALANCE(priority = 1)
+    HIGH_BALANCE(priority = 1),
+    WATCH_PAIR(priority = 1),
+    WATCH_INSTALL(priority = 0),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

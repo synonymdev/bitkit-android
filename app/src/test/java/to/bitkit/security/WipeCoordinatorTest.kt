@@ -201,6 +201,25 @@ class WipeCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a malformed saved PIN attempt counter blocks at launch without deleting anything`() = test {
+        store.pin = "1234"
+        store.attempts = "invalid"
+
+        sut.resumeAtLaunch()
+        advanceBy(5)
+
+        assertIs<WipeState.Blocked>(sut.state.value)
+        assertEquals("invalid", store.attempts)
+        verify(walletRepo, never()).wipeWallet(any())
+        verify(keychain, never()).saveWipePending(any())
+
+        store.attempts = null
+        sut.retry()
+        testScheduler.runCurrent()
+        assertEquals(WipeState.Idle, sut.state.value)
+    }
+
+    @Test
     fun `an unreadable PIN attempt counter at launch blocks without wiping until a read succeeds`() = test {
         store.pin = "1234"
         store.attempts = "8"

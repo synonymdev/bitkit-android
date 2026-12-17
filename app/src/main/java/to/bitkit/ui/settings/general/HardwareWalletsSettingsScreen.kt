@@ -1,23 +1,28 @@
 package to.bitkit.ui.settings.general
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -41,6 +47,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -57,7 +64,6 @@ import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.HorizontalSpacer
-import to.bitkit.ui.components.HwDeviceIllustrations
 import to.bitkit.ui.components.HwWalletConnectionIcon
 import to.bitkit.ui.components.MoneySSB
 import to.bitkit.ui.components.PrimaryButton
@@ -77,7 +83,11 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
 
-private const val ILLUSTRATIONS_HEIGHT_FRACTION = 0.8f
+/** The empty state's Trezor box in the Figma frame: full width (343) by 311, the whole device fitted inside. */
+private const val EMPTY_ILLUSTRATION_ASPECT_RATIO = 343f / 311f
+
+/** Figma's gap between the empty state illustration and the header, left out with the illustration. */
+private val EMPTY_ILLUSTRATION_GAP = 64.dp
 
 @Composable
 fun HardwareWalletsSettingsScreen(
@@ -105,7 +115,7 @@ fun HardwareWalletsSettingsScreen(
 }
 
 @Composable
-private fun Content(
+internal fun Content(
     wallets: ImmutableList<HwWallet>,
     uiState: HwWalletDetailUiState,
     onBack: () -> Unit = {},
@@ -128,54 +138,53 @@ private fun Content(
             actions = { DrawerNavIcon() },
         )
 
-        Box(
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .padding(horizontal = 16.dp)
         ) {
-            HwDeviceIllustrations(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(ILLUSTRATIONS_HEIGHT_FRACTION)
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-            ) {
-                if (wallets.isEmpty()) {
-                    EmptyState(modifier = Modifier.weight(1f))
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    ) {
-                        items(
-                            items = wallets,
-                            key = { it.id },
-                        ) { wallet ->
-                            HwWalletRow(
-                                wallet = wallet,
-                                onRemoveClick = onRemoveClick,
-                                onClickRename = onRenameClick,
-                            )
-                            HorizontalDivider(color = Colors.White10)
-                        }
+            if (wallets.isEmpty()) {
+                EmptyState(modifier = Modifier.weight(1f))
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    items(
+                        items = wallets,
+                        key = { it.id },
+                    ) { wallet ->
+                        HwWalletRow(
+                            wallet = wallet,
+                            onRemoveClick = onRemoveClick,
+                            onClickRename = onRenameClick,
+                        )
+                        HorizontalDivider(color = Colors.White10)
+                    }
+                    item {
+                        // As in the Figma frame: the angled Trezor, 311 wide, 64 below the list.
+                        Image(
+                            painter = painterResource(R.drawable.trezor_angled),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+                                .aspectRatio(1f)
+                        )
                     }
                 }
-
-                PrimaryButton(
-                    text = stringResource(R.string.settings__hardware_wallets__add_button),
-                    onClick = onClickAdd,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("AddHardwareWallet")
-                )
-                VerticalSpacer(16.dp)
             }
+
+            PrimaryButton(
+                text = stringResource(R.string.settings__hardware_wallets__add_button),
+                onClick = onClickAdd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("AddHardwareWallet")
+            )
+            VerticalSpacer(16.dp)
         }
     }
 
@@ -204,16 +213,45 @@ private fun Content(
 
 @Composable
 private fun EmptyState(modifier: Modifier = Modifier) {
-    Column(
-        verticalArrangement = Arrangement.Bottom,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-    ) {
-        Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
-        VerticalSpacer(8.dp)
-        BodyM(stringResource(R.string.hardware__intro_text), color = Colors.White64)
-        VerticalSpacer(32.dp)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Scrolls only when the text alone is taller than the slot (a short split-screen window). With the slot as
+        // the minimum height, the weighted image still gets the room left over, as in an unscrolled column.
+        Column(
+            verticalArrangement = Arrangement.Bottom,
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+        ) {
+            Image(
+                painter = painterResource(R.drawable.trezor_angled),
+                contentDescription = null,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .align(Alignment.CenterHorizontally)
+                    // With no height left (a short split-screen window) aspectRatio measures past its slot,
+                    // and the art would draw over the top bar: leave it out, with its gap, when it does not fit.
+                    .layout { measurable, constraints ->
+                        val gap = EMPTY_ILLUSTRATION_GAP.roundToPx()
+                        val placeable = measurable.measure(constraints.offset(vertical = -gap))
+                        // measuredWidth/Height: width and height are already clamped to the constraints.
+                        val fits = placeable.measuredWidth <= constraints.maxWidth &&
+                            placeable.measuredHeight > 0 &&
+                            placeable.measuredHeight + gap <= constraints.maxHeight
+                        if (fits) {
+                            layout(placeable.width, placeable.height + gap) { placeable.place(0, 0) }
+                        } else {
+                            layout(0, 0) {}
+                        }
+                    }
+                    // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
+                    .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
+            )
+            Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
+            VerticalSpacer(8.dp)
+            BodyM(stringResource(R.string.hardware__intro_text), color = Colors.White64)
+            VerticalSpacer(32.dp)
+        }
     }
 }
 
@@ -386,7 +424,7 @@ private fun HwConnectionBadge(
         modifier = modifier
             .size(32.dp)
             .clip(CircleShape)
-            .background(if (isConnected) Colors.Green16 else Colors.White16)
+            .background(if (isConnected || transportType == TransportType.QR) Colors.Green16 else Colors.White16)
     ) {
         HwWalletConnectionIcon(
             transportType = transportType,

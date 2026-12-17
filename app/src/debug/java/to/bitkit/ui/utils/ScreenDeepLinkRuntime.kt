@@ -3,6 +3,7 @@ package to.bitkit.ui.utils
 import android.net.Uri
 import androidx.navigation.NavDeepLink
 import androidx.navigation.navDeepLink
+import kotlinx.serialization.serializerOrNull
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
@@ -15,12 +16,11 @@ import kotlin.reflect.KClass
 internal object ScreenDeepLinkRuntime {
     val isEnabled = true
 
-    val sheetIds: Set<String>
-        get() {
-            val families = FAMILIES.mapNotNull { ScreenDeepLinks.kebabId(it.type) }
-            val standalone = STANDALONE.mapNotNull { ScreenDeepLinks.kebabId(it::class) }
-            return (families + standalone).toSet()
-        }
+    val sheetIds: Set<String> get() = FAMILIES.keys + STANDALONE.keys
+
+    // Navigation serializers retain the original route name even when R8 renames the class.
+    fun routeName(route: KClass<*>): String? =
+        serializerOrNull(route.java)?.descriptor?.serialName?.substringAfterLast('.')
 
     fun <T : Routes.DeepLinkable> linksFor(route: KClass<T>): List<NavDeepLink> {
         val basePath = ScreenDeepLinks.basePath(route) ?: return emptyList()
@@ -36,30 +36,22 @@ internal object ScreenDeepLinkRuntime {
         val id = segments.first().lowercase()
         val child = segments.getOrElse(1) { "" }
 
-        FAMILIES.firstOrNull { ScreenDeepLinks.kebabId(it.type) == id }
-            ?.let { return it.fromDeepLink(child) }
-
-        if (child.isNotEmpty()) return null
-
-        return STANDALONE.firstOrNull { ScreenDeepLinks.kebabId(it::class) == id }
+        FAMILIES[id]?.let { return it(child) }
+        return if (child.isEmpty()) STANDALONE[id] else null
     }
 }
 
-private class SheetDeepLinkFamily(
-    val type: KClass<out Sheet>,
-    val fromDeepLink: (String) -> Sheet?,
+// Sheets themselves are not serializable navigation routes. Keep their public paths explicit.
+private val FAMILIES: Map<String, (String) -> Sheet?> = mapOf(
+    "send" to { path -> SendRoute.fromDeepLink(path)?.let { Sheet.Send(it) } },
+    "receive" to { path -> ReceiveRoute.fromDeepLink(path)?.let { Sheet.Receive(it) } },
+    "backup" to { path -> BackupRoute.fromDeepLink(path)?.let { Sheet.Backup(it) } },
+    "widgets" to { path -> WidgetsRoute.fromDeepLink(path)?.let { Sheet.Widgets(it) } },
+    "hardware" to { path -> HardwareRoute.fromDeepLink(path)?.let { Sheet.Hardware(it) } },
 )
 
-private val FAMILIES: List<SheetDeepLinkFamily> = listOf(
-    SheetDeepLinkFamily(Sheet.Send::class) { path -> SendRoute.fromDeepLink(path)?.let { Sheet.Send(it) } },
-    SheetDeepLinkFamily(Sheet.Receive::class) { path -> ReceiveRoute.fromDeepLink(path)?.let { Sheet.Receive(it) } },
-    SheetDeepLinkFamily(Sheet.Backup::class) { path -> BackupRoute.fromDeepLink(path)?.let { Sheet.Backup(it) } },
-    SheetDeepLinkFamily(Sheet.Widgets::class) { path -> WidgetsRoute.fromDeepLink(path)?.let { Sheet.Widgets(it) } },
-    SheetDeepLinkFamily(Sheet.Hardware::class) { path -> HardwareRoute.fromDeepLink(path)?.let { Sheet.Hardware(it) } },
-)
-
-private val STANDALONE: List<Sheet> = listOf(
-    Sheet.ActivityDateRangeSelector,
-    Sheet.ActivityTagSelector,
-    Sheet.QrScanner(),
+private val STANDALONE: Map<String, Sheet> = mapOf(
+    "activity-date-range-selector" to Sheet.ActivityDateRangeSelector,
+    "activity-tag-selector" to Sheet.ActivityTagSelector,
+    "qr-scanner" to Sheet.QrScanner(readsNearby = true),
 )

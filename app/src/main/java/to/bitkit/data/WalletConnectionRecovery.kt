@@ -12,6 +12,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -30,6 +32,8 @@ class WalletConnectionRecovery @Inject constructor(
     private val db: AppDb,
     private val storeIdProvider: VssStoreIdProvider,
     private val settingsStore: SettingsStore,
+    private val vssBackupClient: VssBackupClient,
+    private val vssBackupClientLdk: VssBackupClientLdk,
 ) {
     companion object {
         internal const val KEY = "WALLET_CONNECTION_RECOVERY"
@@ -132,8 +136,15 @@ class WalletConnectionRecovery @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 block()
             } finally {
-                storeIdProvider.clearCache()
-                endWipe()
+                try {
+                    vssBackupClient.reset()
+                } finally {
+                    try {
+                        vssBackupClientLdk.reset()
+                    } finally {
+                        endWipe()
+                    }
+                }
             }
         }
     }
@@ -284,13 +295,17 @@ class WalletConnectionRecovery @Inject constructor(
         val electrum: String? = null,
         val rgs: RgsChoice? = null,
     ) {
+        // A record saved before a default server was retired holds that server; it applies and matches as the
+        // current default, the same way settings read it.
+        private val resolvedElectrum get() = electrum?.let(::replaceRetiredElectrumServer)
+
         fun applyTo(settings: SettingsData) = settings.copy(
-            electrumServer = electrum ?: settings.electrumServer,
+            electrumServer = resolvedElectrum ?: settings.electrumServer,
             rgsServerUrl = if (rgs != null) rgs.value else settings.rgsServerUrl,
         )
 
         fun matches(settings: SettingsData) =
-            (electrum == null || settings.electrumServer == electrum) &&
+            (resolvedElectrum == null || settings.electrumServer == resolvedElectrum) &&
                 (rgs == null || settings.rgsServerUrl == rgs.value)
     }
 }

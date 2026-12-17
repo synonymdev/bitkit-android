@@ -92,7 +92,8 @@ private fun Content(
                 Image(
                     painter = painterResource(R.drawable.exclamation_mark),
                     contentDescription = null,
-                    modifier = Modifier.size(256.dp)
+                    // 274 like iOS.
+                    modifier = Modifier.size(274.dp)
                 )
             }
             Row(

@@ -4,10 +4,16 @@
 
 **Transfer Directions:**
 - **Transfers to Spending** = Moving from savings (onchain) → spending (lightning)
+  - Spark deposits: Savings pays Spark's deposit address and the deposit is claimed into the Spark balance. These create
+    no transfer record; see [spark.md](spark.md#transfer-to-spending)
   - Channel orders: legacy Blocktank orders paid before Blocktank stopped selling channels
   - Manual channels: Fund channel to non-LSP node
 - **Transfers to Savings** = Moving from spending (lightning) → savings (onchain)
+  - Spark withdrawals: the Spark balance sent to a Savings address, before any channel closes. These create no transfer
+    record; see [spark.md](spark.md#transfer-to-savings)
   - Channel closes: Funds swept from spending to savings
+  - Spark emergency exits: the Spark balance leaving on chain without the Spark operators; see
+    [spark-exit.md](spark-exit.md)
 
 ## Overview
 Transfers are first-class domain objects that track funds moving between spending and savings. They enable proper balance calculations and UI display of pending transfers.
@@ -27,9 +33,10 @@ When a transfer is settled:
 - User can now spend/use the funds
 
 **This applies consistently to all transfer types:**
-- Channel orders (LSP)
+- Channel orders (legacy LSP)
 - Manual channels
 - Channel closes (coop/force)
+- Spark emergency exits
 
 **Why:** Users expect to see only spendable funds in their balances. Pending transfers are in-flight and not yet usable.
 
@@ -41,6 +48,7 @@ When a transfer is settled:
 - `TO_SAVINGS`: Generic channel close
 - `COOP_CLOSE`: Cooperative channel close
 - `FORCE_CLOSE`: Force channel close
+- `SPARK_EXIT`: Spark emergency exit
 
 See: `TransferType.kt`
 
@@ -48,7 +56,7 @@ See: `TransferType.kt`
 
 Transfers are grouped into two categories:
 - **toSpending**: `TO_SPENDING`, `MANUAL_SETUP` (funds moving from savings → spending)
-- **toSavings**: `TO_SAVINGS`, `COOP_CLOSE`, `FORCE_CLOSE` (funds moving from spending → savings)
+- **toSavings**: `TO_SAVINGS`, `COOP_CLOSE`, `FORCE_CLOSE`, `SPARK_EXIT` (funds moving from spending → savings)
 
 See: `TransferType.kt` for category extension functions
 
@@ -73,10 +81,9 @@ See: `TransferEntity.kt`
 
 ### Legacy Blocktank Order (TO_SPENDING)
 
-Blocktank no longer sells channels, so the app creates no new `TO_SPENDING` record. A record from before the sunset
-settles in `syncTransferStates()`:
-- its channel becomes ready, or is closed (in LDK's closed channels or the order's channel state);
-- its order is known and has no channel, since Blocktank will not open one any more.
+Blocktank no longer sells channels, so the app creates no new `TO_SPENDING` record. `syncTransferStates()` settles
+every active transfer that carries an `lspOrderId` without asking Blocktank, unless its channel is still open and not
+ready yet; it then settles once the channel is ready or gone.
 
 ### Manual Channel Open (MANUAL_SETUP)
 
@@ -156,7 +163,7 @@ SETTLE TRANSFER:
 **Just-in-time channelId resolution** for settlement checks (NOT for balance calculation).
 
 For LSP orders:
-1. Fetch order from blocktankRepo using `transfer.lspOrderId`
+1. Read the saved order from blocktankRepo using `transfer.lspOrderId` (no network call)
 2. Extract `fundingTxId` from `order.channel.fundingTx.id`
 3. Match LDK channel by `fundingTxo.txid`
 4. Return matched `channelId`
@@ -169,7 +176,7 @@ For manual transfers:
 - NOT used for balance calculation during pending phase (see Balance Calculation section)
 
 **Benefits:**
-- Single source of truth: Blocktank order data
+- Single source of truth: the saved Blocktank order
 - No state updates needed
 - Reliable fundingTxId matching
 - Only resolves on-demand
@@ -186,8 +193,9 @@ See: `TransferRepo.resolveChannelIdForTransfer()`
 - Just-in-time channelId resolution via `resolveChannelIdForTransfer()`
 
 ### Settlement Conditions
-- toSpending (TO_SPENDING/MANUAL_SETUP): When channel.isChannelReady == true; a legacy order without a channel also settles
+- toSpending (TO_SPENDING/MANUAL_SETUP): When channel.isChannelReady == true, or its channel is in LDK's closed channels; a transfer with an `lspOrderId` settles unless its channel is still open and not ready
 - toSavings (TO_SAVINGS/COOP_CLOSE/FORCE_CLOSE): When balance.channelId not in lightning_balances
+- SPARK_EXIT: left out of the channel checks; `SparkExitRepo` settles it when the exit ends
 
 ### Event-Driven Updates
 Listen to LDK events for immediate state transitions:
@@ -237,10 +245,10 @@ See: `DeriveBalanceStateUseCase.kt`
 
 ## Edge Cases & Failure Handling
 
-### Legacy Order Never Opens a Channel
+### Legacy Blocktank Order
 ```
-Detection: the order is known and has no channel (expired, or paid but never opened)
-Action: Mark transfer as settled (no channel will come, so it no longer affects balance)
+Detection: the transfer carries an lspOrderId
+Action: Mark transfer as settled, unless its channel is still open and not ready (Blocktank opens no more channels)
 ```
 
 ### App Restarts During Transfer
@@ -253,7 +261,7 @@ Matches to current LDK state and settles if appropriate
 ```
 Just-in-time resolution via resolveChannelIdForTransfer():
 1. If transfer.lspOrderId exists:
-   - Fetch order from blocktankRepo
+   - Read the saved order from blocktankRepo
    - Extract fundingTxId from order.channel.fundingTx.id
    - Match LDK channel by fundingTxo.txid
    - Return matched channelId
@@ -307,33 +315,12 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 3. Restart app
 4. Verify transfer still active and tracks correctly
 
-### LSP Order Balance and Settlement
-1. Create transfer with lspOrderId (channelId = null)
-2. Verify balance uses transfer.amountSats immediately (before channel exists in LDK)
-3. Wait for order.channel to populate (channel appears in LDK)
-4. Verify balance still uses transfer.amountSats (or channel balance if available)
-5. Wait for channel to become ready
-6. Verify transfer is settled via resolveChannelIdForTransfer() + isChannelReady check
-
 ## Functional Tests
 
-### 1. To Spending - LSP Channel Purchase
+### 1. To Savings - Legacy LSP Channel Coop Close
 
-- transfer to spending
-  - do not wait on the last animated screen, instead
-  - tap quickly on 'continue using the app' → back home
-- **expect:**
-  - savings balance: DECREASED by transfer amount
-  - spending balance: 0 + transfer icon
-  - activity: new UNCONFIRMED transfer entry
-- tap spending → **expect** incoming transfer balance → back home
-- mine in slack: `/regtest-mine 1`
-- **expect:**
-  - savings balance: UNCHANGED
-  - spending balance: INCREASED by channel balance + no transfer icon
-  - activity: entry CONFIRMED
+Needs a wallet that still has a channel from a Blocktank order; new channels come from Manual Setup (test 2).
 
-### 2. To Savings - LSP Channel Coop Close
 
 - transfer to savings → back home
 - **expect:**
@@ -348,7 +335,9 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: 0
   - activity: entry CONFIRMED
 
-### 3. Manual Setup - Fund Channel to External Node
+### 2. Manual Setup - Fund Channel to External Node
+
+The `manual-channel` plugin has the full recipe for bitkit-docker's LND.
 
 - uninstall app
 - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
@@ -364,7 +353,7 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: INCREASED by transfer amount + no transfer icon
   - activity: entry CONFIRMED
 
-### 4. Coop Close - Manual Channel Coop Close
+### 3. Coop Close - Manual Channel Coop Close
 
 - (optional: if not ran right after test 2):
   - uninstall app
@@ -382,16 +371,12 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: 0
   - activity: entry CONFIRMED
 
-### 5. Force Close - Manual Channel Force Close
+### 4. Force Close - Manual Channel Force Close
 
-- in `TransferViewModel.kt:55-56` use:
-    ```kt
-    const val RETRY_INTERVAL_MS = 15_000L  
-    const val GIVE_UP_MS = 15_000L
-    ```
+- in `TransferViewModel.kt` set `RETRY_INTERVAL_MS` and `GIVE_UP_MS` to 15 seconds
 - uninstall app
 - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
-- drawer → app status → lightning node → disconnect peer with port `9735`
+- drawer → app status → lightning node → disconnect LND's peer (port `23735`)
 - transfer to savings → back home → wait ± 15 sec
 - **expect:** force transfer sheet → tap 'force transfer'
 - **expect:**

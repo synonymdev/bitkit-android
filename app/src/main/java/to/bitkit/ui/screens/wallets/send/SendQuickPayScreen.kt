@@ -30,6 +30,7 @@ import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.transfer.components.TransferAnimationView
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
+import to.bitkit.ui.sheets.canSendWithoutWaiting
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
@@ -41,10 +42,12 @@ import to.bitkit.viewmodels.QuickPayViewModel
 fun SendQuickPayScreen(
     quickPayData: QuickPayData,
     isRequestActive: Boolean,
+    canPayWithoutNode: Boolean,
     onPaymentComplete: (String, Long) -> Unit,
     onPaymentPending: (String, Long, String) -> Unit,
     onFallBackToConfirm: () -> Unit,
     onShowError: (SendFailureDetails) -> Unit,
+    canStart: () -> Boolean = { true },
     viewModel: QuickPayViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -56,9 +59,17 @@ fun SendQuickPayScreen(
         onDispose { viewModel.detach(session) }
     }
 
-    LaunchedEffect(quickPayData, lightningState.nodeLifecycleState, isRequestActive) {
-        if (isRequestActive && lightningState.nodeLifecycleState is NodeLifecycleState.Running) {
-            viewModel.pay(session, quickPayData)
+    // Spark pays a Quick Pay invoice it can cover without the node, so only an otherwise unpayable one waits.
+    val canPay = canSendWithoutWaiting(
+        isNodeRunning = lightningState.nodeLifecycleState is NodeLifecycleState.Running,
+        isHardwareWallet = false,
+        sparkCanPay = canPayWithoutNode,
+    )
+    LaunchedEffect(quickPayData, canPay, isRequestActive) {
+        if (isRequestActive && canPay) {
+            // Checked where the payment starts and again at its first submission: navigation, waiting for funds and
+            // preparing the invoice can all outlast a wallet lock.
+            if (canStart()) viewModel.pay(session, quickPayData, canDispatch = canStart) else onFallBackToConfirm()
         }
     }
 
@@ -84,7 +95,7 @@ fun SendQuickPayScreen(
 
     Content(
         amount = quickPayData.sats,
-        nodeLifecycleState = lightningState.nodeLifecycleState,
+        nodeLifecycleState = if (canPay) NodeLifecycleState.Running else lightningState.nodeLifecycleState,
     )
 }
 

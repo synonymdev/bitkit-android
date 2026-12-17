@@ -159,6 +159,7 @@ fun InitializingWalletView(
                     fontWeight = FontWeight.Bold,
                     fontSize = 48.sp,
                     color = Colors.Brand,
+                    autoSize = false,
                 )
             }
 

@@ -4,6 +4,8 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.nfc.NfcAdapter
+import android.nfc.Tag
 import android.os.Bundle
 import android.os.Looper
 import androidx.activity.compose.setContent
@@ -48,6 +50,7 @@ import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SER
 import to.bitkit.androidServices.LightningNodeService.Companion.CHANNEL_ID_NODE
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SamRockSetupRequest
+import to.bitkit.nfc.NfcRepeatGuard
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.security.WipeReason
@@ -105,6 +108,10 @@ class MainActivity : FragmentActivity() {
     private val settingsViewModel by viewModels<SettingsViewModel>()
     private val backupsViewModel by viewModels<BackupsViewModel>()
 
+    /** Set when a tag tap launched or resumed the app, so [onResume] can hold NFC while the tag stays in range. */
+    private var nfcTagToGuard: Tag? = null
+    private var guardNfcOnResume = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -116,6 +123,7 @@ class MainActivity : FragmentActivity() {
             importance = NotificationManager.IMPORTANCE_LOW
         )
 
+        intent.removeNavDestinationExtras()
         val consumedLaunchIntent = savedInstanceState?.getString(KEY_CONSUMED_LAUNCH_INTENT)
         val currentLaunchIntent = intent.launchKey()
         if (currentLaunchIntent == null || currentLaunchIntent != consumedLaunchIntent) {
@@ -186,7 +194,31 @@ class MainActivity : FragmentActivity() {
                         }
                         CriticalUpdateScreen()
                     },
-                    migrationLoading = { MigrationLoadingScreen(isVisible = true) },
+                    migrationLoading = {
+                        // The loader hides the wallet screen, whose foreground starts the node.
+                        val lifecycle = LocalLifecycleOwner.current.lifecycle
+                        DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                when (event) {
+                                    Lifecycle.Event.ON_START -> walletViewModel.startAfterMigration()
+                                    // The wallet screen's background stop is hidden too.
+                                    Lifecycle.Event.ON_STOP -> {
+                                        val keptAliveByService = notificationsGranted &&
+                                            keepActive &&
+                                            appViewModel.isForegroundServiceRunning()
+                                        if (walletExists && !isRecoveryMode && !keptAliveByService) {
+                                            walletViewModel.stop()
+                                        }
+                                    }
+
+                                    else -> Unit
+                                }
+                            }
+                            lifecycle.addObserver(observer)
+                            onDispose { lifecycle.removeObserver(observer) }
+                        }
+                        MigrationLoadingScreen(isVisible = true)
+                    },
                     onboarding = {
                         CompositionLocalProvider(LocalAppViewModel provides appViewModel) {
                             OnboardingNav(
@@ -279,12 +311,26 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        intent.removeNavDestinationExtras()
         super.onNewIntent(intent)
         setIntent(intent)
         handleLaunchIntent(intent)
     }
 
+    /**
+     * Navigation 2.9 opens the destination these extras name for any caller; 2.10 trusts them only from this app.
+     * Bitkit never sets them, so drop them: an exported launch can then reach only the declared deep links.
+     */
+    private fun Intent.removeNavDestinationExtras() {
+        removeExtra("android-support-nav:controller:deepLinkIds")
+        removeExtra("android-support-nav:controller:deepLinkArgs")
+    }
+
     private fun handleLaunchIntent(intent: Intent) {
+        if (intent.getBooleanExtra(EXTRA_SPARK_EXIT, false)) {
+            intent.removeExtra(EXTRA_SPARK_EXIT)
+            appViewModel.onSparkExitNotificationTapped()
+        }
         if (intent.getBooleanExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE, false)) {
             intent.removeExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE)
             appViewModel.onPaykitSubscriptionNotificationTapped(
@@ -297,6 +343,10 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
+            guardNfcOnResume = true
+            nfcTagToGuard = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
+        }
         appViewModel.handleDeeplinkIntent(intent)
 
         if (ScreenDeepLinks.detachScreenUri(intent)) {
@@ -344,6 +394,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (guardNfcOnResume) {
+            guardNfcOnResume = false
+            NfcRepeatGuard.engage(this, nfcTagToGuard)
+            nfcTagToGuard = null
+        }
         appViewModel.onAppResumed()
         // A permission dialog launched from a sheet that has since closed loses its result callback.
         settingsViewModel.setNotificationPreference(areNotificationsEnabled())

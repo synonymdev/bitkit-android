@@ -24,7 +24,7 @@ fun PaymentAddressInput(
             imeAction = ImeAction.Done,
             autoCorrectEnabled = false,
         ),
-        textStyle = AppTextStyles.Title,
+        textStyle = AppTextStyles.Title.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
         modifier = modifier
     )
 }

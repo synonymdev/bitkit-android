@@ -12,18 +12,23 @@ import com.synonym.bitkitcore.JadeNetwork
 import com.synonym.bitkitcore.JadeState
 import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.JadeVersionInfo
+import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
+import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -31,8 +36,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.HwWalletStore
+import to.bitkit.env.Env
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
@@ -40,6 +47,7 @@ import to.bitkit.models.TransportType
 import to.bitkit.services.JadeService
 import to.bitkit.services.JadeTransport
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -56,6 +64,9 @@ class JadeRepoTest : BaseUnitTest() {
     private val jadeService = mock<JadeService>()
     private val jadeTransport = mock<JadeTransport>()
     private val hwWalletStore = mock<HwWalletStore>()
+    private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
+    private val activityRepo = mock<ActivityRepo>()
+    private val paykitPaymentProofRepo = mock<PaykitPaymentProofRepo>()
     private val externalDisconnect = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val transportRestored = MutableSharedFlow<TransportType>(extraBufferCapacity = 1)
 
@@ -103,6 +114,9 @@ class JadeRepoTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("message")
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(emptyList())
         whenever { hwWalletStore.loadPendingNames() }.thenReturn(emptyMap())
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
         whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(accountExport())
@@ -157,7 +171,7 @@ class JadeRepoTest : BaseUnitTest() {
 
         val result = sut.connect(USB_PATH)
 
-        assertTrue(result.exceptionOrNull() is HwDeviceUninitializedError)
+        assertTrue(result.exceptionOrNull() is JadeException.DeviceUninitialized)
         verify(jadeService).disconnect()
         verify(jadeService, never()).unlock(any())
         assertNull(sut.state.value.connected)
@@ -707,6 +721,19 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `forgetting a jade whose dropped mark cannot be stored fails`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever {
+            hwWalletStore.saveKnownDevicesMarkingDropped(any(), anyOrNull(), anyOrNull(), eq(WALLET_ID), any())
+        }.doSuspendableAnswer { throw IllegalStateException("store unavailable") }
+        val sut = createRepo()
+
+        val result = sut.forgetDevice(knownUsb.id, droppedJadeWalletId = WALLET_ID)
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
     fun `signPsbt completes the signed psbt into a transaction`() = test {
         val completed = CompletedTransaction(serializedTx = "rawtx", txid = "txid")
         whenever { jadeService.signPsbt(JadeNetwork.REGTEST, "psbt") }.thenReturn("signed")
@@ -728,11 +755,400 @@ class JadeRepoTest : BaseUnitTest() {
         verify(jadeService).verifyAddress(JadeNetwork.REGTEST, JadeAddressVariant.WPKH, "m/84'/1'/0'/0/0", "bcrt1q")
     }
 
+    @Test
+    fun `a jade logged out on the device marks the session locked so ensureConnected unlocks it`() = test {
+        val sut = connectedReadyRepo()
+        whenever(jadeService.verifyAddress(any(), any(), any(), any()))
+            .doSuspendableAnswer { throw AppError(JadeException.DeviceLocked()) }
+
+        val verified = sut.verifyAddress(HwFundingAddressType.NATIVE_SEGWIT, "m/84'/1'/0'/0/0", "bcrt1q")
+
+        assertTrue(verified.isFailure)
+        assertTrue(sut.state.value.connected?.isLocked == true)
+        val unlocked = sut.ensureConnected(knownUsb.id, WALLET_ID).getOrThrow()
+        assertFalse(unlocked.isLocked)
+        assertEquals(WALLET_ID, unlocked.walletId)
+        verify(jadeService).unlock(JadeNetwork.REGTEST)
+    }
+
+    private suspend fun connectedReadyRepo(): JadeRepo {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        val sut = createRepo()
+        val connected = sut.autoReconnect(preferredTransport = TransportType.USB).getOrThrow()
+        assertEquals(WALLET_ID, connected.walletId)
+        whenever { jadeService.isConnected() }.thenReturn(true)
+        return sut
+    }
+
+    @Test
+    fun `a wired connect of a wallet removed without its data drops what was kept under the older id`() = test {
+        // Nothing stored any more: the removal forgot every entry, and the older id's kept data would win on its own.
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        val wired = captor.firstValue.single { it.transportType == TransportType.USB }
+        assertEquals(WALLET_ID, wired.walletId)
+        assertEquals(null, wired.customLabel)
+        verify(hwWalletStore, atLeastOnce()).setPendingName(LEGACY_WALLET_ID, null)
+        verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
+        verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
+        verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
+    }
+
+    @Test
+    fun `a wired connect keeps the dropped mark while the older data cannot be deleted`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.failure(AppError("core unavailable")))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, times(3)).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
+    fun `a wired connect without taproot keeps the dropped mark after dropping what it reaches`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(
+            JadeAccountExport(
+                masterFingerprint = "deadbeef",
+                accountIndex = 0u,
+                accounts = listOf(
+                    JadeAccount(variant = JadeAddressVariant.WPKH, xpub = "tpubNS", derivationPath = "m/84'/1'/0'"),
+                    JadeAccount(variant = JadeAddressVariant.SH_WPKH, xpub = "upubSH", derivationPath = "m/49'/1'/0'"),
+                ),
+            ),
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
+    fun `a wired connect keeps the dropped mark when the tags cannot be read`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }
+            .thenReturn(Result.failure(AppError("core unavailable")))
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, never()).deleteForWallet(any())
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
+    fun `a wired connect clears the dropped mark once a retried delete succeeds`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }
+            .thenReturn(Result.failure(AppError("core unavailable")), Result.success(Unit))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, times(2)).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
+    }
+
+    @Test
+    fun `a dropped mark from another device never drops the data of a jade still paired here`() = test {
+        // Paired here under its older all-accounts id; another device removed it without keeping its data.
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID, storedWalletId = LEGACY_WALLET_ID)
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        assertEquals(LEGACY_WALLET_ID, captor.firstValue.single { it.transportType == TransportType.USB }.walletId)
+        verify(activityRepo, never()).deleteForWallet(any())
+    }
+
+    @Test
+    fun `a wired connect after a qr add adopts the name kept under the older id once the entry is saved`() = test {
+        stubWiredConnectAfterQrAdd(pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        inOrder(hwWalletStore) {
+            verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+            verify(hwWalletStore).setPendingName(LEGACY_WALLET_ID, null)
+        }
+        val wired = captor.firstValue.single { it.transportType == TransportType.USB }
+        assertEquals(WALLET_ID, wired.walletId)
+        assertEquals("Savings", wired.customLabel)
+    }
+
+    @Test
+    fun `a failed save keeps the name under the older id and moves no tags`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+        )
+        whenever { hwWalletStore.saveKnownDevices(any(), anyOrNull(), any()) }
+            .thenThrow(IllegalStateException("disk full"))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH)
+        advanceUntilIdle()
+
+        verify(hwWalletStore).saveKnownDevices(any(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        verify(hwWalletStore, never()).setPendingName(eq(LEGACY_WALLET_ID), anyOrNull())
+        verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
+    }
+
+    @Test
+    fun `a wired connect after a qr add moves the older id's tags to the wallet id`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }
+            .thenReturn(Result.success(true))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        inOrder(hwWalletStore, preActivityMetadataRepo, activityRepo) {
+            verify(hwWalletStore).saveKnownDevices(any(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+            verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
+            verify(activityRepo).notifyPaymentActivityChanged()
+        }
+    }
+
+    @Test
+    fun `a wired connect moves a pending payment off the older id to the wallet id`() = test {
+        stubWiredConnectAfterQrAdd()
+        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID, "trezor:other"))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo).moveHardwareProofs(fromWalletId = LEGACY_WALLET_ID, toWalletId = WALLET_ID)
+        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(eq("trezor:other"), any())
+    }
+
+    @Test
+    fun `a wired connect leaves the name of an older id another pairing still holds`() = test {
+        stubWiredConnectAfterQrAdd(pendingNames = mapOf(LEGACY_WALLET_ID to "Other Jade"))
+        val holder = knownUsb.copy(
+            id = "jade:other",
+            path = "usb:other",
+            xpubs = mapOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey to "tpubOther"),
+            walletId = LEGACY_WALLET_ID,
+            jadeDeviceId = "other",
+        )
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(holder))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(holder))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        assertNull(captor.firstValue.single { it.id != holder.id }.customLabel)
+        verify(hwWalletStore, never()).setPendingName(eq(LEGACY_WALLET_ID), anyOrNull())
+    }
+
+    @Test
+    fun `a wired connect leaves the tags and payments of an older id another pairing still holds`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(knownUsb.copy(walletId = LEGACY_WALLET_ID)))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(any(), any())
+        verify(preActivityMetadataRepo, never()).moveWalletMetadata(eq(LEGACY_WALLET_ID), any())
+    }
+
+    @Test
+    fun `a wired connect queues the tag move where removing the wallet waits for it`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        val moveGate = CompletableDeferred<Unit>()
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }.doSuspendableAnswer {
+            moveGate.await()
+            Result.success(false)
+        }
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        val waiting = async { sut.awaitTagMoves(WALLET_ID) }
+        runCurrent()
+
+        assertEquals(1, sut.queuedTagMoves(WALLET_ID))
+        assertFalse(waiting.isCompleted, "a removal waits while the move runs")
+        moveGate.complete(Unit)
+        waiting.await()
+        verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
+    }
+
+    @Test
+    fun `tag moves of one wallet run in order and a removal waits for every one queued`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        val firstGate = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        var calls = 0
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }.doSuspendableAnswer {
+            val call = ++calls
+            if (call == 1) firstGate.await()
+            order += "move$call"
+            Result.success(false)
+        }
+        val sut = createRepo()
+        sut.scan()
+        sut.connect(USB_PATH).getOrThrow()
+        sut.disconnect().getOrThrow()
+        sut.scan()
+        sut.connect(USB_PATH).getOrThrow()
+
+        val waiting = async { sut.awaitTagMoves(WALLET_ID) }
+        runCurrent()
+
+        assertEquals(2, sut.queuedTagMoves(WALLET_ID))
+        assertTrue(order.isEmpty(), "the second move waits for the first")
+        assertFalse(waiting.isCompleted)
+        firstGate.complete(Unit)
+        waiting.await()
+        assertEquals(listOf("move1", "move2"), order)
+    }
+
+    @Test
+    fun `a failed tag move leaves the older id's rows alone and runs again on the next wired connect`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }
+            .thenReturn(Result.failure(IllegalStateException("core busy")))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(preActivityMetadataRepo, atLeastOnce()).getAllPreActivityMetadata()
+        verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
+        verifyNoMoreInteractions(preActivityMetadataRepo)
+        verify(activityRepo, never()).notifyPaymentActivityChanged()
+
+        sut.disconnect().getOrThrow()
+        sut.scan()
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(preActivityMetadataRepo, times(2)).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
+    }
+
+    /**
+     * A Jade added by QR code under its native segwit id [WALLET_ID], now plugged in by USB. Its all-accounts id
+     * [LEGACY_WALLET_ID] is the one an older version kept its name and tags under.
+     */
+    private suspend fun stubWiredConnectAfterQrAdd(
+        pendingNames: Map<String, String> = emptyMap(),
+        taggedWalletId: String? = null,
+        stored: Boolean = true,
+        storedWalletId: String = WALLET_ID,
+    ) {
+        val qrAdded = knownUsb.copy(
+            id = "jade:qr:deadbeef",
+            path = "",
+            transportType = TransportType.QR,
+            xpubs = mapOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey to "tpubNS"),
+            jadeDeviceId = null,
+            walletId = storedWalletId,
+        )
+        val storedDevices = listOfNotNull(qrAdded.takeIf { stored })
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(storedDevices)
+        whenever { hwWalletStore.loadPendingNames() }.thenReturn(pendingNames)
+        val rows = listOfNotNull(
+            taggedWalletId?.let { id -> mock<PreActivityMetadata> { on { walletId } doReturn id } },
+        )
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(rows))
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        whenever { jadeService.scan(any(), any()) }.thenReturn(listOf(usbDevice))
+        whenever { jadeService.connect(any(), any(), any()) }.thenReturn(versionInfo(JadeState.READY))
+        whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(
+            JadeAccountExport(
+                masterFingerprint = "deadbeef",
+                accountIndex = 0u,
+                accounts = listOf(
+                    JadeAccount(variant = JadeAddressVariant.WPKH, xpub = "tpubNS", derivationPath = "m/84'/1'/0'"),
+                    JadeAccount(variant = JadeAddressVariant.TR, xpub = "xpubTR", derivationPath = "m/86'/1'/0'"),
+                ),
+            ),
+        )
+    }
+
     private fun createRepo() = JadeRepo(
         context = context,
         jadeService = jadeService,
         jadeTransport = jadeTransport,
         hwWalletStore = hwWalletStore,
+        preActivityMetadataRepo = preActivityMetadataRepo,
+        activityRepo = { activityRepo },
+        paykitPaymentProofRepo = { paykitPaymentProofRepo },
         clock = Clock.System,
         ioDispatcher = testDispatcher,
     )
@@ -752,9 +1168,143 @@ class JadeRepoTest : BaseUnitTest() {
         jadeOtaMaxChunk = null,
     )
 
-    private fun accountExport(xpub: String = "zpubNS") = JadeAccountExport(
+    @Test
+    fun `a qr export of another network's keys is refused`() = test {
+        val otherNetworkXpub = if (Env.network == Network.BITCOIN) "tpubNS" else "xpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = otherNetworkXpub))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<JadeException.NetworkMismatch>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export of an account other than the first is refused`() = test {
+        val xpub = if (Env.network == Network.BITCOIN) "xpubNS" else "tpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = xpub, accountIndex = 1u))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<IllegalArgumentException>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export moving a paired jade's keys to other address types is refused`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        val paired = knownUsb.copy(xpubs = mapOf(NATIVE_SEGWIT_KEY to "${prefix}NS", TAPROOT_KEY to "${prefix}TR"))
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(paired))
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(
+            qrExport(wpkh = "${prefix}TR", tr = "${prefix}NS"),
+        )
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<IllegalArgumentException>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export pairing a jade's account with another key is refused`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        val paired = knownUsb.copy(xpubs = mapOf(NATIVE_SEGWIT_KEY to "${prefix}NS", TAPROOT_KEY to "${prefix}TR"))
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(paired))
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(
+            qrExport(wpkh = "${prefix}NS", tr = "${prefix}Other"),
+        )
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<IllegalArgumentException>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export of a wallet removed without its data keeps its native segwit id`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(emptyList())
+        whenever { hwWalletStore.loadPendingNames() }.thenReturn(mapOf(LEGACY_WALLET_ID to "Savings"))
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever(jadeService.deriveWalletId(any())).thenAnswer { call ->
+            if (call.getArgument<Map<String, String>>(0).size == 1) WALLET_ID else LEGACY_WALLET_ID
+        }
+        val export = qrExport(wpkh = "${prefix}NS", tr = "${prefix}TR")
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(export)
+        val sut = createRepo()
+
+        val added = sut.addQrDevice(byteArrayOf()).getOrThrow()
+
+        assertEquals(WALLET_ID, added.walletId)
+        assertEquals(null, added.customLabel)
+    }
+
+    @Test
+    fun `a second qr export of a paired key from another seed is refused`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        val scanned = knownUsb.copy(
+            id = "jade:qr:deadbeef",
+            transportType = TransportType.QR,
+            xpubs = mapOf(NATIVE_SEGWIT_KEY to "${prefix}NS"),
+            masterFingerprint = "deadbeef",
+        )
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(scanned))
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(
+            accountExport(xpub = "${prefix}NS").copy(masterFingerprint = "0badf00d"),
+        )
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<IllegalArgumentException>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export without taproot from a paired jade joins its wallet`() = test {
+        val prefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+        val paired = knownUsb.copy(xpubs = mapOf(NATIVE_SEGWIT_KEY to "${prefix}NS", TAPROOT_KEY to "${prefix}TR"))
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(paired))
+        whenever { hwWalletStore.loadPendingNames() }.thenReturn(emptyMap())
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = "${prefix}NS"))
+        val sut = createRepo()
+
+        val added = sut.addQrDevice(byteArrayOf()).getOrThrow()
+
+        assertEquals(WALLET_ID, added.walletId)
+    }
+
+    private fun qrExport(wpkh: String, tr: String) = JadeAccountExport(
         masterFingerprint = "deadbeef",
         accountIndex = 0u,
+        accounts = listOf(
+            JadeAccount(variant = JadeAddressVariant.WPKH, xpub = wpkh, derivationPath = "m/84'/1'/0'"),
+            JadeAccount(variant = JadeAddressVariant.TR, xpub = tr, derivationPath = "m/86'/1'/0'"),
+        ),
+    )
+
+    @Test
+    fun `a qr export that fails to save is not reported as added`() = test {
+        val xpub = if (Env.network == Network.BITCOIN) "xpubNS" else "tpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = xpub))
+        whenever { hwWalletStore.saveKnownDevices(any(), anyOrNull(), anyOrNull()) }
+            .thenThrow(IllegalStateException("disk full"))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<HwWalletSaveException>(result.exceptionOrNull())
+        assertTrue(sut.state.value.knownDevices.isEmpty())
+    }
+
+    private fun accountExport(xpub: String = "zpubNS", accountIndex: UInt = 0u) = JadeAccountExport(
+        masterFingerprint = "deadbeef",
+        accountIndex = accountIndex,
         accounts = listOf(
             JadeAccount(variant = JadeAddressVariant.WPKH, xpub = xpub, derivationPath = "m/84'/1'/0'"),
         ),
@@ -767,6 +1317,9 @@ class JadeRepoTest : BaseUnitTest() {
         const val EFUSE_MAC = "246F288F6B64"
         const val OTHER_EFUSE_MAC = "246F28A1B2C3"
         const val WALLET_ID = "jade:wallet"
+        val NATIVE_SEGWIT_KEY = HwFundingAddressType.NATIVE_SEGWIT.settingsKey
+        val TAPROOT_KEY = HwFundingAddressType.TAPROOT.settingsKey
+        const val LEGACY_WALLET_ID = "jade:all-accounts-wallet"
         const val PASSPHRASE_WALLET_ID = "jade:passphrase-wallet"
         val ALL_ACCOUNT_TYPES = listOf(
             AccountType.LEGACY,

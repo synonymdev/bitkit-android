@@ -1,6 +1,7 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.AccountType
+import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
@@ -45,10 +46,8 @@ import com.synonym.bitkitcore.getTags
 import com.synonym.bitkitcore.initDb
 import com.synonym.bitkitcore.insertActivity
 import com.synonym.bitkitcore.onchainBroadcastRawTx
-import com.synonym.bitkitcore.openChannel
+import com.synonym.bitkitcore.onchainGetAddressInfo
 import com.synonym.bitkitcore.prepareLegacyRnNativeSegwitRecoverySweep
-import com.synonym.bitkitcore.refreshActiveCjitEntries
-import com.synonym.bitkitcore.refreshActiveOrders
 import com.synonym.bitkitcore.removeTags
 import com.synonym.bitkitcore.scanLegacyRnNativeSegwitRecoveryFunds
 import com.synonym.bitkitcore.updateActivity
@@ -58,6 +57,7 @@ import com.synonym.bitkitcore.upsertActivity
 import com.synonym.bitkitcore.upsertCjitEntries
 import com.synonym.bitkitcore.upsertClosedChannels
 import com.synonym.bitkitcore.upsertInfo
+import com.synonym.bitkitcore.upsertOnchainActivityPreservingFeeRate
 import com.synonym.bitkitcore.upsertOrders
 import com.synonym.bitkitcore.upsertTransactionDetails
 import com.synonym.bitkitcore.wipeAllDatabases
@@ -78,7 +78,6 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
-import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
 import to.bitkit.ext.channelId
@@ -100,7 +99,7 @@ import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
-import to.bitkit.utils.ServiceError
+import to.bitkit.utils.RbfOriginalConfirmed
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -111,6 +110,7 @@ import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 import com.synonym.bitkitcore.getLnurlInvoiceForPayData as coreGetLnurlInvoiceForPayData
 import com.synonym.bitkitcore.getTransactionDetails as getBitkitCoreTransactionDetails
 import com.synonym.bitkitcore.markActivityAsSeen as coreMarkActivityAsSeen
+import com.synonym.bitkitcore.recordRbfBoost as coreRecordRbfBoost
 
 // region Core
 
@@ -134,10 +134,7 @@ class CoreService @Inject constructor(
         )
     }
     val blocktank: BlocktankService by lazy {
-        BlocktankService(
-            coreService = this,
-            lightningService = lightningService,
-        )
+        BlocktankService(coreService = this)
     }
     val onchain: OnchainService by lazy { OnchainService() }
 
@@ -347,6 +344,22 @@ internal fun LightningActivity.withPendingMessage(
 }
 
 /**
+ * Applies [note], a payment note another device on the same wallet backed up, as the stored Lightning activity message.
+ *
+ * The note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+ * message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+ */
+internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
+    if (note.isBlank() || note.isDescriptionHash()) return this
+    if (message.isNotEmpty() && !message.isDescriptionHash()) return this
+    return copy(message = note)
+}
+
+private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
+
+private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
+
+/**
  * Applies an on-chain confirmation state to the stored activity.
  *
  * A block time earlier than the first-seen [OnchainActivity.timestamp] moves the timestamp down to it,
@@ -422,9 +435,32 @@ class ActivityService(
         upsertActivity(activity)
     }
 
+    suspend fun recordRbfBoost(
+        originalActivityId: String,
+        replacementTxId: String,
+        feeRate: ULong,
+        walletId: String = defaultWalletId,
+    ) = ServiceQueue.CORE.background {
+        val original = getActivityById(walletId, originalActivityId) as? Activity.Onchain
+        if (original?.v1?.confirmed == true) throw RbfOriginalConfirmed()
+        invalidatePaykitContactBackfill()
+        coreRecordRbfBoost(walletId, originalActivityId, replacementTxId, feeRate)
+    }
+
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         upsertActivities(activities)
+    }
+
+    /**
+     * Inserts the [activities] this database does not hold yet, reading and writing in one Core-queue step, so a row a
+     * payment sync stores meanwhile is never written over with an older copy.
+     */
+    suspend fun insertMissing(activities: List<Activity>) = ServiceQueue.CORE.background {
+        val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
+        if (missing.isEmpty()) return@background
+        invalidatePaykitContactBackfill()
+        upsertActivities(missing)
     }
 
     /**
@@ -558,10 +594,27 @@ class ActivityService(
         getActivityByTxId(walletId = walletId, txId = txId)
     }
 
-    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean {
-        val activities = get(filter = ActivityFilter.ONCHAIN, limit = 50u, sortDirection = SortDirection.DESC)
-        return activities.any { it is Activity.Onchain && it.v1.channelId == channelId }
+    /**
+     * Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+     * the mempool, such as a cooperative close a force close replaced, is no sign of a sweep.
+     */
+    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean =
+        channelReceipts(channelId).any { it.doesExist }
+
+    /** The channel's close receipt left the mempool and no other receipt exists, as when a force close replaces it. */
+    suspend fun isChannelCloseEvicted(channelId: String): Boolean {
+        val receipts = channelReceipts(channelId)
+        return receipts.isNotEmpty() && receipts.none { it.doesExist }
     }
+
+    private suspend fun channelReceipts(channelId: String): List<OnchainActivity> =
+        get(
+            filter = ActivityFilter.ONCHAIN,
+            txType = PaymentType.RECEIVED,
+            limit = 50u,
+            sortDirection = SortDirection.DESC,
+        ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .filter { it.channelId == channelId && it.txType == PaymentType.RECEIVED }
 
     suspend fun hasOnchainActivityForTxid(txid: String): Boolean =
         getOnchainActivityByTxId(txid) != null
@@ -718,6 +771,28 @@ class ActivityService(
         com.synonym.bitkitcore.getAllActivitiesTags()
     }
 
+    /**
+     * Reads what the activity backup holds in one Core-queue step that never suspends, so no payment sync writes an
+     * activity or its tags between the reads.
+     */
+    suspend fun backupSnapshot(): ActivityBackupSnapshot = ServiceQueue.CORE.background {
+        ActivityBackupSnapshot(
+            activities = getActivities(
+                walletId = defaultWalletId,
+                filter = null,
+                txType = null,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ),
+            activityTags = com.synonym.bitkitcore.getAllActivitiesTags().filter { it.walletId == defaultWalletId },
+            closedChannels = getAllClosedChannels(SortDirection.ASC),
+        )
+    }
+
     suspend fun getAllPreActivityMetadata(): List<PreActivityMetadata> = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.getAllPreActivityMetadata()
     }
@@ -725,6 +800,94 @@ class ActivityService(
     suspend fun upsertPreActivityMetadata(list: List<PreActivityMetadata>) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.upsertPreActivityMetadata(list)
     }
+
+    /**
+     * Reads every pre-activity metadata row, writes the rows [merge] builds from them, and returns what changed, all
+     * in one Core-queue step, so a tag added here meanwhile is never written over from an older read. [merge] gets
+     * `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core does when
+     * the payment arrives, and returns whether there was one.
+     */
+    suspend fun mergePreActivityMetadata(
+        merge: (
+            local: List<PreActivityMetadata>,
+            applyToActivity: (PreActivityMetadata) -> Boolean,
+        ) -> List<PreActivityMetadata>,
+    ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
+        var applied = false
+        val receipts by lazy {
+            getActivities(
+                walletId = WalletScope.default,
+                filter = ActivityFilter.ONCHAIN,
+                txType = PaymentType.RECEIVED,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+                .filter { it.doesExist }
+        }
+
+        // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+        fun applyToActivity(row: PreActivityMetadata): Boolean {
+            if (row.walletId != WalletScope.default) return false
+            val activityId = listOfNotNull(row.paymentId, row.paymentHash)
+                .firstOrNull { getActivityById(row.walletId, it) != null }
+                ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
+                ?: onlyReceiptAt(row, receipts)
+                ?: return false
+            val own = getTags(walletId = row.walletId, activityId = activityId)
+            val added = row.tags.filter { it.isNotBlank() && it !in own }
+            if (added.isEmpty()) return true
+            // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+            addTags(walletId = row.walletId, activityId = activityId, tags = added)
+            applied = true
+            return true
+        }
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::applyToActivity)
+        if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
+        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
+    }
+
+    /**
+     * Moves every pre-activity metadata row of [fromWalletId] onto [toWalletId] in one Core-queue step. A payment the
+     * target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+     * holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
+     */
+    suspend fun movePreActivityMetadata(fromWalletId: String, toWalletId: String): PreActivityMetadataMerge =
+        ServiceQueue.CORE.background {
+            val all = com.synonym.bitkitcore.getAllPreActivityMetadata()
+            val moving = all.filter { it.walletId == fromWalletId }
+            if (fromWalletId == toWalletId || moving.isEmpty()) {
+                return@background PreActivityMetadataMerge(rowsChanged = false, tagsApplied = false)
+            }
+            val target = all.filter { it.walletId == toWalletId }
+            val byPaymentId = target.associateBy { it.paymentId }
+            val rows = mutableMapOf<String, PreActivityMetadata>()
+            var applied = false
+            for (row in moving) {
+                val activityId = listOfNotNull(row.paymentId, row.paymentHash)
+                    .firstOrNull { getActivityById(toWalletId, it) != null }
+                    ?: row.txId?.let { getActivityByTxId(toWalletId, it)?.id }
+                if (activityId != null) {
+                    val own = getTags(walletId = toWalletId, activityId = activityId)
+                    val added = row.tags.filter { it.isNotBlank() && it !in own }
+                    if (added.isNotEmpty()) {
+                        addTags(walletId = toWalletId, activityId = activityId, tags = added)
+                        applied = true
+                    }
+                    continue
+                }
+                val base = rows[row.paymentId] ?: byPaymentId[row.paymentId] ?: row.copy(walletId = toWalletId)
+                rows[base.paymentId] = base.copy(tags = (base.tags + row.tags).distinct())
+            }
+            if (rows.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(rows.values.toList())
+            moving.forEach {
+                com.synonym.bitkitcore.deletePreActivityMetadata(walletId = fromWalletId, paymentId = it.paymentId)
+            }
+            PreActivityMetadataMerge(rowsChanged = true, tagsApplied = applied)
+        }
 
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.addPreActivityMetadata(preActivityMetadata = preActivityMetadata)
@@ -880,6 +1043,20 @@ class ActivityService(
             ?.let { cacheStore.data.first().pendingLightningMessages[it] }
 
         val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)
+        // Another attempt of the same invoice, or an older snapshot read before the success was saved, never undoes
+        // that success.
+        if (existingActivity is Activity.Lightning && existingActivity.v1.status == PaymentState.SUCCEEDED &&
+            state != PaymentState.SUCCEEDED
+        ) {
+            return
+        }
+        // A Spark retry of the invoice stays pending until Spark settles it; the channel's failure can't end it.
+        // Spark records the hash before it sends and drops it only once it reports the send failed or unknown.
+        if (existingActivity is Activity.Lightning && existingActivity.v1.status == PaymentState.PENDING &&
+            state == PaymentState.FAILED && payment.id.lowercase() in cacheStore.data.first().sparkSendHashes
+        ) {
+            return
+        }
         if (existingActivity is Activity.Lightning) {
             val statusChanging = existingActivity.v1.status != state
             val needsPrivateContactAttribution = existingActivity.v1.contact == null &&
@@ -953,6 +1130,21 @@ class ActivityService(
         }
         cacheStore.removePendingLightningMessage(paymentHash)
     }
+
+    /**
+     * Stores [note], a payment note another device on the same wallet backed up, on the Lightning activity
+     * [activityId] as [withStoredNote] allows. As in [setLightningMessageIfEmpty], the row is read and written in one
+     * Core-queue step, so no payment sync writes it from an older read. Returns whether the note was stored.
+     */
+    suspend fun setStoredNoteIfEmpty(activityId: String, walletId: String, note: String): Boolean =
+        ServiceQueue.CORE.background {
+            val existing = getActivityById(walletId = walletId, activityId = activityId)
+                as? Activity.Lightning ?: return@background false
+            val updated = existing.v1.withStoredNote(note)
+            if (updated == existing.v1) return@background false
+            update(activityId, Activity.Lightning(updated))
+            true
+        }
 
     /**
      * Check pre-activity metadata for addresses in the transaction
@@ -1032,8 +1224,16 @@ class ActivityService(
             return currentWalletAddress
         }
 
+        val accounts = runSuspendCatching { lightningService.listOnchainWalletAccounts() }
+            .onFailure { Logger.warn("Failed to list onchain wallet accounts", it, context = TAG) }
+            .getOrNull()
+        val loadedPrimaryTypes = accounts?.filter { it.accountIndex == 0u }
+            ?.map { it.addressType.toBitkitAddressType() }?.toSet()
+        val primaryTypes = prioritizedAddressTypes(selectedAddressType)
+            .filter { loadedPrimaryTypes == null || it in loadedPrimaryTypes }
+
         for (isChange in listOf(false, true)) {
-            for (addressType in prioritizedAddressTypes(selectedAddressType)) {
+            for (addressType in primaryTypes) {
                 searchReceivingAddressForType(
                     details = details,
                     value = value,
@@ -1044,12 +1244,9 @@ class ActivityService(
             }
         }
 
-        val accounts = runSuspendCatching { lightningService.listOnchainWalletAccounts() }
-            .onFailure { Logger.warn("Failed to list onchain wallet accounts", it, context = TAG) }
-            .getOrDefault(emptyList())
-            .filter { it.accountIndex != 0u }
+        val companionAccounts = accounts.orEmpty().filter { it.accountIndex != 0u }
         for (isChange in listOf(false, true)) {
-            for (account in accounts) {
+            for (account in companionAccounts) {
                 searchReceivingAddressForType(
                     details = details,
                     value = value,
@@ -1397,9 +1594,8 @@ class ActivityService(
         }
 
         if (existingActivity != Activity.Onchain(onChain)) paykitActivityRevision++
-        if (existingActivity != null && existingActivity is Activity.Onchain) {
-            val existingOnchain = existingActivity.v1
-            updateActivity(activityId = existingOnchain.id, activity = Activity.Onchain(onChain))
+        if (existingActivity is Activity.Onchain) {
+            upsertOnchainActivityPreservingFeeRate(onChain)
         } else {
             upsertActivity(Activity.Onchain(onChain))
         }
@@ -1664,20 +1860,62 @@ class ActivityService(
         }
     }
 
+    suspend fun publishRbfBoost(originalTxId: String, replacementTxId: String): Activity.Onchain =
+        ServiceQueue.CORE.background {
+            require(originalTxId.isNotBlank() && replacementTxId.isNotBlank() && originalTxId != replacementTxId) {
+                "RBF must replace the original transaction"
+            }
+            val initialOriginal = checkNotNull(getActivityByTxId(defaultWalletId, originalTxId)) {
+                "RBF original is not available"
+            }
+            if (initialOriginal.confirmed) throw RbfOriginalConfirmed()
+            if (getOrCreateReplacementActivity(replacementTxId) == null) {
+                // RBF returns after broadcast, before wallet sync discovers the new payment.
+                lightningService.sync()
+                checkNotNull(getOrCreateReplacementActivity(replacementTxId)) { "RBF replacement is not available" }
+            }
+            val cache = cacheStore.data.first()
+            val original = checkNotNull(getActivityByTxId(defaultWalletId, originalTxId))
+            if (original.confirmed) throw RbfOriginalConfirmed()
+            val replacement = checkNotNull(getActivityByTxId(defaultWalletId, replacementTxId))
+            check(original.txType == PaymentType.SENT && replacement.txType == PaymentType.SENT)
+            check(!cache.isActivityDeleted(original.id, defaultWalletId))
+            check(!cache.isActivityDeleted(replacement.id, defaultWalletId))
+            val updated = updateReplacementActivity(
+                originalTxId,
+                replacementTxId,
+                replacement,
+                original,
+                cache.isContactDetached(replacement.id, defaultWalletId),
+            )
+            markReplacedActivity(originalTxId, original, listOf(replacementTxId))
+            updated
+        }
+
     suspend fun handleOnchainTransactionReplaced(txid: String, conflicts: List<String>) {
         ServiceQueue.CORE.background {
-            runCatching {
-                val replacedActivity = getOnchainActivityByTxId(txid)
-                markReplacedActivity(txid, replacedActivity, conflicts)
-
+            runSuspendCatching {
+                markReplacedActivity(txid, getActivityByTxId(defaultWalletId, txid), conflicts)
                 for (conflictTxid in conflicts) {
-                    val replacementActivity = getOrCreateReplacementActivity(conflictTxid)
-                    if (replacementActivity != null && !replacementActivity.boostTxIds.contains(txid)) {
-                        updateReplacementActivity(txid, conflictTxid, replacementActivity, replacedActivity)
+                    runSuspendCatching {
+                        getOrCreateReplacementActivity(conflictTxid) ?: return@runSuspendCatching
+                        val cache = cacheStore.data.first()
+                        val replacedActivity = getActivityByTxId(defaultWalletId, txid)
+                        val replacement = getActivityByTxId(defaultWalletId, conflictTxid)
+                            ?: return@runSuspendCatching
+                        updateReplacementActivity(
+                            txid,
+                            conflictTxid,
+                            replacement,
+                            replacedActivity,
+                            cache.isContactDetached(replacement.id, defaultWalletId),
+                        )
+                    }.onFailure {
+                        Logger.error("Failed to handle replacement '$conflictTxid' for '$txid'", it, context = TAG)
                     }
                 }
-            }.onFailure { e ->
-                Logger.error("Error handling onchain transaction replaced for $txid", e, context = TAG)
+            }.onFailure {
+                Logger.error("Failed to handle replacement for '$txid'", it, context = TAG)
             }
         }
     }
@@ -1697,10 +1935,10 @@ class ActivityService(
             val updatedActivity = replacedActivity.copy(
                 doesExist = false,
                 isBoosted = false,
-                updatedAt = System.currentTimeMillis().toULong() / 1000u
+                updatedAt = nowTimestamp().epochSecond.toULong()
             )
             paykitActivityRevision++
-            updateActivity(activityId = replacedActivity.id, activity = Activity.Onchain(updatedActivity))
+            upsertOnchainActivityPreservingFeeRate(updatedActivity)
             Logger.info("Marked transaction $txid as replaced", context = TAG)
         } else {
             Logger.info(
@@ -1712,82 +1950,43 @@ class ActivityService(
     }
 
     private suspend fun getOrCreateReplacementActivity(conflictTxid: String): OnchainActivity? {
-        var replacementActivity = getOnchainActivityByTxId(conflictTxid)
-
-        if (replacementActivity == null) {
-            val payments = lightningService.listPayments()
-            val replacementPayment = payments?.firstOrNull { payment ->
-                (payment.kind as? PaymentKind.Onchain)?.txid == conflictTxid
-            }
-
-            if (replacementPayment != null) {
-                Logger.info(
-                    "Processing replacement transaction $conflictTxid that was already in payments list",
-                    context = TAG
-                )
-                val processResult = runCatching {
-                    processOnchainPayment(
-                        kind = replacementPayment.kind as PaymentKind.Onchain,
-                        payment = replacementPayment,
-                        forceUpdate = false,
-                        channelId = null,
-                    )
-                    getOnchainActivityByTxId(conflictTxid)
-                }
-                processResult.onFailure { e ->
-                    Logger.error(
-                        "Failed to process replacement transaction $conflictTxid",
-                        e,
-                        context = TAG
-                    )
-                }
-                replacementActivity = processResult.getOrNull()
-            }
-        }
-
-        return replacementActivity
+        getActivityByTxId(defaultWalletId, conflictTxid)?.let { return it }
+        val payment = lightningService.listPayments()?.firstOrNull {
+            (it.kind as? PaymentKind.Onchain)?.txid == conflictTxid
+        } ?: return null
+        processOnchainPayment(
+            kind = payment.kind as PaymentKind.Onchain,
+            payment = payment,
+            forceUpdate = false,
+            channelId = null,
+        )
+        return getActivityByTxId(defaultWalletId, conflictTxid)
     }
 
-    private suspend fun updateReplacementActivity(
+    private fun updateReplacementActivity(
         txid: String,
         conflictTxid: String,
         replacementActivity: OnchainActivity,
         replacedActivity: OnchainActivity?,
-    ) {
-        val updatedActivity = replacementActivity.copy(
-            boostTxIds = replacementActivity.boostTxIds + txid,
-            isBoosted = true,
-            contact = replacementActivity.contact ?: replacedActivity?.contact,
-            updatedAt = System.currentTimeMillis().toULong() / 1000u,
-        )
-        update(replacementActivity.id, Activity.Onchain(updatedActivity))
-
-        if (replacedActivity != null) {
-            copyTagsFromReplacedActivity(txid, conflictTxid, replacedActivity.id, replacementActivity.id)
-        }
-
-        Logger.info("Updated replacement transaction $conflictTxid with boostTxId $txid", context = TAG)
-    }
-
-    private suspend fun copyTagsFromReplacedActivity(
-        txid: String,
-        conflictTxid: String,
-        replacedActivityId: String,
-        replacementActivityId: String,
-    ) {
-        runCatching {
-            val replacedTags = tags(replacedActivityId)
-            if (replacedTags.isNotEmpty()) {
-                appendTags(replacementActivityId, replacedTags)
-            }
-        }.onFailure { e ->
-            Logger.error(
-                "Failed to copy tags from replaced transaction $txid " +
-                    "to replacement transaction $conflictTxid",
-                e,
-                context = TAG
+        contactDetached: Boolean,
+    ): Activity.Onchain {
+        if (txid in replacementActivity.boostTxIds) return Activity.Onchain(replacementActivity)
+        val updated = Activity.Onchain(
+            replacementActivity.copy(
+                boostTxIds = (replacementActivity.boostTxIds + txid).distinct(),
+                isBoosted = true,
+                contact = replacementActivity.contact ?: replacedActivity?.contact.takeUnless { contactDetached },
+                updatedAt = nowTimestamp().epochSecond.toULong(),
             )
+        )
+        if (replacedActivity != null) {
+            val tags = getTags(defaultWalletId, replacedActivity.id)
+            if (tags.isNotEmpty()) addTags(defaultWalletId, replacementActivity.id, tags)
         }
+        paykitActivityRevision++
+        upsertOnchainActivityPreservingFeeRate(updated.v1)
+        Logger.info("Updated replacement '$conflictTxid' with boostTxId '$txid'", context = TAG)
+        return updated
     }
 
     suspend fun handleOnchainTransactionReorged(txid: String) {
@@ -1804,7 +2003,8 @@ class ActivityService(
                     updatedAt = System.currentTimeMillis().toULong() / 1000u
                 )
 
-                update(onchain.id, Activity.Onchain(updatedActivity))
+                invalidatePaykitContactBackfill()
+                upsertOnchainActivityPreservingFeeRate(updatedActivity)
             }.onFailure { e ->
                 Logger.error("Error handling onchain transaction reorged for $txid", e, context = TAG)
             }
@@ -1824,7 +2024,8 @@ class ActivityService(
                     updatedAt = System.currentTimeMillis().toULong() / 1000u
                 )
 
-                update(onchain.id, Activity.Onchain(updatedActivity))
+                invalidatePaykitContactBackfill()
+                upsertOnchainActivityPreservingFeeRate(updatedActivity)
             }.onFailure { e ->
                 Logger.error("Error handling onchain transaction evicted for $txid", e, context = TAG)
             }
@@ -2059,7 +2260,7 @@ class ActivityService(
     ): String? {
         return runCatching {
             val blocktank = coreService.blocktank
-            val orders = blocktank.orders(orderIds = null, filter = null, refresh = false)
+            val orders = blocktank.orders(orderIds = null, filter = null)
             val matchingOrder = orders.firstOrNull { order ->
                 order.payment?.onchain?.transactions?.any { transaction -> transaction.txId == txid } == true
             } ?: return null
@@ -2138,7 +2339,6 @@ class ActivityService(
 
 class BlocktankService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
-    private val lightningService: LightningService,
 ) {
     suspend fun info(refresh: Boolean = true): IBtInfo? {
         return ServiceQueue.CORE.background {
@@ -2153,7 +2353,7 @@ class BlocktankService(
     suspend fun getFees(): Result<FeeRates> {
         val fresh = runSuspendCatching { fees(refresh = true) }
         val error = fresh.exceptionOrNull()
-        if (error != null && !isInfoBadGateway(error)) throw error
+        if (error != null && !isInfoUnavailable(error)) throw error
         var fees = fresh.getOrNull()
         if (fees == null) {
             currentCoroutineContext().ensureActive()
@@ -2168,15 +2368,14 @@ class BlocktankService(
         return Result.success(fees)
     }
 
-    private fun isInfoBadGateway(error: Throwable): Boolean {
+    private fun isInfoUnavailable(error: Throwable): Boolean {
         var cause = error
         repeat(8) {
             when (val current = cause) {
                 is BlocktankException.DataException -> {
-                    val prefix = "Failed to fetch info from Blocktank: Blocktank error: " +
-                        "Failed to get info: Client error: "
-                    return current.errorDetails.startsWith(prefix + "Request failed with status 502 Bad Gateway:") ||
-                        current.errorDetails.startsWith(prefix + "Request failed (502 Bad Gateway):")
+                    val prefix = "Failed to fetch info from Blocktank: Request failed with status "
+                    return current.errorDetails.startsWith(prefix + "502 ") ||
+                        current.errorDetails.startsWith(prefix + "503 ")
                 }
                 is AppError -> cause = current.cause ?: return false
                 else -> return false
@@ -2185,48 +2384,23 @@ class BlocktankService(
         return false
     }
 
+    /** Reads the saved CJIT entries; Blocktank no longer serves them. */
     suspend fun cjitEntries(
         entryIds: List<String>? = null,
         filter: CJitStateEnum? = null,
-        refresh: Boolean = true,
     ): List<IcJitEntry> {
         return ServiceQueue.CORE.background {
-            if (refresh) {
-                refreshActiveCjitEntries()
-            }
-            getCjitEntries(entryIds = entryIds, filter = filter, refresh = refresh)
+            getCjitEntries(entryIds = entryIds, filter = filter)
         }
     }
 
+    /** Reads the saved orders; Blocktank no longer serves them. */
     suspend fun orders(
         orderIds: List<String>? = null,
         filter: BtOrderState2? = null,
-        refresh: Boolean = true,
-        refreshActive: Boolean = refresh,
     ): List<IBtOrder> {
         return ServiceQueue.CORE.background {
-            if (refreshActive) {
-                refreshActiveOrders()
-            }
-            getOrders(orderIds = orderIds, filter = filter, refresh = refresh)
-        }
-    }
-
-    suspend fun open(orderId: String): IBtOrder {
-        val nodeId = lightningService.nodeId ?: throw ServiceError.NodeNotStarted()
-
-        val latestOrder = ServiceQueue.CORE.background {
-            getOrders(orderIds = listOf(orderId), filter = null, refresh = true).firstOrNull()
-        }
-
-        if (latestOrder?.state2 != BtOrderState2.PAID) {
-            throw AppError(
-                message = "Order not paid, Order state: ${latestOrder?.state2}"
-            )
-        }
-
-        return ServiceQueue.CORE.background {
-            openChannel(orderId = orderId, connectionString = nodeId)
+            getOrders(orderIds = orderIds, filter = filter)
         }
     }
 
@@ -2240,37 +2414,6 @@ class BlocktankService(
 
     suspend fun upsertCjitList(cjitEntries: List<IcJitEntry>) = ServiceQueue.CORE.background {
         upsertCjitEntries(cjitEntries)
-    }
-
-    // MARK: - Regtest methods
-    suspend fun regtestMine(count: UInt = 1u) {
-        com.synonym.bitkitcore.regtestMine(count = count)
-    }
-
-    suspend fun regtestDeposit(address: String, amountSat: ULong = 10_000_000uL): String {
-        return com.synonym.bitkitcore.regtestDeposit(
-            address = address,
-            amountSat = amountSat,
-        )
-    }
-
-    suspend fun regtestPay(invoice: String, amountSat: ULong? = null): String {
-        return com.synonym.bitkitcore.regtestPay(
-            invoice = invoice,
-            amountSat = amountSat,
-        )
-    }
-
-    suspend fun regtestCloseChannel(
-        fundingTxId: String,
-        vout: UInt,
-        forceCloseAfterS: UInt = Defaults.bolt11ExpirySec,
-    ): String {
-        return com.synonym.bitkitcore.regtestCloseChannel(
-            fundingTxId = fundingTxId,
-            vout = vout,
-            forceCloseAfterS = forceCloseAfterS.toULong(),
-        )
     }
 }
 
@@ -2363,6 +2506,17 @@ class OnchainService {
         }
     }
 
+    /** The outputs [address] holds unspent on chain, each with its confirmations, as [electrumUrl] lists them. */
+    suspend fun unspentOutputs(address: String, electrumUrl: String, network: Network?): List<AccountUtxo> {
+        return ServiceQueue.CORE.background {
+            onchainGetAddressInfo(
+                address = address,
+                electrumUrl = electrumUrl,
+                network = network?.toCoreNetwork(),
+            ).utxos
+        }
+    }
+
     suspend fun broadcastRawTx(
         serializedTx: String,
         electrumUrl: String,
@@ -2408,3 +2562,40 @@ class OnchainService {
 }
 
 // endregion
+
+/**
+ * What a tag metadata merge changed. [folded] maps each stored row whose tags went into this device's row under another
+ * payment id, for the same receive address, to that row, both as `<walletId>/<paymentId>`.
+ */
+data class PreActivityMetadataMerge(
+    val rowsChanged: Boolean,
+    val tagsApplied: Boolean,
+    val folded: Map<String, String> = emptyMap(),
+)
+
+/** The default wallet's activities with their tags, and the closed channels, read in one Core-queue step. */
+data class ActivityBackupSnapshot(
+    val activities: List<Activity>,
+    val activityTags: List<ActivityTags>,
+    val closedChannels: List<ClosedChannelDetails>,
+)
+
+/** How much earlier than its tag row a receipt's block time can be. */
+private const val RECEIPT_TIME_SLACK_SECS = 7_200uL
+
+/** A row time above this is in milliseconds, as this app writes it; iOS writes seconds. */
+private const val MILLIS_ROW_TIME = 100_000_000_000uL
+
+/**
+ * The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address; with two
+ * receipts at the address the row's payment is unknown. A receipt dated well before the row paid an earlier request at
+ * a reused address, so it is no match. A receipt's time can be its block's, a little before the row, hence the slack.
+ */
+internal fun onlyReceiptAt(row: PreActivityMetadata, receipts: List<OnchainActivity>): String? {
+    val address = row.address?.takeIf { row.walletId == WalletScope.default && row.isReceive && it.isNotEmpty() }
+        ?: return null
+    val rowSecs = if (row.createdAt > MILLIS_ROW_TIME) row.createdAt / 1000uL else row.createdAt
+    val earliest = if (rowSecs > RECEIPT_TIME_SLACK_SECS) rowSecs - RECEIPT_TIME_SLACK_SECS else 0uL
+    return receipts.filter { it.walletId == row.walletId && it.address == address && it.timestamp >= earliest }
+        .singleOrNull()?.id
+}

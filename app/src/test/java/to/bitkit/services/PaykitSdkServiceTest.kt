@@ -1,5 +1,7 @@
 package to.bitkit.services
 
+import com.synonym.paykit.AllowanceFilter
+import com.synonym.paykit.AllowanceRecord
 import com.synonym.paykit.ContactRecord
 import com.synonym.paykit.ContactUpdate
 import com.synonym.paykit.EndpointSyncReport
@@ -15,6 +17,9 @@ import com.synonym.paykit.PaykitAppCapabilities
 import com.synonym.paykit.PaykitAppRegistry
 import com.synonym.paykit.PaykitException
 import com.synonym.paykit.PaykitIdentitySecretKey
+import com.synonym.paykit.PaykitNoiseKeyAuthorization
+import com.synonym.paykit.PaykitProfile
+import com.synonym.paykit.PaykitProfileRecord
 import com.synonym.paykit.PaykitSdk
 import com.synonym.paykit.PaykitStateObservation
 import com.synonym.paykit.PaymentPayload
@@ -36,6 +41,8 @@ import com.synonym.paykit.PubkyAuthCompanionClaim
 import com.synonym.paykit.PubkyClientConfig
 import com.synonym.paykit.PubkyIdentityCapability
 import com.synonym.paykit.PubkyLocalSecretKey
+import com.synonym.paykit.PubkyProfileSnapshot
+import com.synonym.paykit.PubkyProfileUpdate
 import com.synonym.paykit.PubkySessionAccess
 import com.synonym.paykit.PubkySessionBootstrap
 import com.synonym.paykit.PubkySessionBootstrapResult
@@ -43,6 +50,7 @@ import com.synonym.paykit.PublicContactPaymentResolution
 import com.synonym.paykit.PublicContactSharingPolicy
 import com.synonym.paykit.PublicPaymentResolutionStatus
 import com.synonym.paykit.paykitAuthorizerSessionCapabilities
+import com.synonym.paykit.pubkyAppProfileSessionCapabilities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -69,6 +77,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -225,7 +234,13 @@ class PaykitSdkServiceTest {
                 }
                 "revision"
             }
-            val report = PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList())
+            val report = PrivatePaymentListDeliveryReport(
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            )
             whenever(sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(any(), any())).thenReturn(report)
             val updates = listOf(PrivatePaymentListReservationUpdateInput(RING_PUBKY, listOf(mock())))
             val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
@@ -393,7 +408,7 @@ class PaykitSdkServiceTest {
         service.setPaymentSubmissionActive(true)
         val caller = launch { wrapper.importShopContacts(listOf(RING_PUBKY), RING_PUBKY) { true } }
         runCurrent()
-        ServiceQueue.CORE.background { }
+        ServiceQueue.PUBKY.background { }
         caller.cancel()
         service.setPaymentSubmissionActive(false)
         caller.join()
@@ -423,6 +438,53 @@ class PaykitSdkServiceTest {
         caller.join()
         assertTrue(finished.isCompleted)
         verify(sdk).importContacts(any(), any())
+    }
+
+    @Test
+    fun `a current endpoint publication is reusable while another write has not started`() = runTest {
+        mockConstruction(PaymentPayload::class.java).use {
+            val sdk = mock<PaykitSdk>()
+            val report = EndpointSyncReport(emptyList(), emptyList(), emptyList())
+            whenever(sdk.syncPublicEndpointsWithReceivingDetails(any())).thenReturn(report)
+            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+            val endpoints = listOf(Endpoint(MethodId.P2tr, "bc1ptest", rawPayload = "bc1ptest"))
+            val published = checkNotNull(service.syncPublicEndpointsWithEpoch(endpoints, { true }, null))
+
+            assertNull(service.syncPublicEndpointsWithEpoch(endpoints, { false }, published))
+            assertSame(published, service.syncPublicEndpointsWithEpoch(endpoints, { true }, published))
+            verify(sdk).syncPublicEndpointsWithReceivingDetails(any())
+        }
+    }
+
+    @Test
+    fun `a direct public withdrawal invalidates overlapping refresh reuse even if it fails`() = runTest {
+        mockConstruction(PaymentPayload::class.java).use {
+            for (withdrawalFails in listOf(false, true)) {
+                val sdk = mock<PaykitSdk>()
+                val report = EndpointSyncReport(emptyList(), emptyList(), emptyList())
+                whenever(sdk.syncPublicEndpointsWithReceivingDetails(any())).doSuspendableAnswer {
+                    if (withdrawalFails && it.getArgument<List<Any>>(0).isEmpty()) {
+                        error("offline")
+                    }
+                    report
+                }
+                val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+                val endpoints = listOf(Endpoint(MethodId.P2tr, "bc1ptest", rawPayload = "bc1ptest"))
+                val published = checkNotNull(service.syncPublicEndpointsWithEpoch(endpoints, { true }, null))
+
+                if (withdrawalFails) {
+                    assertFailsWith<IllegalStateException> { service.syncPublicEndpoints(emptyList()) }
+                } else {
+                    service.syncPublicEndpoints(emptyList())
+                }
+                assertTrue(service.publicEndpointSyncEpoch() > published.epoch)
+                val repeated = checkNotNull(service.syncPublicEndpointsWithEpoch(endpoints, { true }, published))
+
+                assertTrue(repeated.epoch > published.epoch)
+                verify(sdk).syncPublicEndpointsWithReceivingDetails(emptyList())
+                verify(sdk, times(3)).syncPublicEndpointsWithReceivingDetails(any())
+            }
+        }
     }
 
     @Test
@@ -1020,7 +1082,62 @@ class PaykitSdkServiceTest {
         assertFailsWith<CancellationException> { withdrawal.await() }
         assertEquals(emptyList(), next.await())
         assertEquals(listOf("registry completed", "next admitted"), events)
-        verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, false, true))
+        verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, true, true))
+    }
+
+    @Test
+    fun `profile and tag writes overtake queued registration and allowance reads`() = runTest {
+        val sdk = mock<PaykitSdk>()
+        val release = CompletableDeferred<Unit>()
+        val finishRegistration = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        whenever(sdk.contactRecords()).doSuspendableAnswer {
+            release.await()
+            events += "active completed"
+            emptyList()
+        }
+        whenever(sdk.identityStatus())
+            .thenReturn(IdentityStatus(RING_PUBKY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(sdk.publishPaykitApp(any(), any())).doSuspendableAnswer {
+            events += "registration"
+            finishRegistration.await()
+            mock<PaykitAppRegistry>()
+        }
+        whenever(sdk.listAllowances(any())).thenAnswer {
+            events += "allowances"
+            emptyList<AllowanceRecord>()
+        }
+        whenever(sdk.publishPubkyProfile(any(), any())).thenAnswer {
+            events += "profile"
+            mock<PubkyProfileSnapshot>()
+        }
+        whenever(sdk.publishPaykitProfile(any(), isNull())).thenAnswer {
+            events += "tags"
+            mock<PaykitProfileRecord>()
+        }
+
+        val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+        val active = async { service.contactRecords() }
+        runCurrent()
+        val registration = async { service.syncPaykitApp(true, Priority.Background) }
+        val allowances = async { service.listAllowances(AllowanceFilter(null, null, emptyList())) }
+        service.setPaymentSubmissionActive(true)
+        val setup = async { service.hasPrivatePaymentAccess() }
+        val save = async {
+            service.publishPubkyProfile(mock<PubkyProfileUpdate>(), "revision", RING_PUBKY)
+            service.publishPaykitProfile(mock<PaykitProfile>(), RING_PUBKY)
+        }
+        runCurrent()
+        val beforeRelease = events.toList()
+        release.complete(Unit)
+        runCurrent()
+        val duringRegistration = events.toList()
+        finishRegistration.complete(Unit)
+        awaitAll(active, registration, allowances, setup, save)
+        assertTrue(beforeRelease.isEmpty())
+        assertEquals(listOf("active completed", "profile", "registration"), duringRegistration)
+        assertTrue(setup.await())
+        assertEquals(listOf("active completed", "profile", "registration", "tags", "allowances"), events)
     }
 
     @Test
@@ -1067,7 +1184,7 @@ class PaykitSdkServiceTest {
                     listOf("messages", "publication")
                 }
                 assertEquals(listOf("active completed") + queued, events)
-                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, false, true))
+                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, true, true))
             }
         }
     }
@@ -1805,6 +1922,29 @@ class PaykitSdkServiceTest {
     }
 
     @Test
+    fun `rejected allowance admission preserves cached backup and version`() = runTest {
+        val sdk = mock<PaykitSdk>()
+        whenever(sdk.stateRevision()).thenReturn("state")
+        whenever(sdk.observedBackupStateRevision()).thenReturn(ObservedBackupStateRevision("state", "backup"))
+        whenever { sdk.backupStateRevision() }.thenReturn("backup")
+        whenever { sdk.processPendingPrivateMessages() }.thenReturn(emptyList())
+        val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+        service.processPendingPrivateMessages()
+        val originalVersion = service.backupStateVersion.value
+        val failure = AppError("Admission revoked")
+
+        val thrown = assertFailsWith<AppError> {
+            service.acceptAllowance(RING_PUBKY, "allowance", 1uL) { throw failure }
+        }
+
+        assertSame(failure, thrown)
+        verify(sdk, never()).acceptAllowance(any(), any(), any())
+        assertEquals(originalVersion, service.backupStateVersion.value)
+        service.processPendingPrivateMessages()
+        verify(sdk, times(1)).backupStateRevision()
+    }
+
+    @Test
     fun `cancelling active acceptance waits for its durable call and preserves backup notification`() = runTest {
         val sdk = mock<PaykitSdk>()
         val releaseAcceptance = CompletableDeferred<Unit>()
@@ -1931,6 +2071,7 @@ class PaykitSdkServiceTest {
         }
         mockStatic(Class.forName("com.synonym.paykit.Paykit_androidKt")).use { native ->
             native.`when`<String> { paykitAuthorizerSessionCapabilities() }.thenReturn("capabilities")
+            native.`when`<String> { pubkyAppProfileSessionCapabilities() }.thenReturn("profile")
             val restoration = async { service.initializeAndImportSession("saved-session") }
             val read = async { service.resolveContactProfile(RING_PUBKY, true) }
             runCurrent()
@@ -1953,7 +2094,7 @@ class PaykitSdkServiceTest {
                 verify(keychain).upsertString(Keychain.Key.PAYKIT_SESSION.name, "new-session")
                 verify(sdk).initialize()
                 verify(sdk).publishPaykitNoiseKeyAuthorization()
-                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, false, true))
+                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, true, true))
                 verify(sdk).resolveProfile(RING_PUBKY, true)
             }
             verify(sdk, times(1)).initialize()
@@ -1986,6 +2127,7 @@ class PaykitSdkServiceTest {
 
             mockStatic(Class.forName("com.synonym.paykit.Paykit_androidKt")).use { native ->
                 native.`when`<String> { paykitAuthorizerSessionCapabilities() }.thenReturn("capabilities")
+                native.`when`<String> { pubkyAppProfileSessionCapabilities() }.thenReturn("profile")
                 if (failure is CancellationException) {
                     assertFailsWith<CancellationException> { service.initializeAndImportSession("saved-session") }
                     assertFailsWith<PaykitSetupInterrupted> { service.contactRecords() }
@@ -2039,6 +2181,7 @@ class PaykitSdkServiceTest {
 
             mockStatic(Class.forName("com.synonym.paykit.Paykit_androidKt")).use { native ->
                 native.`when`<String> { paykitAuthorizerSessionCapabilities() }.thenReturn("capabilities")
+                native.`when`<String> { pubkyAppProfileSessionCapabilities() }.thenReturn("profile")
                 assertSame(failure, service.initializeAndImportSession("saved-session").exceptionOrNull())
                 verify(sdk, times(1)).initialize()
                 verify(sdk, never()).publishPaykitApp(any(), any())
@@ -2048,7 +2191,7 @@ class PaykitSdkServiceTest {
                 assertSame(result, service.importSession("new-session"))
                 verify(sdk, times(2)).initialize()
                 verify(sdk, times(if (failAuthorization) 2 else 1)).publishPaykitNoiseKeyAuthorization()
-                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, false, true))
+                verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, true, true))
             }
         }
     }
@@ -2367,7 +2510,7 @@ class PaykitSdkServiceTest {
                     verify(keychain).upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, bytes.toHex())
                     verify(sdk).initialize()
                     verify(sdk).publishPaykitNoiseKeyAuthorization()
-                    verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, false, true))
+                    verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(false, true, true, true))
                 }
                 verify(sdk, never()).identityStatus()
                 verify(blocking, never()).delete(any())
@@ -2495,7 +2638,7 @@ class PaykitSdkServiceTest {
                 withdrawal.thenThrow(IllegalStateException("network unavailable"))
             } else {
                 withdrawal.thenReturn(
-                    PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList()),
+                    PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
                 )
             }
             val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
@@ -2647,6 +2790,24 @@ class PaykitSdkServiceTest {
             }
             assertTrue(service.resolvePublicContactPayment(RING_PUBKY).payableEndpoints.isEmpty())
         }
+    }
+
+    @Test
+    fun `noise key authorization lookup reports only a missing record as absent`() = runTest {
+        val sdk = mock<PaykitSdk>()
+        val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+        var failure: Throwable? = null
+        whenever(sdk.paykitNoiseKeyAuthorization(RING_PUBKY)).doSuspendableAnswer {
+            failure?.let { throw it }
+            mock<PaykitNoiseKeyAuthorization>()
+        }
+        assertTrue(service.hasPaykitNoiseKeyAuthorization(RING_PUBKY))
+
+        failure = PaykitException.NotFound("not_found", "No Noise key authorization")
+        assertFalse(service.hasPaykitNoiseKeyAuthorization(RING_PUBKY))
+
+        failure = PaykitException.Transport("transport", "Connection unavailable")
+        assertFailsWith<PaykitException.Transport> { service.hasPaykitNoiseKeyAuthorization(RING_PUBKY) }
     }
 
     @Test
@@ -3313,7 +3474,7 @@ class PaykitSdkServiceTest {
         val sdk = mock<PaykitSdk>()
         val started = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
-        val report = PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList())
+        val report = PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(LinkedPeerState.LINKED)))
         whenever(sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(any(), any())).doSuspendableAnswer {
             started.complete(Unit)
@@ -3373,7 +3534,7 @@ class PaykitSdkServiceTest {
         whenever(sdk.paykitAppRegistry(RING_PUBKY)).thenReturn(
             PaykitAppRegistry(1u, null, listOf(PaykitApp("bitkit", "Bitkit", capabilities)), null, emptyMap()),
         )
-        val report = PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList())
+        val report = PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
         val updates = listOf(RING_PUBKY, other).map { PrivatePaymentListReservationUpdateInput(it, emptyList()) }
         whenever(sdk.syncPrivatePaymentListsWithReservationsAndProcessOutbound(updates, false)).thenReturn(report)
         val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
@@ -3414,6 +3575,7 @@ class PaykitSdkServiceTest {
                 cleared = (if (failRecovery) listOf(other) else keys).map {
                     PrivatePaymentListSyncChange(it, 1uL, null)
                 },
+                acknowledged = emptyList(),
                 failedToQueue = if (failRecovery) {
                     listOf(PrivatePaymentListSyncChange(RING_PUBKY, null, null))
                 } else {
@@ -3462,7 +3624,7 @@ class PaykitSdkServiceTest {
 
             service.initialize()
 
-            verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(enabled, true, false, true))
+            verify(sdk).publishPaykitApp("Bitkit", PaykitAppCapabilities(enabled, true, true, true))
             verify(sdk, never()).identityStatus()
         }
     }

@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.flags.PaykitFeatureFlags
@@ -57,8 +56,8 @@ fun DevSettingsScreen(
     val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
     val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
-    val isSavingsSwapEnabled by settings.isSavingsSwapEnabled.collectAsStateWithLifecycle()
     val subscriptionClockOffsetDays by settings.subscriptionClockOffsetDays.collectAsStateWithLifecycle()
+    val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
     var showPaykitWarning by remember { mutableStateOf(false) }
 
     ScreenColumn {
@@ -73,7 +72,6 @@ fun DevSettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SettingsButtonRow("Fee Settings") { navController.navigateTo(Routes.FeeSettings) }
-            SettingsButtonRow("Channel Orders") { navController.navigateTo(Routes.ChannelOrdersSettings) }
             SettingsButtonRow("LDK") { navController.navigateTo(Routes.LdkDebug) }
             SettingsButtonRow("VSS") { navController.navigateTo(Routes.VssDebug) }
             SettingsButtonRow("Probing Tool") { navController.navigateTo(Routes.ProbingTool) }
@@ -83,15 +81,6 @@ fun DevSettingsScreen(
                 isChecked = disableAllToasts,
                 onClick = { settings.setDisableAllToasts(!disableAllToasts) },
                 switchTestTag = "DisableAllToastsToggle",
-            )
-
-            SectionHeader("SWAPS")
-            SettingsButtonRow("Swaps") { navController.navigateTo(Routes.SwapsSettings) }
-            SettingsSwitchRow(
-                title = "Enable Savings Swap",
-                isChecked = isSavingsSwapEnabled,
-                onClick = { settings.setIsSavingsSwapEnabled(!isSavingsSwapEnabled) },
-                switchTestTag = "SavingsSwapToggle",
             )
 
             SectionHeader("RECOVERY")
@@ -130,6 +119,27 @@ fun DevSettingsScreen(
                 }
             }
 
+            if (Env.isDebug) {
+                SectionHeader("WAKE")
+                SettingsTextButtonRow(
+                    title = "Gateway",
+                    description = wakeState.gatewayUrl ?: "Off, set WAKE_GATEWAY_URL to test against a local gateway",
+                )
+                SettingsTextButtonRow(
+                    title = "Device",
+                    description = wakeState.deviceStatus ?: "Tap to load from the gateway",
+                    onClick = { viewModel.refreshWakeDevice() },
+                )
+                SettingsTextButtonRow(
+                    title = "Register Now",
+                    onClick = { viewModel.registerWakeNow() },
+                )
+                SettingsTextButtonRow(
+                    title = "Send Test Wake",
+                    onClick = { viewModel.sendTestWake() },
+                )
+            }
+
             SectionHeader("HARDWARE WALLET")
             SettingsButtonRow("Trezor") { navController.navigateTo(Routes.Trezor) }
 
@@ -145,12 +155,6 @@ fun DevSettingsScreen(
                 title = "Wipe Logs",
                 onClick = viewModel::wipeLogs
             )
-
-            if (Env.network == Network.REGTEST) {
-                SectionHeader("REGTEST")
-
-                SettingsButtonRow("Blocktank Regtest") { navController.navigateTo(Routes.RegtestSettings) }
-            }
 
             SectionHeader("APP CACHE")
 
@@ -194,13 +198,6 @@ fun DevSettingsScreen(
                 onClick = {
                     viewModel.resetDatabase()
                     app.toast(type = Toast.ToastType.SUCCESS, title = "Database state reset")
-                }
-            )
-            SettingsTextButtonRow(
-                title = "Reset Blocktank State",
-                onClick = {
-                    viewModel.resetBlocktankState()
-                    app.toast(type = Toast.ToastType.SUCCESS, title = "Blocktank state reset")
                 }
             )
             SettingsTextButtonRow(

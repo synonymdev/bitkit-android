@@ -39,6 +39,37 @@ data class MetadataBackupV1(
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
+    /**
+     * The earlier Spark exit addresses each wallet watches, keyed `{network}/wallet{n}` like the cache's
+     * `sparkExitNextFundingIndexes`. Null in envelopes written before this field.
+     */
+    val sparkExitEarlierAddresses: Map<String, List<SparkExitEarlierAddressBackupV1>>? = null,
+    /**
+     * Native segwit ids of Jade wallets removed without keeping their data, so a restore drops what an older version
+     * kept under their all-accounts ids on the first wired connect instead of adopting it. Null in envelopes written
+     * before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val droppedJadeWalletIds: List<String>? = null,
+)
+
+/**
+ * The main wallet's tag rows of a metadata backup, as `walletId/paymentId`: a row counts once it holds a non-blank tag.
+ * Hardware wallet tags travel in the metadata backup itself and never in the activity backup, so none is held for it.
+ */
+fun List<PreActivityMetadata>.tagRowIds(): Set<String> =
+    filter { row -> row.walletId == WalletScope.default && row.tags.any { it.isNotBlank() } }
+        .mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
+
+/**
+ * An earlier Spark exit address as both apps back it up. [kind] is `keptChange` or `cancelledFunding`; a reader skips
+ * one it does not know. What the address holds is read again from the chain.
+ */
+@Serializable
+data class SparkExitEarlierAddressBackupV1(
+    val address: String,
+    val path: String,
+    val kind: String,
+    val atMillis: Long,
 )
 
 @Serializable
@@ -87,4 +118,16 @@ data class WidgetsBackupV1(
     val version: Int = 1,
     val createdAt: Long,
     val widgets: WidgetsData,
+)
+
+/**
+ * The Spark wallet's unilateral exit data, as the SDK exports it, kept so a wallet restored on another device can
+ * still exit on-chain while the Spark operators are unreachable.
+ */
+@Serializable
+data class SparkExitBackupV1(
+    val version: Int = 1,
+    val createdAt: Long,
+    val network: String,
+    val exitState: String,
 )

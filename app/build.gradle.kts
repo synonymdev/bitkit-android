@@ -45,26 +45,26 @@ val keystoreProperties by lazy {
     keystoreProperties
 }
 
-val localProperties by lazy {
-    Properties().apply {
-        val localPropertiesFile = rootProject.file("local.properties")
-        if (localPropertiesFile.exists()) {
-            localPropertiesFile.inputStream().use { load(it) }
-        }
+apply(from = rootProject.file("gradle/bitkit-env.gradle.kts"))
+
+@Suppress("UNCHECKED_CAST")
+val localProp = extra["bitkitLocalProp"] as (String) -> Provider<String>
+
+@Suppress("UNCHECKED_CAST")
+val envFlag = extra["bitkitEnvFlag"] as (String, Boolean) -> Provider<String>
+
+@Suppress("UNCHECKED_CAST")
+val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<String, Pair<String, Provider<String>>>
+
+// Tasks of this module that package an app bundle: bundle*, the AAB copy and the bundle-built universal APK.
+val isBuildingBundle = gradle.startParameter.taskNames
+    .map { it.removePrefix(":") }
+    // A project part may be abbreviated (`:a:bundleDevRelease`), as Gradle allows.
+    .filter { project.path.removePrefix(":").startsWith(it.substringBeforeLast(':', "")) }
+    .any {
+        val name = it.substringAfterLast(':')
+        name.startsWith("bundle") || name.startsWith("collectBitkitBundle") || name.endsWith("UniversalApk")
     }
-}
-
-fun localProp(key: String): Provider<String> {
-    return providers.environmentVariable(key)
-        .orElse(providers.gradleProperty(key))
-        .orElse(provider { localProperties.getProperty(key) })
-}
-
-fun envFlag(key: String, default: Boolean): Provider<String> {
-    return providers.environmentVariable(key)
-        .map { it.toBoolean().toString() }
-        .orElse(default.toString())
-}
 
 // Android resource qualifier format for androidResources.localeFilters
 val androidLocales = listOf(
@@ -74,17 +74,18 @@ val androidLocales = listOf(
 val bcp47Locales = listOf(
     "en", "ar", "es-419", "ca", "cs", "de", "el", "es", "es-ES", "fr", "it", "nl", "pl", "pt", "pt-BR", "ru"
 )
-val e2eEnv = envFlag("E2E", default = false)
-val e2eBackendEnv = providers.environmentVariable("E2E_BACKEND").orElse("local")
 val e2eLocalHostEnv = providers.environmentVariable("E2E_LOCAL_HOST").orElse("10.0.2.2")
 val e2eHomegateUrlEnv = providers.environmentVariable("E2E_HOMEGATE_URL")
     .orElse(e2eLocalHostEnv.map { "http://$it:6288" })
 val e2eHomeserverPubkyEnv = providers.environmentVariable("E2E_HOMESERVER_PUBKY").orElse("")
 val e2eHomegateOverrideEnv = providers.environmentVariable("E2E_HOMEGATE_URL").orElse("")
-val paykitUiDisabledEnv = envFlag("PAYKIT_UI_DISABLED", default = false)
+val pubkySwapsRoutesEnv = envFlag("PUBKY_SWAPS_ROUTES", false)
+val pubkySwapsProvidersEnv = providers.environmentVariable("PUBKY_SWAPS_PROVIDERS").orElse("")
+val paykitUiDisabledEnv = envFlag("PAYKIT_UI_DISABLED", false)
 val trezorBridgeEnv = localProp("TREZOR_BRIDGE").map { it.toBoolean().toString() }.orElse("false")
 val trezorBridgeUrlEnv = localProp("TREZOR_BRIDGE_URL").orElse("http://10.0.2.2:21325")
-val networkPerFlavor = mapOf("dev" to "REGTEST", "mainnet" to "BITCOIN", "tnet" to "TESTNET")
+val jadeEmulatorEnv = localProp("JADE_EMULATOR").map { it.toBoolean().toString() }.orElse("false")
+val jadeEmulatorUrlEnv = localProp("JADE_EMULATOR_URL").orElse("10.0.2.2:30121")
 val requestedNdkVersion = providers.environmentVariable("NDK_VERSION").orNull?.takeIf { it.isNotBlank() }
 val androidTestAnnotationPackage = "to.bitkit.test.annotations"
 val androidTestTaskPrefix = "connectedDevDebug"
@@ -178,16 +179,20 @@ val bitkitAndroidTestAnnotation = bitkitAndroidTestAnnotationName?.let {
     "$androidTestAnnotationPackage.$it"
 }
 
+// Instrumentation also selects the E2E backend. Only external Appium builds request R8.
+val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
+    providers.environmentVariable("E2E_MINIFY").orElse("false").get().toBooleanStrict()
+
 android {
     namespace = "to.bitkit"
-    compileSdk = 36
+    compileSdk = 37
     requestedNdkVersion?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "to.bitkit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 195
-        versionName = "3.0.1"
+        versionCode = 201
+        versionName = "3.2.0"
         testInstrumentationRunner = "to.bitkit.test.HiltTestRunner"
         bitkitAndroidTestAnnotation?.let {
             testInstrumentationRunnerArguments["annotation"] = it
@@ -239,8 +244,23 @@ android {
             keyPassword = keystoreProperties.getProperty("keyPassword")
         }
     }
+    fun com.android.build.api.dsl.ApplicationBuildType.enableReleaseShrinking() {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro",
+        )
+    }
+
     buildTypes {
         debug {
+            if (shrinkE2e) {
+                // AGP disables R8 optimization for debuggable variants. The debug manifest
+                // keeps the installed test APK debuggable for adb run-as diagnostics.
+                isDebuggable = false
+                enableReleaseShrinking()
+            }
             signingConfig = signingConfigs.getByName("debug")
             ndk {
                 // noinspection ChromeOsAbiSupport
@@ -248,12 +268,7 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            enableReleaseShrinking()
             signingConfig = signingConfigs.getByName("release")
             ndk {
                 debugSymbolLevel = "FULL"
@@ -285,7 +300,9 @@ android {
     }
     splits {
         abi {
-            isEnable = true
+            // AGP cannot shrink resources for an app bundle while it also builds split APKs
+            // (https://issuetracker.google.com/402800800), and a bundle is split by Play anyway.
+            isEnable = !isBuildingBundle
             reset()
             // Only architectures supported by native libs (ldk-node, bitkit-core)
             // x86 not supported; x86_64 only for debug/emulator
@@ -341,43 +358,50 @@ androidComponents {
         }
         buildConfigFields.put(
             "USDT_BUNDLER_URL",
-            localProp("USDT_BUNDLER_URL").orElse("https://bitkit.to/v1/usdt/rpc").stringField(),
+            localProp("USDT_BUNDLER_URL").orElse("https://api.bitkit.to/v1/usdt/rpc").stringField(),
         )
         buildConfigFields.put(
             "USDT_BRIDGES_URL",
-            localProp("USDT_BRIDGES_URL").orElse("https://bitkit.to/v1/usdt/bridges").stringField(),
+            localProp("USDT_BRIDGES_URL").orElse("https://api.bitkit.to/v1/usdt/bridges").stringField(),
         )
         buildConfigFields.put(
             "USDT_DEPOSITS_URL",
-            localProp("USDT_DEPOSITS_URL").orElse("https://bitkit.to/v1/usdt/deposits").stringField(),
+            localProp("USDT_DEPOSITS_URL").orElse("https://api.bitkit.to/v1/usdt/deposits").stringField(),
         )
         buildConfigFields.put("USDT_BRIDGE_NETWORKS", localProp("USDT_BRIDGE_NETWORKS").orElse("").stringField())
         buildConfigFields.put(
             "USDT_RPC_URL",
-            localProp("USDT_RPC_URL").orElse("https://bitkit.to/v1/usdt/chain-rpc").stringField(),
+            localProp("USDT_RPC_URL").orElse("https://api.bitkit.to/v1/usdt/chain-rpc").stringField(),
         )
-        buildConfigFields.put("E2E", e2eEnv.booleanField())
-        buildConfigFields.put("E2E_BACKEND", e2eBackendEnv.stringField())
-        buildConfigFields.put("E2E_LOCAL_HOST", e2eLocalHostEnv.stringField())
+        sparkBuildConfig(variant.flavorName).forEach { (name, field) ->
+            buildConfigFields.put(name, field.second.map { BuildConfigField(type = field.first, value = it, comment = null) })
+        }
         buildConfigFields.put("E2E_HOMEGATE_URL", e2eHomegateUrlEnv.stringField())
         buildConfigFields.put("E2E_HOMESERVER_PUBKY", e2eHomeserverPubkyEnv.stringField())
         buildConfigFields.put("E2E_HOMEGATE_OVERRIDE", e2eHomegateOverrideEnv.stringField())
-        for (key in listOf("E2E_VSS_SERVER_URL", "E2E_LNURL_AUTH_SERVER_URL", "E2E_BLOCKTANK_API_URL")) {
+        buildConfigFields.put("PUBKY_SWAPS_ROUTES", pubkySwapsRoutesEnv.booleanField())
+        buildConfigFields.put("PUBKY_SWAPS_PROVIDERS", pubkySwapsProvidersEnv.stringField())
+        val debugOnlyFields = listOf(
+            "E2E_VSS_SERVER_URL",
+            "E2E_LNURL_AUTH_SERVER_URL",
+            "E2E_BLOCKTANK_API_URL",
+            // A local wake gateway to test wakes against; see Env.wakeGatewayUrl.
+            "WAKE_GATEWAY_URL",
+        )
+        for (key in debugOnlyFields) {
             val value = if (variant.buildType == "debug") localProp(key).orElse("") else provider { "" }
             buildConfigFields.put(key, value.stringField())
         }
         buildConfigFields.put("TREZOR_BRIDGE", trezorBridgeEnv.booleanField())
         buildConfigFields.put("TREZOR_BRIDGE_URL", trezorBridgeUrlEnv.stringField())
+        val isDebug = variant.buildType == "debug"
+        buildConfigFields.put(
+            "JADE_EMULATOR",
+            (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
+        )
+        buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
-        buildConfigFields.put(
-            "NETWORK",
-            provider {
-                requireNotNull(networkPerFlavor[variant.flavorName]) {
-                    "Unmapped network flavor '${variant.flavorName}'."
-                }
-            }.stringField(),
-        )
 
         val variantSuffix = variant.name.replaceFirstChar { it.uppercase() }
         val outputDir = layout.buildDirectory.dir("outputs/bitkit/${variant.name}")
@@ -415,7 +439,7 @@ androidComponents {
 }
 
 fun Provider<String>.stringField(): Provider<BuildConfigField<String>> =
-    map { BuildConfigField(type = "String", value = "\"$it\"", comment = null) }
+    map { BuildConfigField(type = "String", value = "\"${it.replace("\\", "\\\\").replace("\"", "\\\"")}\"", comment = null) }
 
 fun Provider<String>.booleanField(): Provider<BuildConfigField<String>> =
     map { BuildConfigField(type = "boolean", value = it, comment = null) }
@@ -508,7 +532,7 @@ composeCompiler {
     reportsDestination = layout.buildDirectory.dir("compose_compiler")
 }
 
-val nativeDebugSymbols by configurations.creating {
+val nativeDebugSymbols = configurations.create("nativeDebugSymbols") {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
@@ -525,7 +549,7 @@ fun Provider<MinimalExternalModuleDependency>.nativeDebugSymbolsArtifact(): Stri
     return "${dependency.module.group}:${dependency.module.name}:$version:native-debug-symbols@zip"
 }
 
-val syncNativeDebugSymbolArtifacts by tasks.registering(Sync::class) {
+tasks.register<Sync>("syncNativeDebugSymbolArtifacts") {
     group = "build"
     description = "Downloads native debug symbol archives for release native dependencies."
 
@@ -555,17 +579,25 @@ dependencies {
     implementation(libs.camera.view)
     // Crypto
     implementation(libs.bouncycastle.provider.jdk)
+    // Watch link: the shared protocol, the Wear Data Layer that carries it, and opening the watch app from here.
+    implementation(project(":wearlink"))
+    implementation(libs.play.services.wearable)
+    implementation(libs.wear.remote.interactions)
+    // The debug socket carrier and the in-process fakes; no release variant depends on them.
+    debugImplementation(testFixtures(project(":wearlink")))
+    testImplementation(testFixtures(project(":wearlink")))
     testImplementation(libs.bouncycastle.pkix.jdk) // test certificates
     implementation(libs.ldk.node.android) { exclude(group = "net.java.dev.jna", module = "jna") }
     val localBitkitCoreAar = providers.gradleProperty("bitkitCoreAar").orNull
     if (localBitkitCoreAar != null) {
         debugImplementation(files(localBitkitCoreAar))
-        debugImplementation("org.jetbrains.kotlinx:atomicfu:0.23.1")
+        debugImplementation("org.jetbrains.kotlinx:atomicfu:0.33.0")
         releaseImplementation(libs.bitkit.core)
     } else {
         implementation(libs.bitkit.core)
     }
     implementation(libs.paykit)
+    implementation(libs.breez.sdk.spark) { exclude(group = "net.java.dev.jna", module = "jna") }
     implementation(libs.vss.client)
     if (localBitkitCoreAar == null) nativeDebugSymbols(libs.bitkit.core.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.ldk.node.android.nativeDebugSymbolsArtifact())
@@ -573,6 +605,7 @@ dependencies {
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.installations)
     implementation(libs.firebase.messaging)
     // Lifecycle
     implementation(libs.lifecycle.viewmodel.ktx)

@@ -2,19 +2,25 @@ package to.bitkit.ui.screens.wallets
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -120,34 +126,47 @@ fun SavingsWalletScreen(
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Vertical))
         )
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-        ) {
-            item { StatusBarSpacer() }
-            item { TopBarSpacer() }
-            item {
-                BalanceHeaderView(
-                    sats = balances.totalOnchainSats.toLong(),
-                    testTag = "TotalBalance",
+        if (showEmptyState) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    verticalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("TotalBalance")
-                )
-            }
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        SavingsWalletHeader(
+                            balances = balances,
+                            forceCloseRemainingDuration = forceCloseRemainingDuration,
+                        )
+                    }
 
-            if (balances.balanceInTransferToSavings > 0u) {
-                item {
-                    IncomingTransfer(
-                        amount = balances.balanceInTransferToSavings,
-                        remainingDuration = forceCloseRemainingDuration,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                    EmptyStateView(
+                        text = stringResource(R.string.wallet__savings__onboarding).withAccent(),
+                        modifier = Modifier
+                            .padding(top = 24.dp)
+                            .navigationBarsPadding()
                     )
                 }
             }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
+                item {
+                    SavingsWalletHeader(
+                        balances = balances,
+                        forceCloseRemainingDuration = forceCloseRemainingDuration,
+                    )
+                }
 
-            if (!showEmptyState) {
                 item { VerticalSpacer(32.dp) }
 
                 if (canTransfer) {
@@ -178,15 +197,30 @@ fun SavingsWalletScreen(
                 )
             }
         }
+    }
+}
 
-        if (showEmptyState) {
-            EmptyStateView(
-                text = stringResource(R.string.wallet__savings__onboarding).withAccent(),
-                modifier = Modifier
-                    .systemBarsPadding()
-                    .align(Alignment.BottomCenter)
-            )
-        }
+@Composable
+private fun SavingsWalletHeader(
+    balances: BalanceState,
+    forceCloseRemainingDuration: String?,
+) {
+    StatusBarSpacer()
+    TopBarSpacer()
+    BalanceHeaderView(
+        sats = balances.totalOnchainSats.toLong(),
+        testTag = "TotalBalance",
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("TotalBalance")
+    )
+
+    if (balances.balanceInTransferToSavings > 0u) {
+        IncomingTransfer(
+            amount = balances.balanceInTransferToSavings,
+            remainingDuration = forceCloseRemainingDuration,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
     }
 }
 

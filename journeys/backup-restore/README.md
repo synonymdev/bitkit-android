@@ -49,8 +49,11 @@ recovery phrase, and what the app is allowed to upload while that restore is sti
 - Backup flow: `BackupIntroViewContinue`, `TapToReveal`, `SeedContainer`; data backups list
   `BackupScrollView`.
 - Reset: `restore_reset_button`, `restore_reset_dialog`.
-- Restore: `RestoreWallet`, `Word-<index>`, `RestoreButton`, `GetStartedButton`.
-- Receive: `Receive`, `ShowDetails`, `ReceiveCopyQR`.
+- Restore: `Continue`, `SkipIntro`, `RestoreWallet`, `MultipleDevices-button`, `Word-<index>`,
+  `RestoreButton`, `GetStartedButton`.
+- Receive: `Receive`, `ShowDetails`, `ReceiveCopyQR`, `ReceiveOnchainAddress`.
+- Address type: `AddressTypePreference`, `p2tr`, `p2wpkh`, `MonitorToggle-p2tr`; dev mode through
+  `DrawerSupport`.
 - Activity: `ActivityShort-<index>`, `ActivityTag`, `ActivityTags`, `AddTagInput`, `AddTagSave`.
 - Transfer: `ActivitySavings`, `TransferToSpending`, `TransferIntro-button`, `FundTransfer`,
   `SpendingIntro-button`, `SpendingAmount`, `SpendingAmountContinue`, `GRAB`,

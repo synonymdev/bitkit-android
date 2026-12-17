@@ -5,6 +5,7 @@ import com.synonym.paykit.AllowanceAccountingBlock
 import com.synonym.paykit.AllowanceAccountingHistory
 import com.synonym.paykit.AllowanceAccountingReconciliation
 import com.synonym.paykit.AllowanceAccountingState
+import com.synonym.paykit.AllowanceAssociationRecord
 import com.synonym.paykit.AllowanceLifecycleState
 import com.synonym.paykit.AllowanceSelectionInput
 import com.synonym.paykit.PaymentAttemptDecision
@@ -18,10 +19,20 @@ import com.synonym.paykit.PaymentOutcomeReport
 import com.synonym.paykit.PaymentRequestLifecycleState
 import com.synonym.paykit.PaymentRequestScope
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,6 +53,7 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
+import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /** The side effects of paying one request, kept apart so the admission logic is testable without a node. */
 @Singleton
@@ -56,6 +68,9 @@ class PaykitAllowancePayer @Inject constructor(
         request: PaykitPaymentRequest,
         eligibleIdentifiers: List<String>,
     ): Result<PrivatePaykitAllowancePayment?> = privatePaykitRepo.resolveAllowancePayment(request, eligibleIdentifiers)
+
+    /** Whether the channels or Spark can send [amountSats] now. */
+    fun canPay(amountSats: ULong): Boolean = lightningRepo.canSend(amountSats)
 
     suspend fun consumePaymentList(
         publicKey: String,
@@ -99,18 +114,32 @@ class PaykitAllowancePayer @Inject constructor(
     ): Result<Unit> =
         paymentProofRepo.associateLightningPayment(request, paymentHash, paymentEndpointIdentifier, paymentAppId)
 
+    /** Pays [bolt11], checking again right before submission that [request]'s contact is not blocked. */
     suspend fun payLightning(
+        request: PaykitPaymentRequest,
         bolt11: String,
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong,
-    ): Result<String> = lightningRepo.payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat) { true }
+    ): Result<String> = lightningRepo.payInvoiceRecheckedAtSubmission(
+        bolt11,
+        sats,
+        paymentDeadlineAt,
+        maxTotalRoutingFeeMsat,
+    ) { paymentRequestRepo.ensureAutomaticPaymentAllowed(request).isSuccess }
 
     /** Clears the proof when [error] proves the payment never left; returns whether it did. */
-    suspend fun failLightningPayment(paymentHash: String, error: Throwable): Boolean =
-        paymentProofRepo.failLightningPayment(paymentHash, error)
+    suspend fun failLightningPayment(
+        paymentHash: String,
+        error: Throwable,
+        requestId: PaykitPaymentRequestId,
+    ): Boolean = paymentProofRepo.failLightningPayment(paymentHash, error, requestId)
 
-    suspend fun discardLightningProof(paymentHash: String) = paymentProofRepo.failLightningPayment(paymentHash)
+    /** Whether [error] proves the payment never left. */
+    fun submissionSentNothing(error: Throwable): Boolean = paymentProofRepo.submissionSentNothing(error)
+
+    suspend fun discardLightningProof(paymentHash: String, requestId: PaykitPaymentRequestId) =
+        paymentProofRepo.failLightningPayment(paymentHash, requestId)
 
     suspend fun cancelProofPreparation(request: PaykitPaymentRequest) = paymentProofRepo.cancelPreparation(request)
 
@@ -132,16 +161,37 @@ class PaykitAllowancePayer @Inject constructor(
         return PaymentOutcome.SUCCEEDED.takeIf { hasProof }
     }
 
-    /** True once the node can list its payments, so a payment missing from the list is one it never sent. */
+    /**
+     * True once the node and Spark can both list their payments, so a payment missing from both lists is one the
+     * wallet never sent.
+     */
     suspend fun canListLightningPayments(): Boolean =
-        runSuspendCatching { lightningRepo.listPaymentsOrNull() }.getOrNull() != null
+        runSuspendCatching { lightningRepo.listPaymentsOrNull() }.getOrNull() != null &&
+            lightningRepo.canListSparkPayments()
 
-    /** The node's status for an outbound payment, or null when the node does not know it (or is not running). */
-    suspend fun lightningPaymentStatus(paymentHash: String): PaymentStatus? =
-        runSuspendCatching { lightningRepo.listPaymentsOrNull() }
+    /**
+     * The status of an outbound payment from the node, else from Spark; null when neither knows it (or the node is
+     * not running). PENDING while Spark cannot list its payments, so a Spark send is never read as never sent.
+     */
+    suspend fun lightningPaymentStatus(paymentHash: String): PaymentStatus? {
+        val node = runSuspendCatching { lightningRepo.listPaymentsOrNull() }
             .getOrNull()
             ?.firstOrNull { it.direction == PaymentDirection.OUTBOUND && it.id.equals(paymentHash, ignoreCase = true) }
             ?.status
+        // A Spark retry of an invoice the node failed shares its hash and decides the payment.
+        if (node != null && node != PaymentStatus.FAILED) return node
+        val spark = runSuspendCatching { lightningRepo.sparkLightningSend(paymentHash) }
+            .getOrDefault(SparkLightningSend.Unavailable)
+        return when (spark) {
+            SparkLightningSend.Unavailable -> PaymentStatus.PENDING
+            SparkLightningSend.NotFound -> node
+            is SparkLightningSend.Found -> when (spark.status) {
+                SparkPaymentStatus.COMPLETED -> PaymentStatus.SUCCEEDED
+                SparkPaymentStatus.PENDING -> PaymentStatus.PENDING
+                SparkPaymentStatus.FAILED -> PaymentStatus.FAILED
+            }
+        }
+    }
 }
 
 /**
@@ -175,13 +225,24 @@ class PaykitAllowanceExecutor @Inject constructor(
     private var accountingAmount: (String, String) -> AccountingAmount = ::AccountingAmount
     private val stateMutex = Mutex()
     private val settleMutex = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     /** Held from an automatic payment's ended check to its handoff, and from saving an End to the SDK's End. */
     private val handoffMutex = Mutex()
-    private val inFlightRequestIds = ConcurrentHashMap.newKeySet<PaykitPaymentRequestId>()
+    private val _inFlightRequestIds = MutableStateFlow<Set<PaykitPaymentRequestId>>(emptySet())
+
+    /** Requests an automatic payment is handling now, from its first check until it is handed to the node. */
+    val inFlightRequestIds: StateFlow<Set<PaykitPaymentRequestId>> = _inFlightRequestIds.asStateFlow()
     private val liveAttemptIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** Requests whose live attempt already sent its acceptance on failure, so autoPay does not send it again. */
+    private val acceptanceSentRequestIds = ConcurrentHashMap.newKeySet<PaykitPaymentRequestId>()
     private val _events = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<PaykitAllowanceEvent> = _events.asSharedFlow()
+    private val _spendBackups = Channel<Unit>(Channel.CONFLATED)
+
+    /** Fires when an automatic payment is about to leave the wallet. Conflated, so a busy collector never loses one. */
+    val spendBackups: Flow<Unit> = _spendBackups.receiveAsFlow()
 
     @Volatile
     var activeIdentity: String? = null
@@ -241,7 +302,16 @@ class PaykitAllowanceExecutor @Inject constructor(
         change(localState(identity)).also { store.save(identity, it) }
     }
 
-    fun isHandling(requestId: PaykitPaymentRequestId): Boolean = requestId in inFlightRequestIds
+    private fun startHandling(requestId: PaykitPaymentRequestId): Boolean {
+        var started = false
+        _inFlightRequestIds.update { ids ->
+            started = requestId !in ids
+            if (started) ids + requestId else ids
+        }
+        return started
+    }
+
+    fun isHandling(requestId: PaykitPaymentRequestId): Boolean = requestId in _inFlightRequestIds.value
 
     /**
      * Trusted time for eligibility: the real clock, never earlier than the last value given to the SDK, because the
@@ -309,10 +379,14 @@ class PaykitAllowanceExecutor @Inject constructor(
 
     /** True while the ledger read is older than one this wallet has read, which keeps automatic payments paused. */
     suspend fun isLedgerBehind(identity: String): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { isLedgerBehindOrThrow(identity) }.getOrDefault(false)
+    }
+
+    /** Like [isLedgerBehind], but a ledger that cannot be read throws instead of counting as current. */
+    suspend fun isLedgerBehindOrThrow(identity: String): Boolean = withContext(ioDispatcher) {
         val floor = localState(identity).ledgerRevisionFloor ?: return@withContext false
-        runSuspendCatching { paykitSdkService.allowanceAccountingState() }
-            .map { ledger -> ledger == null || ledger.revision < floor }
-            .getOrDefault(false)
+        val ledger = paykitSdkService.allowanceAccountingState()
+        ledger == null || ledger.revision < floor
     }
 
     /**
@@ -323,6 +397,12 @@ class PaykitAllowanceExecutor @Inject constructor(
         val ledger = paykitSdkService.allowanceAccountingState()
         updateLocalStateDurably(identity) { it.copy(ledgerRevisionFloor = ledger?.revision) }
     }
+
+    /** True after a wallet restore until [resumeAfterRestore]; every request asks for approval meanwhile. */
+    fun isPausedAfterRestore(): Boolean = store.isPausedAfterRestore()
+
+    /** Lets automatic payments run again after a wallet restore. The restored spends still count toward the limits. */
+    suspend fun resumeAfterRestore(): Unit = withContext(ioDispatcher) { store.resumeAfterRestore() }
 
     // endregion
 
@@ -401,9 +481,12 @@ class PaykitAllowanceExecutor @Inject constructor(
                             entry?.let { journalOutcome(it) }
                                 ?: PaymentOutcome.UNKNOWN.takeIf { attempt.status == PaymentExecutionStatus.SUBMITTED }
                         }
-                        outcome?.let { record(attempt.attemptId, it, identity) }
+                        // Left open when the proof could not be discarded, so the next recovery tries again.
+                        val settles = outcome != PaymentOutcome.FAILED ||
+                            discardUnsentLightningProof(attempt.attemptId, identity)
+                        if (settles) outcome?.let { record(attempt.attemptId, it, identity) }
                         // One that paid nothing gives the payee's list back, as a live failure does.
-                        if (outcome == PaymentOutcome.FAILED && entry?.isAutomatic == true) {
+                        if (settles && outcome == PaymentOutcome.FAILED && entry?.isAutomatic == true) {
                             releasePaymentList(entry, identity)
                         }
                     }
@@ -426,12 +509,18 @@ class PaykitAllowanceExecutor @Inject constructor(
             return
         }
         val before = applyJournalStage(attemptId, stage, identity) ?: return
-        if (stage == Stage.FAILED && before.isAutomatic) releasePaymentList(before, identity)
+        if (stage == Stage.FAILED && before.isAutomatic) {
+            sendQueuedAcceptance(before)
+            releasePaymentList(before, identity)
+        }
     }
 
     /**
-     * True when [request] fits no active Allowance of its contact, checked locally while the node cannot pay yet;
-     * such a request asks at once instead of waiting for channels, and raises Limit Reached.
+     * True when [request] cannot pay automatically, checked locally while the node cannot pay yet; such a request asks
+     * at once instead of waiting for channels. It waits only while an Allowance it may pay through fits it: one this
+     * wallet has not seen ended, without unchecked limits, within the per-payment cap and the monthly amount. Limit
+     * Reached is raised only when no Allowance this wallet has not seen ended fits at all, never while every covering
+     * Allowance has ended, automatic payments are paused or the ledger is behind this wallet.
      */
     suspend fun classifyAboveLimit(
         request: PaykitPaymentRequest,
@@ -440,23 +529,44 @@ class PaykitAllowanceExecutor @Inject constructor(
     ): Boolean = withContext(ioDispatcher) {
         val amountSats = request.allowanceSats() ?: return@withContext false
         val now = clock.now()
-        val matching = allowances.filter {
-            it.isAllower && it.status(now) == PaykitAllowance.Status.ACTIVE &&
-                PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
-        }
-        if (matching.isEmpty()) return@withContext false
+        val local = localState(identity)
+        val covering = activeAllowances(request, allowances, now)
+        if (covering.isEmpty()) return@withContext false
+        val matching = covering.filterNot { it.key in local.endedAllowanceIds }
+        // Allowances seen ended never pay again, so the request asks without waiting and without Limit Reached.
+        if (matching.isEmpty()) return@withContext true
+        // Paused automatic payments keep the request manual, without waiting for the node.
+        if (isPausedAfterRestore()) return@withContext true
         val read = runSuspendCatching { paykitSdkService.allowanceAccountingState() }
         // A ledger behind this wallet keeps the request manual, without waiting for the node.
         if (read.isSuccess && runSuspendCatching { !acceptsLedger(read.getOrNull(), identity) }.getOrDefault(true)) {
             return@withContext true
         }
-        val attempts = read.getOrNull()?.let { PaykitAllowanceCapacity.attempts(it.history) }.orEmpty()
-        val localAttempts = PaykitAllowanceCapacity.attempts(localState(identity).automaticSpends)
-        if (matching.any { PaykitAllowanceCapacity.fits(amountSats, it, attempts, now, localAttempts) }) {
-            return@withContext false
-        }
-        notifyLimitReached(request, identity)
+        val fitting = fittingAllowances(amountSats, matching, read.getOrNull(), local, now)
+        if (fitting.any { !it.hasUncheckedLimits }) return@withContext false
+        if (fitting.isEmpty()) notifyLimitReached(request, identity)
         true
+    }
+
+    private fun activeAllowances(
+        request: PaykitPaymentRequest,
+        allowances: List<PaykitAllowance>,
+        now: Instant,
+    ): List<PaykitAllowance> = allowances.filter {
+        it.isAllower && it.status(now) == PaykitAllowance.Status.ACTIVE &&
+            PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
+    }
+
+    private fun fittingAllowances(
+        amountSats: ULong,
+        matching: List<PaykitAllowance>,
+        ledger: AllowanceAccountingState?,
+        local: PaykitAllowanceLocalState,
+        now: Instant,
+    ): List<PaykitAllowance> {
+        val attempts = ledger?.let { PaykitAllowanceCapacity.attempts(it.history) }.orEmpty()
+        val localAttempts = PaykitAllowanceCapacity.attempts(local.automaticSpends)
+        return matching.filter { PaykitAllowanceCapacity.fits(amountSats, it, attempts, now, localAttempts) }
     }
 
     /** Settles journaled Lightning attempts whose outcome the node already knows, for events missed while inactive. */
@@ -519,6 +629,17 @@ class PaykitAllowanceExecutor @Inject constructor(
             entry.paymentHash != null &&
             !payer.canListLightningPayments()
 
+    /**
+     * A failed payment has no proof to deliver, and a started proof left in place hides its request from the pending
+     * list. Discarded before the outcome is saved, so a kill in between leaves the attempt open for the next recovery.
+     */
+    private suspend fun discardUnsentLightningProof(attemptId: String, identity: String): Boolean {
+        val entry = localState(identity).journal.firstOrNull { it.attemptId == attemptId } ?: return true
+        if (entry.stage == Stage.SUCCEEDED || entry.stage == Stage.FAILED) return true
+        val paymentHash = entry.paymentHash ?: return true
+        return payer.discardLightningProof(paymentHash, entry.requestId).isSuccess
+    }
+
     private suspend fun record(attemptId: String, outcome: PaymentOutcome, identity: String) {
         paykitSdkService.recordPaymentOutcome(PaymentOutcomeReport(attemptId, outcome))
         val stage = when (outcome) {
@@ -526,8 +647,22 @@ class PaykitAllowanceExecutor @Inject constructor(
             PaymentOutcome.FAILED -> Stage.FAILED
             PaymentOutcome.UNKNOWN -> Stage.UNKNOWN
         }
-        applyJournalStage(attemptId, stage, identity)
+        val before = applyJournalStage(attemptId, stage, identity)
         _events.tryEmit(PaykitAllowanceEvent.LedgerChanged)
+        if (outcome == PaymentOutcome.FAILED && before?.isAutomatic == true) {
+            sendQueuedAcceptance(before)
+            if (attemptId in liveAttemptIds) acceptanceSentRequestIds.add(before.requestId)
+        }
+    }
+
+    /**
+     * No proof follows a failed automatic payment, so its queued acceptance is sent now, whichever path recorded the
+     * failure, without holding up the settlement or recovery that recorded it.
+     */
+    private fun sendQueuedAcceptance(entry: JournalEntry?) {
+        if (entry?.isAutomatic != true) return
+        val counterparty = entry.requestId.counterparty
+        scope.launch { sendQueuedMessages(counterparty) }
     }
 
     /**
@@ -583,12 +718,16 @@ class PaykitAllowanceExecutor @Inject constructor(
                     it.lifecycleState == AllowanceLifecycleState.ACCEPTED &&
                     PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
             }
-        if (!isCovered || !inFlightRequestIds.add(request.id)) {
+        if (!isCovered || !startHandling(request.id)) {
             return@withContext PaykitAllowanceAutoPayResult.NOT_COVERED
         }
 
         val activation = activeIdentity
         try {
+            if (isPausedAfterRestore()) {
+                Logger.info("Kept an incoming request manual: paused after a wallet restore", context = TAG)
+                return@withContext PaykitAllowanceAutoPayResult.MANUAL
+            }
             runSuspendCatching {
                 ensureReconciled(identity)
                 // Survive a cancelled caller: stopping after the acceptance would leave the request unpaid.
@@ -598,7 +737,7 @@ class PaykitAllowanceExecutor @Inject constructor(
                 PaykitAllowanceAutoPayResult.MANUAL
             }
         } finally {
-            inFlightRequestIds.remove(request.id)
+            _inFlightRequestIds.update { it - request.id }
         }
     }
 
@@ -622,31 +761,10 @@ class PaykitAllowanceExecutor @Inject constructor(
         val selectionTime = trustedTime(identity)
         val candidates = paykitSdkService.evaluateAllowanceCandidates(scope, selectionTime)
         val local = localState(identity)
-        val unblocked = candidates.filter { it.blocked == null }
-        val candidate = unblocked.firstOrNull {
-            PaykitAllowance.key(request.counterparty, it.allowanceId) !in local.endedAllowanceIds
-        }
-        if (candidate == null && unblocked.isNotEmpty()) {
-            Logger.info("Kept an incoming request manual: its allowance has ended", context = TAG)
-            return PaykitAllowanceAutoPayResult.MANUAL
-        }
-        val allowance = candidate?.let { eligible ->
-            allowances.firstOrNull {
-                it.allowanceId == eligible.allowanceId &&
-                    PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
-            }
-        }
-        if (candidate == null || allowance == null) {
-            val reasons = candidates.mapNotNull { it.blocked }
-            Logger.info("Kept an incoming request manual: no eligible allowance, blocked by '$reasons'", context = TAG)
-            // The SDK blocks a request above the per-payment limit before the capacity check below can notify.
-            val now = clock.now()
-            val isAbovePerPaymentMax = allowances.any { granted ->
-                granted.isAllower && granted.status(now) == PaykitAllowance.Status.ACTIVE &&
-                    PubkyPublicKeyFormat.matches(granted.counterparty, request.counterparty) &&
-                    granted.perPaymentMaxSats?.let { amountSats > it } == true
-            }
-            if (isAbovePerPaymentMax) notifyLimitReached(request, identity)
+        val now = clock.now()
+        val matching = activeAllowances(request, allowances, now).filterNot { it.key in local.endedAllowanceIds }
+        if (matching.isEmpty()) {
+            Logger.info("Kept an incoming request manual: no active allowance, or it has ended", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
@@ -655,11 +773,27 @@ class PaykitAllowanceExecutor @Inject constructor(
             Logger.info("Kept an incoming request manual: the ledger is behind this wallet", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
-        val attempts = ledger?.let { PaykitAllowanceCapacity.attempts(it.history) }.orEmpty()
-        val localAttempts = PaykitAllowanceCapacity.attempts(local.automaticSpends)
-        if (!PaykitAllowanceCapacity.fits(amountSats, allowance, attempts, clock.now(), localAttempts)) {
-            Logger.info("Kept an incoming request manual: the allowance limit is reached", context = TAG)
-            notifyLimitReached(request, identity)
+        val fitting = fittingAllowances(amountSats, matching, ledger, local, now)
+        val checked = fitting.filterNot { it.hasUncheckedLimits }
+        val candidate = candidates.firstOrNull { eligible ->
+            eligible.blocked == null && checked.any { it.allowanceId == eligible.allowanceId }
+        }
+        if (candidate == null) {
+            val reasons = candidates.mapNotNull { it.blocked }
+            when {
+                fitting.isEmpty() -> {
+                    Logger.info("Kept an incoming request manual: the allowance limit is reached", context = TAG)
+                    notifyLimitReached(request, identity)
+                }
+                checked.isEmpty() -> Logger.info(
+                    "Kept an incoming request manual: it fits only allowances with unchecked limits",
+                    context = TAG,
+                )
+                else -> Logger.info(
+                    "Kept an incoming request manual: no eligible allowance, blocked by '$reasons'",
+                    context = TAG,
+                )
+            }
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
@@ -675,6 +809,27 @@ class PaykitAllowanceExecutor @Inject constructor(
         if (payment.lightningPaymentHash == null) {
             // An on-chain fee falls outside every allowance limit, so only Lightning pays automatically.
             Logger.info("Kept an incoming request manual: the payee offers no Lightning invoice", context = TAG)
+            return PaykitAllowanceAutoPayResult.MANUAL
+        }
+        // Measured before the acceptance, so a proof that can never be delivered is never accepted on the payee's side.
+        val proofFits = runSuspendCatching {
+            paykitSdkService.requirePaymentProofFits(
+                paymentReference = request.paymentReference,
+                paymentAppId = payment.appId,
+                paymentEndpointIdentifier = payment.endpoint.methodId.rawValue,
+                kind = PaykitPaymentProofKind.Lightning,
+                billingPeriod = request.billingPeriod,
+                conversionQuoteId = null,
+                allowanceId = candidate.allowanceId,
+            )
+        }.isSuccess
+        if (!proofFits) {
+            Logger.info("Kept an incoming request manual: its payment proof would not fit one message", context = TAG)
+            return PaykitAllowanceAutoPayResult.MANUAL
+        }
+        // Checked before the acceptance, so a request the wallet can't fund is never accepted on the payee's side.
+        if (!payer.canPay(amountSats)) {
+            Logger.info("Kept an incoming request manual: no balance covers its amount", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
@@ -701,9 +856,24 @@ class PaykitAllowanceExecutor @Inject constructor(
                 admit = { if (!admits(activation)) throw PaykitAllowanceError.Unavailable },
             )
         }.getOrThrow()
-        sendQueuedMessages(request)
+        // A paid request's proof delivery sends the queued acceptance with it, so only a request left unpaid sends now.
+        val result = runSuspendCatching { reserveAndPay(request, amountSats, payment, association, identity) }
+        val isAcceptanceSent = acceptanceSentRequestIds.remove(request.id)
+        if (result.getOrNull() != PaykitAllowanceAutoPayResult.STARTED && !isAcceptanceSent) {
+            sendQueuedMessages(request.counterparty)
+        }
+        return result.getOrThrow()
+    }
 
-        val occurrence = PaymentOccurrence(scope, billingPeriod = null)
+    private suspend fun reserveAndPay(
+        request: PaykitPaymentRequest,
+        amountSats: ULong,
+        payment: PrivatePaykitAllowancePayment,
+        association: AllowanceAssociationRecord,
+        identity: String,
+    ): PaykitAllowanceAutoPayResult {
+        val endpointIdentifier = payment.endpoint.methodId.rawValue
+        val occurrence = PaymentOccurrence(request.scope(), billingPeriod = null)
         val reservation = paykitSdkService.reserveAutomaticPayment(
             occurrence = occurrence,
             expectedAssociationRevision = association.revisions.lastOrNull()?.revision ?: 1uL,
@@ -836,14 +1006,17 @@ class PaykitAllowanceExecutor @Inject constructor(
         }
 
         runSuspendCatching { setStage(Stage.SENDING, attemptId, identity) }.onFailure {
-            payer.discardLightningProof(paymentHash)
+            payer.discardLightningProof(paymentHash, request.id)
             failUnsent(attemptId, identity)
             throw it
         }
+        // Back up the spend now, so a wallet restored later still counts it.
+        _spendBackups.trySend(Unit)
         val sats = amountSats.takeUnless { payment.lightningInvoiceHasAmount }
         // Routing fees fall outside the allowance's accounting, so they are capped at 1% of the requested amount.
         val maxRoutingFeeMsat = amountSats.safe() * MAX_ROUTING_FEE_MSAT_PER_SAT.safe()
         payer.payLightning(
+            request,
             payment.endpoint.value,
             sats,
             request.submissionDeadline(null),
@@ -851,7 +1024,14 @@ class PaykitAllowanceExecutor @Inject constructor(
         ).onFailure {
             // Only an error that proves the payment never left releases the reservation; anything else stays open,
             // and the node's payment event records its outcome.
-            if (payer.failLightningPayment(paymentHash, it)) {
+            if (payer.submissionSentNothing(it)) {
+                // Saved before the cleanup, so recovery after a kill in between ends the attempt as unsent.
+                updateJournalEntry(attemptId, identity) {
+                    val settled = it.stage == Stage.SUCCEEDED || it.stage == Stage.FAILED
+                    if (settled) it else it.copy(stage = Stage.SUBMITTED)
+                }
+            }
+            if (payer.failLightningPayment(paymentHash, it, request.id)) {
                 failUnsent(attemptId, identity)
                 throw it
             }
@@ -889,8 +1069,9 @@ class PaykitAllowanceExecutor @Inject constructor(
 
     /**
      * Reports a user-approved payment of an incoming request to the shared ledger before it leaves the wallet.
-     * Fails with [PaykitAllowanceError.PaymentAlreadyRecorded] when another live attempt exists for the request, so
-     * the same request is never paid twice. Any other problem leaves the payment unreported and returns null.
+     * Fails with [PaykitAllowanceError.PaymentAlreadyRecorded] when another live attempt exists for the request,
+     * or this wallet's records show it already paid the request, so the same request is never paid twice.
+     * Any other problem leaves the payment unreported and returns null.
      * A Lightning payment passes its [paymentHash], so a backup taken before the send still lets the node settle it.
      */
     suspend fun beginManualPayment(
@@ -907,6 +1088,11 @@ class PaykitAllowanceExecutor @Inject constructor(
             request.direction != PaykitPaymentRequestDirection.Incoming
         ) {
             return@withContext Result.success(null)
+        }
+        // A ledger read back older than this wallet's records may offer the request again; it is never paid twice.
+        if (localState(identity).hasSentPayment(request.id)) {
+            Logger.info("Stopped a manual payment: this wallet already paid the request", context = TAG)
+            return@withContext Result.failure(PaykitAllowanceError.PaymentAlreadyRecorded)
         }
         val result = runSuspendCatching {
             reportManualPayment(
@@ -1005,6 +1191,19 @@ class PaykitAllowanceExecutor @Inject constructor(
         }
     }
 
+    /**
+     * Called when the recheck before submission refuses a manual Lightning payment, before its proof is cleared, so
+     * recovery after a kill reads the attempt as unsent once the node has no payment for it.
+     */
+    suspend fun manualLightningPaymentRefused(attemptId: String) {
+        val identity = activeIdentity ?: return
+        withContext(ioDispatcher) {
+            updateJournalEntry(attemptId, identity) {
+                if (it.stage == Stage.SUCCEEDED || it.stage == Stage.FAILED) it else it.copy(stage = Stage.SUBMITTED)
+            }
+        }
+    }
+
     suspend fun finishManualPayment(
         attemptId: String,
         outcome: PaymentOutcome,
@@ -1042,6 +1241,27 @@ class PaykitAllowanceExecutor @Inject constructor(
         }
     }
 
+    /**
+     * Records a manual on-chain send of [requestId] that Spark's list later shows sent as succeeded with its
+     * [transactionId], so an attempt left unknown no longer holds the request. Throws when an outcome could not be
+     * recorded, so the proof that found it stays for another pass.
+     */
+    suspend fun onchainSendSettled(payerIdentity: String?, requestId: PaykitPaymentRequestId, transactionId: String) {
+        val identity = activeIdentity?.takeIf { PubkyPublicKeyFormat.matches(it, payerIdentity) } ?: return
+        withContext(ioDispatcher) {
+            settleMutex.withLock {
+                val attempts = localState(identity).journal.filter {
+                    it.requestId == requestId && !it.isAutomatic && it.paymentHash == null &&
+                        it.stage in SETTLEABLE_STAGES
+                }
+                for (attempt in attempts) {
+                    updateJournalEntry(attempt.attemptId, identity) { it.copy(transactionId = transactionId) }
+                    record(attempt.attemptId, PaymentOutcome.SUCCEEDED, identity)
+                }
+            }
+        }
+    }
+
     // endregion
 
     // region Helpers
@@ -1059,9 +1279,9 @@ class PaykitAllowanceExecutor @Inject constructor(
         recurrenceEligible = true,
     )
 
-    private suspend fun sendQueuedMessages(request: PaykitPaymentRequest) {
+    private suspend fun sendQueuedMessages(counterparty: String) {
         runSuspendCatching {
-            paykitSdkService.processOutboundPrivateMessages(request.counterparty)
+            paykitSdkService.processOutboundPrivateMessages(counterparty)
         }.onFailure { Logger.warn("Failed to send the automatic acceptance right away", it, context = TAG) }
     }
 
@@ -1171,6 +1391,33 @@ private fun PaykitAllowanceLocalState.isAutoPaid(requestId: PaykitPaymentRequest
 private fun PaykitAllowanceLocalState.hasPaid(requestId: PaykitPaymentRequestId) = isAutoPaid(requestId) ||
     journal.any {
         it.stage != Stage.FAILED && it.requestId.paymentRequestId == requestId.paymentRequestId &&
+            PubkyPublicKeyFormat.matches(it.requestId.counterparty, requestId.counterparty)
+    }
+
+/** Whether the automatic payment of [requestId] failed and nothing else was sent for it, so it is the user's to pay. */
+internal fun PaykitAllowanceLocalState.hasFailedAutomaticPayment(requestId: PaykitPaymentRequestId): Boolean {
+    val entries = journal.filter {
+        it.requestId.paymentRequestId == requestId.paymentRequestId &&
+            PubkyPublicKeyFormat.matches(it.requestId.counterparty, requestId.counterparty)
+    }
+    return entries.any { it.isAutomatic && it.stage == Stage.FAILED } && entries.all { it.stage == Stage.FAILED }
+}
+
+/** Whether an automatic payment of [requestId] has left the wallet and not settled yet. */
+internal fun PaykitAllowanceLocalState.isPayingAutomatically(requestId: PaykitPaymentRequestId) = journal.any {
+    it.isAutomatic && it.stage in IN_FLIGHT_STAGES && it.requestId.paymentRequestId == requestId.paymentRequestId &&
+        PubkyPublicKeyFormat.matches(it.requestId.counterparty, requestId.counterparty)
+}
+
+/** Stages of a payment that may have left the wallet and has not settled yet. */
+private val IN_FLIGHT_STAGES = setOf(Stage.SENDING, Stage.SENT, Stage.UNKNOWN)
+
+/** Stages after which the payment may have left the wallet. */
+private val MONEY_LEFT_STAGES = setOf(Stage.SENDING, Stage.SENT, Stage.UNKNOWN, Stage.SUCCEEDED)
+
+internal fun PaykitAllowanceLocalState.hasSentPayment(requestId: PaykitPaymentRequestId) = isAutoPaid(requestId) ||
+    journal.any {
+        it.stage in MONEY_LEFT_STAGES && it.requestId.paymentRequestId == requestId.paymentRequestId &&
             PubkyPublicKeyFormat.matches(it.requestId.counterparty, requestId.counterparty)
     }
 

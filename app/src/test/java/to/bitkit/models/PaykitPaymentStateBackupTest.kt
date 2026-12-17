@@ -53,6 +53,23 @@ class PaykitPaymentStateBackupTest {
     }
 
     @Test
+    fun `spark withdrawal proof keeps its rail through backup`() {
+        WalletScope.pushTestOverride("wallet0").use {
+            val backup = Json.decodeFromString<PaykitPaymentStateBackup.Proof>(
+                """
+                    {"identity":"alice","requestId":{"paymentRequestId":"request","counterparty":"bob"},
+                    "paymentEndpointIdentifier":"btc-regtest-p2wpkh","kind":"bitcoin-onchain-txid","paymentStarted":true,
+                    "onchainMatchingTransactionIdsBeforeAttempt":[],"sparkWithdrawal":true}
+                """.trimIndent(),
+            )
+            val restored = backup.restored()
+            assertTrue(restored.sparkWithdrawal)
+            val json = Json.encodeToString(PaykitPaymentStateBackup.Proof(restored))
+            assertContains(json, "\"sparkWithdrawal\":true")
+        }
+    }
+
+    @Test
     fun `shared active operation survives payment backup reader writer roundtrip`() {
         val wire = """
             {"subscriptions":{},"pendingProofs":[],"activeOnchainAttempt":{"version":1,"wallet":{"kind":"software","network":"regtest","binding":"${"ab".repeat(
@@ -95,9 +112,24 @@ class PaykitPaymentStateBackupTest {
         assertEquals("2026-10-01T00:00:00.125Z", attempt.billingPeriod?.sdkValue?.startsAt)
         assertEquals(50_000uL, receipt.amount.atomic)
         assertEquals(attempt.requestId, receipt.requestId)
+        assertFalse(receipt.beforeRequest, "A backup written without the flag restores it as unset")
         val rebuilt = PaykitUsdtStateBackup(listOf(attempt), listOf(PaykitUsdtStateBackup.Receipt(receipt)))
         val json = Json { encodeDefaults = true }
-        assertEquals(json.parseToJsonElement(fixture), json.parseToJsonElement(json.encodeToString(rebuilt)))
+        val expected = fixture.replace("\"afterExpiry\": false", "\"afterExpiry\": false,\n\"beforeRequest\": false")
+        assertEquals(json.parseToJsonElement(expected), json.parseToJsonElement(json.encodeToString(rebuilt)))
+    }
+
+    @Test
+    fun `usdt backup keeps a receipt paid before its request`() {
+        val backup = Json.decodeFromString<PaykitUsdtStateBackup>(usdtBackupFixture)
+        val receipt = backup.receipts.single().restored().copy(beforeRequest = true)
+
+        val restored = Json.decodeFromString<PaykitUsdtStateBackup>(
+            Json.encodeToString(PaykitUsdtStateBackup(backup.attempts, listOf(PaykitUsdtStateBackup.Receipt(receipt)))),
+        ).receipts.single().restored()
+
+        assertTrue(restored.beforeRequest)
+        assertFalse(restored.satisfied)
     }
 
     @Test

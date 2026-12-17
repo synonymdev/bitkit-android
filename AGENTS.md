@@ -149,6 +149,25 @@ Use optional `Twin:`, `Companion:`, and `Dependency:` lines for confirmed relate
 is related coordinated work such as E2E coverage; a dependency is a prerequisite. Omit absent
 relationships and use repository-qualified PR references so cross-repository numbers are unambiguous.
 
+### Source line
+
+Record where each issue and PR came from, so the team can count how work is found. Every issue,
+and every PR that closes no issue, ends its reference block at the top of the body with one line:
+`Source: <kind>, <origin>`. It comes after any `Twin:`, `Companion:` and `Dependency:` lines. A PR that closes an issue inherits that issue's source and adds no line.
+
+- `<kind>` is one of:
+  - `review`: a finding in a PR review
+  - `qa`: a QA run or report
+  - `user`: a user report (Telegram, support, a store review)
+  - `team`: a Slack thread or a teammate's request
+  - `self`: found while working on something else
+- `<origin>` is exactly one item: the URL of the review comment, QA report, user message, Slack
+  thread, or the PR or issue it was found in. Use `@handle` only for a teammate's request with no
+  thread to link. Who wrote the linked comment shows whether a person or an AI reviewer found it,
+  so add no separate flag.
+- Example: `Source: review, https://github.com/synonymdev/bitkit-ios/pull/1438#discussion_r4706928853`
+- Keep it neutral: no private tool, machine or session names.
+
 ### Models used
 
 Include `### Models used` in the PR body with `Planning/scoping`, `Implementation`, and a single
@@ -168,6 +187,10 @@ This section is informational, not a quality score, verification result, or appr
 Use `Not used` when a phase had no AI involvement and `Unknown` when the model was not recorded;
 never infer a model from a tool name. If no review occurred, write `Review: Not performed`.
 `Not used` and `Not performed` need no reasoning value. See `.agents/commands/pr.md` for formatting.
+
+### Release topics
+
+A planned release's topic (for example `Spark`) is its GitHub milestone's description; read it before triaging, planning or cutting a release.
 
 ### Review Findings
 
@@ -200,13 +223,16 @@ just test android
 just e2e
 
 # Build for E2E tests using network Electrum (not local; staging/mainnet based on flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetRelease
 
 # Lint using detekt and Android Lint
 just lint
 
 # Auto-format using detekt
 just format
+
+# Regenerate Gradle dependency verification metadata
+just deps
 
 # Update the Android Lint baseline
 just lint baseline
@@ -331,7 +357,7 @@ investigate, not a bug report on its own.
 - **Architecture**: MVVM with Hilt dependency injection
 - **Database**: Room
 - **Networking**: Ktor
-- **Bitcoin/Lightning**: LDK Node, bitkitcore library
+- **Bitcoin/Lightning**: LDK Node, bitkitcore library, Breez Spark SDK (the Spending balance; see `docs/spark.md`)
 - **State Management**: StateFlow, SharedFlow
 - **Navigation**: Compose Navigation with strongly typed routes
 - **Push Notifications**: Firebase
@@ -401,6 +427,8 @@ suspend fun getData() = withContext(Dispatchers.IO) { }
 - **Main Activity**: `app/src/main/java/to/bitkit/ui/MainActivity.kt`
 - **Navigation**: `app/src/main/java/to/bitkit/ui/ContentView.kt`
 - **Lightning Service**: `app/src/main/java/to/bitkit/services/LightningService.kt`
+- **Spark Service**: `app/src/main/java/to/bitkit/services/SparkService.kt`
+- **Spark Repo**: `app/src/main/java/to/bitkit/repositories/SparkRepo.kt`
 - **App ViewModel**: `app/src/main/java/to/bitkit/viewmodels/AppViewModel.kt`
 - **Wallet ViewModel**: `app/src/main/java/to/bitkit/viewmodels/WalletViewModel.kt`
 
@@ -446,6 +474,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS create a `*-backup` branch before performing a rebase
 - ALWAYS suggest 3 commit messages with confidence score ratings, e.g. `fix: show toast on resolution (90%)`. In plan mode, include them at the end of the plan. If the user picks one via plan update, commit after implementation. Outside plan mode, suggest after implementation completes. In both cases, run `git status` to check ALL uncommitted changes after completing code edits
 - ALWAYS check existing code patterns before implementing new features
+- ALWAYS run `just deps` and commit `gradle/verification-metadata.xml` in the same PR when changing dependencies, plugins or repositories; see `docs/dependency-verification.md`
 - USE existing extensions and utilities rather than creating new ones
 - ALWAYS use or create `Context` extension properties in `ext/Context.kt` instead of raw `context.getSystemService()` casts
 - NEVER use `System.currentTimeMillis()`, use time helpers from `ext/DateTime.kt` instead (e.g. `nowMillis()`, `Clock.nowMs()`) — they accept a `Clock` and are unit-testable
@@ -475,7 +504,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS use the Result API instead of try-catch
 - NEVER wrap methods returning `Result<T>` in try-catch
 - ALWAYS use `runSuspendCatching` (from `ext/Coroutines.kt`) instead of `runCatching` when the block calls suspend functions or runs in a coroutine — it re-throws `CancellationException` so structured-concurrency cancellation is preserved; plain `runCatching` catches `Throwable` and swallows it. NEVER log a `CancellationException` as an error
-- EXCEPTION: when a `TimeoutCancellationException` from `withTimeout` must be treated as a retriable failure, use `runCatching` with an explicit `if (it is CancellationException && it !is TimeoutCancellationException) throw it` guard (e.g. `BlocktankRepo.refreshCjitEntries`)
+- EXCEPTION: when a `TimeoutCancellationException` from `withTimeout` must be treated as a retriable failure, use `runCatching` with an explicit `if (it is CancellationException && it !is TimeoutCancellationException) throw it` guard (e.g. a retried fetch with a per-attempt timeout)
 - PREFER to use `it` instead of explicit named parameters in lambdas e.g. `fn().onSuccess { log(it) }.onFailure { log(it) }`
 - NEVER inject ViewModels as dependencies - Only android activities and composable functions can use viewmodels
 - ALWAYS co-locate screen-specific ViewModels in the same package as their screen; only place ViewModels in `viewmodels/` when shared across multiple screens
@@ -574,6 +603,9 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `LightningNodeService` to manage background notifications while the node is running
 - Use `LightningService` to wrap node's RUST APIs and manage the inner lifecycle of the node
 - Use `LightningRepo` to defining the business logic for the node operations, usually delegating to `LightningService`
-- Use `WakeNodeWorker` to manage the handling of remote notifications received via cloud messages
+- Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic; `LightningRepo` decides per payment whether Spark or the node pays or receives (`docs/spark.md`)
+- Use `SparkExitRepo` to run the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`docs/spark-exit.md`)
+- Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

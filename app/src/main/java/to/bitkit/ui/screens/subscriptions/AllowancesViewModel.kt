@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
@@ -39,6 +40,7 @@ import to.bitkit.repositories.PaykitAllowance
 import to.bitkit.repositories.PaykitAllowanceEntry
 import to.bitkit.repositories.PaykitAllowanceError
 import to.bitkit.repositories.PaykitAllowanceLimits
+import to.bitkit.repositories.PaykitAllowancePause
 import to.bitkit.repositories.PaykitAllowanceRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitPaymentRequestRepo
@@ -110,15 +112,15 @@ class AllowancesViewModel @Inject constructor(
         contactChoices,
         isWorking,
         authorization,
-        allowanceRepo.isAutomaticPaymentPaused,
-    ) { allowances, contacts, isWorking, authorization, isPaused ->
+        allowanceRepo.automaticPaymentPause,
+    ) { allowances, contacts, isWorking, authorization, pause ->
         AllowancesUiState(
             isLoaded = true,
             allowances = allowances,
             contacts = contacts,
             isWorking = isWorking,
             authorization = authorization,
-            isAutomaticPaymentPaused = isPaused,
+            automaticPaymentPause = pause,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -189,7 +191,7 @@ class AllowancesViewModel @Inject constructor(
         if (isWorking.value || authorization.value != null) return
         viewModelScope.launch {
             val settings = settingsStore.data.first()
-            if (!settings.isPinEnabled || !settings.isPinForPaymentsEnabled) return@launch action()
+            if (!settings.requiresPaymentAuth) return@launch action()
             authorizedAction = action
             authorization.update { AllowanceAuthorization(useBiometrics = settings.isBiometricEnabled) }
         }
@@ -348,7 +350,7 @@ data class AllowancesUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isWorking: Boolean = false,
     val authorization: AllowanceAuthorization? = null,
-    val isAutomaticPaymentPaused: Boolean = false,
+    val automaticPaymentPause: PaykitAllowancePause? = null,
 )
 
 /** A pending PIN or biometric check before a gated allowance action. */

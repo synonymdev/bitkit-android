@@ -36,8 +36,8 @@
       start transaction preparation again while the confirmation is being prepared
     </action>
     <action>
-      Verify the Send review screen opens and the FROM field (testTag "SendConfirmAssetButton")
-      shows the paired Trezor name
+      Verify the Send review screen opens, tap Show details (testTag "SendConfirmToggleDetails") and
+      verify the FROM field (testTag "SendConfirmAssetButton") shows the paired Trezor name
     </action>
     <action>
       Swipe to confirm the payment
@@ -46,6 +46,9 @@
       Verify the hardware sign screen opens, showing the amount (testTag "HardwareSendAmount"), the
       destination address (testTag "HardwareSendAddress"), and the "Open Trezor Connect" button
       (testTag "HardwareSendOpenTrezorConnect")
+    </action>
+    <action>
+      Verify by screenshot that the sign screen shows the angled Trezor illustration (blank black screen, no logo text on it)
     </action>
     <action>
       Tap "Open Trezor Connect" and approve every transaction prompt shown by the Bridge emulator

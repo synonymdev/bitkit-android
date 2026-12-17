@@ -206,7 +206,7 @@ fun PaymentRequestsScreen(
 ) {
     val pending by appViewModel.pendingPaymentRequests.collectAsStateWithLifecycle()
     val receipts by appViewModel.paykitUsdtPayments.receipts.collectAsStateWithLifecycle()
-    val history by appViewModel.paymentRequestHistory.collectAsStateWithLifecycle()
+    val history by appViewModel.listedPaymentRequestHistory.collectAsStateWithLifecycle()
     val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
     val publicKey by appViewModel.pubkyPublicKey.collectAsStateWithLifecycle()
     val contactsLoadVersion by appViewModel.pubkyContactsLoadVersion.collectAsStateWithLifecycle()
@@ -820,6 +820,7 @@ private fun PaymentRequestsPreview() {
 internal fun paykitUsdtReceiptText(receipt: PaykitUsdtReceipt): String {
     val label = when {
         !receipt.verified -> R.string.wallet__payment_request_pending
+        receipt.beforeRequest -> R.string.wallet__payment_request_before_request
         receipt.underpaid -> R.string.wallet__payment_request_underpaid
         receipt.afterExpiry -> R.string.wallet__payment_request_after_expiry
         else -> R.string.wallet__payment_request_payment_verified

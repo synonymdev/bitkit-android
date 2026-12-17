@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ fun NumberPadTextField(
     currencies: CurrencyState = LocalCurrencies.current,
     onClick: (() -> Unit)? = { viewModel.switchUnit(currencies) },
 ) {
+    LaunchedEffect(currencies.primaryDisplay, currencies.displayUnit) { viewModel.syncUnit(currencies) }
     MoneyAmount(
         modifier = modifier.then(Modifier.clickableAlpha(onClick = onClick)),
         value = uiState.value.text,
@@ -228,6 +230,7 @@ fun NumberPadAmountText(
                 text = symbol,
                 color = Colors.White64,
                 fontWeight = FontWeight.ExtraBold,
+                autoSize = false,
                 modifier = Modifier.padding(end = 6.dp)
             )
         }
@@ -244,6 +247,7 @@ fun NumberPadAmountText(
                     }
                 }
             },
+            autoSize = false,
             modifier = Modifier.weight(1f, fill = false)
         )
         if (isSymbolSuffix) {
@@ -251,6 +255,7 @@ fun NumberPadAmountText(
                 text = symbol,
                 color = Colors.White64,
                 fontWeight = FontWeight.ExtraBold,
+                autoSize = false,
                 modifier = Modifier.padding(start = 6.dp)
             )
         }

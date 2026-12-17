@@ -23,6 +23,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_DELETE
 import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SendUiState
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -42,7 +43,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(context.getString(any())).thenReturn("text")
 
-        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any()) }
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()) }
             .thenReturn(Result.success(fee))
 
         whenever(walletRepo.balanceState)
@@ -88,6 +89,30 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `first key replaces the preset fee and later keys append`() = test {
+        sut.init(createSendUiState())
+        assertTrue(sut.uiState.value.isPresetSelected)
+
+        sut.onKeyPress("2")
+        assertEquals("2", sut.uiState.value.input)
+        assertFalse(sut.uiState.value.isPresetSelected)
+
+        sut.onKeyPress("5")
+        assertEquals("25", sut.uiState.value.input)
+    }
+
+    @Test
+    fun `delete clears the preset fee`() = test {
+        sut.init(createSendUiState().copy(speed = TransactionSpeed.Custom(12u)))
+        assertEquals("12", sut.uiState.value.input)
+
+        sut.onKeyPress(KEY_DELETE)
+
+        assertEquals("", sut.uiState.value.input)
+        assertFalse(sut.uiState.value.isPresetSelected)
+    }
+
+    @Test
     fun `validateCustomFee should return false when exceeding max rate`() = test {
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)
@@ -113,7 +138,7 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
     @Test
     fun `validateCustomFee should return true when fee calculation fails (999 fallback)`() = test {
-        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any()))
+        whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), any()))
             .thenReturn(Result.success(0uL))
         sut.init(createSendUiState())
         sut.onKeyPress(KEY_DELETE)

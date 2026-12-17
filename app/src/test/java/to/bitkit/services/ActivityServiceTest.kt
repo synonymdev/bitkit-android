@@ -1,9 +1,12 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.SortDirection
+import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -20,6 +23,7 @@ import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.never
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -31,6 +35,7 @@ import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import com.synonym.bitkitcore.TransactionDetails as CoreTransactionDetails
@@ -40,12 +45,17 @@ class ActivityServiceTest : BaseUnitTest() {
     companion object {
         private const val WALLET_ID = "bitkit"
         private const val ACTIVITY_ID = "activity"
+        private const val CHANNEL_ID = "channel"
         private const val SEEN_AT = 1_790_000_000uL
     }
 
     private val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     private val getActivityById = binding.getMethod("getActivityById", String::class.java, String::class.java)
     private val updateActivity = binding.getMethod("updateActivity", String::class.java, Activity::class.java)
+    private val preserveFeeRate = binding.getMethod(
+        "upsertOnchainActivityPreservingFeeRate",
+        OnchainActivity::class.java,
+    )
     private val markActivityAsSeen = binding.methods.single { it.name.startsWith("markActivityAsSeen") }
 
     private val cacheStore = mock<CacheStore>()
@@ -82,6 +92,52 @@ class ActivityServiceTest : BaseUnitTest() {
                 assertNull(sut.getTransactionDetails(txid, "hardware-wallet"))
                 assertNull(sut.getTransactionDetails("invalid"))
                 verify(lightningService, never()).getTransactionDetails("invalid", 7)
+            }
+        }
+    }
+
+    @Test
+    fun `only a received activity counts as a channel's onchain activity`() = test {
+        val funding = activity().v1.copy(txType = PaymentType.SENT, channelId = CHANNEL_ID)
+        val sweep = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
+        ServiceQueue.CORE.background {
+            var rows = listOf<Activity>(Activity.Onchain(funding))
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows }
+
+                assertFalse(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+                rows = rows + Activity.Onchain(sweep)
+                assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+            }
+        }
+    }
+
+    @Test
+    fun `a close receipt that left the mempool marks the close replaced until a receipt exists`() = test {
+        val evictedClose = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID, doesExist = false)
+        val sweep = activity().v1.copy(id = "sweep", txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
+        ServiceQueue.CORE.background {
+            var rows = listOf<Activity>()
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows }
+
+                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
+                rows = listOf(Activity.Onchain(evictedClose))
+                assertTrue(sut.isChannelCloseEvicted(CHANNEL_ID))
+                assertFalse(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+                rows = rows + Activity.Onchain(sweep)
+                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
+                assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
             }
         }
     }
@@ -202,6 +258,30 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the activity backup snapshot reads the default wallet's activities, tags and closed channels`() = test {
+        ServiceQueue.CORE.background {
+            val getActivities = binding.methods.single { it.name.startsWith("getActivities-") }
+            val getAllTags = binding.getMethod("getAllActivitiesTags")
+            val getChannels = binding.getMethod("getAllClosedChannels", SortDirection::class.java)
+            val wallet = WalletScope.default
+            val own = ActivityTags(walletId = wallet, activityId = ACTIVITY_ID, tags = listOf("coffee"))
+            val hardware = ActivityTags(walletId = "hardware-wallet", activityId = ACTIVITY_ID, tags = listOf("cold"))
+            mockStatic(binding).use { native ->
+                val noFilters = arrayOfNulls<Any>(8)
+                native.`when`<Any?> { getActivities.invoke(null, wallet, *noFilters) }.thenReturn(listOf(activity()))
+                native.`when`<Any?> { getAllTags.invoke(null) }.thenReturn(listOf(own, hardware))
+                native.`when`<Any?> { getChannels.invoke(null, SortDirection.ASC) }.thenReturn(emptyList<Any>())
+
+                val snapshot = sut.backupSnapshot()
+
+                assertEquals(listOf<Activity>(activity()), snapshot.activities)
+                assertEquals(listOf(own), snapshot.activityTags)
+                assertTrue(snapshot.closedChannels.isEmpty())
+            }
+        }
+    }
+
+    @Test
     fun `failed hardware tag write retains saved tags for recovery`() = test {
         ServiceQueue.CORE.background {
             val getByTx = binding.getMethod("getActivityByTxId", String::class.java, String::class.java)
@@ -307,6 +387,11 @@ class ActivityServiceTest : BaseUnitTest() {
             native.`when`<Any?> { updateActivity.invoke(null, anyString(), any(Activity::class.java)) }.thenAnswer {
                 val activity = it.getArgument<Activity>(1) as Activity.Onchain
                 saved[activity.v1.id] = activity
+                Unit
+            }
+            native.`when`<Any?> { preserveFeeRate.invoke(null, any(OnchainActivity::class.java)) }.thenAnswer {
+                val activity = it.getArgument<OnchainActivity>(0)
+                saved[activity.id] = Activity.Onchain(activity)
                 Unit
             }
             block(saved)

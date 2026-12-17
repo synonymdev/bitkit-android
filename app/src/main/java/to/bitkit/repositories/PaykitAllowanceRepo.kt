@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -37,6 +38,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -52,6 +54,15 @@ sealed interface PaykitAllowanceEvent {
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
 
     data object LedgerChanged : PaykitAllowanceEvent
+}
+
+/** Why automatic payments wait for the user to resume them; every covered request asks for approval meanwhile. */
+enum class PaykitAllowancePause {
+    /** The allowance ledger is behind one this wallet has read. */
+    LEDGER_BEHIND,
+
+    /** The wallet was restored from a backup. */
+    RESTORED,
 }
 
 enum class PaykitAllowanceAutoPayResult {
@@ -91,12 +102,16 @@ class PaykitAllowanceRepo @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val activityRepo: ActivityRepo,
     private val clock: Clock,
+    private val backupRepo: Provider<BackupRepo>,
 ) {
     companion object {
         private const val TAG = "PaykitAllowanceRepo"
 
         /** A request created up to this long before its Allowance was accepted still counts as created after it. */
         val ACCEPTANCE_CLOCK_TOLERANCE = 30.seconds
+
+        /** Lifecycle states of an allowance that pays, or may come to pay, automatically. */
+        private val PAYABLE_STATES = setOf(AllowanceLifecycleState.PROPOSED, AllowanceLifecycleState.ACCEPTED)
 
         /** Endpoints Bitkit pays automatically: bolt11 and every on-chain method of the network. */
         fun allowedPaymentEndpointIdentifiers(network: Network = Env.network): List<String> =
@@ -106,9 +121,30 @@ class PaykitAllowanceRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val refreshMutex = Mutex()
     private val publishLock = Any()
+    private val activationLock = Any()
+    private var activationRevision = Any()
     private val isProcessingRequests = AtomicBoolean(false)
     private val isAcceptingOffers = AtomicBoolean(false)
     private val updates = MutableStateFlow(0)
+    private val _pendingFilterVersion = MutableStateFlow(0L)
+
+    /** Moves whenever [keepsOffPending] or [hasSentPayment] may answer differently for a request. */
+    val pendingFilterVersion: StateFlow<Long> = _pendingFilterVersion.asStateFlow()
+
+    /** Requests of the automatic payment pass running now, including those still waiting their turn. */
+    private val passRequestIds = MutableStateFlow<Set<PaykitPaymentRequestId>>(emptySet())
+
+    /** Covered requests the last pass deferred, kept hidden between passes so they don't blink on every poll. */
+    private val deferredRequestIds = MutableStateFlow<Set<PaykitPaymentRequestId>>(emptySet())
+
+    /**
+     * Requests an automatic payment is handling now, until it is handed to the node, the rest of its pass and those
+     * it deferred.
+     */
+    val handlingRequestIds: Flow<Set<PaykitPaymentRequestId>>
+        get() = combine(executor.inFlightRequestIds, passRequestIds, deferredRequestIds) { inFlight, pass, deferred ->
+            inFlight + pass + deferred
+        }
 
     /** True while allowances are refreshing or requests are being admitted, when coverage may still change. */
     val isUpdating: Boolean get() = updates.value > 0
@@ -118,12 +154,20 @@ class PaykitAllowanceRepo @Inject constructor(
     private val manualRequestSignatures = ConcurrentHashMap<PaykitPaymentRequestId, Int>()
     private val _allowances = MutableStateFlow<List<PaykitAllowance>>(emptyList())
     private val _localState = MutableStateFlow(PaykitAllowanceLocalState())
+
+    /** This wallet's own payment records, kept while allowances are off so paid requests stay hidden. */
+    @Volatile
+    private var paidRecords = PaykitAllowanceLocalState()
     private val _autoPaidRequestIds = MutableStateFlow<Set<PaykitPaymentRequestId>>(emptySet())
     private var allowanceTerms: (PaykitAllowanceLimits, Instant, List<String>) -> AllowanceTerms =
         { limits, monthAnchor, endpoints -> limits.terms(monthAnchor, endpoints) }
 
     @Volatile
-    private var activeIdentity: String? = null
+    private var activation: Activation? = null
+
+    private val activeIdentity: String? get() = activation?.identity
+
+    private class Activation(val identity: String)
 
     private val _entries = MutableStateFlow<List<PaykitAllowanceEntry>>(emptyList())
 
@@ -135,10 +179,15 @@ class PaykitAllowanceRepo @Inject constructor(
     /** Sats paid automatically per entry id, for "Paid so far". */
     val autoPaidSats: StateFlow<Map<String, ULong>> = _autoPaidSats.asStateFlow()
 
-    private val _isAutomaticPaymentPaused = MutableStateFlow(false)
+    private val _automaticPaymentPause = MutableStateFlow<PaykitAllowancePause?>(null)
 
-    /** True while the allowance ledger is behind one this wallet has read, until [resumeAutomaticPayments]. */
-    val isAutomaticPaymentPaused: StateFlow<Boolean> = _isAutomaticPaymentPaused.asStateFlow()
+    /**
+     * Why automatic payments are paused until [resumeAutomaticPayments], or null while no pause notice shows. A ledger
+     * behind this wallet comes first. A wallet restore pauses automatic payments on this device until Resume, but its
+     * notice shows only while the wallet pays through a proposed or accepted allowance, so an allowance created later
+     * on a restored wallet starts paused.
+     */
+    val automaticPaymentPause: StateFlow<PaykitAllowancePause?> = _automaticPaymentPause.asStateFlow()
 
     val events: SharedFlow<PaykitAllowanceEvent> = executor.events
 
@@ -158,41 +207,53 @@ class PaykitAllowanceRepo @Inject constructor(
         lightningRepo: LightningRepo,
         activityRepo: ActivityRepo,
         clock: Clock,
+        backupRepo: Provider<BackupRepo>,
         allowanceTerms: (PaykitAllowanceLimits, Instant, List<String>) -> AllowanceTerms,
-    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock) {
+    ) : this(ioDispatcher, paykitSdkService, executor, lightningRepo, activityRepo, clock, backupRepo) {
         this.allowanceTerms = allowanceTerms
     }
 
     init {
         scope.launch { executor.events.collect { onAllowanceEvent(it) } }
+        // Apart from the events, so a slow event never delays backing up a spend.
+        scope.launch { executor.spendBackups.collect { backUpSpend() } }
         scope.launch { lightningRepo.nodeEvents.collect { onNodeEvent(it) } }
         scope.launch {
             lightningRepo.lightningState
                 .map { it.nodeLifecycleState.isRunning() }
                 .distinctUntilChanged()
                 .filter { it }
-                .collect {
-                    // Attempts recovery left open while the node could not list payments are settled now.
-                    executor.activeIdentity?.let { identity -> executor.recover(identity) }
-                    executor.settleOpenLightningAttempts()
-                }
+                .collect { settleAttemptsLeftOpen() }
         }
+        // Attempts recovery left open while the node or Spark could not list payments are settled once both can.
+        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { settleAttemptsLeftOpen() } }
+    }
+
+    private suspend fun settleAttemptsLeftOpen() {
+        executor.activeIdentity?.let { identity -> executor.recover(identity) }
+        executor.settleOpenLightningAttempts()
     }
 
     fun entry(id: String): PaykitAllowanceEntry? = _entries.value.firstOrNull { it.id == id }
 
     // region Lifecycle
 
-    suspend fun activate(identity: String?) {
+    suspend fun activate(identity: String?, canActivate: suspend () -> Boolean = { true }) {
         val normalizedIdentity = identity?.let(PubkyPublicKeyFormat::normalized)
         if (normalizedIdentity == null) {
             deactivate()
             return
         }
+        val revision = synchronized(activationLock) { activationRevision }
         withContext(ioDispatcher) {
-            val identityChanged = activeIdentity != normalizedIdentity
-            activeIdentity = normalizedIdentity
-            executor.activate(normalizedIdentity)
+            if (!canActivate()) return@withContext
+            val identityChanged = synchronized(activationLock) {
+                if (activationRevision !== revision) return@withContext
+                val changed = activeIdentity != normalizedIdentity
+                if (changed) activation = Activation(normalizedIdentity)
+                executor.activate(normalizedIdentity)
+                changed
+            }
             if (identityChanged) {
                 manualRequestSignatures.clear()
                 _offersToAnnounce.update { emptyList() }
@@ -204,8 +265,12 @@ class PaykitAllowanceRepo @Inject constructor(
     }
 
     fun deactivate() {
-        executor.activate(null)
-        clear()
+        synchronized(activationLock) {
+            activationRevision = Any()
+            executor.activate(null)
+            clear()
+            paidRecords = PaykitAllowanceLocalState()
+        }
     }
 
     /**
@@ -213,19 +278,26 @@ class PaykitAllowanceRepo @Inject constructor(
      * the executor settle attempts left open before allowances were turned off; null keeps its current one.
      */
     suspend fun pause(identity: String? = null) {
-        executor.stopAdmitting()
-        clear()
+        synchronized(activationLock) {
+            activationRevision = Any()
+            executor.stopAdmitting()
+            clear()
+        }
         val normalizedIdentity = identity?.let(PubkyPublicKeyFormat::normalized) ?: return
-        withContext(ioDispatcher) { executor.pause(normalizedIdentity) }
+        withContext(ioDispatcher) {
+            executor.pause(normalizedIdentity)
+            reloadPaidRecords()
+        }
     }
 
     private fun clear() {
-        activeIdentity = null
+        activation = null
         manualRequestSignatures.clear()
         _offersToAnnounce.update { emptyList() }
         announcedOfferKeys.clear()
-        _isAutomaticPaymentPaused.update { false }
-        publish(emptyList(), PaykitAllowanceLocalState())
+        _automaticPaymentPause.update { null }
+        deferredRequestIds.update { emptySet() }
+        publish(emptyList(), PaykitAllowanceLocalState(), keepsPaidRecords = true)
     }
 
     suspend fun refresh(): Result<Unit> = withContext(ioDispatcher) {
@@ -234,14 +306,25 @@ class PaykitAllowanceRepo @Inject constructor(
             refreshMutex.withLock {
                 val listing = listAllowances()
                 listing.onSuccess { executor.rememberEndedAllowances(identity, it) }
-                val isPaused = executor.isLedgerBehind(identity)
+                val allowances = listing.getOrDefault(_allowances.value)
+                val pause = automaticPaymentPause(identity, allowances)
                 if (activeIdentity == identity) {
-                    _isAutomaticPaymentPaused.update { isPaused }
-                    publish(listing.getOrDefault(_allowances.value), executor.localState(identity))
+                    _automaticPaymentPause.update { pause }
+                    publish(allowances, executor.localState(identity))
                 }
                 listing.map {}
             }
         }
+    }
+
+    private suspend fun automaticPaymentPause(
+        identity: String,
+        allowances: List<PaykitAllowance>,
+    ): PaykitAllowancePause? = when {
+        executor.isLedgerBehind(identity) -> PaykitAllowancePause.LEDGER_BEHIND
+        executor.isPausedAfterRestore() && allowances.any { it.isAllower && it.lifecycleState in PAYABLE_STATES } ->
+            PaykitAllowancePause.RESTORED
+        else -> null
     }
 
     private suspend fun <T> whileUpdating(block: suspend () -> T): T {
@@ -327,11 +410,22 @@ class PaykitAllowanceRepo @Inject constructor(
             }
         }
 
-    suspend fun accept(entryId: String): Result<Unit> = respond(entry(entryId)) { acceptProposal(it) }
+    suspend fun accept(entryId: String): Result<Unit> {
+        val acceptingActivation = activation
+        return respond(entry(entryId)) { acceptProposal(it, acceptingActivation) }
+    }
 
-    private suspend fun acceptProposal(allowance: PaykitAllowance): AllowanceRecord {
+    private suspend fun acceptProposal(
+        allowance: PaykitAllowance,
+        acceptingActivation: Activation?,
+        canContinue: () -> Boolean = { true },
+    ): AllowanceRecord {
         val proposalStreamItemId = allowance.proposalStreamItemId ?: throw PaykitAllowanceError.Unavailable
-        return paykitSdkService.acceptAllowance(allowance.counterparty, allowance.allowanceId, proposalStreamItemId)
+        return paykitSdkService.acceptAllowance(allowance.counterparty, allowance.allowanceId, proposalStreamItemId) {
+            if (acceptingActivation == null || activation !== acceptingActivation || !canContinue()) {
+                throw PaykitAllowanceError.Unavailable
+            }
+        }
     }
 
     /**
@@ -346,7 +440,8 @@ class PaykitAllowanceRepo @Inject constructor(
         canAnnounce: () -> Boolean = { true },
         canContinue: () -> Boolean = { true },
     ): List<PaykitAllowanceEntry> = withContext(ioDispatcher) {
-        val identity = activeIdentity ?: return@withContext emptyList()
+        val acceptingActivation = activation ?: return@withContext emptyList()
+        val identity = acceptingActivation.identity
         val isCurrent = { activeIdentity == identity && canAnnounce() }
         val offers = _entries.value.filter { entry ->
             val answerable = entry.allowances.filter { it.isAnswerable }
@@ -369,7 +464,7 @@ class PaykitAllowanceRepo @Inject constructor(
                 }.onFailure { Logger.warn("Failed to mark an allowance offer before accepting it", it, context = TAG) }
                     .isSuccess
                 if (isMarked) {
-                    respond(offer) { acceptProposal(it) }
+                    respond(offer) { acceptProposal(it, acceptingActivation, canContinue) }
                         .onSuccess { accepted += offer }
                         .onFailure { Logger.warn("Failed to accept an allowance offer", it, context = TAG) }
                 }
@@ -431,11 +526,24 @@ class PaykitAllowanceRepo @Inject constructor(
         paykitSdkService.rejectAllowance(it.counterparty, it.allowanceId)
     }
 
-    /** Resumes automatic payments from the ledger read now; see [PaykitAllowanceExecutor.acceptCurrentLedger]. */
+    /**
+     * Resumes automatic payments from the ledger read now and ends the pause after a wallet restore; see
+     * [PaykitAllowanceExecutor.acceptCurrentLedger]. Resuming from the restore notice first checks the ledger: one
+     * behind this wallet stays paused and shows its own notice, and one that cannot be read fails, so neither is
+     * accepted without the user seeing that notice.
+     */
     suspend fun resumeAutomaticPayments(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             val identity = activeIdentity ?: throw PaykitAllowanceError.Unavailable
+            if (
+                _automaticPaymentPause.value == PaykitAllowancePause.RESTORED &&
+                executor.isLedgerBehindOrThrow(identity)
+            ) {
+                refresh()
+                return@runSuspendCatching
+            }
             executor.acceptCurrentLedger(identity)
+            executor.resumeAfterRestore()
             executor.recover(identity)
             refresh()
             Unit
@@ -528,19 +636,41 @@ class PaykitAllowanceRepo @Inject constructor(
         }
     }
 
+    /**
+     * Whether [request] stays out of the pending requests and off the Send sheet: an allowance pays it now, or this
+     * wallet's own records show it paid it, also when the shared ledger read back no longer does.
+     */
+    suspend fun keepsOffPending(request: PaykitPaymentRequest): Boolean =
+        hasSentPayment(request) || isAutomaticallyHandling(request)
+
+    /** Whether this wallet's own records show it paid [request], also when the ledger read back no longer does. */
+    fun hasSentPayment(request: PaykitPaymentRequest): Boolean =
+        request.direction == PaykitPaymentRequestDirection.Incoming && request.billingPeriod == null &&
+            paidRecords.hasSentPayment(request.id)
+
+    /** Whether an automatic payment of [request] has left the wallet and not settled yet. */
+    fun isPayingAutomatically(request: PaykitPaymentRequest): Boolean = paidRecords.isPayingAutomatically(request.id)
+
+    private fun pendingFilterChanged() = _pendingFilterVersion.update { it + 1 }
+
     /** Pays covered incoming requests headlessly; returns true when any request was handled. */
     suspend fun processIncomingRequests(requests: List<PaykitPaymentRequest>): Boolean = withContext(ioDispatcher) {
         val identity = activeIdentity ?: return@withContext false
         val signature = allowancesSignature()
         val covered = requests.filter {
-            it.requiresAcceptance && coversRequest(it) && manualRequestSignatures[it.id] != signature
+            it.requiresAcceptance && coversRequest(it) && manualRequestSignatures[it.id] != signature &&
+                !paidRecords.hasFailedAutomaticPayment(it.id)
         }
+        val payable = payableNow(covered)
+        // A deferral stays hidden only while the request is payable now; one waiting for the node or handed back shows.
+        val payableIds = payable.mapTo(mutableSetOf()) { it.id }
+        deferredRequestIds.update { it intersect payableIds }
         if (covered.isEmpty()) return@withContext false
-        if (!canPayNow()) return@withContext markAboveLimitManual(covered, identity, signature)
+        if (payable.isEmpty()) return@withContext markAboveLimitManual(covered, identity, signature)
         if (!isProcessingRequests.compareAndSet(false, true)) return@withContext false
 
         try {
-            whileUpdating { payCovered(covered, identity, signature) }
+            whileUpdating { payCovered(payable, identity, signature) }
         } finally {
             isProcessingRequests.set(false)
         }
@@ -552,18 +682,24 @@ class PaykitAllowanceRepo @Inject constructor(
      */
     suspend fun isAutomaticallyHandling(request: PaykitPaymentRequest): Boolean {
         if (executor.isHandling(request.id)) return true
+        // A failed automatic payment hands the request to the user, as its acceptance did before it was deferred.
         return request.requiresAcceptance &&
             coversRequest(request) &&
-            manualRequestSignatures[request.id] != allowancesSignature()
+            manualRequestSignatures[request.id] != allowancesSignature() &&
+            !paidRecords.hasFailedAutomaticPayment(request.id)
     }
 
     /**
      * A node that just started lists its channels before they reconnect, and a payment sent then fails with no route.
-     * Covered requests wait for the next refresh instead of falling back to the manual flow.
+     * Covered requests wait for the next refresh instead of falling back to the manual flow, except those Spark can
+     * pay: Spark pays whenever the node cannot, so it needs neither a running node nor a usable channel.
      */
-    private fun canPayNow(): Boolean {
+    private fun payableNow(covered: List<PaykitPaymentRequest>): List<PaykitPaymentRequest> {
         val state = lightningRepo.lightningState.value
-        return state.nodeLifecycleState.isRunning() && (state.channels.isEmpty() || state.channels.any { it.isUsable })
+        val nodeCanPay = state.nodeLifecycleState.isRunning() &&
+            (state.channels.isEmpty() || state.channels.any { it.isUsable })
+        if (nodeCanPay) return covered
+        return covered.filter { request -> request.allowanceSats()?.let { lightningRepo.canSendWithSpark(it) } == true }
     }
 
     /** While the node cannot pay, a request that fits no allowance must not wait for channels: it asks at once. */
@@ -576,6 +712,7 @@ class PaykitAllowanceRepo @Inject constructor(
         for (request in covered) {
             if (!executor.classifyAboveLimit(request, _allowances.value, identity)) continue
             manualRequestSignatures[request.id] = signature
+            pendingFilterChanged()
             markedAny = true
         }
         return markedAny
@@ -590,16 +727,35 @@ class PaykitAllowanceRepo @Inject constructor(
         signature: Int,
     ): Boolean {
         var handledAny = false
-        for (request in covered) {
-            val result = executor.autoPay(request, _allowances.value, identity)
-            Logger.info("Decided '$result' for an incoming request covered by an allowance", context = TAG)
-            when (result) {
-                PaykitAllowanceAutoPayResult.STARTED -> handledAny = true
-                PaykitAllowanceAutoPayResult.MANUAL -> manualRequestSignatures[request.id] = signature
-                PaykitAllowanceAutoPayResult.NOT_COVERED, PaykitAllowanceAutoPayResult.DEFERRED -> Unit
+        val passActivation = activation
+        // The whole pass is hidden from its start, so a request waiting its turn never shows while an earlier one
+        // is paid.
+        passRequestIds.update { covered.mapTo(mutableSetOf()) { it.id } }
+        try {
+            for (request in covered) {
+                val result = executor.autoPay(request, _allowances.value, identity)
+                Logger.info("Decided '$result' for an incoming request covered by an allowance", context = TAG)
+                when (result) {
+                    PaykitAllowanceAutoPayResult.STARTED -> handledAny = true
+                    PaykitAllowanceAutoPayResult.MANUAL -> {
+                        manualRequestSignatures[request.id] = signature
+                        pendingFilterChanged()
+                    }
+                    PaykitAllowanceAutoPayResult.NOT_COVERED, PaykitAllowanceAutoPayResult.DEFERRED -> Unit
+                }
+                // A pass that outlived its activation, as when allowances were turned off, keeps no deferral.
+                val isDeferred = result == PaykitAllowanceAutoPayResult.DEFERRED && activation === passActivation
+                deferredRequestIds.update { if (isDeferred) it + request.id else it - request.id }
+                // A started request is released only once the journal it left is loaded, which then keeps it hidden.
+                if (result == PaykitAllowanceAutoPayResult.STARTED) reloadLocalState()
+                passRequestIds.update { it - request.id }
             }
+            if (handledAny) refresh()
+        } finally {
+            // A cancelled pass may have started a payment it did not get to reload for.
+            if (passRequestIds.value.isNotEmpty()) reloadLocalState()
+            passRequestIds.update { emptySet() }
         }
-        if (handledAny) refresh()
         return handledAny
     }
 
@@ -632,6 +788,8 @@ class PaykitAllowanceRepo @Inject constructor(
 
     suspend fun manualLightningPaymentSent(attemptId: String, paymentHash: String) =
         executor.manualLightningPaymentSent(attemptId, paymentHash)
+
+    suspend fun manualLightningPaymentRefused(attemptId: String) = executor.manualLightningPaymentRefused(attemptId)
 
     /** [succeeded] null = outcome unknown (pending). */
     suspend fun finishManualPayment(attemptId: String, succeeded: Boolean?, transactionId: String? = null) {
@@ -667,9 +825,23 @@ class PaykitAllowanceRepo @Inject constructor(
         }
     }
 
+    /** Backs up a spend about to leave the wallet, so a wallet restored later still counts it. */
+    private suspend fun backUpSpend() {
+        reloadLocalState()
+        backupRepo.get().persistWalletBackup()
+            .onFailure { Logger.warn("Failed to back up an automatic allowance payment", it, context = TAG) }
+    }
+
     private fun reloadLocalState() {
-        val identity = activeIdentity ?: return
+        val identity = activeIdentity ?: return reloadPaidRecords()
         publish(_allowances.value, executor.localState(identity))
+    }
+
+    /** While allowances are off, payments already sent still settle; their records keep paid requests hidden. */
+    private fun reloadPaidRecords() {
+        val identity = executor.activeIdentity ?: return
+        paidRecords = executor.localState(identity)
+        pendingFilterChanged()
     }
 
     // endregion
@@ -677,6 +849,7 @@ class PaykitAllowanceRepo @Inject constructor(
     private fun publish(
         allowances: List<PaykitAllowance>,
         state: PaykitAllowanceLocalState,
+        keepsPaidRecords: Boolean = false,
     ) = synchronized(publishLock) {
         val entries = allowances
             .groupBy { state.group(containing = it.allowanceId, counterparty = it.counterparty)?.id ?: it.key }
@@ -690,8 +863,10 @@ class PaykitAllowanceRepo @Inject constructor(
         val paidByAllowance = state.autoPaidSatsByAllowance
         _allowances.update { allowances }
         _localState.update { state }
+        if (!keepsPaidRecords) paidRecords = state
         _autoPaidRequestIds.update { state.autoPaidRequestIds }
         _entries.update { entries }
+        pendingFilterChanged()
         _autoPaidSats.update {
             entries.associate { entry ->
                 entry.id to entry.allowances.fold(0uL) { total, allowance ->

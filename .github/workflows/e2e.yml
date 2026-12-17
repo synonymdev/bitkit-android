@@ -3,6 +3,10 @@ name: E2E
 on:
   workflow_dispatch:
     inputs:
+      debug_apk:
+        description: "Troubleshoot with unminified debug APK"
+        type: boolean
+        default: false
       e2e_branch:
         description: "Branch of synonymdev/bitkit-e2e-tests to use (main | default-feature-branch | custom branch name)"
         required: false
@@ -42,6 +46,7 @@ jobs:
     needs: detect-changes
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -68,13 +73,22 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
 
-      - name: Build debug app (local)
+      - name: Build E2E app (local)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHATWOOT_API: ${{ secrets.CHATWOOT_API }}
           E2E: true
-        run: ./gradlew assembleDevDebug
+          E2E_MINIFY: ${{ !inputs.debug_apk }}
+        run: ./gradlew :app:assembleDevDebug
+
+      - name: Archive E2E R8 mapping
+        if: ${{ !inputs.debug_apk }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-mapping-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/build/outputs/mapping/devDebug/mapping.txt
+          if-no-files-found: error
 
       - name: Rename APK
         run: |
@@ -99,6 +113,7 @@ jobs:
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     needs: [detect-changes, build-local, e2e-branch]
+    timeout-minutes: 150
 
     strategy:
       fail-fast: false
@@ -115,6 +130,12 @@ jobs:
     name: e2e-tests-local - ${{ matrix.shard.name }}
 
     steps:
+      # The regtest stack publishes 39388 (bitcoind P2P), 43782 (bitcoind RPC) and 60001 (electrs) on the host.
+      # They sit in Linux's ephemeral range, so an outbound connection made before `docker compose up`
+      # (npm ci, image pulls) can take one and fail the bind. Reserve them before any network step.
+      - name: Reserve regtest host ports
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=23009,23180,23735,39388,43782,60001
+
       - name: Resolve E2E tests ref
         id: e2e-ref
         uses: synonymdev/bitkit-e2e-tests/.github/actions/resolve-e2e-ref@main
@@ -146,6 +167,7 @@ jobs:
 
       - name: Create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -175,7 +197,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          key: ${{ runner.os }}-node-${{ hashFiles('bitkit-e2e-tests/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-node-
 
@@ -185,23 +207,25 @@ jobs:
 
       - name: Run regtest setup
         working-directory: bitkit-e2e-tests
-        run: |
-          cd docker
-          mkdir lnd && chmod 777 lnd
-          docker compose pull --quiet
-          docker compose up -d
-
-      - name: Wait for electrum server and LND
-        working-directory: bitkit-e2e-tests
         timeout-minutes: 10
         run: |
-          while ! nc -z '127.0.0.1' 60001; do sleep 1; done
-          sudo bash -c "while [ ! -f docker/lnd/data/chain/bitcoin/regtest/admin.macaroon ]; do sleep 1; done"
-          sudo chmod -R 777 docker/lnd
+          if [[ -x ./scripts/local-backend ]]; then
+            ./scripts/local-backend up
+            ./scripts/local-backend github-env >> "$GITHUB_ENV"
+          else
+            # Older E2E refs still use their bundled Compose stack.
+            mkdir -p docker/lnd
+            chmod 777 docker/lnd
+            (cd docker && docker compose pull --quiet && docker compose up -d)
+            while ! nc -z '127.0.0.1' 60001; do sleep 1; done
+            sudo bash -c "while [ ! -f docker/lnd/data/chain/bitcoin/regtest/admin.macaroon ]; do sleep 1; done"
+            sudo chmod -R 777 docker/lnd
+          fi
 
       - name: Run E2E Tests 1 (${{ matrix.shard.name }})
         continue-on-error: true
         id: test1
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -215,10 +239,23 @@ jobs:
           RECORD_VIDEO: true
           ATTEMPT: 1
 
+      - name: Clean up leftover emulator and test processes before retry 2 (${{ matrix.shard.name }})
+        if: steps.test1.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          timeout 10 adb emu kill 2>/dev/null || true
+          pattern='[c]i_run_android\.sh|[w]dio|[a]ppium|[a]db logcat|[q]emu-system'
+          pkill -f "$pattern" 2>/dev/null || true
+          for _ in $(seq 1 10); do pgrep -f "$pattern" >/dev/null || break; sleep 1; done
+          pkill -9 -f "$pattern" 2>/dev/null || true
+          rm -rf ~/.android/avd/Pixel_6.avd/*.lock || true
+
       - name: Run E2E Tests 2 (${{ matrix.shard.name }})
         continue-on-error: true
         id: test2
         if: steps.test1.outcome != 'success'
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -232,9 +269,22 @@ jobs:
           RECORD_VIDEO: true
           ATTEMPT: 2
 
+      - name: Clean up leftover emulator and test processes before retry 3 (${{ matrix.shard.name }})
+        if: steps.test1.outcome != 'success' && steps.test2.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          timeout 10 adb emu kill 2>/dev/null || true
+          pattern='[c]i_run_android\.sh|[w]dio|[a]ppium|[a]db logcat|[q]emu-system'
+          pkill -f "$pattern" 2>/dev/null || true
+          for _ in $(seq 1 10); do pgrep -f "$pattern" >/dev/null || break; sleep 1; done
+          pkill -9 -f "$pattern" 2>/dev/null || true
+          rm -rf ~/.android/avd/Pixel_6.avd/*.lock || true
+
       - name: Run E2E Tests 3 (${{ matrix.shard.name }})
         id: test3
         if: steps.test1.outcome != 'success' && steps.test2.outcome != 'success'
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6

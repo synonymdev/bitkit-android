@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -26,19 +27,23 @@ import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
+import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.FeeRate
 import org.lightningdevkit.ldknode.KeychainKind
 import org.lightningdevkit.ldknode.LightningBalance
+import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.NetworkGraph
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainPayment
 import org.lightningdevkit.ldknode.OnchainSendResult
 import org.lightningdevkit.ldknode.OnchainWalletAccount
+import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -51,7 +56,10 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -74,6 +82,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedSender
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
@@ -86,11 +95,14 @@ import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PreparedOnchainSend
 import to.bitkit.repositories.PreparedOnchainSendRefused
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
 import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -101,12 +113,19 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 import com.synonym.bitkitcore.AddressType as BitkitAddressType
+import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 import org.lightningdevkit.ldknode.PreparedOnchainSend as NativePreparedOnchainSend
 
 private const val VERIFY_TIMEOUT_MS = 2_000L
 private const val RELEASE_GATE_PROBE_MS = 200L
 private const val STOP_BOUND_MS = 5_000L
 private val SHORT_GATE_TIMEOUT = 200.milliseconds
+private val detachingRecord = LogRecord(
+    LdkLogLevel.ERROR,
+    "Detaching background tasks after cancellation timed out.",
+    "ldk_node::runtime",
+    362u,
+)
 
 class LightningServiceTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
@@ -123,16 +142,47 @@ class LightningServiceTest : BaseUnitTest() {
     val tempFolder = TemporaryFolder()
 
     private lateinit var sut: LightningService
+    private var isAppInBackground = false
+    private var exitCount = 0
+    private var stopWorkCancelCount = 0
 
     @Before
     fun setUp() {
         sut = createService()
     }
 
-    private fun createService(ldkDispatcher: CoroutineDispatcher = testDispatcher): LightningService =
+    @Test
+    fun `the node and its VSS store id get the same secrets from one keychain read`() {
+        val builder = mock<Builder>()
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("mnemonic", "other mnemonic")
+        whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn("passphrase", "other passphrase")
+        whenever(vssStoreIdProvider.getVssStoreId(0, "mnemonic", "passphrase")).thenReturn("store-id")
+
+        val storeId = sut.applyWalletSecrets(builder, walletIndex = 0)
+
+        assertEquals("store-id", storeId)
+        verify(builder).setEntropyBip39Mnemonic("mnemonic", "passphrase")
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_MNEMONIC.name)
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+    }
+
+    @Test
+    fun `the node build fails before deriving a store id when the mnemonic is missing`() {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(null)
+
+        assertFailsWith<ServiceError.MnemonicNotFound> { sut.applyWalletSecrets(mock(), walletIndex = 0) }
+
+        verify(vssStoreIdProvider, never()).getVssStoreId(any(), any(), anyOrNull())
+    }
+
+    private fun createService(
+        ldkDispatcher: CoroutineDispatcher = testDispatcher,
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
+        isAppInBackground: () -> Boolean = { this.isAppInBackground },
+    ): LightningService =
         LightningService(
             bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
+            ioDispatcher = ioDispatcher,
             keychain = keychain,
             vssStoreIdProvider = vssStoreIdProvider,
             settingsStore = settingsStore,
@@ -141,6 +191,9 @@ class LightningServiceTest : BaseUnitTest() {
             watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
             ldkQueue = ldkDispatcher,
             onchainFeeRateFactory = { sendFeeRate },
+            isAppInBackground = isAppInBackground,
+            exitProcess = { exitCount++ },
+            cancelNodeStopWork = { stopWorkCancelCount++ },
         ).also { it.node = node }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -474,6 +527,71 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `graph check passes without reading the graph when the node has no channel`() {
+        whenever(node.listChannels()).thenReturn(emptyList())
+
+        assertTrue(sut.aresRequiredPeersInNetworkGraph())
+
+        verify(node, never()).networkGraph()
+    }
+
+    @Test
+    fun `graph check fails on an empty graph with an RGS snapshot when the only channel is not usable`() {
+        whenever(node.listChannels()).thenReturn(listOf(createChannelDetails().copy(isUsable = false)))
+        stubEmptyGraphWithRgsSnapshot()
+
+        assertFalse(sut.aresRequiredPeersInNetworkGraph())
+    }
+
+    @Test
+    fun `graph check fails on an empty graph with an RGS snapshot when a channel is usable`() {
+        whenever(node.listChannels()).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubEmptyGraphWithRgsSnapshot()
+
+        assertFalse(sut.aresRequiredPeersInNetworkGraph())
+    }
+
+    private fun stubEmptyGraphWithRgsSnapshot() {
+        val graph = mock<NetworkGraph> { on { listNodes() } doReturn emptyList() }
+        val status = mock<NodeStatus> { on { latestRgsSnapshotTimestamp } doReturn 1uL }
+        whenever(node.networkGraph()).thenReturn(graph)
+        whenever(node.status()).thenReturn(status)
+    }
+
+    @Test
+    fun `legacy routing data marker is kept per wallet storage and removed by a wipe`() = test {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        sut.node = null
+        assertFalse(sut.isLegacyRoutingDataCleared(0))
+
+        sut.markLegacyRoutingDataCleared(0)
+        sut.markLegacyRoutingDataCleared(0)
+
+        assertTrue(sut.isLegacyRoutingDataCleared(0))
+        assertFalse(sut.isLegacyRoutingDataCleared(1))
+        assertTrue(File(Env.ldkStoragePath(0), "legacy_routing_data_cleared").isFile)
+
+        sut.wipeStorage(0)
+
+        assertFalse(sut.isLegacyRoutingDataCleared(0))
+    }
+
+    @Test
+    fun `legacy routing data attempts are counted per wallet storage and reset by a wipe`() = test {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        sut.node = null
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(2, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(1))
+        assertEquals(3, sut.recordLegacyRoutingDataAttempt(0))
+
+        sut.wipeStorage(0)
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
+    }
+
+    @Test
     fun `canReceive returns true when channel is usable`() {
         val usableChannel = createChannelDetails().copy(
             isChannelReady = true,
@@ -613,6 +731,21 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start publishes the node's electrum only once the node runs`() = test {
+        sut.chainElectrumUrl = "tcp://10.0.2.2:60001"
+        doThrow(NodeException.PersistenceFailed("failed")).doNothing().whenever(node).start()
+
+        assertFailsWith<AppError> { sut.start() }
+        assertNull(Env.activeElectrumServerUrl.value)
+
+        sut.start()
+        assertEquals("tcp://10.0.2.2:60001", Env.activeElectrumServerUrl.value)
+
+        sut.stop()
+        assertNull(Env.activeElectrumServerUrl.value)
+    }
+
+    @Test
     fun `stop destroys the node handle and clears it`() = test {
         sut.stop()
 
@@ -631,6 +764,54 @@ class LightningServiceTest : BaseUnitTest() {
         assertNull(sut.node)
     }
 
+    // #1536: in the background, a node with detached work is not released, so its work cannot overlap a rebuilt node
+    @Test
+    fun `stop exits the process instead of releasing a node with detached work in background`() = test {
+        isAppInBackground = true
+        sut.runtimeMonitor.onLog(detachingRecord)
+
+        sut.stop()
+
+        verify(node).stop()
+        verify(node, never()).destroy()
+        assertEquals(1, exitCount)
+        assertEquals(1, stopWorkCancelCount)
+        assertNull(sut.node)
+    }
+
+    @Test
+    fun `stop releases a node with detached work when the app returns before the exit`() = test {
+        var backgroundChecks = 0
+        sut = createService(isAppInBackground = { backgroundChecks++ == 0 })
+        sut.runtimeMonitor.onLog(detachingRecord)
+
+        sut.stop()
+
+        verify(node).destroy()
+        assertEquals(0, exitCount)
+        assertEquals(2, backgroundChecks)
+    }
+
+    @Test
+    fun `stop releases a node with detached work in foreground`() = test {
+        sut.runtimeMonitor.onLog(detachingRecord)
+
+        sut.stop()
+
+        verify(node).destroy()
+        assertEquals(0, exitCount)
+    }
+
+    @Test
+    fun `stop releases a node without detached work in background`() = test {
+        isAppInBackground = true
+
+        sut.stop()
+
+        verify(node).destroy()
+        assertEquals(0, exitCount)
+    }
+
     @Test
     fun `stop is a no-op when no node is set`() = test {
         sut.node = null
@@ -638,6 +819,188 @@ class LightningServiceTest : BaseUnitTest() {
         sut.stop()
 
         verify(node, never()).destroy()
+    }
+
+    @Test
+    fun `a wallet sync leaves the LDK queue free and a stop waits for it`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-sync-ldk")
+        val io = newSingleThreadDispatcher("test-sync-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                stop.join()
+            }
+            verify(node).stop()
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `listing payments after a wallet sync waits for the sync in progress`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-list-ldk")
+        // Two IO threads, so a listing that skipped the lock would not just queue behind the blocked sync's thread
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listPayments()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val listing = async(Dispatchers.Default) { sut.listPayments() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).listPayments()
+
+            releaseSync.countDown()
+            val payments = withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                listing.await()
+            }
+            assertEquals(emptyList(), payments)
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-balance-ldk")
+        val io = newSingleThreadDispatcher("test-balance-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseLookup.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+            }
+            verify(node).stop()
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-skip-ldk")
+        val io = newSingleThreadDispatcher("test-skip-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
+            delay(RELEASE_GATE_PROBE_MS)
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+
+            releaseLookup.countDown()
+            val result = withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+                sync.await()
+            }
+            assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
+            verify(node).stop()
+            verify(node, never()).syncWallets()
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a CPFP boost waits for the wallet sync in progress`() = runBlocking<Unit> {
+        val ldk = newSingleThreadDispatcher("test-cpfp-ldk")
+        val io = newSingleThreadDispatcher("test-cpfp-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val boostStarted = CountDownLatch(1)
+            val boost = async(Dispatchers.Default) {
+                boostStarted.countDown()
+                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
+            }
+            assertTrue(boostStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            delay(RELEASE_GATE_PROBE_MS)
+            // The CPFP child is built from the wallet state, so it must not start before the sync ends
+            verify(node, never()).onchainPayment()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                boost.await()
+            }
+            verify(node).onchainPayment()
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
     }
 
     // Regression: a cancelled caller must not abandon teardown, leaving the rust node to the GC finalizer
@@ -789,6 +1152,86 @@ class LightningServiceTest : BaseUnitTest() {
         verify(newNode, never()).nextEventAsync()
     }
 
+    @Test
+    fun `listener stops without delivering an event the node refuses to mark handled`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        whenever(node.nextEventAsync()).thenReturn(event)
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("refused"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, delivered)
+        verify(node, times(1)).nextEventAsync()
+    }
+
+    @Test
+    fun `listener delivers an event that left the queue although marking it handled failed`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        sut.stop()
+    }
+
+    @Test
+    fun `listener keeps running when an equal event follows a failed write on a running node`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn true }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        assertEquals(2, polls)
+        sut.stop()
+    }
+
+    @Test
+    fun `a node counts as stopped only once a start was tried on it`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        val wasStoppedBeforeStart = sut.hasStoppedNode
+
+        sut.start()
+
+        assertEquals(false, wasStoppedBeforeStart)
+        assertEquals(true, sut.hasStoppedNode)
+    }
+
+    @Test
+    fun `a node the app is stopping does not count as stopped by itself`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        sut.start()
+        var wasStoppedDuringStop: Boolean? = null
+        whenever(node.stop()).thenAnswer { wasStoppedDuringStop = sut.hasStoppedNode }
+
+        sut.stop()
+
+        assertEquals(false, wasStoppedDuringStop)
+    }
+
     private class GateFixture(
         scope: CoroutineScope,
         val gated: LightningService,
@@ -812,6 +1255,7 @@ class LightningServiceTest : BaseUnitTest() {
             watchOnlyAccountStore,
             loggerLdk,
             watchOnlyAccountLifecycleCoordinator,
+            mock<NodeStopWork>(),
         )
         gated.node = node
         val destroyGate = CountDownLatch(1)
@@ -942,7 +1386,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `startup config includes enabled active and authorizing accounts for current wallet`() {
+    fun `account configs include enabled active and authorizing accounts for current wallet`() {
         val enabled = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val disabled = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = false)
         val otherWallet = watchOnlyAccount(accountIndex = 3, walletIndex = 1, enabled = true)
@@ -984,11 +1428,20 @@ class LightningServiceTest : BaseUnitTest() {
             onchainWalletAccounts = emptyList(),
         )
 
-        val config = nodeConfig(base = base, storageDirPath = "ldk", onchainWalletAccounts = emptyList())
+        val config = nodeConfig(base = base, storageDirPath = "ldk")
 
         assertTrue(config.trustedPeers0conf.isEmpty())
         assertEquals(emptyList(), config.anchorChannelsConfig?.trustedPeersNoReserve)
         assertEquals(1uL, config.anchorChannelsConfig?.perChannelReserveSats)
+    }
+
+    @Test
+    fun `node config loads no paykit server account at build`() {
+        val base = buildConfig(listOf(OnchainWalletAccountConfig(AddressType.NATIVE_SEGWIT, 1u, "xpub-1")))
+
+        val config = nodeConfig(base = base, storageDirPath = "ldk")
+
+        assertTrue(config.onchainWalletAccounts.isEmpty())
     }
 
     @Test
@@ -1056,26 +1509,48 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wallet sync retries watch-only reconciliation and syncs once`() = test {
-        val account = watchOnlyAccount(accountIndex = 5, walletIndex = 0, enabled = true)
-            .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
-        val onchainPayment = mock<OnchainPayment>()
+    fun `only an enabled account of the current wallet queues the account worker`() = test {
+        val otherWallet = watchOnlyAccount(accountIndex = 1, walletIndex = 1, enabled = true)
+        val disabled = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = false)
+        val enabled = watchOnlyAccount(accountIndex = 3, walletIndex = 0, enabled = true)
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
-            WatchOnlyAccountReconciliationState(listOf(account), emptyList()),
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled), emptyList()),
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled, enabled), emptyList()),
         )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 5u))
-        )
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
 
-        sut.sync()
+        assertFalse(sut.hasTrackedWatchOnlyAccounts())
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
+    }
 
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            5u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+    @Test
+    fun `the tracked account check waits for an approval holding the account lock`() = test {
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(emptyList(), emptyList()),
         )
-        verify(node, times(1)).syncWallets()
+        val release = CompletableDeferred<Unit>()
+        val holder = launch { watchOnlyAccountLifecycleCoordinator.withLock { release.await() } }
+        testScheduler.runCurrent()
+
+        val check = async { sut.hasTrackedWatchOnlyAccounts() }
+        testScheduler.runCurrent()
+        assertFalse(check.isCompleted)
+
+        release.complete(Unit)
+        holder.join()
+        assertFalse(check.await())
+    }
+
+    @Test
+    fun `a pending removal alone queues the account worker`() = test {
+        val removedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(
+                accounts = emptyList(),
+                accountsPendingRemoval = listOf(removedAccount),
+            ),
+        )
+
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
     }
 
     @Test
@@ -1109,11 +1584,10 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `failed restore reconciliation retains removals for the next retry`() = test {
+    fun `restore reconciliation completes removals once unloaded even when a load fails`() = test {
         val replacedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val restoredAccount = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
         val trackedAccounts = mutableListOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u))
-        var failAdd = true
         val onchainPayment = mock<OnchainPayment>()
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
             WatchOnlyAccountReconciliationState(
@@ -1129,19 +1603,100 @@ class LightningServiceTest : BaseUnitTest() {
         }
             .whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
         doAnswer {
-            check(!failAdd) { "add failed" }
-            trackedAccounts += OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u)
+            error("add failed")
         }.whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u, restoredAccount.xpub)
 
         assertTrue(runCatching { sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false) }.isFailure)
-        verify(watchOnlyAccountStore, never()).completeReconciliation(walletIndex = 0)
 
-        failAdd = false
-        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
-
-        assertEquals(listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u)), trackedAccounts)
+        assertTrue(trackedAccounts.isEmpty())
         verify(watchOnlyAccountStore).completeReconciliation(walletIndex = 0)
     }
+
+    @Test
+    fun `reconciliation loads the other accounts when the node rejects one`() = test {
+        val rejected = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        val accepted = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
+        val onchainPayment = mock<OnchainPayment>()
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(listOf(rejected, accepted), emptyList()),
+        )
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        doThrow(NodeException.InvalidSeedBytes("xpub mismatch"))
+            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, rejected.xpub)
+
+        assertTrue(runCatching { sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false) }.isFailure)
+
+        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u, accepted.xpub)
+        verify(onchainPayment).revealReceiveAddressesToAccount(
+            AddressType.NATIVE_SEGWIT,
+            2u,
+            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+        )
+    }
+
+    @Test
+    fun `wallet sync leaves paykit server accounts to the worker`() = test {
+        val account = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(listOf(account), emptyList()),
+        )
+
+        sut.sync()
+
+        verify(node, never()).addOnchainWalletAccount(any(), any(), any())
+        verify(node).syncWallets()
+    }
+
+    @Test
+    fun `reconciliation skips an account whose tracking was turned off while others loaded`() = test {
+        val first = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        val second = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
+        var accounts = listOf(first, second)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenAnswer {
+            WatchOnlyAccountReconciliationState(accounts, emptyList())
+        }
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+        doAnswer { accounts = listOf(first, second.copy(isTrackingEnabled = false)) }
+            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, first.xpub)
+
+        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
+
+        verify(node, never()).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u, second.xpub)
+    }
+
+    @Test
+    fun `reconciliation skips a node that was released while it waited`() = test {
+        val account = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenAnswer {
+            sut.node = null
+            WatchOnlyAccountReconciliationState(listOf(account), emptyList())
+        }
+
+        assertFalse(sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false))
+
+        verify(node, never()).listOnchainWalletAccounts()
+        verify(node, never()).addOnchainWalletAccount(any(), any(), any())
+    }
+
+    private fun buildConfig(accounts: List<OnchainWalletAccountConfig>) = Config(
+        storageDirPath = "",
+        network = Network.REGTEST,
+        listeningAddresses = null,
+        announcementAddresses = null,
+        nodeAlias = null,
+        trustedPeers0conf = emptyList(),
+        probingLiquidityLimitMultiplier = 1uL,
+        anchorChannelsConfig = null,
+        routeParameters = null,
+        scoringFeeParams = null,
+        scoringDecayParams = null,
+        includeUntrustedPendingInSpendable = false,
+        addressType = AddressType.NATIVE_SEGWIT,
+        addressTypesToMonitor = emptyList(),
+        onchainWalletAccounts = accounts,
+    )
 
     private fun watchOnlyAccount(accountIndex: Int, walletIndex: Int, enabled: Boolean) = WatchOnlyAccountRecord(
         id = "account-$accountIndex",

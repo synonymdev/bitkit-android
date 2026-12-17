@@ -7,12 +7,14 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
+import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -629,4 +631,152 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
     }
 
     // endregion
+
+    @Test
+    fun `mergeStored adds missing entries and the other device's tags without dropping local ones`() = test {
+        val other = testMetadata.copy(paymentId = "payment-456", tags = listOf("rent"))
+        val written = stubMerge(listOf(testMetadata.copy(tags = listOf("tag1"))))
+
+        val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2")), other))
+
+        assertTrue(result.getOrThrow().rowsChanged)
+        assertEquals(listOf(testMetadata.copy(tags = listOf("tag1", "tag2")), other), written.single())
+    }
+
+    @Test
+    fun `mergeStored changes nothing when the stored tags are already here`() = test {
+        val written = stubMerge(listOf(testMetadata))
+
+        val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2"))))
+
+        assertEquals(false, result.getOrThrow().rowsChanged)
+        assertEquals(listOf(emptyList()), written)
+    }
+
+    @Test
+    fun `mergeStored adds a stored row's tags to the local row for the same receive address`() = test {
+        val own = testMetadata.copy(
+            paymentId = "my-invoice",
+            address = "bcrt1qsame",
+            isReceive = true,
+            tags = listOf("food")
+        )
+        val written = stubMerge(listOf(own))
+
+        val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
+
+        assertTrue(result.getOrThrow().rowsChanged)
+        assertEquals(listOf(own.copy(tags = listOf("food", "rent"))), written.single())
+    }
+
+    @Test
+    fun `mergeStored writes stored rows for one receive address as one row with every tag`() = test {
+        val first = testMetadata.copy(
+            paymentId = "hw-1",
+            address = "bcrt1qreused",
+            isReceive = true,
+            tags = listOf("a")
+        )
+        val written = stubMerge(emptyList())
+
+        val result = sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
+
+        assertEquals(listOf(first.copy(tags = listOf("a", "b"))), written.single())
+        assertEquals(mapOf("wallet0/hw-2" to "wallet0/hw-1"), result.getOrThrow().folded)
+    }
+
+    @Test
+    fun `mergeStored keeps hardware rows for one receive address apart`() = test {
+        val first = testMetadata.copy(
+            walletId = "hw",
+            paymentId = "hw-1",
+            address = "bcrt1qreused",
+            isReceive = true,
+            tags = listOf("a")
+        )
+        val second = first.copy(paymentId = "hw-2", tags = listOf("b"))
+        val written = stubMerge(listOf(first))
+
+        sut.mergeStored(listOf(second))
+
+        assertEquals(listOf(second), written.single())
+    }
+
+    @Test
+    fun `mergeStored puts a row whose activity is here onto it instead of adding the row back`() = test {
+        val used = testMetadata.copy(paymentId = "bcrt1qpaid", address = "bcrt1qpaid", isReceive = true, txId = null)
+        val written = stubMerge(emptyList(), applyToActivity = { it == used })
+
+        val result = sut.mergeStored(listOf(used))
+
+        assertEquals(false, result.getOrThrow().rowsChanged)
+        assertEquals(listOf(emptyList()), written)
+    }
+
+    @Test
+    fun `mergeStored puts a row whose payment arrived onto it even when a local row holds its address`() = test {
+        val own = testMetadata.copy(paymentId = "my-invoice", address = "bcrt1qsame", isReceive = true)
+        val paid = own.copy(paymentId = "their-invoice", tags = listOf("rent"))
+        val written = stubMerge(listOf(own), applyToActivity = { it == paid })
+
+        val result = sut.mergeStored(listOf(paid))
+
+        assertEquals(false, result.getOrThrow().rowsChanged)
+        assertEquals(listOf(emptyList()), written)
+    }
+
+    @Test
+    fun `mergeStored drops blank tags from a stored row kept for a payment still to come`() = test {
+        val pending = testMetadata.copy(paymentId = "their-invoice", tags = listOf("rent", " ", ""))
+        val written = stubMerge(emptyList())
+
+        sut.mergeStored(listOf(pending))
+
+        assertEquals(listOf(pending.copy(tags = listOf("rent"))), written.single())
+    }
+
+    @Test
+    fun `mergeStored drops blank tags before putting a row onto its activity`() = test {
+        val applied = mutableListOf<PreActivityMetadata>()
+        val paid = testMetadata.copy(paymentId = "paid", tags = listOf("", "rent"))
+        stubMerge(emptyList(), applyToActivity = {
+            applied += it
+            true
+        })
+
+        sut.mergeStored(listOf(paid))
+
+        assertEquals(listOf(paid.copy(tags = listOf("rent"))), applied)
+    }
+
+    @Test
+    fun `mergeStored names the local row a stored row for the same receive address went into`() = test {
+        val own = testMetadata.copy(
+            walletId = "wallet0",
+            paymentId = "my-invoice",
+            address = "bcrt1qsame",
+            isReceive = true,
+            tags = listOf("food"),
+        )
+        stubMerge(listOf(own))
+
+        val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
+
+        assertEquals(mapOf("wallet0/their-invoice" to "wallet0/my-invoice"), result.getOrThrow().folded)
+    }
+
+    private suspend fun stubMerge(
+        local: List<PreActivityMetadata>,
+        applyToActivity: (PreActivityMetadata) -> Boolean = { false },
+    ): List<List<PreActivityMetadata>> {
+        val written = mutableListOf<List<PreActivityMetadata>>()
+        whenever(activityService.mergePreActivityMetadata(any())).doSuspendableAnswer {
+            val merge = it.getArgument<
+                (List<PreActivityMetadata>, (PreActivityMetadata) -> Boolean) -> List<PreActivityMetadata>
+                >(0)
+            val rows = merge(local, applyToActivity).also { written += it }
+            PreActivityMetadataMerge(rowsChanged = rows.isNotEmpty(), tagsApplied = false)
+        }
+        return written
+    }
 }

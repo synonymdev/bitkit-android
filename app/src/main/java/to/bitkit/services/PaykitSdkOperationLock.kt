@@ -75,14 +75,16 @@ internal class PaykitSdkOperationLock {
             isWiping = true
             generation++
         }
+        // A timeout can win as the acquisition returns. Record ownership inside the timeout so we still release it.
+        var acquired = false
         return try {
-            withTimeoutOrNull(acquireTimeout) { acquire(Priority.Ordered) } ?: throw PaykitWipeLockTimeout()
-            try {
-                withContext(WipeContext(this, generation)) { operation() }
-            } finally {
-                release()
-            }
+            withTimeoutOrNull(acquireTimeout) {
+                acquire(Priority.Ordered)
+                acquired = true
+            } ?: throw PaykitWipeLockTimeout()
+            withContext(WipeContext(this, generation)) { operation() }
         } finally {
+            if (acquired) release()
             synchronized(stateLock) { isWiping = false }
         }
     }

@@ -5,21 +5,27 @@ import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -148,6 +154,33 @@ class EditContactViewModelTest : BaseUnitTest() {
             emptyList(),
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a delete in progress blocks save, and a failed delete shows an error and frees the form`() = test {
+        whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val removal = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).doSuspendableAnswer { removal.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isDeleting)
+        sut.save()
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+
+        removal.complete(Result.failure(AppError("network")))
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isDeleting)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to delete contact", toasts.single().title)
+        collectJob.cancel()
     }
 
     @Test

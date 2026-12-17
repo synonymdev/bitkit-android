@@ -38,6 +38,7 @@ import to.bitkit.models.Toast
 import to.bitkit.models.asBtc
 import to.bitkit.models.formatCurrency
 import to.bitkit.services.CurrencyService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
@@ -56,6 +57,7 @@ class CurrencyRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val cacheStore: CacheStore,
     private val clock: Clock,
+    private val nodeServiceFgState: NodeServiceFgState,
     @Named("enablePolling") private val enablePolling: Boolean,
 ) : AmountInputHandler {
     private val repoScope = appScope(bgDispatcher, TAG)
@@ -151,7 +153,11 @@ class CurrencyRepo @Inject constructor(
                 }
                 Logger.debug("Currency rates refreshed successfully", context = TAG)
             }.onFailure { e ->
-                Logger.error("Currency rates refresh failed", e, context = TAG)
+                if (nodeServiceFgState.isNetworkRestricted) {
+                    Logger.debug("Currency rates refresh failed in the background: '$e'", context = TAG)
+                } else {
+                    Logger.error("Currency rates refresh failed", e, context = TAG)
+                }
                 _currencyState.update { it.copy(error = e) }
 
                 _currencyState.value.lastSuccessfulRefresh?.let { lastUpdatedAt ->
@@ -246,7 +252,8 @@ class CurrencyRepo @Inject constructor(
         val btcAmount = fiatValue.divide(BigDecimal.valueOf(rate.rate), BTC_SCALE, RoundingMode.HALF_UP)
         val satsDecimal = btcAmount.multiply(BigDecimal(SATS_IN_BTC))
         val roundedSats = satsDecimal.setScale(0, RoundingMode.HALF_UP)
-        roundedSats.toLong().toULong()
+        require(roundedSats.signum() >= 0) { "Negative sats for fiat '$fiatValue'" }
+        roundedSats.longValueExact().toULong()
     }
 
     fun convertFiatToSats(fiat: Double, currency: String?) = convertFiatToSats(BigDecimal.valueOf(fiat), currency)
@@ -277,6 +284,18 @@ data class CurrencyState(
     val lastSuccessfulRefresh: Long? = null,
     val isRefreshing: Boolean = false,
 )
+
+/** The rate conversions use for the selected currency, its first, is finite and positive, so fiat amounts can show. */
+val CurrencyState.hasUsableRate: Boolean
+    get() = rates.firstOrNull { it.quote == selectedCurrency }?.rate?.let { it.isFinite() && it > 0.0 } == true
+
+/** Switching to fiat needs a usable rate, or every fiat amount would be missing. */
+val CurrencyState.canSwitchUnit: Boolean
+    get() = primaryDisplay == PrimaryDisplay.FIAT || hasUsableRate
+
+/** The unit amounts show in: bitcoin while fiat is selected without a usable rate, so they never go blank. */
+val CurrencyState.shownUnit: PrimaryDisplay
+    get() = if (primaryDisplay == PrimaryDisplay.FIAT && !hasUsableRate) PrimaryDisplay.BITCOIN else primaryDisplay
 
 val CurrencyState.paykitRate: PaykitExchangeRate?
     get() = rates.firstOrNull {

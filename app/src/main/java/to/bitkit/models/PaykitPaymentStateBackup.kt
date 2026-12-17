@@ -21,6 +21,8 @@ data class PaykitPaymentStateBackup(
     val acceptedOneTimeRequests: Map<String, Set<PaykitPaymentRequestId>>? = null,
     /** Allowance state by identity; absent when no identity has any. */
     val allowances: Map<String, PaykitAllowanceStateBackup>? = null,
+    /** Paykit receipt ids seen sent, by identity; absent when none were. */
+    val sentReceipts: Map<String, Set<String>>? = null,
 ) {
     @Serializable
     data class Subscription(
@@ -66,6 +68,7 @@ data class PaykitPaymentStateBackup(
         val privatePaymentListVersion: ULong? = null,
         val previousPrivatePaymentListVersion: ULong? = null,
         val allowanceId: String? = null,
+        val sparkWithdrawal: Boolean = false,
     ) {
         init {
             require(
@@ -98,6 +101,7 @@ data class PaykitPaymentStateBackup(
             privatePaymentListVersion = proof.privatePaymentListVersion,
             previousPrivatePaymentListVersion = proof.previousPrivatePaymentListVersion,
             allowanceId = proof.allowanceId,
+            sparkWithdrawal = proof.sparkWithdrawal,
         )
 
         fun restored() = PendingPaykitPaymentProof(
@@ -124,6 +128,7 @@ data class PaykitPaymentStateBackup(
             privatePaymentListVersion = privatePaymentListVersion,
             previousPrivatePaymentListVersion = previousPrivatePaymentListVersion,
             allowanceId = allowanceId,
+            sparkWithdrawal = sparkWithdrawal,
         )
     }
 }

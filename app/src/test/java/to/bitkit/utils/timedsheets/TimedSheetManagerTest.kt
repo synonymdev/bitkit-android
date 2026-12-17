@@ -160,6 +160,33 @@ class TimedSheetManagerTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a recheck on Home shows a sheet that became eligible, and none after leaving Home`() = test {
+        val sheet = mock<TimedSheetItem> {
+            on { type } doReturn TimedSheetType.WATCH_PAIR
+            on { priority } doReturn 1
+        }
+        whenever(sheet.shouldShow()).thenReturn(false)
+        sut.registerSheet(sheet)
+        enterHome()
+        testScope.advanceTimeBy(2100)
+        assertNull(sut.currentSheet.value)
+
+        whenever(sheet.shouldShow()).thenReturn(true)
+        sut.onHomeScreenExited()
+        sut.reevaluate()
+        testScope.advanceTimeBy(2100)
+        assertNull(sut.currentSheet.value)
+
+        enterHome()
+        sut.cancelPendingCheck()
+        sut.reevaluate()
+        testScope.advanceTimeBy(2100)
+
+        assertEquals(TimedSheetType.WATCH_PAIR, sut.currentSheet.value)
+        verify(sheet).onShown()
+    }
+
+    @Test
     fun `does not show sheets when none eligible`() = test {
         val sheet = mock<TimedSheetItem> {
             on { type } doReturn TimedSheetType.BACKUP

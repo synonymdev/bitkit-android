@@ -17,25 +17,40 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.R
 import to.bitkit.di.BgDispatcher
+import to.bitkit.env.Env
 import to.bitkit.ext.amountOnClose
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.filterOpen
 import to.bitkit.ext.filterPending
+import to.bitkit.models.HealthState
 import to.bitkit.models.Toast
+import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
-import to.bitkit.repositories.BlocktankRepo
+import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.LogsRepo
+import to.bitkit.repositories.SparkDeposit
+import to.bitkit.repositories.SparkExitEarlierAddress
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
+import to.bitkit.utils.jsonLogOf
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -44,9 +59,11 @@ class LightningConnectionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val lightningRepo: LightningRepo,
-    private val blocktankRepo: BlocktankRepo,
     private val logsRepo: LogsRepo,
     private val activityRepo: ActivityRepo,
+    private val sparkRepo: SparkRepo,
+    private val sparkExitRepo: SparkExitRepo,
+    private val healthRepo: HealthRepo,
 ) : ViewModel() {
 
     companion object {
@@ -92,9 +109,14 @@ class LightningConnectionsViewModel @Inject constructor(
             combine(
                 lightningRepo.lightningState,
                 lightningRepo.lastKnownChannels,
-            ) { lightningState, channels ->
-                lightningState.nodeLifecycleState.isRunning() to channels
-            }.collect { (isNodeRunning, channels) ->
+                sparkRepo.state,
+                sparkExitRepo.state,
+                healthRepo.healthState.map { it.internet == HealthState.READY }.distinctUntilChanged(),
+            ) { lightningState, channels, sparkState, exitState, isOnline ->
+                ConnectionsSnapshot(lightningState, channels, sparkState, exitState, isOnline)
+            }.collect { snapshot ->
+                val (lightningState, channels, sparkState) = snapshot
+                val isNodeRunning = lightningState.nodeLifecycleState.isRunning()
                 val connectionText = context.getString(R.string.lightning__connection)
 
                 _uiState.update {
@@ -106,8 +128,15 @@ class LightningConnectionsViewModel @Inject constructor(
                         pendingConnections = channels.filterPending()
                             .map { it.mapToUiModel(channels, connectionText) }
                             .reversed().toImmutableList(),
-                        localBalance = calculateLocalBalance(channels),
+                        localBalance = calculateLocalBalance(channels).safe() + sparkState.shownSpendingSats.safe(),
                         remoteBalance = channels.calculateRemoteBalance(),
+                        spark = sparkState.toUi(
+                            lightningRepo,
+                            snapshot.exitState.showsResult,
+                            snapshot.exitState.earlierAddresses,
+                            snapshot.isOnline,
+                        ),
+                        isSparkReceiving = sparkState.isReceiving(snapshot.isOnline),
                     )
                 }
             }
@@ -119,7 +148,7 @@ class LightningConnectionsViewModel @Inject constructor(
             lightningRepo.nodeEvents.collect { event ->
                 if (event is Event.ChannelPending || event is Event.ChannelReady || event is Event.ChannelClosed) {
                     Logger.debug(
-                        "Received channel event '${event::class.simpleName}', triggering refresh",
+                        "Received channel event '${jsonLogOf(event)}', triggering refresh",
                         context = TAG,
                     )
                     refreshObservedState()
@@ -141,8 +170,8 @@ class LightningConnectionsViewModel @Inject constructor(
     }
 
     suspend fun refreshObservedState() {
+        sparkRepo.refreshState()
         lightningRepo.sync()
-        blocktankRepo.refreshOrders()
         loadClosedChannels()
     }
 
@@ -217,6 +246,84 @@ data class LightningConnectionsUiState(
     val closedChannels: ImmutableList<ChannelUi> = persistentListOf(),
     val localBalance: ULong = 0u,
     val remoteBalance: ULong = 0u,
+    val spark: SparkUi? = null,
+    val isSparkReceiving: Boolean = false,
+)
+
+/** The Spark wallet shown as a connection, present once it holds a balance or a deposit. */
+data class SparkUi(
+    /** The balance shown, which can be a kept figure while Spark reads 0. */
+    val balanceSats: ULong,
+    val deposits: ImmutableList<SparkDepositUi> = persistentListOf(),
+    val withdrawals: ImmutableList<SparkWithdrawal> = persistentListOf(),
+    val recoverableFundsSats: ULong = 0uL,
+    val isExiting: Boolean = false,
+    /** An exit runs, or ended with leftover fee funding not yet swept: Emergency exit opens its progress. */
+    val showsExitResult: Boolean = false,
+    /** Earlier exits' funding addresses that hold, or may still receive, coins. */
+    val earlierAddresses: ImmutableList<SparkExitEarlierAddress> = persistentListOf(),
+    /** Spark is connected with no exit running, so it receives with no limit. */
+    val isReceiving: Boolean = false,
+    /** Online, with Spark connected and no exit running, so it can send, Transfer To Savings included. */
+    val isUsable: Boolean = false,
+) {
+    /**
+     * The emergency exit is offered while Spark holds funds, also a kept balance while it reads 0, and leads to its
+     * progress while it shows one.
+     */
+    val showsExit get() = balanceSats > 0uL || recoverableFundsSats > 0uL || showsExitResult
+}
+
+data class SparkDepositUi(
+    val deposit: SparkDeposit,
+    /** On-chain confirmations, known for deposits this wallet sent. */
+    val confirmations: UInt? = null,
+) {
+    /** The amount sent on-chain, which stays the same once Spark claims it for a fee. */
+    val grossSats: ULong
+        get() = if (deposit.isClaimed) deposit.amountSats.safe() + deposit.feeSats.safe() else deposit.amountSats
+}
+
+internal suspend fun SparkState.toUi(
+    lightningRepo: LightningRepo,
+    showsExitResult: Boolean = false,
+    earlierAddresses: List<SparkExitEarlierAddress> = emptyList(),
+    isOnline: Boolean = true,
+): SparkUi? {
+    val showsExit = isExiting || showsExitResult
+    // A Spark that read its state stays listed while it cannot connect, with its last known balance and payments, and
+    // so does an emergency exit, so its progress stays reachable, and an earlier exit's addresses, once Spark is empty.
+    val hasEarlier = earlierAddresses.isNotEmpty()
+    if (!isReady && !hasReadState && !showsExit && !hasEarlier) return null
+    // On regtest Spark always shows, so testers reach its deposit address to fund it from the faucet.
+    val hasExit = showsExit || recoverableFundsSats > 0uL
+    if (shownBalanceSats == 0uL && deposits.isEmpty() && !hasExit && !hasEarlier && Env.network != Network.REGTEST) {
+        return null
+    }
+    return SparkUi(
+        balanceSats = shownBalanceSats,
+        deposits = deposits.map {
+            SparkDepositUi(it, if (it.isClaimed) null else lightningRepo.onchainConfirmations(it.txid))
+        }.toImmutableList(),
+        withdrawals = withdrawals,
+        recoverableFundsSats = recoverableFundsSats,
+        isExiting = isExiting,
+        showsExitResult = showsExit,
+        earlierAddresses = earlierAddresses.toImmutableList(),
+        isReceiving = isReceiving(isOnline),
+        isUsable = isOnline && isUsable,
+    )
+}
+
+/** Spark receives with no limit only while the device is online and Spark is usable, as its status shows. */
+internal fun SparkState.isReceiving(isOnline: Boolean) = isOnline && isUsable
+
+private data class ConnectionsSnapshot(
+    val lightningState: LightningState,
+    val channels: List<ChannelDetails>,
+    val sparkState: SparkState,
+    val exitState: SparkExitState,
+    val isOnline: Boolean,
 )
 
 data class ChannelUi(

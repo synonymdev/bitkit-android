@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import android.content.Context
+import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.BroadcastException
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
@@ -42,12 +43,14 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
@@ -75,6 +78,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.wallets.send.HwSendRequest
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
@@ -86,6 +90,7 @@ import java.io.FileOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -93,6 +98,7 @@ import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 private val lenientJson = Json { ignoreUnknownKeys = true }
 
@@ -104,6 +110,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         private const val PAYMENT_REQUEST_ID = "550e8400-e29b-41d4-a716-446655440000"
         private const val PAYMENT_HASH = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
         private const val ONCHAIN_ADDRESS = "bcrt1qpaymentproof"
+        private const val EXIT_FUNDING_ADDRESS = "bcrt1qexitfunding"
         private const val ALLOWANCE_ID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
         private val PREIMAGE = "00".repeat(32)
     }
@@ -156,7 +163,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 emptyList()
             }
             PaymentRequestRead(status, records)
-        }.whenever(paykitSdkService).readPaymentRequests(any(), org.mockito.kotlin.anyOrNull())
+        }.whenever(paykitSdkService).readPaymentRequests(any(), anyOrNull())
         whenever(store.load()).thenAnswer {
             if (shouldFailNextLoad) {
                 shouldFailNextLoad = false
@@ -251,6 +258,58 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             LOCAL_IDENTITY,
         )
         verify(paykitSdkService, never()).processPendingPrivateMessages()
+    }
+
+    @Test
+    fun `lightning proof that fits one message is measured with its largest preimage before payment`() = test {
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        whenever(
+            paykitSdkService.paymentProofEventLength(any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+        ).thenReturn(PaykitSdkService.MAX_MESSAGE_BYTES.toUInt())
+
+        paymentProofRepo()
+            .prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning, allowanceId = "a")
+            .getOrThrow()
+
+        verify(paykitSdkService).paymentProofEventLength(
+            paymentReference = request.paymentReference,
+            paymentAppId = "bitkit",
+            paymentEndpointIdentifier = MethodId.Bolt11.rawValue,
+            proofJson = """{"data":"${"0".repeat(64)}","type":"bitcoin-bolt11-preimage"}""",
+            billingPeriod = request.billingPeriod,
+            conversionQuoteId = null,
+            allowanceId = "a",
+        )
+        assertEquals(request.id, storedProofs.single().requestId)
+    }
+
+    @Test
+    fun `onchain proof too large for one message fails before payment`() = test {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(
+            paykitSdkService.paymentProofEventLength(any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+        ).thenReturn(PaykitSdkService.MAX_MESSAGE_BYTES.toUInt() + 1u)
+
+        val result = paymentProofRepo()
+            .prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain)
+
+        assertEquals(PaykitPaymentRequestError.RequestUnavailable, result.exceptionOrNull())
+        assertTrue(storedProofs.isEmpty())
+        verify(paykitSdkService, never()).readPaymentRequests(any(), anyOrNull())
+    }
+
+    @Test
+    fun `proof the sdk cannot measure fails before payment as unavailable`() = test {
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        whenever(
+            paykitSdkService.paymentProofEventLength(any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull())
+        ).thenAnswer { throw PaykitException.Protocol("protocol_error", "Payment Proof cannot be measured") }
+
+        val result = paymentProofRepo()
+            .prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning)
+
+        assertEquals(PaykitPaymentRequestError.RequestUnavailable, result.exceptionOrNull())
+        assertTrue(storedProofs.isEmpty())
     }
 
     @Test
@@ -813,6 +872,372 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `lightning proof settles from spark when its event was missed`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(
+            paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
+        ).thenReturn(record)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
+        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
+
+        for (pending in listOf(SparkLightningSend.Unavailable, SparkLightningSend.NotFound)) {
+            whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(pending)
+            paymentProofRepo().reconcile()
+            assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
+        }
+        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, PREIMAGE))
+        paymentProofRepo().reconcile()
+
+        val proofCaptor = argumentCaptor<String>()
+        verify(paykitSdkService).submitPaymentProof(
+            any(), any(), any(), any(), proofCaptor.capture(), isNull(), isNull(), isNull(), any(),
+        )
+        assertEquals(
+            """{"data":"$PREIMAGE","type":"${PaykitPaymentProofKind.Lightning.type}"}""",
+            proofCaptor.firstValue,
+        )
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
+    fun `onchain proof of a spark withdrawal completes with its txid`() = test {
+        val txid = "cd".repeat(32)
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(
+            paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
+        ).thenReturn(record)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+
+        assertTrue(repo.completeSparkOnchainPayment(request, txid))
+
+        runCurrent()
+        val proofCaptor = argumentCaptor<String>()
+        verify(paykitSdkService).submitPaymentProof(
+            any(), any(), any(), any(), proofCaptor.capture(), isNull(), isNull(), isNull(), any(),
+        )
+        assertEquals(
+            """{"data":"$txid","type":"${PaykitPaymentProofKind.Onchain.type}"}""",
+            proofCaptor.firstValue,
+        )
+    }
+
+    @Test
+    fun `onchain proof of a spark withdrawal settles from spark after a restart`() = test {
+        val txid = "cd".repeat(32)
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(
+            paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
+        ).thenReturn(record)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(
+            request,
+            ONCHAIN_ADDRESS,
+            request.amount.atomic,
+            earlierWithdrawalTxids = setOf("ef".repeat(32)),
+        ).getOrThrow()
+
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, setOf("ef".repeat(32))))
+            .thenReturn(SparkWithdrawalOutcome.Unknown)
+        paymentProofRepo().reconcile()
+        assertTrue(storedProofs.single().paymentStarted)
+        assertEquals(null, storedProofs.single().proofData)
+
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, setOf("ef".repeat(32))))
+            .thenReturn(SparkWithdrawalOutcome.Sent(txid))
+        paymentProofRepo().reconcile()
+        runCurrent()
+
+        val proofCaptor = argumentCaptor<String>()
+        verify(paykitSdkService).submitPaymentProof(
+            any(), any(), any(), any(), proofCaptor.capture(), isNull(), isNull(), isNull(), any(),
+        )
+        assertEquals(
+            """{"data":"$txid","type":"${PaykitPaymentProofKind.Onchain.type}"}""",
+            proofCaptor.firstValue,
+        )
+    }
+
+    @Test
+    fun `a spark withdrawal proof that never sent is released so the request can be paid again`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+
+        assertTrue(repo.releaseUnsentSparkOnchainProof(request))
+
+        assertTrue(storedProofs.isEmpty())
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+    }
+
+    @Test
+    fun `a spark withdrawal refused before its journal releases its proof without reading spark`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        val identity = storedProofs.single().identity
+
+        assertTrue(repo.releaseRefusedSparkOnchainProof(request))
+
+        assertTrue(storedProofs.isEmpty())
+        verify(lightningRepo, never()).sparkWithdrawalOutcome(any(), any(), any())
+        verify(allowanceExecutor).onchainSendReleased(identity, request.id)
+    }
+
+    @Test
+    fun `a spark withdrawal that never sent fails its allowance attempt on reconcile`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        val identity = storedProofs.single().identity
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+        whenever(allowanceExecutor.onchainSendReleased(any(), any())).thenThrow(RuntimeException("ledger"))
+
+        paymentProofRepo().reconcile()
+        assertTrue(storedProofs.single().paymentStarted, "A ledger write that fails keeps the proof for the next pass")
+
+        reset(allowanceExecutor)
+        paymentProofRepo().reconcile()
+
+        verify(allowanceExecutor).onchainSendReleased(identity, request.id)
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
+    fun `a spark withdrawal found sent settles its allowance attempt with the txid on reconcile`() = test {
+        val txid = "cd".repeat(32)
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        val identity = storedProofs.single().identity
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Sent(txid))
+
+        paymentProofRepo().reconcile()
+
+        verify(allowanceExecutor).onchainSendSettled(identity, request.id, txid)
+    }
+
+    @Test
+    fun `a spark withdrawal found sent on reconcile resolves the pending payment`() = test {
+        val txid = "cd".repeat(32)
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Sent(txid))
+
+        repo.reconcile()
+
+        val resolution = repo.onchainPaymentResolutions.value.single()
+        assertEquals(request.id, resolution.requestId)
+        assertEquals(txid, resolution.transactionId)
+    }
+
+    @Test
+    fun `a spark withdrawal found unsent on reconcile fails the pending payment`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(request, ONCHAIN_ADDRESS, request.amount.atomic).getOrThrow()
+        val identity = storedProofs.single().identity
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+
+        repo.reconcile()
+
+        assertEquals(listOf(PaykitSparkWithdrawalRelease(identity, request.id)), repo.sparkWithdrawalReleases.value)
+    }
+
+    @Test
+    fun `a spark withdrawal proof that never sent gives back its private list on reconcile`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(privatePaykitRepo.releasePrivatePaymentListVersion(request.id.counterparty, 7uL, 6uL))
+            .thenReturn(Result.success(Unit))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(
+            request,
+            ONCHAIN_ADDRESS,
+            request.amount.atomic,
+            privatePaymentListVersion = 7uL,
+            previousPrivatePaymentListVersion = 6uL,
+        ).getOrThrow()
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+
+        paymentProofRepo().reconcile()
+
+        assertTrue(storedProofs.isEmpty())
+        verify(privatePaykitRepo).releasePrivatePaymentListVersion(request.id.counterparty, 7uL, 6uL)
+    }
+
+    @Test
+    fun `a spark withdrawal released on reconcile lets the request pay from the private list again`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(privatePaykitRepo.releasePrivatePaymentListVersion(request.id.counterparty, 7uL, 6uL))
+            .thenReturn(Result.success(Unit))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(
+            request,
+            ONCHAIN_ADDRESS,
+            request.amount.atomic,
+            privatePaymentListVersion = 7uL,
+            previousPrivatePaymentListVersion = 6uL,
+        ).getOrThrow()
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+        val relaunched = paymentProofRepo()
+        relaunched.reconcile()
+
+        relaunched.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        relaunched.markSparkOnchainPaymentStarted(
+            request,
+            ONCHAIN_ADDRESS,
+            request.amount.atomic,
+            privatePaymentListVersion = 7uL,
+            previousPrivatePaymentListVersion = 6uL,
+        ).getOrThrow()
+
+        assertEquals(7uL, storedProofs.single().privatePaymentListVersion)
+        verify(privatePaykitRepo, times(1)).releasePrivatePaymentListVersion(request.id.counterparty, 7uL, 6uL)
+    }
+
+    @Test
+    fun `a spark withdrawal proof keeps its private list when the release fails on reconcile`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(privatePaykitRepo.releasePrivatePaymentListVersion(request.id.counterparty, 7uL, 6uL))
+            .thenReturn(Result.failure(AppError("homeserver unavailable")))
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.P2wpkh.rawValue, "bitkit", PaykitPaymentProofKind.Onchain).getOrThrow()
+        repo.markSparkOnchainPaymentStarted(
+            request,
+            ONCHAIN_ADDRESS,
+            request.amount.atomic,
+            privatePaymentListVersion = 7uL,
+            previousPrivatePaymentListVersion = 6uL,
+        ).getOrThrow()
+        whenever(lightningRepo.sparkWithdrawalOutcome(ONCHAIN_ADDRESS, request.amount.atomic, emptySet()))
+            .thenReturn(SparkWithdrawalOutcome.Unsent)
+
+        paymentProofRepo().reconcile()
+
+        assertEquals(7uL, storedProofs.single().privatePaymentListVersion)
+    }
+
+    @Test
+    fun `a spark retry decides a lightning proof the node failed`() = test {
+        val record = paymentRequestRecord()
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        val failed = mock<PaymentDetails> {
+            on { id } doReturn PAYMENT_HASH
+            on { direction } doReturn PaymentDirection.OUTBOUND
+            on { status } doReturn PaymentStatus.FAILED
+        }
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(failed)))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
+        whenever(
+            paykitSdkService.submitPaymentProof(any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any())
+        ).thenReturn(record)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
+        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
+
+        val sparkPending = SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)
+        for (pending in listOf(SparkLightningSend.Unavailable, sparkPending)) {
+            whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(pending)
+            paymentProofRepo().reconcile()
+            assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
+        }
+        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, PREIMAGE))
+        paymentProofRepo().reconcile()
+
+        verify(paykitSdkService).submitPaymentProof(
+            any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), any(),
+        )
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
+    fun `a lightning proof the node failed is kept while spark reads its retry pending`() = test {
+        val failed = mock<PaymentDetails> {
+            on { id } doReturn PAYMENT_HASH
+            on { direction } doReturn PaymentDirection.OUTBOUND
+            on { status } doReturn PaymentStatus.FAILED
+        }
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(failed)))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
+        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
+        // Spark reads the retry pending, then, once its success event ended the hold, only the earlier failure.
+        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH)).thenReturn(
+            SparkLightningSend.Found(SparkPaymentStatus.PENDING, null),
+            SparkLightningSend.Found(SparkPaymentStatus.FAILED, null),
+        )
+
+        paymentProofRepo().reconcile()
+
+        assertEquals(PAYMENT_HASH, storedProofs.single().paymentIdentifier)
+    }
+
+    @Test
+    fun `lightning proof is removed when spark failed the send`() = test {
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(paymentRequestRecord()))
+        whenever(lightningRepo.sparkLightningSend(PAYMENT_HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
+        val request = paymentRequest(MethodId.Bolt11.rawValue)
+        val repo = paymentProofRepo()
+        repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
+        repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
+
+        paymentProofRepo().reconcile()
+
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
     fun `allowance proof is submitted with its allowance id`() = test {
         val record = paymentRequestRecord()
         val request = paymentRequest(MethodId.Bolt11.rawValue)
@@ -1013,6 +1438,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             LdkError(NodeException.PersistenceFailed("io")),
             NodeException.DuplicatePayment("pending"),
             AppError("payment outcome unknown"),
+            SdkException.Generic("spark send timed out"),
         )
         val record = paymentRequestRecord()
         whenever(paykitSdkService.paymentRequests()).thenReturn(listOf(record))
@@ -1064,6 +1490,11 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             NodeException.InvalidInvoice("invalid"),
             NodeException.InvalidAmount("invalid"),
             LdkError(NodeException.PaymentSendingFailed("no route")),
+            SparkError.SendRefused("Spark fee over the limit"),
+            to.bitkit.utils.AppError(SparkError.SendRefused("Spark could not prepare the payment")),
+            ServiceError.PaymentStoppedAtSubmission(),
+            AppError(ServiceError.PaymentStoppedAtSubmission()),
+            PaymentAbortedBeforeSend(),
         )
         for (error in errors) {
             val request = paymentRequest(MethodId.Bolt11.rawValue)
@@ -1074,6 +1505,20 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             assertTrue(repo.failLightningPayment(PAYMENT_HASH, error))
             assertTrue(storedProofs.isEmpty())
         }
+    }
+
+    @Test
+    fun `refused submission for one request keeps another request's proof of the same invoice`() = test {
+        val first = paymentRequest(MethodId.Bolt11.rawValue)
+        val second = paymentRequest(MethodId.Bolt11.rawValue, paymentRequestId = "second-request")
+        val repo = paymentProofRepo()
+        for (request in listOf(first, second)) {
+            repo.prepare(request, MethodId.Bolt11.rawValue, "bitkit", PaykitPaymentProofKind.Lightning).getOrThrow()
+            repo.associateLightningPayment(request, PAYMENT_HASH, MethodId.Bolt11.rawValue, "bitkit").getOrThrow()
+        }
+
+        assertTrue(repo.failLightningPayment(PAYMENT_HASH, SparkError.SendRefused("refused"), second.id))
+        assertEquals(listOf(first.id), storedProofs.map { it.requestId })
     }
 
     @Test
@@ -2065,6 +2510,33 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a hardware proof moves to its wallet's new id and leaves others alone`() = test {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        fun proof(walletId: String) = PendingPaykitPaymentProof(
+            identity = LOCAL_IDENTITY,
+            requestId = request.id,
+            paymentEndpointIdentifier = MethodId.P2wpkh.rawValue,
+            paymentAppId = "bitkit",
+            kind = PaykitPaymentProofKind.Onchain,
+            paymentStarted = true,
+            paymentIdentifier = "ab".repeat(32),
+            onchainWalletId = walletId,
+        )
+        storedProofs = listOf(proof("jade:older"), proof("trezor:other"), proof(WalletScope.default))
+        val repo = paymentProofRepo()
+
+        val before = repo.hardwareWalletIds()
+        repo.moveHardwareProofs(fromWalletId = "jade:older", toWalletId = "jade:current")
+        repo.moveHardwareProofs(fromWalletId = WalletScope.default, toWalletId = "jade:current")
+
+        assertEquals(setOf("jade:older", "trezor:other"), before)
+        assertEquals(
+            listOf("jade:current", "trezor:other", WalletScope.default),
+            storedProofs.map { it.onchainWalletId }
+        )
+    }
+
+    @Test
     fun `legacy completed onchain proof without acknowledgement stays blocked after guard replacement`() = test {
         val request = paymentRequest(MethodId.P2wpkh.rawValue)
         val txid = "ab".repeat(32)
@@ -2996,6 +3468,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 2000uL
             )
         whenever(hwWalletRepo.needsPassphrase(walletId)).thenReturn(false)
+        whenever(hwWalletRepo.isQrWallet(walletId)).thenReturn(false)
         whenever(hwWalletRepo.reconnectTimeout(walletId)).thenReturn(30.seconds)
         whenever(hwWalletRepo.ensureConnected(walletId)).thenReturn(Result.success(connected))
         whenever(hwWalletRepo.composeFundingTransaction(walletId, ONCHAIN_ADDRESS, request.amount.atomic, 2uL))
@@ -3008,7 +3481,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 it.getArgument<suspend () -> Unit>(2)()
                 hwWalletRepo.broadcastFunding(it.getArgument(0), it.getArgument(1))
             }
-        val send = HwSendViewModel(context, hwWalletRepo, mock(), mock<CoreService>(), mock(), repo)
+        val send = HwSendViewModel(context, hwWalletRepo, mock(), mock<CoreService>(), mock(), repo, mock())
         send.signAndBroadcast(
             HwSendRequest(
                 walletId,
@@ -3183,6 +3656,203 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(1, wallet.broadcasts)
         assertEquals(listOf(shopProof), storedProofs)
     }
+
+    @Test
+    fun `savings send the Spark exit no longer needs is released`() = test {
+        val attempt = exitFundingAttempt()
+        val cancelled = SparkExitEarlierAddress(
+            EXIT_FUNDING_ADDRESS,
+            "m/0",
+            SparkExitEarlierAddress.Kind.CANCELLED_FUNDING,
+            atMillis = 0L,
+        )
+        val exits = listOf(
+            SparkExitFundingRelease.Exit(
+                exitRecord(SparkExitRecord.Phase.Running, fundingTxid = "f1".repeat(32)),
+                emptyList()
+            ),
+            SparkExitFundingRelease.Exit(
+                exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32)),
+                emptyList()
+            ),
+            SparkExitFundingRelease.Exit(exitRecord(SparkExitRecord.Phase.Failed("cancelled")), emptyList()),
+            SparkExitFundingRelease.Exit(null, listOf(cancelled)),
+            // Funded by another wallet while this send's txid stayed behind as the exit's own payment.
+            SparkExitFundingRelease.Exit(
+                exitRecord(SparkExitRecord.Phase.Running, fundingTxid = "f1".repeat(32))
+                    .copy(fundingPaymentTxid = requireNotNull(attempt.txid)),
+                emptyList(),
+            ),
+        )
+        stubAbandon(attempt)
+        for (exit in exits) {
+            val repo = paymentProofRepo().apply { sparkExit = { exit } }
+            assertTrue(repo.onchainRequestHasEnded(attempt))
+            assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+            val wallet = FakeReleaseWallet()
+            assertTrue(repo.abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isSuccess)
+            assertEquals(1, wallet.broadcasts)
+        }
+    }
+
+    @Test
+    fun `savings send to an ended exit a new exit replaced is released`() = test {
+        val attempt = exitFundingAttempt()
+        val ended = exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32))
+        val at = 0L
+        assertNull(SparkExitEarlierAddress.endedExit(ended, null, Network.REGTEST, at))
+        assertNull(SparkExitEarlierAddress.endedExit(ended, "bcrt1qordinary", Network.REGTEST, at))
+        assertNull(
+            SparkExitEarlierAddress.endedExit(
+                exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)),
+                EXIT_FUNDING_ADDRESS,
+                Network.REGTEST,
+                at,
+            ),
+        )
+        val kept = assertNotNull(SparkExitEarlierAddress.endedExit(ended, EXIT_FUNDING_ADDRESS, Network.REGTEST, at))
+        val next = exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(
+            funding = listOf(SparkExitRecord.Funding(index = 1u, address = "bcrt1qnextexit", pubkey = "02")),
+        )
+        val repo = paymentProofRepo().apply { sparkExit = { SparkExitFundingRelease.Exit(next, listOf(kept)) } }
+        assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+        assertTrue(repo.onchainRequestHasEnded(attempt), "Released, not retried to the old address")
+    }
+
+    @Test
+    fun `savings send the Spark exit still needs or adopted is kept`() = test {
+        val attempt = exitFundingAttempt()
+        val sent = requireNotNull(attempt.txid)
+        val topUp = exitRecord(SparkExitRecord.Phase.NeedsFunding(9_000uL), fundingTxid = "f1".repeat(32))
+        val exits = listOf(
+            SparkExitFundingRelease.Exit(exitRecord(SparkExitRecord.Phase.Running, fundingTxid = sent), emptyList()),
+            SparkExitFundingRelease.Exit(
+                exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(fundingPaymentTxid = sent),
+                emptyList(),
+            ),
+            SparkExitFundingRelease.Exit(exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)), emptyList()),
+            SparkExitFundingRelease.Exit(topUp, emptyList()),
+            null,
+        )
+        for (exit in exits) {
+            val repo = paymentProofRepo().apply { sparkExit = { exit } }
+            assertFalse(repo.onchainRequestHasEnded(attempt))
+            assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending treats it as the exit's funding")
+            val result = repo.abandonUnbroadcastOnchainPayment(attempt, FakeReleaseWallet()) {}
+            assertEquals(true, (result.exceptionOrNull() as? OnchainSendAbandonRefusedError)?.requestOpen)
+        }
+        val adopted = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.Running, fundingTxid = sent),
+            emptyList()
+        )
+        val repo = paymentProofRepo().apply { sparkExit = { adopted } }
+        assertFalse(repo.onchainRequestHasEnded(attempt.copy(releaseApproved = true)))
+        val sweptBack = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.Failed("cancelled")).copy(
+                leftover = listOf(SparkExitRecord.Leftover(sent, 0u, 5_000uL)),
+            ),
+            emptyList(),
+        )
+        val leftoverRepo = paymentProofRepo().apply { sparkExit = { sweptBack } }
+        assertFalse(leftoverRepo.onchainRequestHasEnded(attempt.copy(releaseApproved = true)), "It landed as leftover")
+    }
+
+    @Test
+    fun `approved release of a Spark exit funding stays owned after the exit is gone`() = test {
+        val attempt = exitFundingAttempt().copy(releaseApproved = true)
+        val repo = paymentProofRepo().apply { sparkExit = { SparkExitFundingRelease.Exit(null, emptyList()) } }
+        assertTrue(repo.isSparkExitFunding(attempt), "Payment Pending must finish the release, never retry it")
+        assertTrue(repo.onchainRequestHasEnded(attempt))
+        val gone = SparkExitFundingRelease.Exit(null, emptyList())
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, gone, emptyList()), "Never paid again")
+    }
+
+    @Test
+    fun `ordinary savings send is never released without a Spark exit`() = test {
+        val attempt = exitFundingAttempt().copy(address = "bcrt1qordinary")
+        val exit = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.Done, fundingTxid = "f1".repeat(32)),
+            emptyList()
+        )
+        val repo = paymentProofRepo().apply { sparkExit = { exit } }
+        assertTrue(attempt.canBeAbandoned)
+        assertFalse(repo.onchainRequestHasEnded(attempt))
+        assertFalse(repo.isSparkExitFunding(attempt))
+        val result = repo.abandonUnbroadcastOnchainPayment(attempt, FakeReleaseWallet()) {}
+        assertEquals(true, (result.exceptionOrNull() as? OnchainSendAbandonRefusedError)?.requestOpen)
+    }
+
+    @Test
+    fun `Spark exit funding is paid again only while the exit asks or waits for this payment`() {
+        val attempt = exitFundingAttempt()
+        val asking = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)),
+            emptyList()
+        )
+        val arrived = EsploraUtxo("f1".repeat(32), 0u, 6_000uL, EsploraTxStatus(confirmed = false))
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt, asking, emptyList()))
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(arrived)), "Another wallet covered it")
+        val partial = arrived.copy(value = 1_000uL)
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(partial)), "It still asks for the rest")
+        val own = arrived.copy(txid = assertNotNull(attempt.txid))
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(own)), "Its own coin covers it: a bump")
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(own, arrived)), "Others alone cover it")
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, asking, null))
+        val funded = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.Running, fundingTxid = "f1".repeat(32)),
+            emptyList(),
+        )
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, funded, emptyList()))
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt.copy(address = "bcrt1qordinary"), funded, null))
+        val awaiting = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(fundingPaymentTxid = attempt.txid),
+            emptyList(),
+        )
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt, awaiting, emptyList()))
+        assertTrue(SparkExitFundingRelease.mayPayAgain(attempt, awaiting, listOf(partial)), "It waits for this payment")
+        assertFalse(
+            SparkExitFundingRelease.mayPayAgain(attempt, awaiting, listOf(arrived)),
+            "Another wallet covered it",
+        )
+        val otherPayment = SparkExitFundingRelease.Exit(
+            exitRecord(SparkExitRecord.Phase.AwaitingFunding(5_000uL)).copy(fundingPaymentTxid = "f2".repeat(32)),
+            emptyList(),
+        )
+        assertFalse(
+            SparkExitFundingRelease.mayPayAgain(attempt, otherPayment, emptyList()),
+            "It waits for another payment",
+        )
+        val dust = own.copy(value = 100uL)
+        assertFalse(
+            SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(dust, arrived)),
+            "Others alone cover it",
+        )
+        val confirmed = own.copy(status = EsploraTxStatus(confirmed = true))
+        assertFalse(SparkExitFundingRelease.mayPayAgain(attempt, asking, listOf(confirmed)), "Its own coin confirmed")
+    }
+
+    private fun exitFundingAttempt() = unknownShopAttempt("ab".repeat(32))
+        .copy(requestId = null, payerIdentity = null, address = EXIT_FUNDING_ADDRESS)
+
+    private fun exitRecord(phase: SparkExitRecord.Phase, fundingTxid: String? = null) = SparkExitRecord(
+        network = "regtest",
+        createdAt = 0L,
+        phase = phase,
+        feeRateSatPerVbyte = 2uL,
+        destination = "bcrt1qdestination",
+        leafIds = listOf("leaf-1"),
+        funding = listOf(
+            SparkExitRecord.Funding(
+                index = 0u,
+                address = EXIT_FUNDING_ADDRESS,
+                pubkey = "02",
+                txid = fundingTxid,
+                vout = fundingTxid?.let { 0u },
+                valueSats = fundingTxid?.let { 5_000uL },
+            )
+        ),
+        expectedSats = 1_000uL,
+    )
 
     @Test
     fun `recurring period counts as ended only without its own proof`() = test {
@@ -3666,5 +4336,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         proposalAppId = "bitkit",
         payerAppId = null,
         executionClaimAppId = null,
+        proposalRecordedAt = null,
+        acceptanceRecordedAt = null,
     )
 }

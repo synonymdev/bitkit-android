@@ -4,7 +4,7 @@ updates:
   - package-ecosystem: npm
     directory: /tools/fcm-tester
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore
@@ -16,12 +16,13 @@ updates:
           - minor
           - patch
 
-  # Every action here is pinned to a floating major tag, so a minor/patch-only group would never
-  # fire. The major group keeps those bumps in one PR instead of one per action.
+  # Most workflows pin actions to a floating major tag, so only the major group fires for them and
+  # keeps those bumps in one PR instead of one per action. The release workflows pin actions to
+  # commit SHAs with a version comment instead.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci
@@ -38,10 +39,11 @@ updates:
         update-types:
           - major
 
+  # These PRs need gradle/verification-metadata.xml regenerated with `just deps`; see docs/dependency-verification.md.
   - package-ecosystem: gradle
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore
@@ -57,6 +59,9 @@ updates:
       - dependency-name: "com.google.devtools.ksp*"
       - dependency-name: "com.github.skydoves.compose.stability.analyzer*"
       - dependency-name: "androidx.compose:compose-bom"
+      # Navigation 2.10 breaks predictive back transitions (wrong pair, then a snap); stay on 2.9.x.
+      - dependency-name: "androidx.navigation:*"
+        versions: [">= 2.10.0"]
     groups:
       gradle:
         patterns:

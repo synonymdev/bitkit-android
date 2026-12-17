@@ -40,9 +40,23 @@ Gradle ignores `~/.m2` by default. To test dependencies you published with `publ
 
 `-PuseMavenLocal=true` selects LDK and VSS; `false` or omitting the property disables local Maven. Unknown names fail the build. Never ship a build with local dependencies or symbolicate it with published debug symbols, because its native libraries may differ from the published AARs. For a local Bitkit Core AAR without publishing to Maven local, use [`bitkitCoreAar`](docs/usdt.md).
 
+Gradle verifies every downloaded dependency against `gradle/verification-metadata.xml`; see [dependency verification](docs/dependency-verification.md). Builds with `useMavenLocal` or `bitkitCoreAar` fail that check by design: local Maven artifacts do not match the recorded checksums, and `bitkitCoreAar` adds `atomicfu`, which has none. Pass `--dependency-verification lenient` for those local experiments only. It reports problems instead of failing for every dependency in the build, so never use it in CI or for a release build.
+
 See also:
 - [bitkit-core android bindings](https://github.com/synonymdev/bitkit-core/tree/master/bindings/android#installation)
 - [vss-rust-client-ffi android bindings](https://github.com/synonymdev/vss-rust-client-ffi/tree/master/bindings/android#installation)
+
+#### 3. Breez API key
+
+Spark (Lightning without channels) needs a Breez API key on mainnet builds; regtest needs none. Gradle reads `BREEZ_API_KEY` from the environment, a Gradle property or `local.properties`, in that order. On macOS it falls back to the keychain item `BREEZ_API_KEY`, so the key needs no plain copy on disk:
+
+```bash
+printf 'add-generic-password -U -a %s -s BREEZ_API_KEY -w %s\n' "$USER" "$(pbpaste)" | security -i && pbcopy </dev/null
+```
+
+Copy the key first. The command passes the key on stdin, so it never shows in a process list. It then clears the clipboard. The bare `-w` prompt keeps only 128 characters, which cuts the key short. The build stops when a set key is not a complete certificate, and its error names the source to fix.
+
+Without the key the app builds and Spark stays off on mainnet.
 
 ### References
 
@@ -101,7 +115,10 @@ Reports are generated in: `app/build/reports/detekt/`.
 
 The repo ships Claude Code plugins under `.claude/plugins/` to give Claude domain-specific skills for local development:
 
-- [**blocktank-api**](.claude/plugins/blocktank-api/README.md) — `/lsp` skill for driving Blocktank LSP during Lightning testing.
+- [**blocktank-api**](.claude/plugins/blocktank-api/README.md) — `/lsp` skill for Blocktank staging's regtest tools (mine, deposit, pay invoice) and lookups of existing orders.
+- [**spark-regtest**](.claude/plugins/spark-regtest/README.md) — build, fund and pay on Spark's regtest, hosted by Lightspark or local through bitkit-docker's `./spark`.
+- [**manual-channel**](.claude/plugins/manual-channel/README.md) — open, fund and close a regtest Lightning channel to bitkit-docker's LND through Manual Setup.
+- [**spark-exit**](.claude/plugins/spark-exit/README.md) — read a Spark emergency exit's record, step states, broadcasts and logs on a device.
 
 Install or update all bundled plugins with:
 
@@ -144,8 +161,8 @@ Setup the signing config:
 
 Increment `versionCode` and `versionName` in `app/build.gradle.kts`, then run:
 ```sh
-just build assembleDevRelease
-# just build assembleRelease # for all flavors
+just build :app:assembleDevRelease
+# just build :app:assembleRelease # for all flavors
 ```
 
 AGP writes its own APKs to `app/build/outputs/apk/_flavor_/release`, and the build publishes deterministically named copies to `app/build/outputs/bitkit/_variant_`. (`_flavor_` can be any of 'dev', 'mainnet', 'tnet'; `_variant_` is the flavor and build type, e.g. `devRelease`).
@@ -153,7 +170,9 @@ Example for dev: `app/build/outputs/bitkit/devRelease/bitkit-dev-release-{versio
 
 ### Build for Release
 
-To build the mainnet flavor for release run:
+For a store release, follow [the release command](.agents/commands/release.md) and manually run the [Release workflow](.github/workflows/release.yml) on the candidate tag. The workflow publishes a signed AAB, APKs, native symbols and the R8 mapping file as one artifact.
+
+To build the mainnet flavor locally, run:
 
 ```sh
 just release
@@ -166,8 +185,9 @@ Release artifacts:
 - APK: `app/build/outputs/bitkit/mainnetRelease/bitkit-mainnet-release-{versionCode}-{abi}.apk`
 - AAB: `app/build/outputs/bitkit/mainnetRelease/bitkit-mainnet-release-{versionCode}.aab`
 - Native debug symbols: `app/build/outputs/native-debug-symbols/mainnetRelease/native-debug-symbols-{versionCode}.zip`
+- R8 mapping: `app/build/outputs/mapping/mainnetRelease/mapping.txt`, packaged by the release workflows as `mapping-{versionCode}.txt`
 
-The native debug symbols archive must come from the same `just release` build as the APK/AAB being published. Keep the build-numbered filename, e.g. `native-debug-symbols-182.zip`, so it matches the APK/AAB build number. Native Rust dependencies publish stripped release AARs for app size and separate `native-debug-symbols` classifier artifacts for crash symbolication; `just release` merges those upstream symbol artifacts into the final archive and refuses placeholder symbols from stripped packaged `.so` files.
+For a store or GitHub release, use the native debug symbols archive that the Release workflow packaged with that exact APK and AAB. Keep the build-numbered filename, e.g. `native-debug-symbols-182.zip`, so it matches the APK/AAB build number. Native Rust dependencies publish stripped release AARs for app size and separate `native-debug-symbols` classifier artifacts for crash symbolication; `just release` merges those upstream symbol artifacts into the final archive and refuses placeholder symbols from stripped packaged `.so` files.
 
 For Play Store releases, upload the AAB as usual, then upload `native-debug-symbols-{versionCode}.zip` for that exact version/build in Play Console: App bundle explorer → Downloads → Assets. Verify Play lists the native debug symbols after upload.
 
@@ -175,13 +195,24 @@ Keep the release-built `native-debug-symbols-{versionCode}.zip` in GitHub releas
 
 For GitHub releases, attach `native-debug-symbols-{versionCode}.zip` alongside the APK so native crashes from GitHub-distributed builds can be symbolicated later.
 
+Release builds are minified with R8, so Java and Kotlin stack traces from them are obfuscated. Play takes the mapping from the AAB. For GitHub releases and internal builds, attach `mapping-{versionCode}.txt` from the same workflow artifact, and retrace a stack trace with it: `retrace mapping-{versionCode}.txt stacktrace.txt` (R8 Retrace, in the Android SDK's `cmdline-tools`).
+
 #### Android App Bundle (AAB)
 
 `just release` builds both the mainnet APK and Play Store AAB. AGP writes the AAB to `app/build/outputs/bundle/mainnetRelease/`, and the release-named copy lands in `app/build/outputs/bitkit/mainnetRelease/`.
 
 ### Build for E2E Testing
 
-Pass `E2E=true` and build any flavor. By default, E2E uses a local Electrum override.
+The Appium workflows, `just e2e` and the shared APK helper set `E2E=true E2E_MINIFY=true` by default.
+This applies release R8 optimization, obfuscation, keep rules and resource shrinking to the phone debug build.
+It retains the debug sources, fixtures, signing key, x86_64 support and debuggable manifest for `adb run-as`.
+Use only on test devices. Ordinary debug builds omit R8. For troubleshooting, use `E2E_MINIFY=false just e2e`
+or choose `debug_apk` on a manual workflow run. Save `app/build/outputs/mapping/devDebug/mapping.txt`
+with its APK before rebuilding. CI uploads it separately. Migration only rebuilds the destination app.
+
+The separate Android instrumentation suite runs in-process and calls app internals through Hilt.
+It keeps the normal debug build. Setting `E2E=true` alone selects the test backend without shrinking.
+By default, E2E uses a local Electrum override.
 
 ```sh
 just e2e
@@ -196,11 +227,11 @@ Set `E2E_BACKEND=network` to use the network Electrum based on the build flavor:
 
 ```sh
 # regtest (dev flavor)
-just e2e network assembleDevRelease
+just e2e network :app:assembleDevDebug
 # testnet (tnet flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetDebug
 # mainnet
-just e2e network assembleMainnetRelease
+just e2e network :app:assembleMainnetDebug
 ```
 
 ## Contributing
@@ -256,7 +287,10 @@ Destructive operations like `rm -rf`, `git commit`, and `git push` still require
 
 Claude Code plugins provide specialized skills for development workflows. See [`.claude/plugins/`](.claude/plugins/) for available plugins.
 
-- [blocktank-api](.claude/plugins/blocktank-api/README.md) — Blocktank LSP API for LN testing on regtest
+- [blocktank-api](.claude/plugins/blocktank-api/README.md) — Blocktank staging regtest tools and order lookups
+- [spark-regtest](.claude/plugins/spark-regtest/README.md) — Spark regtest builds and funding
+- [manual-channel](.claude/plugins/manual-channel/README.md) — regtest Lightning channels to bitkit-docker's LND
+- [spark-exit](.claude/plugins/spark-exit/README.md) — Spark emergency exit inspection
 
 ## License
 

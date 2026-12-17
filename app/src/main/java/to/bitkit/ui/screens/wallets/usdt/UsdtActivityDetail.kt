@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,13 +47,18 @@ import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.uiDateStyleFor
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.CrossChainTransferRecord
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.isFailedOrRefunded
+import to.bitkit.repositories.toUsdtUnits
+import to.bitkit.repositories.usdtToken
 import to.bitkit.ui.appViewModel
+import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
-import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.HorizontalSpacer
 import to.bitkit.ui.components.LargeRow
 import to.bitkit.ui.components.PrimaryButton
@@ -69,23 +75,29 @@ import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.copyToClipboard
 import to.bitkit.ui.utils.uiDateText
+import java.math.RoundingMode
 
 @Composable
 internal fun UsdtActivityRow(transfer: UsdtTransfer, hideBalance: Boolean, onClick: () -> Unit) {
     val contactName = paykitContactName(transfer.id)
+    val appViewModel = appViewModel
+    val receiptStatuses by appViewModel?.paykitReceiptStatuses?.collectAsStateWithLifecycle() ?: remember {
+        mutableStateOf(emptyMap())
+    }
+    val receiptStatus = receiptStatuses[transfer.id.lowercase()].takeIf { transfer.isIncoming }
     ActivityRowSurface(onClick = onClick, modifier = Modifier.testTag("UsdtActivity-" + transfer.id)) {
         UsdtActivityIcon(transfer)
         HorizontalSpacer(16.dp)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
             BodyMSB(contactName ?: stringResource(transfer.titleResource), maxLines = 1)
-            CaptionB(
-                if (transfer.status == UsdtTransferStatus.BRIDGING) {
+            ActivitySubtitleWithReceipt(
+                subtitle = if (transfer.status == UsdtTransferStatus.BRIDGING) {
                     stringResource(R.string.usdt__to_network).replace("{network}", transfer.destination.label)
                 } else {
                     uiDateText(transfer.timestamp, uiDateStyleFor(transfer.timestamp))
                 },
-                color = Colors.White64,
-                maxLines = 1
+                receiptStatus = receiptStatus,
+                onRetryClick = { appViewModel?.retryPaykitReceipt(transfer.id) },
             )
         }
         HorizontalSpacer(16.dp)
@@ -504,4 +516,65 @@ private fun UsdtTransactionDetails(transfer: UsdtTransfer) {
             modifier = Modifier.testTag("UsdtActivityExplorer")
         )
     }
+}
+
+/** The USDT delivery of a payment from Spending: recipient, network, what they got, the delivery and its status. */
+@Composable
+internal fun CrossChainTransferDetails(transfer: CrossChainTransferRecord, hideBalance: Boolean) {
+    val uri = LocalUriHandler.current
+    val destination = UsdtDestination.entries.firstOrNull { it.usdtToken?.chainId == transfer.chainId }
+    Column {
+        UsdtDetailField(caption = stringResource(R.string.usdt__to_address)) {
+            SelectionContainer { BodyS(transfer.recipient) }
+        }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__network),
+            destination?.label ?: transfer.chain,
+            R.drawable.usdt_network,
+        )
+        val received = (transfer.deliveredAmount ?: transfer.estimatedAmount).toBigIntegerOrNull()
+            ?.let { toUsdtUnits(it, transfer.assetDecimals.toInt(), RoundingMode.DOWN) }
+        // A failed or refunded order delivered nothing.
+        if (!transfer.isFailedOrRefunded) {
+            UsdtDetailCell(
+                stringResource(R.string.usdt__recipient_gets),
+                when {
+                    hideBalance -> UiConstants.HIDE_BALANCE_SHORT
+                    received == null -> "—"
+                    transfer.deliveredAmount == null -> "±" + usdtOverviewAmount(received)
+                    else -> usdtOverviewAmount(received)
+                },
+                R.drawable.ic_arrow_down_right,
+                modifier = Modifier.testTag("CrossChainRecipientAmount")
+            )
+        }
+        transfer.txHash?.let { hash ->
+            UsdtDetailField(caption = stringResource(R.string.usdt__destination_tx)) {
+                SelectionContainer {
+                    BodyS(
+                        hash,
+                        modifier = if (destination == UsdtDestination.ARBITRUM) {
+                            Modifier.clickableAlpha { uri.openUri("https://arbiscan.io/tx/$hash") }
+                        } else {
+                            Modifier
+                        }
+                    )
+                }
+            }
+        }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__deposit_provider_status),
+            stringResource(transfer.status.labelResource),
+            R.drawable.ic_transfer,
+            modifier = Modifier.testTag("CrossChainStatus")
+        )
+    }
+}
+
+private val CrossChainTransferRecordStatus.labelResource: Int get() = when (this) {
+    CrossChainTransferRecordStatus.PENDING -> R.string.usdt__delivering
+    CrossChainTransferRecordStatus.COMPLETED -> R.string.usdt__confirmed
+    CrossChainTransferRecordStatus.FAILED -> R.string.usdt__failed
+    CrossChainTransferRecordStatus.REFUND_NEEDED -> R.string.usdt__bridge_attention
+    CrossChainTransferRecordStatus.REFUNDED -> R.string.usdt__deposit_refunded
 }

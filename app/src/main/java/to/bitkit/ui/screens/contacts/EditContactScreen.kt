@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.contacts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,11 +98,13 @@ private fun Content(
     onDismissAddTagSheet: () -> Unit,
     onSaveTag: (String) -> Unit,
 ) {
+    BackHandler(enabled = uiState.isBusy) {}
+
     val topBar = @Composable { modifier: Modifier ->
         AppTopBar(
             titleText = stringResource(R.string.contacts__edit_contact_title),
-            onBackClick = onBackClick,
-            actions = { DrawerNavIcon() },
+            onBackClick = { if (!uiState.isBusy) onBackClick() },
+            actions = { if (!uiState.isBusy) DrawerNavIcon() },
             modifier = modifier,
         )
     }
@@ -131,8 +134,10 @@ private fun Content(
                 onAddTag = onAddTag,
                 onSave = onSave,
                 onCancel = onBackClick,
-                isSaveEnabled = uiState.name.isNotBlank() && !uiState.isSaving,
+                isSaveEnabled = uiState.name.isNotBlank(),
                 topBar = topBar,
+                isSaving = uiState.isSaving,
+                isDeleting = uiState.isDeleting,
                 avatarContent = {
                     ContactEditAvatar(imageUrl = uiState.imageUrl)
                 },

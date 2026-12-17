@@ -4,8 +4,11 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.synonym.bitkitcore.JadeException
+import com.synonym.bitkitcore.UrPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,8 +27,10 @@ import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.Toast
 import to.bitkit.repositories.HwPassphraseAlreadyAddedError
 import to.bitkit.repositories.HwPassphraseDisabledError
+import to.bitkit.repositories.HwQrSigner
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.HwWalletRepo.Companion.DEVICE_LABEL_MAX_LENGTH
+import to.bitkit.repositories.HwWalletSaveException
 import to.bitkit.repositories.resolveHwWalletName
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.HwErrorPresenter
@@ -56,6 +61,9 @@ class HwConnectViewModel @Inject constructor(
 
         /** Prefix used by Android USB attach intents for [android.hardware.usb.UsbDevice.deviceName]. */
         private const val USB_DEVICE_PATH_PREFIX = "/dev/"
+
+        /** The QR code a Jade shows under Options > Wallet > Export Xpub. */
+        private const val UR_TYPE_ACCOUNT = "crypto-account"
     }
 
     private val _uiState = MutableStateFlow(HwConnectUiState())
@@ -83,6 +91,60 @@ class HwConnectViewModel @Inject constructor(
         startSearching()
     }
 
+    /** Leaves the search for a Jade in QR mode, which shows its keys as a QR code instead of connecting. */
+    fun onUseQrCode() {
+        searchJob?.cancel()
+        searchJob = null
+        _uiState.update {
+            it.copy(isSearching = false, vendor = HwWalletVendor.BLOCKSTREAM, qrPinReply = null, errorMessage = null)
+        }
+        setEffect(HwConnectEffect.NavigateToQrScan)
+    }
+
+    /**
+     * Handles a QR code the Jade showed: its unlock request, answered with the PIN server's reply for the
+     * Jade to scan, or its account export, which adds the wallet.
+     */
+    fun onQrScanned(payload: UrPayload) {
+        if (connectJob?.isActive == true || _uiState.value.qrPinReply != null) return
+        val urType = (payload as? UrPayload.Cbor)?.urType
+        val cbor = (payload as? UrPayload.Cbor)?.cbor
+        if (cbor == null || urType !in setOf(UR_TYPE_ACCOUNT, HwQrSigner.UR_TYPE_JADE_PIN)) {
+            _uiState.update { it.copy(errorMessage = context.getString(R.string.hardware__qr_scan_error)) }
+            return
+        }
+        _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
+        connectJob = viewModelScope.launch {
+            if (urType == HwQrSigner.UR_TYPE_JADE_PIN) {
+                hwWalletRepo.jadeQrPinReply(cbor)
+                    .onSuccess { reply -> _uiState.update { it.copy(isConnecting = false, qrPinReply = reply) } }
+                    .onFailure { onQrFailed(it, R.string.hardware__qr_unlock_error) }
+            } else {
+                hwWalletRepo.addJadeQrDevice(cbor)
+                    .onSuccess { onConnected(it.id, it) }
+                    .onFailure { error ->
+                        val causes = generateSequence(error) { it.cause }
+                        val message = when {
+                            causes.any { it is JadeException.NetworkMismatch } ->
+                                R.string.hardware__jade_network_mismatch
+                            causes.any { it is HwWalletSaveException } -> R.string.hardware__qr_save_error
+                            else -> R.string.hardware__qr_scan_error
+                        }
+                        onQrFailed(error, message)
+                    }
+            }
+            connectJob = null
+        }
+    }
+
+    /** The Jade scanned the PIN server's reply and unlocked, so the next QR code is its account export. */
+    fun onQrPinReplyDone() = _uiState.update { it.copy(qrPinReply = null) }
+
+    private fun onQrFailed(error: Throwable, messageRes: Int) {
+        Logger.warn("Jade QR step failed", error, context = TAG)
+        _uiState.update { it.copy(isConnecting = false, errorMessage = context.getString(messageRes)) }
+    }
+
     fun setBluetoothScanningEnabled() {
         includeBluetoothInScan = true
     }
@@ -97,7 +159,7 @@ class HwConnectViewModel @Inject constructor(
                 foundDeviceId = deviceId,
                 deviceModel = deviceModel.ifBlank { resolveHwWalletName(label = null, model = null, vendor = vendor) },
                 vendor = vendor,
-                errorMessage = null,
+                errorMessage = if (it.foundDeviceId == deviceId) it.errorMessage else null,
             )
         }
         scanUsbBeforeConnect = deviceId.startsWith(USB_DEVICE_PATH_PREFIX)
@@ -253,6 +315,7 @@ class HwConnectViewModel @Inject constructor(
                 pairedWalletId = walletId,
                 deviceName = name,
                 balanceSats = wallet?.balanceSats ?: 0uL,
+                isBalanceLoaded = wallet?.isBalanceLoaded ?: false,
                 labelInput = name,
             )
         }
@@ -367,6 +430,7 @@ class HwConnectViewModel @Inject constructor(
                 deviceName = name,
                 vendor = device.vendor,
                 balanceSats = wallet?.balanceSats ?: it.balanceSats,
+                isBalanceLoaded = wallet?.isBalanceLoaded ?: false,
                 labelInput = name,
                 errorMessage = null,
             )
@@ -418,6 +482,7 @@ class HwConnectViewModel @Inject constructor(
                         pairedWalletId = wallet.id,
                         deviceName = wallet.name,
                         balanceSats = wallet.balanceSats,
+                        isBalanceLoaded = wallet.isBalanceLoaded,
                         labelInput = if (labelInitialized) it.labelInput else wallet.name,
                     )
                 }
@@ -446,12 +511,17 @@ data class HwConnectUiState(
     /** A Jade is waiting for its PIN on the device while connecting. */
     val isUnlocking: Boolean = false,
     val balanceSats: ULong = 0uL,
+    /** Until the wallet's balance is first reported, the paired copy claims neither funds nor their absence. */
+    val isBalanceLoaded: Boolean = false,
     val labelInput: String = "",
     val errorMessage: String? = null,
+    /** The PIN server's reply for a Jade unlocking in QR mode, as QR frames for it to scan. */
+    val qrPinReply: ImmutableList<String>? = null,
 )
 
 sealed interface HwConnectEffect {
     data object NavigateToSearching : HwConnectEffect
+    data object NavigateToQrScan : HwConnectEffect
     data class NavigateToFound(
         val deviceId: String,
         val deviceModel: String,

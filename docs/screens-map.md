@@ -1,10 +1,10 @@
 # Screens map
 
-Every `*Screen.kt` under `app/src/main/java`, grouped by feature package, with the frame that renders it on the `Bitkit - Handoff vNN` page of the Bitkit Figma file (`ltqvnKiejWj0JQiqtDf2JJ`, always the highest `vNN`).
+Every `*Screen.kt` under `app/src/main/java` and, in the [Wear OS](#wear-os) section, `wear/src/main/java`, grouped by feature package, with the frame that renders it on the `Bitkit - Handoff vNN` page of the Bitkit Figma file (`ltqvnKiejWj0JQiqtDf2JJ`, always the highest `vNN`).
 
 Columns:
 
-- Android: the Compose screen file. Every `*Screen.kt` in the app has exactly one row; `ScreensMapTest` fails when a screen is added or removed without updating this file. A row is the only requirement, a design is not.
+- Android: the Compose screen file. Every `*Screen.kt` has exactly one row per app: phone screens in the sections before [Wear OS](#wear-os), watch screens in that section, so a file name both apps use has a row in each. `ScreensMapTest` checks each app against its own sections and fails when a screen is added or removed without updating this file. A row is the only requirement, a design is not.
 - Figma: `Flow › Frame`, where Flow is the `SectionTitle` above the frame on the handoff page and Frame is the top-level frame name. `todo` when the screen shipped ahead of its design; `n/a` when no design is intended (dev tools, debug screens).
 
 Frame names are stable across handoff iterations; node ids are not, so the map lists names only. Sheets, dialogs, and composables without the `Screen` suffix are out of scope.
@@ -129,12 +129,18 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
-| FundingScreen.kt | `todo` |
-| SavingsAdvancedScreen.kt | Transfer to Savings (Channel Closure) › Transfer to savings select funds |
-| SavingsAvailabilityScreen.kt | Transfer to Savings (Channel Closure) › Transfer warning |
-| SavingsConfirmScreen.kt | Transfer to Savings (Channel Closure) › Transfer all funds to savings review |
-| SavingsIntroScreen.kt | Transfer to Savings (Channel Closure) › Transfer to savings |
-| SavingsProgressScreen.kt | Transfer to Savings (Channel Closure) › Transfer to savings progress 2 |
+| FundingScreen.kt | Lightning Onboarding From Suggestion Card › Fund Spending Balance / No Bitkit Savings |
+| SavingsAdvancedScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Advanced |
+| SavingsAvailabilityScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Network Fee & Availability |
+| SavingsConfirmScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Review Transfer to Savings |
+| SavingsIntroScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Transfer to Savings Intro |
+| SavingsProgressScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Funds In Transfer |
+| SettingUpScreen.kt | Funds In Transfer (spark) › Transfer - Processing Payment |
+| SpendingAmountScreen.kt | Transfer to Spending Balance From Savings (Spark) › Transfer to Spending / Transfer to Spending Balance From HW Device (spark) › Transfer to Spending |
+| SpendingConfirmScreen.kt | Transfer to Spending Balance From Savings (Spark) › Review |
+| SpendingIntroScreen.kt | Transfer to Spending Balance From Savings (Spark) › Introduction |
+| TransferIntroScreen.kt | Lightning Onboarding From Suggestion Card › Introduction |
+| TransferLearnMoreScreen.kt | Transfer to Spending Balance From Savings (Spark) › Learn More |
 
 ## ui/screens/transfer/external
 
@@ -150,6 +156,8 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
+| SpendingHwSignScreen.kt | Transfer to Spending Balance From HW Device (spark) › Review & Sign |
+| SpendingHwSignedScreen.kt | Transfer to Spending Balance From HW Device (spark) › Transfer Confirmed (TX  signed) |
 
 ## ui/screens/trezor
 
@@ -181,7 +189,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | EditInvoiceScreen.kt | Send (Contact) (Lightning) › Edit invoice populated |
 | ReceiveQrScreen.kt | Receive Lightning Active › Receive Auto (Unified QR) |
-| TransferUnavailableScreen.kt | `todo` |
 
 ## ui/screens/wallets/send
 
@@ -252,12 +259,9 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | BackupSettingsScreen.kt | Back up wallet › Data Backups |
-| BlocktankRegtestScreen.kt | `n/a` |
-| ChannelOrdersScreen.kt | `n/a` |
 | LanguageSettingsScreen.kt | Settings > General › Settings Language |
 | LogsScreen.kt | `n/a` |
 | SettingsScreen.kt | Settings Categories › Settings General |
-| SwapsScreen.kt | `n/a` |
 
 ## ui/settings/advanced
 
@@ -314,6 +318,14 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | ChannelDetailScreen.kt | Settings > Advanced › Connection details |
 | CloseConnectionScreen.kt | Settings > Advanced › Close connection |
 | LightningConnectionsScreen.kt | Settings > Advanced › Lightning Connections overview |
+| SparkDetailScreen.kt | Settings > Advanced › Connection details Spark |
+| SparkExitConfirmScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Confirm |
+| SparkExitFeeBumpScreen.kt | `todo` |
+| SparkExitFundingScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Emercency fees / Force Transfer to Savings Emercency fees External |
+| SparkExitIntroScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings |
+| SparkExitPayScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Confirm External |
+| SparkExitProgressScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Progress |
+| SparkExitQuoteScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Costs |
 
 ## ui/settings/pin
 
@@ -359,3 +371,93 @@ Amount entry stays in dollars with a BTC equivalent; QR and shared payment amoun
 `UsdtIntroSheet.kt` implements [New: USDT](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=50228-146387). `SettingsScreen.kt` includes the [USDT (Tether) switch](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=48063-277709). Both are covered by `journeys/usdt-opt-in.xml`.
 
 `UsdtNetworkPicker.kt` shares the receive network rows with the [send network sheet](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=50231-146880); all available routes remain scrollable.
+
+### Watch pairing
+
+`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch and shows the paired one; see `docs/wear.md`, Pairing. `WatchInstallSheet.kt`, a timed sheet, offers to install Bitkit on a connected watch without it. `WatchPairSheet.kt`, another timed sheet, offers to pair a connected watch that has Bitkit and opens `WatchSheet.kt` on the pairing. No design exists for any of them yet. Covered by `journeys/settings/watch-no-watch-connected.xml` and `journeys/wear/pair-*.xml`.
+
+## Wear OS
+
+The watch app's screens, under `wear/src/main/java/to/bitkit/wear`. None has a design yet. `HomeScreen.kt`, `SettingsScreen.kt`, `ActivityDetailScreen.kt` and `ReceiveQrScreen.kt` share their file names with phone screens and have their own rows here.
+
+### ui/components
+
+Layout scaffolds that other screens build on, not screens of their own.
+
+| Android | Figma |
+| - | - |
+| CenteredScreen.kt | `n/a` |
+| ListScreen.kt | `n/a` |
+| MessageScreen.kt | `n/a` |
+
+### ui/screens/activity
+
+| Android | Figma |
+| - | - |
+| ActivityDetailScreen.kt | `todo` |
+| ActivityScreen.kt | `todo` |
+
+### ui/screens/home
+
+| Android | Figma |
+| - | - |
+| HomeScreen.kt | `todo` |
+
+### ui/screens/onboarding
+
+| Android | Figma |
+| - | - |
+| OnboardingScreen.kt | `todo` |
+
+### ui/screens/pair
+
+| Android | Figma |
+| - | - |
+| PairScreen.kt | `todo` |
+
+### ui/screens/receive
+
+| Android | Figma |
+| - | - |
+| ReceiveQrScreen.kt | `todo` |
+| ReceiveScreen.kt | `todo` |
+
+### ui/screens/removed
+
+| Android | Figma |
+| - | - |
+| WalletRemovedScreen.kt | `todo` |
+
+### ui/screens/restore
+
+| Android | Figma |
+| - | - |
+| RestoreChecksumScreen.kt | `todo` |
+| RestorePassphraseScreen.kt | `todo` |
+| RestoreStartScreen.kt | `todo` |
+| RestoreWordScreen.kt | `todo` |
+
+### ui/screens/send
+
+| Android | Figma |
+| - | - |
+| SendScreen.kt | `todo` |
+
+### ui/screens/settings
+
+| Android | Figma |
+| - | - |
+| AboutScreen.kt | `todo` |
+| SettingsScreen.kt | `todo` |
+
+### ui/screens/start
+
+| Android | Figma |
+| - | - |
+| StartErrorScreen.kt | `todo` |
+
+### ui/screens/unsupported
+
+| Android | Figma |
+| - | - |
+| UnsupportedScreen.kt | `todo` |

@@ -61,6 +61,7 @@ import to.bitkit.ui.screens.wallets.HwWalletViewModel
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.sheets.watch.WatchSheetViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import to.bitkit.viewmodels.LanguageViewModel
@@ -80,6 +81,7 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
+    watchViewModel: WatchSheetViewModel? = if (Env.isWatchLinkEnabled) hiltViewModel() else null,
 ) {
     val app = appViewModel ?: return
     val settings = settingsViewModel ?: return
@@ -93,16 +95,14 @@ fun SettingsScreen(
     val quickPayIntroSeen by settings.quickPayIntroSeen.collectAsStateWithLifecycle()
     val bgPaymentsIntroSeen by settings.bgPaymentsIntroSeen.collectAsStateWithLifecycle()
     val notificationsGranted by settings.notificationsGranted.collectAsStateWithLifecycle()
-    val isPubkyAuthenticated by settings.isPubkyAuthenticated.collectAsStateWithLifecycle()
     val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
-    val contactPaymentsEnabled by settings.contactPaymentsEnabled.collectAsStateWithLifecycle()
-    val publicPaymentsEnabled by settings.publicPaymentsEnabled.collectAsStateWithLifecycle()
-    val isUpdatingContactPayments by settings.isUpdatingContactPayments.collectAsStateWithLifecycle()
+    val isNearbyPaymentsEnabled by settings.isNearbyPaymentsEnabled.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { settings.refreshUsdtAvailability() }
     val canDisableUsdt by settings.canDisableUsdt.collectAsStateWithLifecycle()
     val isUsdtEnabled by settings.isUsdtEnabled.collectAsStateWithLifecycle()
     val isUpdatingUsdt by settings.isUpdatingUsdt.collectAsStateWithLifecycle()
     val hardwareWallets by hwWalletViewModel.wallets.collectAsStateWithLifecycle()
+    val watchState = watchViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val languageUiState by languageViewModel.uiState.collectAsStateWithLifecycle()
 
     // Security tab state
@@ -138,12 +138,9 @@ fun SettingsScreen(
             tagCount = lastUsedTags.size,
             isQuickPayEnabled = isQuickPayEnabled,
             notificationsGranted = notificationsGranted,
-            isPubkyAuthenticated = isPubkyAuthenticated,
-            isPaykitEnabled = isPaykitEnabled,
-            contactPaymentsEnabled = contactPaymentsEnabled,
-            publicPaymentsEnabled = publicPaymentsEnabled,
-            isUpdatingContactPayments = isUpdatingContactPayments,
+            isNearbyPaymentsEnabled = isNearbyPaymentsEnabled,
             hardwareWalletCount = hardwareWallets.size,
+            pairedWatchName = watchState?.paired?.name,
             isUsdtEnabled = isUsdtEnabled,
             canDisableUsdt = canDisableUsdt,
             isUpdatingUsdt = isUpdatingUsdt,
@@ -176,10 +173,7 @@ fun SettingsScreen(
                 SettingsEvent.WidgetsClick -> navController.navigateToWidgetsSettings()
                 SettingsEvent.TagsClick -> navController.navigateToTagsSettings()
                 SettingsEvent.TransactionSpeedClick -> navController.navigateToTransactionSpeedSettings()
-                SettingsEvent.ContactPaymentsClick -> {
-                    settings.setContactPaymentsEnabled(!contactPaymentsEnabled)
-                }
-                SettingsEvent.PublicPaymentsClick -> settings.setPublicPaymentsEnabled(!publicPaymentsEnabled)
+                SettingsEvent.NearbyPaymentsClick -> settings.setNearbyPaymentsEnabled(!isNearbyPaymentsEnabled)
                 SettingsEvent.UsdtClick -> settings.setUsdtEnabled(!isUsdtEnabled)
                 SettingsEvent.QuickPayClick -> navController.navigateToQuickPaySettings(quickPayIntroSeen)
                 SettingsEvent.BgPaymentsClick -> {
@@ -190,6 +184,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsEvent.HardwareWalletsClick -> navController.navigateTo(Routes.HardwareWalletsSettings)
+                SettingsEvent.WatchClick -> app.showSheet(Sheet.Watch())
                 SettingsEvent.BackupWalletClick -> app.showSheet(Sheet.Backup())
                 SettingsEvent.DataBackupsClick -> navController.navigateTo(Routes.BackupSettings)
                 SettingsEvent.ResetWalletClick ->
@@ -392,27 +387,26 @@ private fun GeneralTabContent(
             onClick = { onEvent(SettingsEvent.HardwareWalletsClick) },
             modifier = Modifier.testTag("HardwareWalletsSettings")
         )
-
-        if (state.isPaykitEnabled && state.isPubkyAuthenticated) {
-            SettingsSwitchRow(
-                title = stringResource(R.string.profile__private_payments_toggle),
-                isChecked = state.contactPaymentsEnabled,
-                icon = { SettingsIcon(R.drawable.ic_coins) },
-                onClick = { onEvent(SettingsEvent.ContactPaymentsClick) },
-                enabled = !state.isUpdatingContactPayments,
-                switchTestTag = "PrivateContactPaymentsToggle",
-                modifier = Modifier.testTag("ContactPaymentsSettings")
-            )
-            SettingsSwitchRow(
-                title = stringResource(R.string.profile__public_payments_toggle),
-                isChecked = state.publicPaymentsEnabled,
-                icon = { SettingsIcon(R.drawable.ic_coins) },
-                onClick = { onEvent(SettingsEvent.PublicPaymentsClick) },
-                enabled = !state.isUpdatingContactPayments,
-                switchTestTag = "PublicPaymentsToggle",
-                modifier = Modifier.testTag("PublicPaymentsSettings")
+        if (Env.isWatchLinkEnabled) {
+            SettingsButtonRow(
+                title = stringResource(R.string.settings__watch__nav_title),
+                icon = { SettingsIcon(R.drawable.ic_watch) },
+                value = SettingsButtonValue.StringValue(
+                    state.pairedWatchName ?: stringResource(R.string.settings__watch__not_paired),
+                ),
+                onClick = { onEvent(SettingsEvent.WatchClick) },
+                modifier = Modifier.testTag("PairedWatchSettings")
             )
         }
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings__nearby__title),
+            subtitle = stringResource(R.string.settings__nearby__subtitle),
+            isChecked = state.isNearbyPaymentsEnabled,
+            icon = { SettingsIcon(R.drawable.ic_broadcast) },
+            onClick = { onEvent(SettingsEvent.NearbyPaymentsClick) },
+            switchTestTag = "NearbyPaymentsToggle",
+            modifier = Modifier.testTag("NearbyPaymentsSettings")
+        )
 
         if (Env.isUsdtEnabled) {
             SettingsSwitchRow(
@@ -712,12 +706,12 @@ sealed interface SettingsEvent {
     data object WidgetsClick : SettingsEvent
     data object TagsClick : SettingsEvent
     data object TransactionSpeedClick : SettingsEvent
-    data object ContactPaymentsClick : SettingsEvent
-    data object PublicPaymentsClick : SettingsEvent
+    data object NearbyPaymentsClick : SettingsEvent
     data object UsdtClick : SettingsEvent
     data object QuickPayClick : SettingsEvent
     data object BgPaymentsClick : SettingsEvent
     data object HardwareWalletsClick : SettingsEvent
+    data object WatchClick : SettingsEvent
 
     // Security
     data object BackupWalletClick : SettingsEvent
@@ -759,12 +753,9 @@ data class GeneralTabState(
     val tagCount: Int = 0,
     val isQuickPayEnabled: Boolean = false,
     val notificationsGranted: Boolean = false,
-    val isPubkyAuthenticated: Boolean = false,
-    val isPaykitEnabled: Boolean = false,
-    val contactPaymentsEnabled: Boolean = false,
-    val publicPaymentsEnabled: Boolean = false,
-    val isUpdatingContactPayments: Boolean = false,
+    val isNearbyPaymentsEnabled: Boolean = true,
     val hardwareWalletCount: Int = 0,
+    val pairedWatchName: String? = null,
     val isUsdtEnabled: Boolean = false,
     val canDisableUsdt: Boolean = false,
     val isUpdatingUsdt: Boolean = false,

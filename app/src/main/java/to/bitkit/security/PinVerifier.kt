@@ -43,7 +43,7 @@ class PinVerifier @Inject constructor(
 
     private val mutex = Mutex()
 
-    private val storedAttempts: Flow<Int> = flow {
+    val storedAttempts: Flow<Int> = flow {
         var isReadFailing = false
         val attempts = keychain.pinAttemptsRemaining()
             .map { it ?: Env.PIN_ATTEMPTS }

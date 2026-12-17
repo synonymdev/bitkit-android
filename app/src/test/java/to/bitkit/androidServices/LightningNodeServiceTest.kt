@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -52,8 +53,6 @@ import to.bitkit.data.CacheStore
 import to.bitkit.di.DbModule
 import to.bitkit.di.DispatchersModule
 import to.bitkit.di.ViewModelModule
-import to.bitkit.domain.commands.NotifyChannelReady
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.domain.commands.NotifyPendingPaymentResolved
@@ -64,8 +63,10 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import kotlin.test.assertEquals
@@ -88,7 +89,13 @@ class LightningNodeServiceTest : BaseUnitTest() {
     var hiltRule = HiltAndroidRule(this)
 
     @BindValue
+    val nodeServiceFgState = NodeServiceFgState()
+
+    @BindValue
     val firebaseMessaging = mock<FirebaseMessaging>()
+
+    @BindValue
+    val firebaseInstallations = mock<FirebaseInstallations>()
 
     @BindValue
     val toastManagerProvider = mock<(CoroutineScope) -> ToastQueueManager>()
@@ -101,9 +108,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
     @BindValue
     val notifyPaymentReceivedHandler = mock<NotifyPaymentReceivedHandler>()
-
-    @BindValue
-    val notifyChannelReadyHandler = mock<NotifyChannelReadyHandler>()
 
     @BindValue
     val notifyPendingPaymentResolvedHandler = mock<NotifyPendingPaymentResolvedHandler>()
@@ -132,6 +136,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
                     anyOrNull(),
                     anyOrNull(),
                     any(),
+                    any(),
+                    anyOrNull(),
                 )
             } doAnswer {
                 capturedHandler = it.getArgument(5) as? NodeEventHandler
@@ -166,10 +172,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
             }
         }
 
-        // Default: not a CJIT channel ready unless a test overrides it
-        whenever(notifyChannelReadyHandler.invoke(any()))
-            .thenReturn(Result.success(NotifyChannelReady.Result.Skip))
-
         // Grant permissions for notifications
         val app = context as Application
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -203,6 +205,60 @@ class LightningNodeServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         verifyLightningStart(count = 1)
+    }
+
+    @Test
+    fun `start action starts the node again after the stop action`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(LightningNodeService.ACTION_STOP_SERVICE_AND_APP), 0, STOP_START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun `start action starts the node again after the foreground service timeout`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onTimeout(TIMEOUT_START_ID, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
+    fun `start action starts the node again after its start yielded to a stop`() = test {
+        lightningRepo.stub {
+            on {
+                start(
+                    any(),
+                    anyOrNull(),
+                    any(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    any(),
+                    any(),
+                    anyOrNull(),
+                )
+            } doAnswer { Result.failure(NodeStartYieldedToStopError(null)) }
+        }
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
     }
 
     @Test
@@ -244,7 +300,11 @@ class LightningNodeServiceTest : BaseUnitTest() {
     @Test
     fun `stop action stops service before node stop completes`() = test {
         val stopResult = CompletableDeferred<Result<Unit>>()
-        whenever { lightningRepo.stop() }.doSuspendableAnswer { stopResult.await() }
+        var wasRunningAtStop: Boolean? = null
+        whenever { lightningRepo.stop() }.doSuspendableAnswer {
+            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
+            stopResult.await()
+        }
 
         val service = startService()
         testScheduler.advanceUntilIdle()
@@ -263,13 +323,20 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         stopResult.complete(Result.success(Unit))
         testScheduler.advanceUntilIdle()
+
+        // A wallet start that still saw the service running must see this stop counted after its own reading.
+        assertEquals(false, wasRunningAtStop)
     }
 
     @Test
     @Config(sdk = [35])
     fun `foreground service timeout stops service before node stop completes`() = test {
         val stopResult = CompletableDeferred<Result<Unit>>()
-        whenever { lightningRepo.stop() }.doSuspendableAnswer { stopResult.await() }
+        var wasRunningAtStop: Boolean? = null
+        whenever { lightningRepo.stop() }.doSuspendableAnswer {
+            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
+            stopResult.await()
+        }
 
         val service = startService()
         testScheduler.advanceUntilIdle()
@@ -283,6 +350,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         stopResult.complete(Result.success(Unit))
         testScheduler.advanceUntilIdle()
+
+        // A wallet start that still saw the service running must see this stop counted after its own reading.
+        assertEquals(false, wasRunningAtStop)
     }
 
     @Test
@@ -663,140 +733,6 @@ class LightningNodeServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `cjit channel ready in background shows notification`() = test {
-        val cjitTitle = context.getString(R.string.notification__received__title)
-        val sheet = NewTransactionSheetDetails(
-            type = NewTransactionSheetType.LIGHTNING,
-            direction = NewTransactionSheetDirection.RECEIVED,
-            sats = 48064L,
-        )
-        whenever(notifyChannelReadyHandler.invoke(any())).thenReturn(
-            Result.success(
-                NotifyChannelReady.Result.ShowNotification(
-                    sheet = sheet,
-                    notification = NotificationDetails(title = cjitTitle, body = $$"Received ₿ 48 064 ($30.79)"),
-                )
-            )
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = Event.ChannelReady(
-            channelId = "channel-1",
-            userChannelId = "u1",
-            counterpartyNodeId = null,
-            fundingTxo = null,
-        )
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == cjitTitle
-        }
-        assertNotNull(notification, "CJIT channel ready notification should be present")
-        assertEquals($$"Received ₿ 48 064 ($30.79)", notification.extras?.getString(Notification.EXTRA_TEXT))
-        verify(cacheStore).setBackgroundReceive(sheet)
-    }
-
-    @Test
-    fun `non-cjit channel ready shows no notification`() = test {
-        whenever(notifyChannelReadyHandler.invoke(any()))
-            .thenReturn(Result.success(NotifyChannelReady.Result.Skip))
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = Event.ChannelReady(
-            channelId = "channel-1",
-            userChannelId = "u1",
-            counterpartyNodeId = null,
-            fundingTxo = null,
-        )
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-        val cjitTitle = context.getString(R.string.notification__received__title)
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == cjitTitle
-        }
-        assertNull(notification, "Non-CJIT channel ready should NOT trigger a notification")
-        verify(cacheStore, never()).setBackgroundReceive(any())
-    }
-
-    @Test
-    fun `duplicate cjit channel ready shows no notification`() = test {
-        whenever(notifyChannelReadyHandler.invoke(any()))
-            .thenReturn(Result.success(NotifyChannelReady.Result.Duplicate))
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = Event.ChannelReady(
-            channelId = "channel-1",
-            userChannelId = "u1",
-            counterpartyNodeId = null,
-            fundingTxo = null,
-        )
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-        val cjitTitle = context.getString(R.string.notification__received__title)
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == cjitTitle
-        }
-        assertNull(notification, "A duplicate CJIT channel ready should NOT trigger a notification")
-        verify(cacheStore, never()).setBackgroundReceive(any())
-    }
-
-    @Test
-    fun `cjit channel ready in foreground shows no notification`() = test {
-        val mockActivity: Activity = mock()
-        App.currentActivity?.onActivityStarted(mockActivity)
-
-        val cjitTitle = context.getString(R.string.notification__received__title)
-        whenever(notifyChannelReadyHandler.invoke(any())).thenReturn(
-            Result.success(
-                NotifyChannelReady.Result.ShowNotification(
-                    sheet = NewTransactionSheetDetails(
-                        type = NewTransactionSheetType.LIGHTNING,
-                        direction = NewTransactionSheetDirection.RECEIVED,
-                        sats = 48064L,
-                    ),
-                    notification = NotificationDetails(title = cjitTitle, body = "body"),
-                )
-            )
-        )
-
-        startService()
-        testScheduler.advanceUntilIdle()
-
-        val event = Event.ChannelReady(
-            channelId = "channel-1",
-            userChannelId = "u1",
-            counterpartyNodeId = null,
-            fundingTxo = null,
-        )
-        capturedHandler?.invoke(event)
-        testScheduler.advanceUntilIdle()
-
-        val notificationManager = context.notificationManager
-        val shadows = Shadows.shadowOf(notificationManager)
-        val notification = shadows.allNotifications.find {
-            it.extras.getString(Notification.EXTRA_TITLE) == cjitTitle
-        }
-        assertNull(notification, "CJIT notification should NOT be present in foreground")
-        // Defers to AppViewModel: must not invoke the handler, or it would consume the CJIT dedup gate
-        verify(notifyChannelReadyHandler, never()).invoke(any())
-    }
-
-    @Test
     fun `stop service action schedules widget catch-up before shutdown`() = test {
         val service = createService()
 
@@ -842,6 +778,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
     }
 
@@ -855,6 +793,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
     }
 }

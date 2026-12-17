@@ -1,7 +1,7 @@
 package to.bitkit.usecases
 
-import com.google.android.gms.tasks.TaskCompletionSource
-import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.paykit.IdentityStatus
 import com.synonym.paykit.PaykitSdk
@@ -21,12 +21,14 @@ import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppDb
@@ -46,9 +48,11 @@ import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
+import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
-import to.bitkit.services.BoltzService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.PaykitSdkService
@@ -87,13 +91,19 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val privatePaykitRepo = mock<PrivatePaykitRepo>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
+    private val firebaseInstallations = mock<FirebaseInstallations>()
+    private val completedTask = mock<Task<Void>> {
+        on { isComplete } doReturn true
+    }
     private val migrationService = mock<MigrationService>()
+    private val wakeRepo = mock<WakeRepo>()
     private val paykitSdkService = PaykitSdkService(mock(), keychain, mock(), settingsStore = mock()) { mock() }
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
-    private val boltzService = mock<BoltzService>()
+    private val watchLinkRepo = mock<WatchLinkRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -117,7 +127,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.closeAndClear() }.thenReturn(Result.success(Unit))
         whenever { privatePaykitAddressReservationRepo.clear() }.thenReturn(Unit)
-        whenever(firebaseMessaging.deleteToken()).thenReturn(Tasks.forResult(null))
+        whenever { wakeRepo.unregister() }.thenReturn(Result.success(Unit))
+        whenever(firebaseMessaging.unregister()).thenReturn(completedTask)
+        whenever(firebaseInstallations.delete()).thenReturn(completedTask)
         onWipeCalled = false
         onSetWalletExistsStateCalled = false
 
@@ -126,6 +138,11 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     private fun wipeWalletUseCase(paykitSdkService: PaykitSdkService = this.paykitSdkService) = WipeWalletUseCase(
         bgDispatcher = testDispatcher,
+        paykitReceiptRepo = mock(),
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+        firebaseInstallations = firebaseInstallations,
+        wakeRepo = wakeRepo,
+        watchLinkRepo = Provider { watchLinkRepo },
         backupRepo = backupRepo,
         keychain = keychain,
         coreService = coreService,
@@ -147,7 +164,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         migrationService = migrationService,
         paykitSdkService = paykitSdkService,
         connectionRecovery = connectionRecoveryFixture(settingsStore),
-        boltzService = boltzService,
     )
 
     @Test
@@ -174,9 +190,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo,
             lightningRepo,
             pubkyRepo,
+            pubkySwapsRouteRepo,
             privatePaykitRepo,
             privatePaykitAddressReservationRepo,
             migrationService,
+            wakeRepo,
+            watchLinkRepo,
+            firebaseMessaging,
+            firebaseInstallations,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -185,13 +206,19 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(privatePaykitRepo).closeAndClear()
+        inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
+        inOrder.verify(firebaseMessaging).unregister()
+        inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(lightningRepo).wipeStorage(0)
+        inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
         inOrder.verify(migrationService).cleanupAfterMigration()
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe(retainedKeys)
+        inOrder.verify(backupRepo).reset()
         inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
@@ -199,6 +226,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(cacheStore).reset()
         inOrder.verify(watchOnlyAccountRepo).clear()
         inOrder.verify(widgetsStore).reset()
+        inOrder.verify(watchLinkRepo).clearPairPrompts()
         inOrder.verify(blocktankRepo).resetState()
         inOrder.verify(activityRepo).resetState()
         inOrder.verify(hwWalletRepo).resetState()
@@ -378,6 +406,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         val result = sut.invoke(resetWalletState = {}, onSuccess = { onSetWalletExistsStateCalled = true })
 
         assertIs<WipeIncomplete>(result.exceptionOrNull())
+        verify(backupRepo, times(2)).reset()
         verify(keychain).wipe(retainedKeys)
         verify(settingsStore).reset()
         verify(keychain).deleteWipePending()
@@ -385,9 +414,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
-    fun `invoke should continue when FCM token deletion or remote cleanup times out`() = runTest {
+    fun `invoke should continue when wake device unregister or remote cleanup times out`() = runTest {
         whenever(pubkyRepo.removeBitkitPaymentEndpoints()).doSuspendableAnswer { awaitCancellation() }
-        whenever(firebaseMessaging.deleteToken()).thenReturn(TaskCompletionSource<Void>().task)
+        whenever(wakeRepo.unregister()).doSuspendableAnswer { awaitCancellation() }
 
         val result = sut.invoke(resetWalletState = {}, onSuccess = { onSetWalletExistsStateCalled = true })
 
@@ -396,40 +425,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo).wipeStorage(0)
         verify(keychain).deleteWipePending()
         assertTrue(onSetWalletExistsStateCalled)
-    }
-
-    @Test
-    fun `invoke should stop swap updates after the node and gate their starts until it ends`() = runTest {
-        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
-
-        val inOrder = inOrder(boltzService, lightningRepo)
-        inOrder.verify(boltzService).setWiping(true)
-        inOrder.verify(lightningRepo).stop()
-        inOrder.verify(boltzService).stopUpdatesAndAwait()
-        inOrder.verify(lightningRepo).wipeStorage(0)
-        inOrder.verify(boltzService).setWiping(false)
-    }
-
-    @Test
-    fun `invoke should leave swap updates running when the node stop fails`() = runTest {
-        whenever(lightningRepo.stop()).thenReturn(Result.failure(RuntimeException("stop failed")))
-
-        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isFailure)
-
-        verify(boltzService, never()).stopUpdatesAndAwait()
-        verify(boltzService).setWiping(false)
-    }
-
-    @Test
-    fun `invoke should fail before any data is deleted when swap updates do not stop`() = runTest {
-        whenever(boltzService.stopUpdatesAndAwait()).thenThrow(IllegalStateException("Timed out"))
-
-        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
-
-        assertEquals(WipeStep.STOP_NODE, assertIs<WipeStepFailed>(result.exceptionOrNull()).step)
-        verify(lightningRepo, never()).wipeStorage(any())
-        verify(keychain, never()).wipe(any())
-        verify(boltzService).setWiping(false)
     }
 
     @Test
@@ -731,6 +726,49 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `invoke should unregister the wake device before wiping the keychain and continue when it fails`() = runTest {
+        whenever { wakeRepo.unregister() }.thenReturn(Result.failure(RuntimeException("Gateway unreachable")))
+
+        val result = sut.invoke(
+            resetWalletState = { onWipeCalled = true },
+            onSuccess = { onSetWalletExistsStateCalled = true },
+        )
+
+        assertTrue(result.isSuccess)
+        val inOrder = inOrder(wakeRepo, keychain)
+        inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(keychain).wipe(retainedKeys)
+        verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `invoke should await the FCM unregister and finish the wipe when it fails`() = runTest {
+        val failedTask = mock<Task<Void>> {
+            on { isComplete } doReturn true
+            on { exception } doReturn RuntimeException("FCM unreachable")
+        }
+        whenever(firebaseMessaging.unregister()).thenReturn(failedTask)
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertTrue(result.isSuccess)
+        verify(failedTask).exception
+        verify(firebaseInstallations).delete()
+        verify(coreService).wipeData()
+    }
+
+    @Test
+    fun `invoke should move on when the FCM unregister never answers`() = runTest {
+        whenever(firebaseMessaging.unregister()).thenReturn(mock<Task<Void>>())
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertTrue(result.isSuccess)
+        verify(firebaseInstallations).delete()
+        verify(coreService).wipeData()
+    }
+
+    @Test
     fun `invoke should fail before wiping local state when LDK storage wipe fails`() = runTest {
         val error = RuntimeException("Lightning wipe failed")
         whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(error))
@@ -742,7 +780,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verify(privatePaykitRepo).closeAndClear()
-        verify(keychain, never()).wipe()
+        verify(keychain, never()).wipe(any())
         verify(db, never()).clearAllTables()
         assertFalse(onWipeCalled)
         assertFalse(onSetWalletExistsStateCalled)
