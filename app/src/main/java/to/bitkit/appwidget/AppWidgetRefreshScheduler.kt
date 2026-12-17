@@ -21,6 +21,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import to.bitkit.appwidget.model.AppWidgetType
 import to.bitkit.appwidget.ui.blocks.BlocksGlanceReceiver
@@ -53,12 +54,10 @@ class AppWidgetRefreshScheduler @Inject constructor(
 
     /**
      * Runs [block] off the caller's thread: each widget check is a Binder call to the system, which can block app
-     * startup or a widget broadcast on the main thread long enough for an ANR. Receivers do not hold the broadcast
-     * for it: Glance forbids `goAsync` in its receivers, and it is broken on some OEMs.
+     * startup or a widget broadcast on the main thread long enough for an ANR. Glance receivers do not hold their
+     * broadcast for it: Glance forbids `goAsync` in its receivers, as it is broken on some OEMs.
      */
-    fun runInBackground(block: AppWidgetRefreshScheduler.() -> Unit) {
-        scope.launch { block() }
-    }
+    fun runInBackground(block: AppWidgetRefreshScheduler.() -> Unit): Job = scope.launch { block() }
 
     fun ensureScheduled(reason: AppWidgetRefreshReason) {
         if (!activeWidgets.hasActiveWidgets()) {

@@ -19,27 +19,32 @@ class AppWidgetRefreshReceiver : BroadcastReceiver() {
                 AppWidgetRefreshReason.PACKAGE_REPLACED,
             )
 
-            AppWidgetRefreshScheduler.CATCH_UP_ALARM_ACTION -> {
+            AppWidgetRefreshScheduler.CATCH_UP_ALARM_ACTION -> runHoldingBroadcast(context) {
                 Logger.debug(
                     "Received widget refresh alarm (${context.logBatterySettings()})",
                     context = TAG,
                 )
-                context.appWidgetRefreshScheduler.runInBackground {
-                    handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
-                }
+                handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
             }
         }
     }
 
     private fun scheduleAfterSystemEvent(context: Context, reason: AppWidgetRefreshReason) {
-        Logger.debug(
-            "Received widget refresh event for '${reason.name}' (${context.logBatterySettings()})",
-            context = TAG,
-        )
-        context.appWidgetRefreshScheduler.runInBackground {
+        runHoldingBroadcast(context) {
+            Logger.debug(
+                "Received widget refresh event for '${reason.name}' (${context.logBatterySettings()})",
+                context = TAG,
+            )
             ensureScheduled(reason)
             requestCatchUp(reason)
         }
+    }
+
+    /** Runs [block] off the main thread, keeping the process alive until it is done. */
+    private fun runHoldingBroadcast(context: Context, block: AppWidgetRefreshScheduler.() -> Unit) {
+        // Null outside a system delivery, as in unit tests
+        val pending: PendingResult? = goAsync()
+        context.appWidgetRefreshScheduler.runInBackground(block).invokeOnCompletion { pending?.finish() }
     }
 
     private companion object {
