@@ -50,6 +50,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
+import to.bitkit.services.withSettledUsdtDelivery
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.TimeoutException
@@ -1192,8 +1193,16 @@ class ActivityRepo @Inject constructor(
             val noted = (notes + missingNotes).filter {
                 coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
             }
-            if (noted.isNotEmpty()) notifyActivitiesChanged()
-            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty()
+            // A USDT send another device saw delivered keeps that settled delivery over this device's pending copy.
+            val settled = stored.activities.filterIsInstance<Activity.Lightning>()
+                .filter { remote ->
+                    val own = local[remote.scopedId()] as? Activity.Lightning
+                    own?.v1?.withSettledUsdtDelivery(remote.v1) != null
+                }
+                .filter { coreService.activity.setStoredSettledUsdtDelivery(it.v1) }
+            if (noted.isNotEmpty() || settled.isNotEmpty()) notifyActivitiesChanged()
+            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty() ||
+                settled.isNotEmpty()
         }
     }
 

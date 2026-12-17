@@ -1631,9 +1631,12 @@ class SparkRepo @Inject constructor(
             }
         }
 
-    /** Whether Spending can pay USDT addresses now: cross-chain sends are on, and Spark is usable and can send. */
+    /**
+     * Whether Spending can pay USDT addresses now: cross-chain sends are on, and Spark is usable and holds sats, all
+     * of which a USDT payment can spend.
+     */
     fun canPayUsdt(): Boolean =
-        sparkService.isCrossChainEnabled && _state.value.isUsable && _state.value.sendableSats > 0uL
+        sparkService.isCrossChainEnabled && _state.value.isUsable && _state.value.spendingSats > 0uL
 
     /** Orchestra's route that pays [recipient] on [destination] from Spending, or null when none does. */
     suspend fun usdtRoute(recipient: String, destination: UsdtDestination): Result<CrossChainRoutePair?> =

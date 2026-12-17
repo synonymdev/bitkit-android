@@ -127,6 +127,8 @@ class UsdtSpendingTest : BaseUnitTest() {
 
         assertTrue(quote.isMaximum)
         assertEquals(10_000uL, quote.debitSats)
+        // As a typed amount: the payment with Orchestra's fee, which the recipient gets less that fee.
+        assertEquals(quote.recipientGets + quote.fee, quote.usdtAmount)
     }
 
     @Test

@@ -76,6 +76,12 @@ class UsdtViewModel @Inject constructor(
 
         /** A quote with less time left than this, in seconds, is quoted again rather than reused. */
         private const val QUOTE_REUSE_MARGIN_SECS = 5u
+
+        /** How long a Spending route lookup that failed waits before it asks again, doubling up to the maximum. */
+        private val ROUTE_RETRY_DELAY = 2.seconds
+
+        /** The longest wait between two lookups of a Spending route that keeps failing. */
+        private val ROUTE_RETRY_MAX_DELAY = 30.seconds
     }
 
     val destinations = flow {
@@ -90,11 +96,14 @@ class UsdtViewModel @Inject constructor(
 
     val wallet = repo.state
 
-    /** What Spending can send now, which the source picker shows as its balance. */
-    val spendingSendableSats = sparkRepo.state.map { it.sendableSats }.stateIn(
+    /**
+     * What Spending can pay a USDT address with, which the source picker shows as its balance: all of it, since an
+     * Orchestra deposit is a Spark transfer and never pays the Lightning service fee.
+     */
+    val spendingSendableSats = sparkRepo.state.map { it.spendingSats }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
-        sparkRepo.state.value.sendableSats,
+        sparkRepo.state.value.spendingSats,
     )
     fun consumeReceipt(id: String) = repo.consumeReceipt(id)
     val settings = settingsStore.data.catch {
@@ -119,6 +128,10 @@ class UsdtViewModel @Inject constructor(
     private var maximumSpendingQuote: UsdtSpendingQuote? = null
     private var preparedSpendingQuote: UsdtSpendingQuote? = null
     private var spendingRoute: SpendingRoute? = null
+    private var routeRetry: Job? = null
+
+    /** The recipient and network the user picked USDT for, so neither Continue nor Max goes on from Spending. */
+    private var usdtPickedFor: Pair<String, UsdtDestination>? = null
     private var isSendingFromSpending = false
     private var spendingTracking: Job? = null
     private var quoteGeneration = 0L
@@ -133,6 +146,8 @@ class UsdtViewModel @Inject constructor(
                 preparedQuote = null
                 preparedSpendingQuote = null
                 maximumSpendingQuote = null
+                usdtPickedFor = null
+                routeRetry?.cancel()
             }
         }
 
@@ -244,7 +259,8 @@ class UsdtViewModel @Inject constructor(
             else -> repo.quoteMaximum(recipient, destination)
         }
         // When USDT can't quote it, as with too little USDT, a payment Spending can make goes on from Spending.
-        if (!isSourcePicked && result.exceptionOrNull().fallsBackToSpending() &&
+        if (!isSourcePicked && !isUsdtPicked(recipient, destination) &&
+            result.exceptionOrNull().fallsBackToSpending(recipient, wallet.value.address) &&
             spendingOption.await() && generation == quoteGeneration
         ) {
             _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
@@ -283,8 +299,12 @@ class UsdtViewModel @Inject constructor(
             return@launch
         }
         val usdtMaximum = repo.quoteMaximum(recipient, destination)
-        // As with a typed amount, Max goes on from Spending when USDT can't quote it and Spending can pay.
-        if (usdtMaximum.exceptionOrNull().fallsBackToSpending() && canPayFromSpending(recipient, destination)) {
+        // As with a typed amount, Max goes on from Spending when USDT can't quote it and Spending can pay, unless the
+        // user picked USDT.
+        if (!isUsdtPicked(recipient, destination) &&
+            usdtMaximum.exceptionOrNull().fallsBackToSpending(recipient, wallet.value.address) &&
+            canPayFromSpending(recipient, destination)
+        ) {
             _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
             quoteSpendingMaximum(recipient, destination)
                 .onSuccess { quote ->
@@ -383,6 +403,7 @@ class UsdtViewModel @Inject constructor(
     fun cancelAuthentication() = _state.update { it.copy(authenticationRequired = false) }
     fun edit() {
         spendingTracking?.cancel()
+        routeRetry?.cancel()
         requotedExpiredSubmission = false
         // A route lookup still running for the review being left never decides the next one.
         quoteGeneration++
@@ -406,6 +427,7 @@ class UsdtViewModel @Inject constructor(
         if (source == UsdtPaySource.SPENDING && !state.canPayFromSpending) return
         maximumQuote = null
         maximumSpendingQuote = null
+        usdtPickedFor = (recipient to destination).takeIf { source == UsdtPaySource.USDT }
         _state.update { it.copy(source = source) }
         quote(recipient, amount, destination, isAmountFixed, isSourcePicked = true)
     }
@@ -467,14 +489,44 @@ class UsdtViewModel @Inject constructor(
         return spendingRoute(recipient, destination) != null
     }
 
+    private fun isUsdtPicked(recipient: String, destination: UsdtDestination) =
+        usdtPickedFor == recipient to destination
+
     private suspend fun spendingRoute(recipient: String, destination: UsdtDestination): CrossChainRoutePair? {
         spendingRoute?.takeIf { it.recipient == recipient && it.destination == destination }?.let { return it.route }
-        val route = sparkRepo.usdtRoute(recipient, destination)
+        val result = sparkRepo.usdtRoute(recipient, destination)
             .onFailure { Logger.warn("Failed to load the USDT route from Spending", it, context = TAG) }
-            .getOrNull()
-        // A failed read is asked again on the next quote.
+        val route = result.getOrNull()
         if (route != null) spendingRoute = SpendingRoute(recipient, destination, route)
+        if (result.isFailure) retrySpendingRoute(recipient, destination)
         return route
+    }
+
+    /**
+     * Asks again for a Spending route whose lookup failed, as while offline, until one answers, so the review offers
+     * Spending once it can pay. A new quote, or leaving the review, ends it.
+     */
+    private fun retrySpendingRoute(recipient: String, destination: UsdtDestination) {
+        routeRetry?.cancel()
+        val generation = quoteGeneration
+        routeRetry = viewModelScope.launch {
+            var wait = ROUTE_RETRY_DELAY
+            while (generation == quoteGeneration) {
+                delay(wait)
+                if (generation != quoteGeneration) return@launch
+                val result = sparkRepo.usdtRoute(recipient, destination)
+                if (result.isFailure) {
+                    wait = minOf(wait * 2, ROUTE_RETRY_MAX_DELAY)
+                    continue
+                }
+                val route = result.getOrNull() ?: return@launch
+                spendingRoute = SpendingRoute(recipient, destination, route)
+                if (generation == quoteGeneration && !requiresPaymentContext && sparkRepo.canPayUsdt()) {
+                    _state.update { it.copy(canPayFromSpending = true) }
+                }
+                return@launch
+            }
+        }
     }
 
     private suspend fun quoteSpending(recipient: String, amount: String, destination: UsdtDestination) {
@@ -509,17 +561,18 @@ class UsdtViewModel @Inject constructor(
         }
     }
 
-    /** Quotes all of Spending, its fees included, for the USDT it is worth now, rounded down. */
+    /**
+     * Quotes all of Spending, its fees included, for the USDT it is worth now, rounded down. An Orchestra deposit is a
+     * Spark transfer, which never pays the Lightning service fee, so none of the balance is kept back for it.
+     */
     private suspend fun quoteSpendingMaximum(
         recipient: String,
         destination: UsdtDestination,
     ): Result<UsdtSpendingQuote> = runSuspendCatching {
         val route = spendingRoute(recipient, destination) ?: throw UsdtSpendingError.Unavailable()
-        val sats = sparkRepo.state.value.sendableSats
+        val sats = sparkRepo.state.value.spendingSats
         val usdtAmount = satsToUsdt(sats, currencyRepo.currencyState.value.paykitRate, nowMillis())
-        // Max names what the recipient gets, after the fees.
         sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount, sats, isMaximum = true).getOrThrow()
-            .let { it.copy(usdtAmount = it.recipientGets) }
     }
 
     private suspend fun confirmSpending(quote: UsdtSpendingQuote) {
@@ -535,7 +588,7 @@ class UsdtViewModel @Inject constructor(
         val transferFee = runCatching {
             satsToUsdt(quote.transferFeeSats, currencyRepo.currencyState.value.paykitRate, nowMillis())
         }.getOrDefault(0uL)
-        val warnings = quote.warnings(sparkRepo.state.value.sendableSats, settings.enableSendAmountWarning, transferFee)
+        val warnings = quote.warnings(sparkRepo.state.value.spendingSats, settings.enableSendAmountWarning, transferFee)
         val warning = warnings.firstOrNull { it !in _state.value.confirmedWarnings }
         if (warning != null) {
             _state.update { it.copy(warning = warning) }
@@ -773,11 +826,11 @@ private fun UsdtQuote.warnings(balance: ULong?, warnOver100: Boolean): List<Sani
  * [transferFee] is Spark's transfer fee at the current price.
  */
 internal fun UsdtSpendingQuote.warnings(
-    sendableSats: ULong,
+    spendingSats: ULong,
     warnOver100: Boolean,
     transferFee: ULong,
 ): List<SanityWarning> = buildList {
-    if (debitSats > sendableSats / 2u) add(SanityWarning.OVER_HALF_BALANCE)
+    if (debitSats > spendingSats / 2u) add(SanityWarning.OVER_HALF_BALANCE)
     if (warnOver100 && usdtAmount > 100_000_000u) add(SanityWarning.VALUE_OVER_100_USD)
     val totalFee = fee.safe() + transferFee.safe()
     if (totalFee > usdtAmount / 2u) add(SanityWarning.FEE_OVER_HALF_VALUE)
@@ -864,5 +917,10 @@ private fun Throwable.bridgeLimit(): String? = when (this) {
     else -> null
 }
 
-/** Whether a failed USDT quote goes on from Spending, which a payment to the wallet's own address never does. */
-private fun Throwable?.fallsBackToSpending(): Boolean = this != null && this !is UsdtSelfSendError
+/**
+ * Whether a failed USDT quote goes on from Spending, which a payment to the wallet's own address never does. The
+ * address is compared too, since an error such as a rate limit comes before USDT's own-address check.
+ */
+internal fun Throwable?.fallsBackToSpending(recipient: String, ownAddress: String): Boolean =
+    this != null && this !is UsdtSelfSendError &&
+        !(ownAddress.isNotEmpty() && recipient.trim().equals(ownAddress, ignoreCase = true))

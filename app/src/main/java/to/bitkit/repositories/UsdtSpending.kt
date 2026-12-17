@@ -92,7 +92,10 @@ data class UsdtSpendingQuote(
     val id: String,
     val recipient: String,
     val destination: UsdtDestination,
-    /** What the user typed, in USDT base units. */
+    /**
+     * The payment in USDT base units, Orchestra's fee included, which the review header and warnings show: what the
+     * user typed, or for a maximum what the recipient gets plus the fee, so Max and the same figure typed match.
+     */
     val usdtAmount: ULong,
     /** What Spark sends to Orchestra. */
     val amountInSats: ULong,
@@ -133,7 +136,7 @@ internal fun PrepareSendPaymentResponse.toUsdtSpendingQuote(
         id = (method.providerContext as? CrossChainProviderContext.Orchestra)?.quoteId ?: UUID.randomUUID().toString(),
         recipient = recipient,
         destination = destination,
-        usdtAmount = usdtAmount,
+        usdtAmount = if (isMaximum) recipientGets.safe() + fee.safe() else usdtAmount,
         amountInSats = method.amountIn.toULongSafe(),
         transferFeeSats = method.sourceTransferFeeSats,
         recipientGets = recipientGets,

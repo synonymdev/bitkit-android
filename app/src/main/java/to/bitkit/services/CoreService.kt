@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.BtOrderState2
 import com.synonym.bitkitcore.CJitStateEnum
 import com.synonym.bitkitcore.ClosedChannelDetails
+import com.synonym.bitkitcore.CrossChainTransferStatus
 import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.GetAddressResponse
 import com.synonym.bitkitcore.GetAddressesResponse
@@ -354,6 +355,24 @@ internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
     if (message.isNotEmpty() && !message.isDescriptionHash()) return this
     return copy(message = note)
 }
+
+/**
+ * This USDT send from Spending with the settled delivery another device backed up in [stored], or null when [stored]
+ * settles nothing this row still holds open: a delivery pending, or missing, here takes the stored settled delivery,
+ * its status, delivered amount and transaction, and never the reverse.
+ */
+internal fun LightningActivity.withSettledUsdtDelivery(stored: LightningActivity): LightningActivity? {
+    if (txType != PaymentType.SENT || !invoice.lowercase().startsWith("ethereum:")) return null
+    val delivery = stored.crossChain?.takeIf { it.status !in OPEN_DELIVERY } ?: return null
+    val own = crossChain
+    if (own != null && (own.orderId != delivery.orderId || own.status !in OPEN_DELIVERY)) return null
+    return copy(
+        crossChain = delivery.copy(sourcePubkey = delivery.sourcePubkey ?: own?.sourcePubkey),
+        status = if (status == PaymentState.PENDING) stored.status else status,
+    )
+}
+
+private val OPEN_DELIVERY = setOf(CrossChainTransferStatus.PENDING, CrossChainTransferStatus.REFUND_NEEDED)
 
 private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
 
@@ -1143,6 +1162,20 @@ class ActivityService(
             val updated = existing.v1.withStoredNote(note)
             if (updated == existing.v1) return@background false
             update(activityId, Activity.Lightning(updated))
+            true
+        }
+
+    /**
+     * Stores on the Lightning activity [stored] names the settled USDT delivery another device backed up, as
+     * [withSettledUsdtDelivery] allows, read and written in one Core-queue step as in [setStoredNoteIfEmpty]. Returns
+     * whether the delivery was stored.
+     */
+    suspend fun setStoredSettledUsdtDelivery(stored: LightningActivity): Boolean =
+        ServiceQueue.CORE.background {
+            val existing = getActivityById(walletId = stored.walletId, activityId = stored.id)
+                as? Activity.Lightning ?: return@background false
+            val updated = existing.v1.withSettledUsdtDelivery(stored) ?: return@background false
+            update(stored.id, Activity.Lightning(updated))
             true
         }
 
