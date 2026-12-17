@@ -222,7 +222,7 @@ class PaykitSpendingOnchain(
         attemptId: String,
         savings: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
     ): PaykitRailOnchainStatus {
-        val send = sends.send(attemptId) ?: return PaykitRailOnchainStatus.Pending
+        val send = sends.send(attemptId) ?: return PaykitRailOnchainStatus.NeverSent
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.failed) return PaykitRailOnchainStatus.Failed
         val status = when (send.route) {
@@ -240,7 +240,7 @@ class PaykitSpendingOnchain(
         when (status) {
             is PaykitRailOnchainStatus.Sent -> sends.update(attemptId) { it.copy(txid = status.txid) }
             PaykitRailOnchainStatus.Failed -> sends.update(attemptId) { it.copy(failed = true) }
-            PaykitRailOnchainStatus.Pending -> Unit
+            PaykitRailOnchainStatus.Pending, PaykitRailOnchainStatus.NeverSent -> Unit
         }
         return status
     }

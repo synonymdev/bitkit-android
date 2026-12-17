@@ -5,6 +5,8 @@ import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.ReplyGrant
+import com.synonym.paykit.WalletEvent
+import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -262,6 +264,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(sut.readFeedOnce(wallet))
         verifyBlocking(wallet, never()) { feedWait(any()) }
+    }
+
+    @Test
+    fun `an opened wallet tells the request lists to read it`() = test {
+        runningWallet()
+
+        verify(requests).notifyChanged()
+    }
+
+    @Test
+    fun `a feed read tells the request lists to reload only when it brought events`() = test {
+        val wallet = mock<NativeWallet>()
+        val event = mock<WalletEvent> { on { data } doReturn mock<WalletEventData.Inbox>() }
+        val reports = listOf(emptyList(), listOf(event)).map { events ->
+            mock<WalletReceiveReport> {
+                on { this.events } doReturn events
+                on { more } doReturn true
+            }
+        }
+        whenever(wallet.receive()).thenReturn(reports[0], reports[1])
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+
+        sut.readFeedOnce(wallet)
+        sut.readFeedOnce(wallet)
+
+        verifyBlocking(requests) { afterReceive(wallet, hasEvents = false) }
+        verifyBlocking(requests) { afterReceive(wallet, hasEvents = true) }
     }
 
     @Test
