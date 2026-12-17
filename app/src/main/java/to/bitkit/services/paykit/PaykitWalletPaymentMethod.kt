@@ -98,7 +98,7 @@ sealed interface PaykitRailOnchainStatus {
     /** Ended without paying the payee: nothing went out, or what went out came back. */
     data object Failed : PaykitRailOnchainStatus
 
-    /** The rail holds no send that went out for it: unsent once its `pay` call is over. */
+    /** The rail marked its send refused before anything went out: unsent once its `pay` call is over. */
     data object NeverSent : PaykitRailOnchainStatus
 }
 
@@ -461,7 +461,7 @@ class PaykitWalletPaymentMethod(
             when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
                 PaykitRailOnchainStatus.Failed -> return markFailed(attempt, "on-chain send failed")
-                // Recorded before it is sent, so a send stopped before then, or removed as unsent, went nowhere.
+                // Only the rail's own refusal mark says so: a send without a record, as after a restore, stays pending.
                 PaykitRailOnchainStatus.NeverSent -> return neverSent(attempt)
                 PaykitRailOnchainStatus.Pending, null -> null
             }

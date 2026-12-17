@@ -88,17 +88,27 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
-    fun `a send the rail never recorded is never sent`() = runTest {
+    fun `a send with no record, as after a restore onto a fresh store, stays pending`() = runTest {
+        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send the rail refused before it went out is never sent`() = runTest {
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+
+        sut.noteNotSent(ATTEMPT)
+
         assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
     }
 
     @Test
-    fun `a savings send that never went out ends failed`() = runTest {
+    fun `a savings send keeps the prepared transaction's txid from before it goes out`() = runTest {
         sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
 
-        sut.noteSavingsUnsent(ATTEMPT)
+        sut.noteSavingsPrepared(ATTEMPT, TXID)
 
-        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+        assertEquals(TXID, sends().send(ATTEMPT)?.candidateTxid)
+        assertFailsWith<PaykitRailNotSent> { sut.noteSavingsPrepared("unknown", TXID) }
     }
 
     @Test
@@ -111,6 +121,17 @@ class PaykitSpendingOnchainTest {
         assertEquals(listOf(TXID), onTxid)
         assertTrue(spending().isSent(TXID))
         verify(swaps, never()).route(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a spark withdrawal refused with no swap to fall back on is marked never sent`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.failure(SparkError.WithdrawalNotSent()))
+
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
     }
 
     @Test
@@ -177,14 +198,14 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
-    fun `a refused hold invoice drops the swap and its record`() = runTest {
+    fun `a refused hold invoice drops the swap and marks its send never sent`() = runTest {
         stubSwap()
         whenever(holds.payHold(HOLD)).thenAnswer { throw PaykitRailNotSent("refused") }
 
         assertFailsWith<PaykitRailNotSent> { send() }
 
         verify(swaps).dropFailedSwap(SWAP_ID)
-        assertNull(sends().send(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
     }
 
     @Test

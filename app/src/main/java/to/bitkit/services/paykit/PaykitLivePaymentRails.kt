@@ -236,14 +236,15 @@ class PaykitLivePaymentRails @Inject constructor(
         onTxid: suspend (String) -> Unit,
     ): String {
         if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
-        // Saved right before the wallet is asked to send: its record is the marker that the send was dispatched, so
-        // only an attempt without one surely never went out.
+        // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
+        // restart finds the send; only a refusal marks it never sent.
         spending.beginSavingsSend(attemptId, address, sats)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,
             sats = sats,
             speed = TransactionSpeed.Custom(satsPerVbyte),
+            onPrepared = { txid -> spending.noteSavingsPrepared(attemptId, txid) },
             onBroadcast = { txid ->
                 broadcast = txid
                 spending.noteSavingsBroadcast(attemptId, txid)
@@ -256,7 +257,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 throw PaykitRailInDoubt()
             }
             if (it is OnchainSendBlockedError || broadcast == null) {
-                spending.noteSavingsUnsent(attemptId)
+                spending.noteNotSent(attemptId)
                 Logger.warn("Refused Paykit on-chain send before broadcast", it, context = TAG)
                 throw PaykitRailNotSent("on-chain send not sent")
             }
@@ -276,12 +277,12 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus =
         spending.status(attemptId) { send ->
+            // A send with no txid noted stays pending: the txid is saved before the transaction goes out, so only a
+            // send stopped before that is without one, and only its refusal mark says it never went out.
+            val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            // A send with no txid noted stays pending: its record was saved right before it went to the wallet, so it
-            // may have gone out, and only a missing record proves it never did.
-            val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
             savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
 
