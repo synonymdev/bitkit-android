@@ -12,8 +12,8 @@ import javax.inject.Provider
 
 /**
  * Offers once to install Bitkit on a connected Wear OS watch that has none, when the phone holds a wallet
- * (`docs/wear.md`, Pairing › Install prompt). Only while the watch link is enabled, so never on mainnet; the link
- * repository is not created otherwise.
+ * (`docs/wear.md`, Pairing › Install prompt). Only while new pairings are allowed
+ * ([SettingsStore.isWatchLinkEnabled]); the link repository is not created for it otherwise.
  */
 class WatchInstallTimedSheet @Inject constructor(
     private val settingsStore: SettingsStore,

@@ -982,3 +982,10 @@ builds (`assembleDevRelease` of both apps with a local keystore).
       install Bitkit on it): the prompt shows within a few seconds, without leaving Home. After Later, wipe the
       phone's wallet, create one and restart the phone app: the prompt shows again.
     - Not run yet.
+15. **Switch off with a watch paired (mainnet).** Mainnet builds, the watch's with `WEAR_MAINNET=true`, dev mode on and
+    Dev Settings › Watch › Enable Watch on Mainnet on, paired as in test 2 or 3 with a throwaway wallet without funds.
+    Turn the switch off, then restart the phone app.
+    - Expected: Settings › General › Watch still names the watch, and a settings change such as QuickPay still
+      reaches it. Unpair erases the watch's wallet; the row is gone once the sheet is closed, and no pair prompt shows.
+    - 15a. The same with dev mode turned off instead of the switch.
+    - Not run yet over the Data Layer.

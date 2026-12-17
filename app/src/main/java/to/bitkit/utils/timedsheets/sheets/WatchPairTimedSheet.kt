@@ -18,8 +18,8 @@ import javax.inject.Provider
  * Offers to pair a connected Wear OS watch that has Bitkit, when the phone holds a wallet and no watch is paired
  * (`docs/wear.md`, Pairing › Pair prompt). Later or any other dismissal notes that watch, so it is not offered
  * again. Pair notes it only once the pairing succeeded, so a pairing that failed, as without a PIN, lets the prompt
- * return on the next app start; unpairing does not offer it again. Only while the watch link is enabled, so never
- * on mainnet; the link repository is not created otherwise.
+ * return on the next app start; unpairing does not offer it again. Only while new
+ * pairings are allowed ([SettingsStore.isWatchLinkEnabled]); the link repository is not created for it otherwise.
  */
 class WatchPairTimedSheet @Inject constructor(
     private val settingsStore: SettingsStore,

@@ -300,8 +300,9 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `turning new pairings off during a pairing drops the watch's answer, so nothing pairs`() = test {
+    fun `a pairing that sends the wallet finishes when new pairings turn off, so the phone keeps the watch`() = test {
         setUp()
+        hasWatchWallet = false
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
         sut.startPairing()
@@ -310,11 +311,12 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         session.confirmShown()
         sut.confirmPairing(code, isAuthenticated = true)
+        watch.await()
         runCurrent()
 
-        assertNull(store.load())
-        sut.cancelPairing()
-        watch.cancel()
+        assertEquals(1, storedSeeds.size)
+        assertTrue(assertNotNull(store.load()).isSeedTransferred)
+        assertEquals(WatchPairingStatus.Paired, sut.pairing.value)
     }
 
     @Test

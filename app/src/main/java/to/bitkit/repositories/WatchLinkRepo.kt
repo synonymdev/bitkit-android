@@ -403,9 +403,15 @@ class WatchLinkRepo internal constructor(
             .onFailure { Logger.warn("Failed to forget the watch", it, context = TAG) }
     }
 
+    /**
+     * A pairing that runs finishes also once new ones are off: the watch may hold the wallet already, so dropping its
+     * answer would leave it out of the phone's reach.
+     */
+    private fun isPairingRunning(): Boolean = synchronized(lock) { session != null }
+
     private suspend fun onPacket(packet: LinkPacket) {
         runSuspendCatching {
-            if (gate.isActive.first()) {
+            if (isPairingRunning() || gate.isActive.first()) {
                 link.onPacket(packet)
             } else {
                 Logger.debug("Ignored a packet at '${packet.path}' with the watch link off", context = TAG)
