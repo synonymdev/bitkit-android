@@ -413,16 +413,28 @@ class WalletRepo @Inject constructor(
     private suspend fun requestTags(): RequestTags {
         val generation = tagGeneration.get()
         val cleared = clearedReceiveAddress.get()
-        val tags = listOfNotNull(paymentId(), cleared).distinct().flatMap {
-            preActivityMetadataRepo.getPreActivityMetadata(it, searchByAddress = false).getOrNull()?.tags.orEmpty()
-        }.distinct()
-        return RequestTags(tags, cleared, generation)
+        val tagsById = listOfNotNull(paymentId(), cleared).distinct().associateWith { readTags(it) }
+        return RequestTags(tagsById, cleared, generation)
     }
 
-    private data class RequestTags(val tags: List<String>, val cleared: String?, val generation: Long)
+    private suspend fun readTags(paymentId: String): List<String>? =
+        preActivityMetadataRepo.getPreActivityMetadata(paymentId, searchByAddress = false).getOrNull()?.tags
+
+    /** The current request's tags by payment id, read again when saved, so a tag edited meanwhile is kept. */
+    private data class RequestTags(
+        val tagsById: Map<String, List<String>?>,
+        val cleared: String?,
+        val generation: Long,
+    )
+
+    // A row the new request already replaced keeps the tags it had when first read
+    private suspend fun RequestTags.read(): List<String> = tagsById.flatMap { (paymentId, tags) ->
+        readTags(paymentId) ?: tags.orEmpty()
+    }.distinct()
 
     private suspend fun persistPreActivityMetadata(paymentId: String, request: RequestTags, bip21Url: String) {
         val cleared = request.cleared
+        val carried = request.read()
         val onChainAddress = getOnchainAddress()
         val paymentHash = runCatching {
             when (val decoded = coreService.decode(bip21Url)) {
@@ -431,13 +443,16 @@ class WalletRepo @Inject constructor(
                 else -> null
             }
         }.getOrNull()
+        // The request's tags join those this payment id's own row holds now, such as an earlier save of this request
+        // or a tag added after a reset. Tags a reset ended since they were read stay ended.
+        val own = readTags(paymentId).orEmpty()
+        val tags = (own + carried.takeIf { request.generation == tagGeneration.get() }.orEmpty()).distinct()
 
         val preActivityMetadata = PreActivityMetadata(
             walletId = WalletScope.default,
             paymentId = paymentId,
             createdAt = nowTimestamp().toEpochMilli().toULong(),
-            // Tags a reset ended since they were read stay ended
-            tags = request.tags.takeIf { request.generation == tagGeneration.get() }.orEmpty(),
+            tags = tags,
             paymentHash = paymentHash,
             txId = null,
             address = onChainAddress,

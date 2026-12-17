@@ -1901,6 +1901,97 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tag added while the replacement takes its address is kept`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        var stored = taggedMetadata(ADDRESS, "rent")
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false) }
+            .doSuspendableAnswer { Result.success(stored) }
+        val allocate = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            allocate.await()
+            Result.success(ADDRESS_NEW)
+        }
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+
+        val replacing = async { sut.replaceReusableReceiveAddress() }
+        testScheduler.runCurrent()
+        stored = stored.copy(tags = listOf("rent", "coffee"))
+        allocate.complete(Unit)
+
+        assertTrue(replacing.await().isSuccess)
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(listOf("rent", "coffee"), metadata.firstValue.tags)
+    }
+
+    @Test
+    fun `a replacement keeps the tags of a request row replaced while it took its address`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        var stored: PreActivityMetadata? = taggedMetadata(ADDRESS, "rent")
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false) }
+            .doSuspendableAnswer { Result.success(stored) }
+        val allocate = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            allocate.await()
+            Result.success(ADDRESS_NEW)
+        }
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+
+        val replacing = async { sut.replaceReusableReceiveAddress() }
+        testScheduler.runCurrent()
+        // Saving a request for the same address replaces its row.
+        stored = null
+        allocate.complete(Unit)
+
+        assertTrue(replacing.await().isSuccess)
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(listOf("rent"), metadata.firstValue.tags)
+    }
+
+    @Test
+    fun `a request saved twice keeps the tags of both saves`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        var stored: PreActivityMetadata? = taggedMetadata(ADDRESS, "rent")
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false) }
+            .doSuspendableAnswer { Result.success(stored) }
+        // The new request's row, saved earlier and tagged since.
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(ADDRESS_NEW, false) }
+            .doSuspendableAnswer { Result.success(taggedMetadata(ADDRESS_NEW, "coffee")) }
+        val allocate = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            allocate.await()
+            Result.success(ADDRESS_NEW)
+        }
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+
+        val replacing = async { sut.replaceReusableReceiveAddress() }
+        testScheduler.runCurrent()
+        stored = null
+        allocate.complete(Unit)
+
+        assertTrue(replacing.await().isSuccess)
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(listOf("coffee", "rent"), metadata.firstValue.tags)
+    }
+
+    @Test
     fun `a replacement saves no tags a reset ended while it ran`() = test {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)

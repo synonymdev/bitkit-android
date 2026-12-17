@@ -969,7 +969,10 @@ class BackupRepo @Inject constructor(
         ceilings: Map<String, Int>,
         addresses: Set<String>,
     ) {
-        if (ceilings == local.privatePaykitHighestReservedReceiveIndexByAddressType.orEmpty() &&
+        // Compared with the ceilings already restored, not this device's own reservations: an index the other device
+        // reserved below this device's own ceiling still retires the address Receive shows.
+        val restored = privatePaykitAddressReservationRepo.get().restoredCeilings()
+        if (ceilings.all { (type, index) -> index <= (restored[type] ?: -1) } &&
             addresses == local.publicPaykitLegacyAddresses.orEmpty().toSet()
         ) {
             return
@@ -1227,11 +1230,14 @@ class BackupRepo @Inject constructor(
      * runs out ends the imports it waited for, so later callers go on at once.
      */
     suspend fun awaitReservationImport() {
-        val pending = reservationImports.value
-        if (pending.isEmpty()) return
-        if (withTimeoutOrNull(RESERVATION_IMPORT_WAIT) { reservationImports.first { it.isEmpty() } } != null) return
-        reservationImports.update { it - pending }
-        Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
+        // An import that starts while this waits, such as a merge saving its ceiling, gets one more wait.
+        repeat(2) {
+            val pending = reservationImports.value
+            if (pending.isEmpty()) return
+            if (withTimeoutOrNull(RESERVATION_IMPORT_WAIT) { reservationImports.first { it.isEmpty() } } != null) return
+            reservationImports.update { it - pending }
+            Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
+        }
     }
 
     private suspend fun mergeStoredCopies(session: Any): Boolean = coroutineScope {

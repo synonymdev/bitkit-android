@@ -693,6 +693,24 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a merged ceiling below this device's own reservation still covers the issued receive address`() = test {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address12", index = 12)),
+            Result.success(AddressDerivationInfo(address = "address13", index = 13)),
+        )
+        assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertEquals("address13", sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet()).getOrThrow()
+
+        assertTrue(
+            sut.isUnavailableForReusableReceive("address12"),
+            "Receive still offers index 12, which the other device reserved for a contact",
+        )
+    }
+
+    @Test
     fun `isUnavailableForReusableReceive does not scan restored private receive ceilings by address`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 505),

@@ -184,6 +184,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
      * Raises the reserved index ceilings to another device's and adds its public address exclusions, keeping every
      * reservation of this device. Returns whether anything changed.
      */
+    suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {
+        locked { it.restoredReservedReceiveIndexCeilingsByAddressType }
+    }
+
     suspend fun mergeBackup(
         highestReservedReceiveIndexByAddressType: Map<String, Int>,
         quarantinedPublicAddresses: Set<String>,
@@ -193,7 +197,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 ensurePublicAddressRestoreComplete()
                 quarantineLegacyPublicAddress()
                 val changed = locked { current ->
-                    val ceilings = reservationCeilings(current)
+                    val ceilings = current.restoredReservedReceiveIndexCeilingsByAddressType
                     val raised = highestReservedReceiveIndexByAddressType.filter { (type, index) ->
                         index > (ceilings[type] ?: -1)
                     }
