@@ -25662,7 +25662,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.sendUiState.value.isAmountInputValid)
-        assertTrue(sut.onSendSwipeRelease())
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
     }
 
     @Test
@@ -25823,12 +25823,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
 
-        assertTrue(sut.onSendSwipeRelease())
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
         advanceUntilIdle()
 
         assertEquals(50_000uL, sut.sendUiState.value.amount)
         assertFalse(sut.sendUiState.value.onchainFeeUi.isLoading)
+    }
+
+    @Test
+    fun `a swipe on an amount or fee that a savings sync has replaced since is refused`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(90_000uL))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 50_000u,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        val shown = sut.sendUiState.value
+
+        // The whole refresh ends before the released swipe is handled
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        val refreshed = sut.sendUiState.value
+        assertEquals(90_000uL, refreshed.amount)
+        assertTrue(refreshed.canSwipeToPay())
+        assertFalse(sut.onSendSwipeRelease(shown))
+        val otherFee = refreshed.copy(onchainFeeUi = refreshed.onchainFeeUi.copy(sats = 999L))
+        assertFalse(sut.onSendSwipeRelease(otherFee))
+        assertTrue(sut.onSendSwipeRelease(refreshed))
     }
 
     @Test
@@ -25843,7 +25877,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
 
-        assertFalse(sut.onSendSwipeRelease())
+        assertFalse(sut.onSendSwipeRelease(sut.sendUiState.value))
     }
 
     @Test

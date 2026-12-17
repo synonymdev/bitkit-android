@@ -174,9 +174,11 @@ fun SwipeToConfirm(
                                     }
                                 },
                                 onDragEnd = {
+                                    // What the payer released on, even if the screen changes before this is launched
+                                    val release = currentOnRelease
                                     scope.launch {
                                         if (isConfirming) return@launch
-                                        val swiped = panX.value > maxPanX * 0.8f && currentOnRelease()
+                                        val swiped = panX.value > maxPanX * 0.8f && release()
                                         if (swiped) {
                                             isConfirming = true
                                             panX.animateTo(maxPanX, spring())

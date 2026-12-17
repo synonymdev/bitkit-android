@@ -9396,10 +9396,12 @@ class AppViewModel @Inject constructor(
 
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
-     * not change the amount or fee on screen. Refuses it if one is already changing them.
+     * not change the amount or fee on screen. Refuses it if one is already changing them, or has changed them from what
+     * [shown] had when the payer swiped.
      */
-    fun onSendSwipeRelease(): Boolean {
-        if (!_sendUiState.value.canSwipeToPay()) return false
+    fun onSendSwipeRelease(shown: SendUiState): Boolean {
+        val state = _sendUiState.value
+        if (!state.canSwipeToPay() || state.hasOtherOnchainCostThan(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -9585,6 +9587,9 @@ class AppViewModel @Inject constructor(
             testTag = "InsufficientSavingsToast",
         )
     }
+
+    private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
+        (amount != shown.amount || onchainFeeUi.sats != shown.onchainFeeUi.sats)
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
         payMethod != snapshot.payMethod ||

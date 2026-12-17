@@ -148,7 +148,7 @@ fun SendConfirmScreen(
     isSwipeRunning: Boolean = false,
     onLockChange: (Boolean) -> Unit = {},
     onApprovalChange: (Boolean) -> Unit = {},
-    onSwipeRelease: () -> Boolean = { true },
+    onSwipeRelease: (SendUiState) -> Boolean = { true },
     isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
@@ -243,7 +243,7 @@ fun SendConfirmScreen(
         onClickAddTag = onClickAddTag,
         onClickTag = onClickTag,
         onDismissRetainedSendWarning = { isLoading = false },
-        onSwipeRelease = { onSwipeRelease().also { isSwipeReleased = it } },
+        onSwipeRelease = { onSwipeRelease(uiState).also { isSwipeReleased = it } },
         onSwipeToConfirm = {
             isLoading = true
             isSwipeReleased = false
