@@ -230,11 +230,19 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a relaunch onto the screen loads the profile once initialized before filling the form`() = test {
-        val sut = createSut(notLoadedFirst = true)
+        val sut = createSut(signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0), notLoadedFirst = true)
         advanceUntilIdle()
 
         verifyBlocking(pubkyRepo) { loadProfile() }
         assertEquals("Alice", sut.uiState.value.name)
+    }
+
+    @Test
+    fun `a relaunch onto the screen without a sign-in loads no profile`() = test {
+        createSut(notLoadedFirst = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo, never()) { loadProfile() }
     }
 
     @Test
@@ -354,7 +362,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(createProfile(links)))
         val loaded = ProfileEditBase(createProfile(links), "revision", signIn = signIn)
         if (notLoadedFirst) {
-            whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null), loaded)
+            whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = signIn), loaded)
         } else {
             whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
         }
