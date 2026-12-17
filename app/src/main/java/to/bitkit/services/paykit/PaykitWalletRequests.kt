@@ -17,6 +17,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -115,7 +116,12 @@ class PaykitWalletRequests internal constructor(
 
     private val ordersLock = Any()
     private val outcomesMutex = Mutex()
-    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
+    private val _changes = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     /** Emits when a request or a payment changed, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
@@ -215,7 +221,7 @@ class PaykitWalletRequests internal constructor(
 
     suspend fun decline(id: RequestId) = withContext(ioDispatcher) {
         val wallet = openWallet()
-        PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.cancelRequest(id, null) }
+        PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
         notifyChanged()
     }
 
@@ -293,12 +299,13 @@ class PaykitWalletRequests internal constructor(
             inviteCode = null,
         )
         val sent = runSuspendCatching {
-            PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.sendRequest(peer, draft) }
+            PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.sendRequest(peer, draft) }
         }.getOrElse { error ->
             // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
             // the order to its record.
             if (isNeverSent(error)) {
                 runCatching { mutateOrders { orders -> orders.filterNot { it.id == order.id } } }
+                    .onSuccess { isDropped -> if (isDropped) notifyChanged() }
             }
             throw error
         }
@@ -327,7 +334,7 @@ class PaykitWalletRequests internal constructor(
         if (order(id).record == null) followOrders(wallet)
         // A request whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         val record = order(id).record ?: throw PaykitRequestsError.UnknownRequest()
-        PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) {
+        PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) {
             wallet.cancelSentRequest(record.fromHex(), null)
         }
         mutateOrders { orders ->
@@ -361,6 +368,20 @@ class PaykitWalletRequests internal constructor(
         if (hasEvents) notifyChanged()
     }
 
+    // A retry's receive reads the feed as the service's does, so what it brings is handled and reaches the lists. While
+    // following orders, it leaves them to the pass under way.
+    private suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
+        val hasEvents = wallet.receive().events.isNotEmpty()
+        if (followsOrders) return afterReceive(wallet, hasEvents)
+        runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
+            Logger.warn(
+                "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
+            )
+        }
+        if (hasEvents) notifyChanged()
+    }
+
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {
         if (outcomes.isEmpty()) return@withLock
@@ -384,7 +405,7 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .forEach { record ->
                 runSuspendCatching {
-                    PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) {
+                    PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet, followsOrders = false) }) {
                         wallet.confirmPayment(record.record, null)
                     }
                 }.onSuccess { isChanged = true }.onFailure {
