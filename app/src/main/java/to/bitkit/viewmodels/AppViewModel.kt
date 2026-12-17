@@ -7451,7 +7451,8 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             val isFeeKnown = awaitAutomaticOnchainFee()
             if (generation != sendStateGeneration) return@launch
-            if (!isFeeKnown) {
+            // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores
+            if (!isFeeKnown || !_sendUiState.value.isAmountInputValid) {
                 _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
                 return@launch
             }

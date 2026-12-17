@@ -20108,6 +20108,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `initial onchain subscription payment requires confirmation when savings no longer covers it`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 2_600u)
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = 2_500u,
+                payMethod = SendMethod.ONCHAIN,
+                // The live maximum, read by the refresh it waited for, is below the amount
+                isAmountInputValid = false,
+                isInitialSubscriptionPayment = true,
+                initialSubscriptionPaymentAutoStartPending = true,
+                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            )
+        )
+
+        sut.setSendEvent(SendEvent.StartInitialSubscriptionPayment)
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.initialSubscriptionPaymentNeedsConfirmation)
+        assertFalse(sut.sendUiState.value.shouldAutomaticallyPay)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
     fun `initial onchain subscription payment requires confirmation after manual coin selection`() = test {
         settingsData.value = SettingsData(coinSelectAuto = false)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
