@@ -2,6 +2,11 @@ package to.bitkit.ui.sheets
 
 import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
+import org.lightningdevkit.ldknode.NodeStatus
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
+import to.bitkit.models.NodeLifecycleState
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
@@ -29,12 +34,26 @@ class SendSheetSyncOverlayTest {
     fun `a savings send waits for the first on-chain sync`() {
         val savings = SendUiState(payMethod = SendMethod.ONCHAIN)
 
-        assertTrue(savings.awaitsSavingsSync(hasSyncedSavings = false))
-        assertFalse(savings.awaitsSavingsSync(hasSyncedSavings = true))
-        assertFalse(savings.copy(payMethod = SendMethod.LIGHTNING).awaitsSavingsSync(hasSyncedSavings = false))
-        assertFalse(savings.copy(hardwareWalletId = "jade").awaitsSavingsSync(hasSyncedSavings = false))
-        assertFalse(savings.copy(isPreparedFeeReview = true).awaitsSavingsSync(hasSyncedSavings = false))
-        assertFalse(savings.copy(paykitUsesUsdt = true).awaitsSavingsSync(hasSyncedSavings = false))
+        assertTrue(savings.awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.awaitsSavingsSync(hasSavingsHistory = true))
+        assertFalse(savings.copy(payMethod = SendMethod.LIGHTNING).awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(hardwareWalletId = "jade").awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(isPreparedFeeReview = true).awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(paykitUsesUsdt = true).awaitsSavingsSync(hasSavingsHistory = false))
+    }
+
+    @Test
+    fun `a wallet synced on an earlier run has savings history before this run syncs`() {
+        val synced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        val neverSynced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn null }
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+
+        assertTrue(running.copy(nodeStatus = synced).hasSavingsHistory)
+        assertFalse(running.copy(nodeStatus = synced).hasSyncedSavings)
+        assertFalse(running.copy(nodeStatus = neverSynced).hasSavingsHistory)
+        assertFalse(running.hasSavingsHistory)
+        assertTrue(running.copy(nodeStatus = neverSynced, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
+        assertFalse(LightningState(nodeStatus = synced).hasSavingsHistory)
     }
 
     @Test

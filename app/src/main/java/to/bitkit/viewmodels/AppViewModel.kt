@@ -903,20 +903,12 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // The Savings fee estimated before the first sync is a placeholder, since the wallet had no coins yet
-            lightningRepo.lightningState.map { it.hasSyncedSavings }.distinctUntilChanged().filter { it }.collect {
-                // Read first: a fee review can start while it suspends, so the checks below come after it
-                val coinSelectAuto = settingsStore.data.first().coinSelectAuto
-                if (_currentSheet.value !is Sheet.Send || _sendUiState.value.isPreparedFeeReview) return@collect
-                // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
-                if (coinSelectAuto) {
-                    _sendUiState.update {
-                        val picksAgain = it.hardwareWalletId == null && !it.isPreparedFeeReview
-                        if (picksAgain) it.copy(selectedUtxos = null) else it
-                    }
-                }
-                refreshOnchainSendIfNeeded()
-            }
+            // The fee estimated before the wallet's first sync is a placeholder, since it had no coins yet, and one from
+            // the coins of an earlier run can be out of date once this run has synced
+            lightningRepo.lightningState.map { it.hasSavingsHistory to it.hasSyncedSavings }
+                .distinctUntilChanged()
+                .filter { (hasSavingsHistory, _) -> hasSavingsHistory }
+                .collect { refreshSendAfterSavingsSync() }
         }
         viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
@@ -9334,6 +9326,20 @@ class AppViewModel @Inject constructor(
         job?.cancel()
     }
 
+    private suspend fun refreshSendAfterSavingsSync() {
+        // Read first: a fee review can start while it suspends, so the checks below come after it
+        val coinSelectAuto = settingsStore.data.first().coinSelectAuto
+        if (_currentSheet.value !is Sheet.Send || _sendUiState.value.isPreparedFeeReview) return
+        // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
+        if (coinSelectAuto) {
+            _sendUiState.update {
+                val picksAgain = it.hardwareWalletId == null && !it.isPreparedFeeReview
+                if (picksAgain) it.copy(selectedUtxos = null) else it
+            }
+        }
+        refreshOnchainSendIfNeeded()
+    }
+
     /** Recheck the max sendable, reselect utxos for current amount & speed, then refresh fees using updated utxos */
     private fun refreshOnchainSendIfNeeded(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
@@ -11608,13 +11614,13 @@ data class RetainedSendCheck(
 
 /** Shows the fee of the signed bytes that will go out, and stops it being edited. */
 /**
- * Whether this Savings send waits for the node's first on-chain sync: before it the wallet has no coins, so the fee
- * estimate falls back to a placeholder. A hardware wallet pays from its own coins, a prepared fee review was estimated
+ * Whether this Savings send waits for the wallet's first on-chain sync ever: before it the wallet has no coins, so the
+ * fee estimate falls back to a placeholder. A wallet synced on an earlier run estimates from its stored coins. A hardware wallet pays from its own coins, a prepared fee review was estimated
  * already, and a USDT payment leaves Savings out.
  */
-internal fun SendUiState.awaitsSavingsSync(hasSyncedSavings: Boolean): Boolean =
+internal fun SendUiState.awaitsSavingsSync(hasSavingsHistory: Boolean): Boolean =
     payMethod == SendMethod.ONCHAIN && hardwareWalletId == null && !isPreparedFeeReview && !paykitUsesUsdt &&
-        !hasSyncedSavings
+        !hasSavingsHistory
 
 internal fun SendUiState.withLockedRetainedFee(feeRate: ULong, miningFeeSats: ULong): SendUiState = copy(
     isRetainedHardwarePayment = true,

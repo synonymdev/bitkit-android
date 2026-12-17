@@ -300,7 +300,7 @@ fun SendSheet(
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
     val hasAnyChannels = lightningState.channels.isNotEmpty()
-    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(lightningState.hasSyncedSavings)
+    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(lightningState.hasSavingsHistory)
     val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
     val invoiceSats = sendUiState.decodedInvoice?.amountSatoshis
     val sparkCanPay = sparkCanPayInvoice(
