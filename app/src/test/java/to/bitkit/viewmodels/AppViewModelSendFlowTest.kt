@@ -13640,6 +13640,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a QuickPay invoice that expires after its scan closes instead of offering a swipe`() = test {
+        val bolt11 = "lnbcrt1quickpayexpiresafterscan"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        // Not expired when it was decoded, and past its expiry by the time QuickPay falls back
+        val scannedAt = (Clock.System.now() - 1.days).epochSeconds.toULong()
+        val invoice = lightningInvoice(bolt11, 500u).copy(timestampSeconds = scannedAt, expirySeconds = 60u)
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
+
+        assertFalse(sut.fallBackFromQuickPay())
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `a unified code of an open QuickPay payment scanned while locked never offers savings`() = test {
         val bolt11 = "lnbcrt1quickpayopendeferred"
         val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
@@ -14346,6 +14367,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1fallbacktoreview"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        val invoice = lightningInvoice(bolt11, 500u).copy(timestampSeconds = Clock.System.now().epochSeconds.toULong())
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
         // The spending limit may not be published yet when QuickPay falls back.
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         advanceUntilIdle()

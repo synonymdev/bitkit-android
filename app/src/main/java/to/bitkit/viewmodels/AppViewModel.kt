@@ -9348,13 +9348,17 @@ class AppViewModel @Inject constructor(
      */
     fun fallBackFromQuickPay(): Boolean {
         resetQuickPay()
-        if (_sendUiState.value.decodedInvoice?.isExpired == true) {
+        if (_sendUiState.value.decodedInvoice?.hasExpiredByNow() == true) {
             rejectExpiredInvoiceScan()
             return false
         }
         _sendUiState.update { it.copy(isAmountInputValid = it.isAmountInputValid || it.amount > 0uL) }
         return true
     }
+
+    /** [LightningInvoice.isExpired] is read when the invoice is decoded, so it misses one that expires afterwards. */
+    private fun LightningInvoice.hasExpiredByNow() = isExpired ||
+        timestampSeconds.safe() + expirySeconds.safe() <= Clock.System.now().epochSeconds.toULong()
 
     /**
      * Whether the QuickPay screen may start paying [request] now: the wallet is unlocked and has not locked since
