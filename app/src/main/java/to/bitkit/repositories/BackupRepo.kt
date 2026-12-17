@@ -861,11 +861,13 @@ class BackupRepo @Inject constructor(
      */
     private suspend fun uploadWalletBackup(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
+            check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
             if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
             vssBackupClient.setup().getOrThrow()
             val merged = AtomicReference<ByteArray?>(null)
             val merge: suspend (ByteArray) -> Unit = {
                 if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
+                check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
                 mergeStoredWallet(it)
                 merged.set(it)
             }

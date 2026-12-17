@@ -1304,6 +1304,18 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet backup neither merges nor writes while a wallet restore is incomplete`() = test {
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+        storeWalletCopy(walletCopy(transfers = emptyList()))
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+
+        verifyBlocking(vssBackupClient, never()) { putObject(eq(BackupCategory.WALLET.name), any()) }
+        verify(vssBackupClient, never()).mergeJson(any(), any(), any())
+        verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
+    }
+
+    @Test
     fun `a restore through the retained wallet copy holds it as seen`() = test {
         stubWalletBackup()
         val stored = requireNotNull(vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()).value
