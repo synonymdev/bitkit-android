@@ -9062,10 +9062,11 @@ class AppViewModel @Inject constructor(
         val endLoading = { if (ownsSend()) _sendUiState.update { it.copy(isLoading = false) } }
         val onWithdrawFailed = {
             endLoading()
-            when {
-                isCurrentWithdrawal() -> setSendEffect(SendEffect.NavigateToWithdrawError)
-                // Left for Amount in the same Send: the failure is told without replacing that screen
-                ownsSend() -> toast(
+            if (isCurrentWithdrawal()) {
+                setSendEffect(SendEffect.NavigateToWithdrawError)
+            } else {
+                // The payer left this Confirm or closed its Send: the failure is told without replacing what they see
+                toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.other__lnurl_withdr_error),
                     description = context.getString(R.string.wallet__withdraw_error),

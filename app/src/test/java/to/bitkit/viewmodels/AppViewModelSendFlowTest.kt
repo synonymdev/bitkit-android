@@ -25604,6 +25604,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal failing after its send closed shows an error toast`() = test {
+        val withdraw = LnurlWithdrawData(
+            uri = "lnurl",
+            callback = "https://lnurl.test/withdraw",
+            k1 = "k1-closed",
+            defaultDescription = "withdraw",
+            minWithdrawable = 1_000_000u,
+            maxWithdrawable = 1_000_000u,
+            tag = "withdraw",
+        )
+        val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any())).doSuspendableAnswer { result.await() }
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+        sut.onWithdrawConfirmVisit("confirm")
+        clearInvocations(toastManager)
+
+        sut.sendEffect.test {
+            sut.onConfirmWithdraw()
+            runCurrent()
+            sut.hideSheet()
+            runCurrent()
+            result.complete(Result.failure(Exception()))
+            runCurrent()
+            expectNoEvents()
+        }
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.ERROR, it.type) })
+    }
+
+    @Test
     fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
         for (replacesSheet in listOf(true, false)) {
             val withdraw = LnurlWithdrawData(
