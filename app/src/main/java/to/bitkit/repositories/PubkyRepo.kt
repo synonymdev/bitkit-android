@@ -602,11 +602,13 @@ class PubkyRepo @Inject constructor(
                         require(PubkyPublicKeyFormat.matches(rawPublicKey, pubky)) {
                             "Ring credential does not match '${redacted(pubky)}'"
                         }
-                        stopPaykitWallet()
+                        // The source first: once it is saved, a failure or cancellation from here rolls back to the
+                        // identity before, which signs in again and restarts its wallet.
                         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, reference)
                         // Before the SDK installs the session, which can be of the same identity: a contact save of the
                         // ending sign-in that the SDK runs after it then fails the sign-in check under the SDK lock.
                         moveSignIn(null, publishesKey = false)
+                        stopPaykitWallet()
                         storedIdentityRevision.incrementAndGet()
                         signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
                         sessionInstalled = true
@@ -638,8 +640,12 @@ class PubkyRepo @Inject constructor(
                         hasProfile
                     }
                 }.onFailure {
-                    clearAdoptedSourceIfMatches(reference)
-                    initializeMutex.withLock { resumeSignInAfterAdoption() }
+                    withContext(NonCancellable + ioDispatcher) {
+                        initializeMutex.withLock {
+                            clearAdoptedSourceIfMatches(reference)
+                            resumeSignInAfterAdoption()
+                        }
+                    }
                 }
             } catch (error: CancellationException) {
                 if (!completed) rollBackInterruptedAdoption(reference, sessionInstalled)
@@ -651,9 +657,11 @@ class PubkyRepo @Inject constructor(
     private suspend fun rollBackInterruptedAdoption(reference: String, sessionInstalled: Boolean) {
         withContext(NonCancellable + ioDispatcher) {
             initializeMutex.withLock {
-                if (keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) != reference) return@withLock
-                if (sessionInstalled && !discardAbandonedSession()) clearLocalState()
-                clearAdoptedSourceIfMatches(reference)
+                val source = runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+                if (source.getOrNull() == reference) {
+                    if (sessionInstalled && !discardAbandonedSession()) clearLocalState()
+                    clearAdoptedSourceIfMatches(reference)
+                }
                 resumeSignInAfterAdoption()
             }
         }
@@ -714,16 +722,10 @@ class PubkyRepo @Inject constructor(
     }
 
     /** The current sign-in, for work that must stop once it ends, or null when no identity is signed in. */
-    fun currentSignIn(): PubkySignIn? {
-        // The generation is read first, so a sign-out between the two reads leaves a sign-in that is already over.
-        val generation = signInGeneration.get()
-        val publicKey = _publicKey.value ?: return null
-        return PubkySignIn(publicKey, generation)
-    }
+    fun currentSignIn(): PubkySignIn? = _signIn.value
 
     /** Whether [signIn] has not ended: its identity has not signed out and no other sign-in has started since. */
-    fun isCurrent(signIn: PubkySignIn): Boolean =
-        signInGeneration.get() == signIn.generation && _publicKey.value == signIn.publicKey
+    fun isCurrent(signIn: PubkySignIn): Boolean = _signIn.value == signIn
 
     /** Captures the stored identity across session restoration and expires when that identity is replaced. */
     internal fun storedIdentityGuard(): () -> Boolean {
@@ -1787,7 +1789,9 @@ class PubkyRepo @Inject constructor(
             val result = runSuspendCatching {
                 pubkyService.signOut()
             }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
-            if (result.isSuccess) clearLocalState()
+            // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet starts
+            // again.
+            if (result.isSuccess) clearLocalState() else _publicKey.value?.let { moveSignIn(it, publishesKey = false) }
             result
         }
     }
@@ -1944,16 +1948,21 @@ class PubkyRepo @Inject constructor(
 
     // Every sign-in starts and ends here, so [signIn] shows each change of the generation.
     private fun moveSignIn(next: String?, publishesKey: Boolean) {
-        // First, so the sign-in it replaces has ended before anything of the next one shows, even for the same
-        // identity.
+        // The sign-in first: [currentSignIn] and [isCurrent] read only it, so the one it replaces has ended before
+        // anything of the next one shows, even for the same identity.
         val generation = signInGeneration.incrementAndGet()
-        if (publishesKey) _publicKey.update { next }
         _signIn.update { next?.let { PubkySignIn(it, generation) } }
+        if (publishesKey) _publicKey.update { next }
     }
 
-    // An adoption that failed or stopped leaves the identity before it, if any, signed in under a new sign-in.
-    private fun resumeSignInAfterAdoption() {
-        if (_signIn.value == null) _publicKey.value?.let { moveSignIn(it, publishesKey = false) }
+    // An adoption that failed or stopped leaves the identity before it signed in under a new sign-in, if its session
+    // survived; one whose session went with the failed adoption is signed out here.
+    private suspend fun resumeSignInAfterAdoption() {
+        if (_signIn.value != null) return
+        val publicKey = _publicKey.value ?: return
+        val hasSession = runSuspendCatching { pubkyService.currentPublicKey()?.ensurePubkyPrefix() == publicKey }
+            .getOrDefault(false)
+        if (hasSession) moveSignIn(publicKey, publishesKey = false) else clearLocalState()
     }
 
     private fun continueSignIn(publicKey: String) {
