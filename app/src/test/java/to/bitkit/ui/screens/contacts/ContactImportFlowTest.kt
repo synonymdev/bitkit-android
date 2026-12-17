@@ -4,7 +4,7 @@ import org.junit.Test
 import to.bitkit.models.PubkyProfile
 import kotlin.test.assertEquals
 
-class AddContactValidationResultTest {
+class ContactImportFlowTest {
     private companion object {
         const val VALID_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
 

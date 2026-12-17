@@ -161,8 +161,11 @@ class UsdtService @Inject constructor(
         keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
     )
 
-    suspend fun send(quote: UsdtQuote, submissionDeadline: Instant? = null) = wallet().sendWithDeadline(
-        quote.id,
+    suspend fun send(quote: UsdtQuote, submissionDeadline: Instant? = null) = send(quote.id, submissionDeadline)
+
+    /** Sends the transfer core quoted under [quoteId]. */
+    suspend fun send(quoteId: String, submissionDeadline: Instant? = null) = wallet().sendWithDeadline(
+        quoteId,
         keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw UsdtException.InvalidCredentials(),
         keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
         submissionDeadline?.toString(),

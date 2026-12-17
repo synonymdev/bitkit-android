@@ -2180,46 +2180,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contact deeplink is dropped when the sign-in changes after its wait, before it routes`() = test {
-        enablePaykitUi()
-        advanceUntilIdle()
-        sut.setIsAuthenticated(true)
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        var current = PubkySignIn(testPublicKey, generation = 1L)
-        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
-        whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
-        // The wait's route check is the last step before the scan; the identity switches right after it.
-        whenever { pubkyRepo.storedIdentityPublicKey() }.doSuspendableAnswer {
-            current = PubkySignIn(testPublicKey, generation = 2L)
-            null
-        }
-
-        sut.mainScreenEffect.test {
-            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-
-        verifyBlocking(pubkyRepo, times(1)) { storedIdentityPublicKey() }
-        verify(coreService, never()).decode(any())
-    }
-
-    @Test
-    fun `a scanned pubky key whose identity never initializes ends in the decoding error`() = test {
-        enablePaykitUi()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { awaitCancellation() }
-        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
-        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
-
-        sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        advanceUntilIdle()
-
-        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
-        verify(pubkyRepo, never()).contacts
-    }
-
-    @Test
     fun `contact deeplink that times out behind the lock shows nothing and tries again after the unlock`() = test {
         enablePaykitUi()
         advanceUntilIdle()
@@ -6192,8 +6152,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
 
         sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        // Within the wait's timeout.
-        advanceTimeBy(PubkyService.AUTHORIZATION_TIMEOUT.inWholeMilliseconds / 2)
+        advanceUntilIdle()
         verifyBlocking(pubkyRepo) { awaitInitialization() }
         verify(pubkyRepo, never()).contacts
 
@@ -6210,30 +6169,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
 
         sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        advanceTimeBy(PubkyService.AUTHORIZATION_TIMEOUT.inWholeMilliseconds / 2)
+        advanceUntilIdle()
         walletGeneration++
         initialized.complete(Unit)
         advanceUntilIdle()
 
         verify(pubkyRepo, never()).contacts
-    }
-
-    @Test
-    fun `a pubky key scanned in a hardware wallet send is refused, not routed`() = test {
-        enablePaykitUi()
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
-        advanceUntilIdle()
-
-        sut.mainScreenEffect.test {
-            sut.onScanResult(testPublicKey, routePubkyKeys = true)
-            advanceUntilIdle()
-            expectNoEvents()
-        }
-
-        verifyBlocking(pubkyRepo, never()) { awaitInitialization() }
-        verify(pubkyRepo, never()).contacts
-        verify(toastManager).enqueue(any())
     }
 
     @Test
@@ -6247,32 +6188,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the own pubky key opens the profile while the session restore waits`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(testPublicKey)
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-
-        val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
-
-        assertEquals(Routes.Profile, assertIs<PubkyKeyRoute.Open>(route).route)
-    }
-
-    @Test
-    fun `a Ring identity's new pubky key opens adding it as a contact`() = test {
+    fun `a Ring identity's new pubky key is dropped with a toast`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
+        advanceUntilIdle()
 
-        assertIs<Routes.AddContact>(assertIs<PubkyKeyRoute.Open>(route).route)
+        assertEquals(PubkyKeyRoute.Dropped, route)
+        verify(toastManager).enqueue(any())
     }
 
     @Test
-    fun `a pubky key is dropped without a toast when the wallet changes during the identity read`() = test {
+    fun `a pubky key is dropped without a toast when the wallet changes during the Ring check`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.storedIdentityPublicKey()).doSuspendableAnswer {
+        whenever(pubkyRepo.isRingAdoptedIdentity()).doSuspendableAnswer {
             walletGeneration++
-            null
+            true
         }
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)

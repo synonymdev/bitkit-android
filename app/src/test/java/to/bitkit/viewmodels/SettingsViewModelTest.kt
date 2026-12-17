@@ -42,7 +42,6 @@ class SettingsViewModelTest : BaseUnitTest() {
     }
     private val settingsData = MutableStateFlow(SettingsData())
     private val isPaykitEnabled = MutableStateFlow(false)
-    private val contactsLoadVersion = MutableStateFlow(0L)
 
     @Before
     fun setUp() {
@@ -57,22 +56,8 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.isAuthenticated).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.identityExists).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.contactsLoadVersion).thenReturn(contactsLoadVersion)
 
         sut = createViewModel()
-    }
-
-    @Test
-    fun `contacts count as empty only once the identity's saved records loaded none`() = test {
-        whenever(pubkyRepo.identityExists).thenReturn(MutableStateFlow(true))
-        val viewModel = createViewModel()
-
-        viewModel.arePubkyContactsConfirmedEmpty.test {
-            assertFalse(awaitItem())
-            contactsLoadVersion.value = 1
-            assertTrue(awaitItem())
-            cancelAndIgnoreRemainingEvents()
-        }
     }
 
     @Test

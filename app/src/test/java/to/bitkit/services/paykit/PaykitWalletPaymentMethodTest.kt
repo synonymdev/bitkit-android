@@ -1,0 +1,322 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.Amount
+import com.synonym.paykit.EndpointCandidate
+import com.synonym.paykit.MethodException
+import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.MethodPayment
+import com.synonym.paykit.MethodProof
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import to.bitkit.env.Env
+import to.bitkit.ext.toHex
+import java.io.File
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+
+class PaykitWalletPaymentMethodTest {
+    companion object {
+        private const val INVOICE = "lnbcrt1invoice"
+        private const val HASH = "aa00000000000000000000000000000000000000000000000000000000000000"
+        private const val PREIMAGE = "bb00000000000000000000000000000000000000000000000000000000000000"
+        private const val TXID = "cc00000000000000000000000000000000000000000000000000000000000000"
+        private const val ADDRESS = "bcrt1qpayee"
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val rails = FakeRails()
+    private lateinit var file: File
+    private lateinit var journal: PaykitMethodJournal
+    private lateinit var sut: PaykitWalletPaymentMethod
+
+    private val onchain get() = PaykitBitcoin.onchainIdentifiers(Env.network).first()
+
+    @Before
+    fun setUp() {
+        file = File(folder.root, "method-journal.json")
+        journal = journal()
+        sut = method()
+    }
+
+    private fun journal() = PaykitMethodJournal(
+        PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
+    )
+
+    private fun method() = PaykitWalletPaymentMethod(
+        rails = rails,
+        usdt = null,
+        journal = journal,
+        lightningWait = 50.milliseconds,
+        lightningPoll = 10.milliseconds,
+    )
+
+    private fun payment(endpoint: String, payload: String, sats: ULong = 1_000uL, attemptId: String = "attempt") =
+        MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, "")
+
+    private fun candidate(id: UInt, identifier: String) = EndpointCandidate(id, identifier, "payload")
+
+    @Test
+    fun `selection ranks lightning first then on-chain in the wallet's order`() {
+        rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+        val candidates = listOf(
+            candidate(0u, onchain),
+            candidate(1u, PaykitBitcoin.LIGHTNING_LNURL),
+            candidate(2u, PaykitBitcoin.LIGHTNING_BOLT11),
+        )
+
+        val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+
+        assertEquals(listOf(2u, 1u, 0u), selected.payable)
+        assertTrue(selected.failures.isEmpty())
+    }
+
+    @Test
+    fun `selection offers only the rail the plan chose and the balance covers`() {
+        rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 10_000uL)
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        val candidates = listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11), candidate(1u, onchain))
+
+        val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+
+        assertTrue(selected.payable.isEmpty())
+        assertEquals(listOf(0u, 1u), selected.failures.map { it.id })
+    }
+
+    @Test
+    fun `selection fails unknown endpoints and amounts it can't read`() {
+        rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+
+        val unknown = sut.selectEndpoints(listOf(candidate(0u, "btc-lightning-bolt12")), PaykitBitcoin.amount(1uL))
+        val foreign = sut.selectEndpoints(listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)), Amount("usdt", "1"))
+
+        assertTrue(unknown.payable.isEmpty())
+        assertTrue(foreign.payable.isEmpty())
+    }
+
+    @Test
+    fun `transfer refuses endpoints and amounts the method doesn't pay`() {
+        assertFailsWith<MethodException.NotSubmitted> { sut.transfer("other", "x", PaykitBitcoin.amount(1uL)) }
+        assertFailsWith<MethodException.NotSubmitted> {
+            sut.transfer(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, Amount("usdt", "1"))
+        }
+    }
+
+    @Test
+    fun `a lightning payment is journaled before it is submitted and pays once`() = runTest {
+        rails.onPay = { assertEquals(HASH, journal.attempt("attempt")?.paymentHash) }
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+        val first = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        val repeat = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+
+        assertIs<MethodOutcome.Paid>(first)
+        assertContentEquals(PaykitBitcoin.Proof.lightning(PREIMAGE).json, first.proofJson)
+        assertEquals(5uL, first.paidAtMs)
+        assertIs<MethodOutcome.Paid>(repeat)
+        assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
+    fun `a repeat of an open attempt answers pending without sending`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
+    fun `lnurl pays the invoice it gives for the exact amount`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
+
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay", sats = 2uL))
+
+        assertEquals("lnurl1pay" to 2_000uL, rails.lnurlAsked)
+        assertEquals(INVOICE, journal.attempt("attempt")?.bolt11)
+    }
+
+    @Test
+    fun `an lnurl without an invoice fails without sending`() = runTest {
+        rails.invoiceError = PaykitRailNotSent("no invoice")
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay")))
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `a lightning send that left nothing fails the attempt`() = runTest {
+        rails.payError = PaykitRailNotSent("refused")
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `an unanswered lightning send is unknown and stays open until it settles`() = runTest {
+        rails.payError = IllegalStateException("timeout")
+
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+    }
+
+    @Test
+    fun `a lightning payment the rail failed fails the attempt`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+    }
+
+    @Test
+    fun `an on-chain payment without a reviewed fee rate is never sent`() = runTest {
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS)))
+        assertEquals(0, rails.onchainSends)
+    }
+
+    @Test
+    fun `an on-chain payment sends the reviewed plan and proves its txid`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+
+        val outcome = sut.pay(payment(onchain, ADDRESS))
+
+        assertIs<MethodOutcome.Paid>(outcome)
+        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+        assertEquals(Triple(ADDRESS, 1_000uL, 7u), rails.onchainSent)
+    }
+
+    @Test
+    fun `an on-chain send cut short after its txid is paid once the wallet sees it`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u)
+        rails.onchainError = IllegalStateException("crash")
+
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(onchain, ADDRESS)) }
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+
+        rails.sentTxids += TXID
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+    }
+
+    @Test
+    fun `lookup is null only for an attempt the journal never saw`() = runTest {
+        assertNull(sut.payment("unknown"))
+    }
+
+    @Test
+    fun `a paid attempt is read back after a restart`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        rails.lightning = null
+
+        journal = journal()
+        val restarted = method()
+
+        assertIs<MethodOutcome.Paid>(restarted.payment("attempt"))
+    }
+
+    @Test
+    fun `an unreadable journal sends nothing`() = runTest {
+        file.writeText("not json")
+
+        assertFailsWith<MethodException.NotSubmitted> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `verify accepts a preimage of the invoice that arrived and rejects another`() = runTest {
+        val proof = PaykitBitcoin.Proof.lightning(PREIMAGE)
+        val hash = checkNotNull(proof.settlementId).toHex()
+        rails.hash = hash
+        rails.received[hash] = 9L
+        val amount = PaykitBitcoin.amount(1uL)
+
+        assertEquals(9uL, sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
+        rails.hash = HASH
+        assertNull(sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
+    }
+
+    @Test
+    fun `verify accepts a txid paying the address`() = runTest {
+        rails.receivedOnchain = Triple(TXID, ADDRESS, 1_000uL)
+        val proof = PaykitBitcoin.Proof.onchain(TXID).json
+
+        assertEquals(3uL, sut.verify(MethodProof(onchain, ADDRESS, PaykitBitcoin.amount(1_000uL), "a", proof)))
+        assertNull(sut.verify(MethodProof(onchain, "other", PaykitBitcoin.amount(1_000uL), "a", proof)))
+    }
+
+    @Test
+    fun `settlement ID names the proof's settlement`() {
+        val proof = PaykitBitcoin.Proof.onchain(TXID)
+        assertContentEquals(proof.settlementId, sut.settlementId(onchain, proof.json))
+        assertNull(sut.settlementId(onchain, "{}".encodeToByteArray()))
+    }
+
+    private class FakeRails : PaykitPaymentRails {
+        var spendable = PaykitSpendable(0uL, 0uL)
+        var plan: PaykitPaymentPlan? = null
+        var hash: String? = HASH
+        var lightning: PaykitRailPayment? = null
+        var invoiceError: Throwable? = null
+        var payError: Throwable? = null
+        var onchainError: Throwable? = null
+        var onPay: () -> Unit = {}
+        var lnurlAsked: Pair<String, ULong>? = null
+        var lightningSends = 0
+        var onchainSends = 0
+        var onchainSent: Triple<String, ULong, UInt>? = null
+        val sentTxids = mutableSetOf<String>()
+        val received = mutableMapOf<String, Long>()
+        var receivedOnchain: Triple<String, String, ULong>? = null
+
+        override fun spendableSats() = spendable
+        override fun stagedPlan() = plan
+        override fun paymentHash(bolt11: String) = hash
+
+        override suspend fun invoice(lnurl: String, amountMsats: ULong): String {
+            invoiceError?.let { throw it }
+            lnurlAsked = lnurl to amountMsats
+            return INVOICE
+        }
+
+        override suspend fun payLightning(bolt11: String, amountMsats: ULong) {
+            onPay()
+            lightningSends++
+            payError?.let { throw it }
+        }
+
+        override suspend fun lightningPayment(paymentHash: String) = lightning
+
+        override suspend fun sendOnchain(
+            address: String,
+            sats: ULong,
+            satsPerVbyte: UInt,
+            viaSpending: Boolean,
+            onTxid: suspend (String) -> Unit,
+        ): String {
+            onchainSends++
+            onTxid(TXID)
+            onchainError?.let { throw it }
+            onchainSent = Triple(address, sats, satsPerVbyte)
+            return TXID
+        }
+
+        override suspend fun isOnchainSent(txid: String) = txid in sentTxids
+
+        override suspend fun receivedLightning(paymentHash: String) = received[paymentHash]
+
+        override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? =
+            3L.takeIf { receivedOnchain == Triple(txid, address, sats) }
+    }
+}

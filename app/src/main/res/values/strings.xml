@@ -131,7 +131,6 @@
         <item quantity="one">%1$d friend</item>
         <item quantity="other">%1$d friends</item>
     </plurals>
-    <string name="contacts__import_from_pubky">Import from Pubky</string>
     <string name="contacts__import_overview_headline">Found\n&lt;accent&gt;profile &amp; contacts&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit found profile and contacts data connected to pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Select</string>
@@ -148,6 +147,7 @@
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">This contact is no longer saved</string>
     <string name="contacts__pubky">Pubky</string>
+    <string name="contacts__ring_unavailable">Contacts aren\'t available yet for a profile linked from Pubky Ring, which can\'t approve Bitkit payments yet.</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
     <string name="contacts__signer_takeover_confirm">Use This Device</string>
@@ -795,7 +795,9 @@
     <string name="profile__auth_approval_authorize">Authorize</string>
     <string name="profile__auth_approval_authorizing">Authorizing…</string>
     <string name="profile__auth_approval_before_continue">Before you continue</string>
+    <string name="profile__auth_approval_details">Details</string>
     <string name="profile__auth_approval_ok">OK</string>
+    <string name="profile__auth_approval_paykit_access_description">This service will manage your private Paykit data and send Paykit messages for you. Your pubky secret and wallet keys stay private.</string>
     <string name="profile__auth_approval_permissions">Requested permissions</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_approval_service">A service is requesting permission to access and edit your &lt;accent&gt;%1$s&lt;/accent&gt; data.</string>
@@ -843,7 +845,6 @@
     <string name="profile__delete_confirm_description">Deleting your profile removes it from Pubky. Contacts may still retain profile and payment information previously shared with them.</string>
     <string name="profile__delete_confirm_title">Delete Profile?</string>
     <string name="profile__delete_error_description">We couldn\'t delete your profile data. Retry, or disconnect this pubky from Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">This phone isn\'t the one that pays from your contacts yet. Open Contacts and confirm it takes over, then delete the profile again.</string>
     <string name="profile__delete_error_title">Unable to Delete Profile</string>
     <string name="profile__delete_profile">Delete Profile</string>
     <string name="profile__delete_success">Profile deleted</string>
@@ -870,6 +871,9 @@
     <string name="profile__link_error_url_invalid">Enter a valid web link, such as example.com.</string>
     <string name="profile__link_error_url_length">Link must be 300 characters or fewer.</string>
     <string name="profile__nav_title">Profile</string>
+    <string name="profile__pay_contacts_description">Use Bitkit with your contacts to send payments directly, anytime, anywhere.</string>
+    <string name="profile__pay_contacts_headline">Let your\ncontacts\n&lt;accent&gt;pay you&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Pay Contacts</string>
     <string name="profile__pubky_copied">pubky copied to clipboard</string>
     <string name="profile__public_key">Public Key</string>
     <string name="profile__restore_nav_title">Restore Profile</string>
@@ -1550,6 +1554,19 @@
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
+    <string name="wallet__payment_request_blocked">You blocked this contact. Pay their request anyway?</string>
+    <string name="wallet__payment_request_confirm_title">Pay this request?</string>
+    <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
+    <string name="wallet__payment_request_held_after_restore">This request was held when your wallet was restored, and the contact may have canceled it. Pay it anyway?</string>
+    <string name="wallet__payment_request_may_be_paid">An earlier payment of this request may already have gone through. Paying again could pay it twice.</string>
+    <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
+    <string name="wallet__payment_request_other_wallet_failed">Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.</string>
+    <string name="wallet__payment_request_paid">Your payment went through.</string>
+    <string name="wallet__payment_request_pay_from">Pay from</string>
+    <string name="wallet__payment_request_priced_by_rate">The amount of this request depends on an exchange rate. Pay it at the current rate?</string>
+    <string name="wallet__payment_request_refused">This request can\'t be paid right now. Nothing was sent.</string>
+    <string name="wallet__payment_request_still_pending">An earlier payment of this request is still pending. Paying again could pay it twice.</string>
+    <string name="wallet__payment_request_transfer">Your wallet would pay a different amount or asset than this request asks for. Pay anyway?</string>
     <string name="wallet__payment_restored_invoice">Bitkit can\'t confirm this invoice wasn\'t paid before you restored your wallet. Please request a new invoice.</string>
     <string name="wallet__payment_failed_description">Your instant payment failed. Please try again.</string>
     <string name="wallet__payment_invoice_request_expired">This Lightning invoice request expired. Please request a new invoice.</string>

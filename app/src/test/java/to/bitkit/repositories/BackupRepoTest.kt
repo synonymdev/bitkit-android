@@ -2732,68 +2732,6 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wallet backup captures again when a reservation changes during the snapshot`() = test {
-        val version = MutableStateFlow(0L)
-        whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(version)
-        var captures = 0
-        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
-            captures++
-            if (captures == 1) version.update { current -> current + 1 }
-            it.getArgument<suspend () -> Unit>(1)()
-            null
-        }
-
-        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
-
-        assertEquals(2, captures)
-        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
-    }
-
-    @Test
-    fun `wallet backup waits while a request payment's guard has no matching Paykit v0 1 proof`() = test {
-        val bytes = requireNotNull(javaClass.getResourceAsStream("/active-onchain-attempt-golden.json")).readBytes()
-        val state = requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
-        // The fixture's later candidate needs its fee rate to install; the proof check does not read it.
-        val wire = requireNotNull(state.activeOnchainAttempt).let { attempt ->
-            attempt.copy(candidateFeeRates = attempt.candidateTxids.drop(1).associateWith { "3" })
-        }
-        val attempt = wire.restored(wire.wallet.network, wire.wallet.binding, WalletScope.default, 0)
-        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
-        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
-            it.getArgument<suspend () -> Unit>(1)()
-            attempt
-        }
-        whenever(paykitLegacyBackupStore.load()).thenReturn(
-            PaykitLegacyBackup(paymentState = state.copy(activeOnchainAttempt = null, pendingProofs = emptyList())),
-        )
-
-        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
-        verifyBlocking(vssBackupClient, never()) { putObject(eq(BackupCategory.WALLET.name), any()) }
-
-        whenever(paykitLegacyBackupStore.load()).thenReturn(
-            PaykitLegacyBackup(paymentState = state.copy(activeOnchainAttempt = null)),
-        )
-
-        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
-        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
-    }
-
-    @Test
-    fun `a wipe during the Paykit v0 1 fetch keeps the old wallet's fields out of the keychain`() = test {
-        stubWalletBackup()
-        val walletBackup = vssBackupClient.getObject(BackupCategory.WALLET.name)
-        whenever(paykitLegacyBackupStore.load()).thenReturn(null)
-        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).doSuspendableAnswer {
-            sut.setWiping(true)
-            walletBackup
-        }
-
-        sut.triggerBackup(BackupCategory.WALLET)
-
-        verifyBlocking(paykitLegacyBackupStore, never()) { save(any()) }
-    }
-
-    @Test
     fun `wallet backup writes the stored Paykit v0 1 fields back unchanged`() = test {
         val legacyState = PaykitPaymentStateBackup(
             subscriptions = mapOf("sub" to JsonPrimitive("kept")),

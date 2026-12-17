@@ -1798,11 +1798,6 @@ class AppViewModel @Inject constructor(
             // A Pubky key opens its contact, which comes with Paykit payments; Continue routes it only then.
             if (!PaykitFeatureFlags.arePaymentsAvailable) return
             addressValidationJob = viewModelScope.launch {
-                // A hardware wallet pays on-chain only, so it refuses a contact as any other target it can't pay.
-                if (activeHardwareWalletId != null) {
-                    delay(ADDRESS_VALIDATION_DEBOUNCE_MS)
-                    return@launch showHardwareOnchainOnlyValidationError()
-                }
                 if (isPaykitUiEnabledFromSettings()) _sendUiState.update { it.copy(isAddressInputValid = true) }
             }
             return
@@ -2195,8 +2190,7 @@ class AppViewModel @Inject constructor(
             scanMutex.withLock {
                 try {
                     if (!canPrepareSend(walletGeneration)) return@withLock
-                    var awaitedContacts: AwaitedContacts? = null
-                    if (!awaitPubkyDeeplinkInitialization(deferrable) { awaitedContacts = it }) return@withLock
+                    if (!awaitPubkyDeeplinkInitialization(deferrable)) return@withLock
                     if (!canPrepareSend(walletGeneration)) return@withLock
                     if (deferLockedScan(deferrable)) return@withLock
                     if (startDelay > Duration.ZERO) delay(startDelay)
@@ -2206,9 +2200,7 @@ class AppViewModel @Inject constructor(
                         routePubkyKeys,
                         allowPubkyAuth,
                         suppressQuickPay,
-                        walletGeneration,
-                        // A contact link's contacts were loaded by the wait above; the scan routes on them as is.
-                        awaitedContacts = awaitedContacts,
+                        walletGeneration
                     )
                 } finally {
                     scanLockGeneration = null
@@ -2245,10 +2237,7 @@ class AppViewModel @Inject constructor(
 
     private fun hasActiveUsdtSend(): Boolean = usdtRepo.isSendPresented
 
-    private suspend fun awaitPubkyDeeplinkInitialization(
-        scan: DeferredScan,
-        onContactsLoaded: (AwaitedContacts) -> Unit = {},
-    ): Boolean {
+    private suspend fun awaitPubkyDeeplinkInitialization(scan: DeferredScan): Boolean {
         if (scan.source != ScanSource.DEEPLINK) return true
         val data = scan.data
         val allowPubkyAuth = scan.allowPubkyAuth
@@ -2270,7 +2259,7 @@ class AppViewModel @Inject constructor(
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
                 waitedSignIn = pubkyRepo.currentSignIn()
-                awaitContactDataForDeeplink(isContactLink, PubkyContactLink.publicKey(uri))
+                awaitContactDataForDeeplink(isContactLink)
             } ?: false
             // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
             // identity that left.
@@ -2278,7 +2267,6 @@ class AppViewModel @Inject constructor(
                 Logger.info("Dropped a contact link after the Pubky sign-in ended", context = TAG)
                 return false
             }
-            if (isContactLink && isInitializationReady) onContactsLoaded(AwaitedContacts(waitedSignIn))
             // Locked meanwhile: no toast over the lock screen; the scan is deferred here, so it waits for the unlock
             // and tries again.
             if (!isInitializationReady && isContactLink && deferLockedScan(scan)) return false
@@ -2303,13 +2291,16 @@ class AppViewModel @Inject constructor(
         // Locked during the wait: the link waits for the unlock instead of a toast over the lock screen.
         if (isContactLink && deferLockedScan(scan)) return false
         if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return false
-        // As for a scan: the own key opens the profile, a known contact its detail and a new key the add.
+        // As for a scan: a Pubky Ring identity can't add a contact, but its own profile and known contacts still open.
         val key = PubkyContactLink.publicKey(uri)?.takeIf { isContactLink }
             ?: return canPrepareSend(scan.walletGeneration)
         return pubkyKeyRoute(key, scan.walletGeneration) != PubkyKeyRoute.Dropped
     }
 
-    /** Where a scanned or linked pubky [key] opens; dropped once the wallet changed from [walletGeneration]. */
+    /**
+     * Where a scanned or linked pubky [key] opens. A Pubky Ring identity can't add a contact, so that one is dropped
+     * with a toast, as is any key once the wallet changed from [walletGeneration].
+     */
     @VisibleForTesting
     internal suspend fun pubkyKeyRoute(
         key: String,
@@ -2318,15 +2309,25 @@ class AppViewModel @Inject constructor(
     ): PubkyKeyRoute {
         val route = resolvePastedPubkyRoute(
             input = key,
-            // While the session restore waits, as offline, the stored identity's key still opens the profile.
-            ownPublicKey = pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey(),
+            ownPublicKey = pubkyRepo.publicKey.value,
             contacts = pubkyRepo.contacts.value,
             isPaykitEnabled = isPaykitEnabled,
         )
+        val isRingContactAdd = route is Routes.AddContact && pubkyRepo.isRingAdoptedIdentity()
         // After the last wait, so a wallet changed meanwhile gets nothing of this key.
         if (!canPrepareSend(walletGeneration)) return PubkyKeyRoute.Dropped
+        if (isRingContactAdd) {
+            showRingContactsUnavailableToast()
+            return PubkyKeyRoute.Dropped
+        }
         return route?.let { PubkyKeyRoute.Open(it) } ?: PubkyKeyRoute.None
     }
+
+    private suspend fun showRingContactsUnavailableToast() = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = context.getString(R.string.contacts__ring_unavailable),
+    )
 
     private suspend fun awaitPubkyAuthIdentity() {
         while (pubkyRepo.awaitIdentityReady() == PubkyIdentityReadiness.Unavailable) {
@@ -2340,14 +2341,10 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean, key: String?): Boolean {
+    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean): Boolean {
         if (!isContactLink || pubkyRepo.publicKey.value == null || !PaykitFeatureFlags.arePaymentsAvailable) return true
-        // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
-        if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
-            return true
-        }
-        // A Pubky Ring identity's wallet never opens here: its contacts are the ones Bitkit keeps.
-        if (pubkyRepo.isRingAdoptedIdentity()) return pubkyRepo.refreshContacts()
+        // A Pubky Ring identity's wallet never opens here; the caller explains that instead of waiting.
+        if (pubkyRepo.isRingAdoptedIdentity()) return true
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
         if (!pubkyRepo.awaitContactsAvailable()) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
@@ -3157,7 +3154,6 @@ class AppViewModel @Inject constructor(
         allowPubkyAuth: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
-        awaitedContacts: AwaitedContacts? = null,
     ) = withContext(bgDispatcher) {
         if (!canPrepareSend(walletGeneration)) {
             return@withContext
@@ -3205,51 +3201,15 @@ class AppViewModel @Inject constructor(
 
         if (routePubkyKeys && isPaykitUiEnabledFromSettings()) {
             // The own key and a Ring identity read right only once the identity is restored.
-            // A hardware wallet pays on-chain only, so it refuses a contact as any other target it can't pay.
-            if (activeHardwareWalletId != null && PubkyPublicKeyFormat.normalized(input) != null) {
-                return@withContext rejectHardwarePaymentTarget()
-            }
             if (PubkyPublicKeyFormat.canonicalized(input) != null) {
-                var signIn = awaitedContacts?.signIn
-                // As for a contact link, under one timeout: a saved contact opens its page, not Add, once the
-                // wallet's contacts load; a stalled restore ends in the decoding error instead of holding the scan.
-                val isContactDataReady = awaitedContacts != null ||
-                    withTimeoutOrNull(PubkyService.AUTHORIZATION_TIMEOUT) {
-                        pubkyRepo.awaitInitialization()
-                        signIn = pubkyRepo.currentSignIn()
-                        awaitContactDataForDeeplink(isContactLink = true, key = input)
-                    } ?: false
-                // The user signed out or switched identity meanwhile, since a link's wait too: the scan was for the
-                // identity that left.
-                val hasSignInChanged = if (awaitedContacts != null) {
-                    pubkyRepo.currentSignIn() != awaitedContacts.signIn
-                } else {
-                    signIn?.let { pubkyRepo.isCurrent(it) } == false
-                }
-                if (hasSignInChanged) {
-                    Logger.info("Dropped a scanned pubky key after the Pubky sign-in ended", context = TAG)
-                    return@withContext
-                }
+                pubkyRepo.awaitInitialization()
                 if (!canPrepareSend(walletGeneration)) return@withContext
-                // Without the wallet's contacts a saved contact would open Add, so the scan fails as a link does.
-                if (!isContactDataReady) {
-                    Logger.warn("Failed to load contacts for a scanned pubky key", context = TAG)
-                    actIfCurrent(walletGeneration) {
-                        hideSheet()
-                        toast(
-                            type = Toast.ToastType.ERROR,
-                            title = context.getString(R.string.other__scan_err_decoding),
-                            description = context.getString(R.string.other__scan__error__generic),
-                        )
-                    }
-                    return@withContext
-                }
             }
             when (val route = pubkyKeyRoute(input, walletGeneration)) {
                 PubkyKeyRoute.Dropped -> return@withContext
                 PubkyKeyRoute.None -> Unit
                 is PubkyKeyRoute.Open -> {
-                    hideSheet()
+                    if (currentSheet.value is Sheet.Send) hideSheet()
                     mainScreenEffect(MainScreenEffect.Navigate(route.route)) { canPrepareSend(walletGeneration) }
                     return@withContext
                 }
@@ -6433,9 +6393,6 @@ private data class ScheduledScan(
     val mustComplete: Boolean,
     val walletGeneration: Long?,
 )
-
-/** The sign-in a contact link's wait loaded the contacts under; the link routes only while it lasts. */
-private class AwaitedContacts(val signIn: PubkySignIn?)
 
 private data class DeferredScan(
     val source: ScanSource,
