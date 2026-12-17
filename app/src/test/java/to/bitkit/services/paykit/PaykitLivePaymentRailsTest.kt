@@ -1,6 +1,10 @@
 package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.LnurlPayData
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -13,11 +17,14 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -48,6 +55,9 @@ class PaykitLivePaymentRailsTest {
         private val REPLACEMENT = "dd".repeat(32)
         private val HASH = "aa".repeat(32)
         private const val ATTEMPT = "attempt"
+
+        /** The position of `onPrepared` among `LightningRepo.sendOnChain`'s arguments. */
+        private const val ON_PREPARED = 20
         private val SAVINGS_SEND =
             PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, startedAtMs = 0L)
     }
@@ -243,12 +253,12 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a savings send the wallet still holds as its own stays pending until it notes a txid`() = runTest {
+    fun `a savings send with no txid noted stays pending without reading the wallet`() = runTest {
         val repo = mock<LightningRepo>()
-        whenever(repo.currentOnchainSendAttempt()).thenReturn(attempt(txid = null, candidates = emptyList()))
         val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
 
         assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        verifyBlocking(repo, never()) { currentOnchainSendAttempt() }
     }
 
     @Test
@@ -276,10 +286,44 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `an attempt stopped before its send record was saved was never sent`() = runTest {
-        val sut = rails(mock(), store = sendsStore())
+    fun `an attempt without a send record stays pending, and only a refusal mark makes it never sent`() = runTest {
+        assertEquals(PaykitRailOnchainStatus.Pending, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
 
-        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+        val refused = rails(mock(), store = sendsStore(SAVINGS_SEND.copy(notSent = true)))
+        assertEquals(PaykitRailOnchainStatus.NeverSent, refused.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send that stops once out is found by the txid saved before it went out`() = runTest {
+        val repo = mock<LightningRepo>()
+        val broadcast = CompletableDeferred<Unit>()
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+            ),
+        ).doSuspendableAnswer {
+            it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
+            broadcast.complete(Unit)
+            awaitCancellation()
+        }
+        val sut = rails(repo, store = sendsStore())
+        val send = launch {
+            sut.sendOnchain(SAVINGS_SEND.address, SAVINGS_SEND.sats, 1u, false, null, ATTEMPT, "", onTxid = {})
+        }
+        broadcast.await()
+        send.cancelAndJoin()
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+        whenever(repo.listPaymentsOrNull())
+            .thenReturn(listOf(payment(ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL))))
+
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), sut.onchainSend(ATTEMPT))
     }
 
     private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {
