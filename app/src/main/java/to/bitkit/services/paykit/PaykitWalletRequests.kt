@@ -302,13 +302,20 @@ class PaykitWalletRequests internal constructor(
             }
             throw error
         }
-        val saved = order.copy(
-            requestHash = sent.request?.requestHash?.toHex(),
-            status = PaykitSentRequest.Status.REQUESTED
-        )
-        mutateOrders { orders -> orders.map { if (it.id == saved.id) saved else it } }
+        val requestHash = sent.request?.requestHash?.toHex()
+        // The feed may have followed the order to its record meanwhile: what it found stays.
+        mutateOrders { orders ->
+            orders.map {
+                if (it.id != order.id) return@map it
+                it.copy(
+                    requestHash = it.requestHash ?: requestHash,
+                    status = if (it.status == order.status) PaykitSentRequest.Status.REQUESTED else it.status,
+                )
+            }
+        }
         notifyChanged()
-        return saved
+        return synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == order.id }
+            ?: order.copy(requestHash = requestHash, status = PaykitSentRequest.Status.REQUESTED)
     }
 
     suspend fun sentRequests(): List<PaykitSentRequest> = withContext(ioDispatcher) {
@@ -386,7 +393,7 @@ class PaykitWalletRequests internal constructor(
                 }
             }
         val current = if (isChanged) wallet.payeeActivity() else records
-        mutateOrders { orders ->
+        val isFollowed = mutateOrders { orders ->
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index].let {
                     if (it.requestHash != null) it else it.copy(requestHash = unlinkedRecord(it, current, updated))
@@ -397,7 +404,7 @@ class PaykitWalletRequests internal constructor(
                 updated.toMutableList().apply { set(index, followed) }
             }
         }
-        notifyChanged()
+        if (isFollowed || isChanged) notifyChanged()
     }
 
     /**
@@ -431,9 +438,13 @@ class PaykitWalletRequests internal constructor(
     private fun openContactPay(): PaykitContactPayWallet =
         contactPay()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
 
-    private fun mutateOrders(change: (List<PaykitSentRequest>) -> List<PaykitSentRequest>) = synchronized(ordersLock) {
-        orders.save(change(orders.load()))
-    }
+    // Writes only a change, and says whether there was one.
+    private fun mutateOrders(change: (List<PaykitSentRequest>) -> List<PaykitSentRequest>): Boolean =
+        synchronized(ordersLock) {
+            val current = orders.load()
+            val changed = change(current)
+            (changed != current).also { if (it) orders.save(changed) }
+        }
 
     private fun notifyChanged() {
         _changes.tryEmit(Unit)

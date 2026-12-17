@@ -66,6 +66,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val requests = mock<PaykitWalletRequests>()
+    private val paymentChecks = mock<PaykitPaymentChecks>()
+    private val usdtContacts = mock<PaykitUsdtContacts>()
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -211,14 +213,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `forgetIdentity stops the wallet and drops its enrollment but keeps the store`() = test {
+    fun `forgetIdentity stops the wallet and drops its enrollment and store`() = test {
         val wallet = runningWallet()
 
         sut.forgetIdentity()
 
         verifyBlocking(wallet) { shutdown() }
         verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
-        verify(store, never()).delete()
+        verify(store).delete()
+        verify(paymentChecks).reload()
+        verify(usdtContacts).reload()
         assertNull(sut.nativeWallet)
     }
 
@@ -659,8 +663,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         requests = Lazy { requests },
         rails = Lazy { mock<PaykitLivePaymentRails>() },
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
-        paymentChecks = Lazy { mock<PaykitPaymentChecks>() },
-        usdtContacts = Lazy { mock<PaykitUsdtContacts>() },
+        paymentChecks = Lazy { paymentChecks },
+        usdtContacts = Lazy { usdtContacts },
         ioDispatcher = ioDispatcher,
     )
 }

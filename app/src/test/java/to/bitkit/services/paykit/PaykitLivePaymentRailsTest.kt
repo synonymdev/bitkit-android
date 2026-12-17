@@ -25,6 +25,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
+import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
@@ -127,6 +128,26 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a savings send a restart interrupted takes the txid of the wallet's own send of it`() {
+        val send = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, 0L)
+
+        assertEquals(TXID, PaykitLivePaymentRails.savingsCandidate(send, attempt(TXID, listOf(TXID))))
+        assertNull(PaykitLivePaymentRails.savingsCandidate(send.copy(sats = 999uL), attempt(TXID, listOf(TXID))))
+        assertNull(PaykitLivePaymentRails.savingsCandidate(send, null))
+    }
+
+    @Test
+    fun `a refused send went nowhere when no rail knows it, or a one-time invoice's only try failed`() {
+        val failed = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        val pending = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
+
+        assertTrue(PaykitLivePaymentRails.isUnsent(null, isFreshInvoice = false))
+        assertFalse(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = false))
+        assertTrue(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = true))
+        assertFalse(PaykitLivePaymentRails.isUnsent(pending, isFreshInvoice = true))
+    }
+
+    @Test
     fun `a spark failure is not final while the node can't list its payments`() = runTest {
         val repo = mock<LightningRepo>()
         whenever(repo.listPaymentsOrNull()).thenReturn(null)
@@ -216,11 +237,11 @@ class PaykitLivePaymentRailsTest {
         val repo = mock<LightningRepo>()
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         val spark = mock<SparkRepo>()
-        whenever(spark.receivedLightningSats()).thenReturn(mapOf(HASH to 1_000uL))
+        whenever(spark.receivedLightning()).thenReturn(mapOf(HASH to SparkReceivedLightning(1_000uL, 9uL)))
         val sut = rails(repo, spark)
 
         assertNotNull(sut.receivedLightning(HASH, 999_001uL))
-        assertNotNull(sut.receivedLightning(HASH, 1_000_000uL))
+        assertEquals(9_000L, sut.receivedLightning(HASH, 1_000_000uL))
         assertNull(sut.receivedLightning(HASH, 1_000_001uL))
     }
 

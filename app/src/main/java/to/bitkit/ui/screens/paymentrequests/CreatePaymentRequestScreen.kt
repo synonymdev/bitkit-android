@@ -176,7 +176,12 @@ internal fun PaymentRequestAmountContent(
     } else {
         runCatching { PaykitAmount.parseInput(asset, dollars) }.getOrNull()
     }
-    LaunchedEffect(initialAmount) {
+    // Applied once per amount handed in, so a recreation keeps what the user typed since.
+    val initialKey = "${initialAmount.asset}:${initialAmount.atomic}"
+    var appliedInitialKey by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialKey) {
+        if (appliedInitialKey == initialKey) return@LaunchedEffect
+        appliedInitialKey = initialKey
         if (initialAmount.asset == PaykitAsset.BTC) {
             val sats = initialAmount.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
             amountInputViewModel.setSats(sats, currencies)
