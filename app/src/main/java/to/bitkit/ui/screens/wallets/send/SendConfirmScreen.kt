@@ -221,6 +221,11 @@ fun SendConfirmScreen(
     }
     BackHandler(enabled = isLocked) {}
 
+    // Without the node the swipe is replaced before its animation ends, so it never confirms
+    LaunchedEffect(isNodeRunning) {
+        if (!isNodeRunning) isSwipeReleased = false
+    }
+
     val isApproving = isSwipeReleased || isLocked || showBiometrics || uiState.showSanityWarningDialog != null
     DisposableEffect(isApproving) {
         onApprovalChange(isApproving)
