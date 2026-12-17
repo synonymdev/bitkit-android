@@ -16,8 +16,8 @@ class PaykitExceptionExtTest {
     }
 
     @Test
-    fun `only the non-web profile link context of paykit 0_1_1-rc9 is a non-web link rejection`() {
-        // Paykit 0.1.1-rc9, paykit-sdk/src/domain/contacts/pubky_app.rs; update with the Paykit version.
+    fun `only the non-web profile link context of paykit 0_1_1-rc10 is a non-web link rejection`() {
+        // Paykit 0.1.1-rc10, paykit-sdk/src/domain/contacts/pubky_app.rs; update with the Paykit version.
         val context = "Pubky profile link URL must be a canonical http or https URL"
         assertEquals(context, PAYKIT_NON_WEB_PROFILE_LINK_CONTEXT)
         assertTrue(AppError(PaykitException.Protocol("protocol_error", context)).isPaykitNonWebProfileLinkRejected())

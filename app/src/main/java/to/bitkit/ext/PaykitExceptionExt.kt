@@ -12,7 +12,7 @@ private const val SIGNUP_CODE_REJECTED_CODE = "signup_code_rejected"
 private const val STORAGE_ERROR_CODE = "storage_error"
 
 /**
- * Protocol error context Paykit 0.1.1-rc9 raises when a social v1 profile holds a link that is not an http(s) URL
+ * Protocol error context Paykit 0.1.1-rc10 raises when a social v1 profile holds a link that is not an http(s) URL
  * (`paykit-sdk/src/domain/contacts/pubky_app.rs`). Check it again when Paykit is updated.
  */
 internal const val PAYKIT_NON_WEB_PROFILE_LINK_CONTEXT = "Pubky profile link URL must be a canonical http or https URL"
