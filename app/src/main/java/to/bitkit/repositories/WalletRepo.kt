@@ -153,8 +153,11 @@ class WalletRepo @Inject constructor(
             val exit = sparkExitRepo.state
                 .map { Triple(it.inTransferSats, it.outsideExitSats, it.record?.transferId) }
                 .distinctUntilChanged()
-            combine(spark, exit) { _, _ -> }.collect {
-                if (walletExists()) syncBalances()
+            // Retry refreshes walletState after a keychain failure. Observe it so recovery also
+            // refreshes Spending when the Spark and exit balances have not changed again.
+            val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
+            combine(spark, exit, hasWallet) { _, _, exists -> exists }.collect { exists ->
+                if (exists) syncBalances()
             }
         }
     }

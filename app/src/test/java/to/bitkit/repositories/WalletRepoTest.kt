@@ -284,6 +284,39 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `recovered wallet refreshes spending immediately and on subsequent Spark updates`() = test {
+        var readable = false
+        val mnemonic = Keychain.Key.BIP39_MNEMONIC.name
+        whenever(keychain.exists(mnemonic)).thenAnswer {
+            if (!readable) throw KeychainError.FailedToLoad(mnemonic)
+            true
+        }
+        val sparkState = MutableStateFlow(SparkState())
+        clearInvocations(deriveBalanceStateUseCase)
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        sparkState.update { it.copy(balanceSats = 4_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke()
+
+        readable = true
+        sut.setWalletExistsState()
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        sparkState.update { it.copy(balanceSats = 9_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
+
+        sut.resetState()
+        testScheduler.runCurrent()
+        clearInvocations(deriveBalanceStateUseCase)
+        sparkState.update { it.copy(balanceSats = 10_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke()
+    }
+
+    @Test
     fun `a read spark balance that recovers to the shown one syncs balances`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 0uL, keptBalanceSats = 9_000uL))
@@ -300,6 +333,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `funding reaching a running exit syncs balances`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut.setWalletExistsState()
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         testScheduler.runCurrent()
         clearInvocations(deriveBalanceStateUseCase)
@@ -313,6 +347,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `an exit write that leaves the balances alone syncs nothing`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut.setWalletExistsState()
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         testScheduler.runCurrent()
         clearInvocations(deriveBalanceStateUseCase)
