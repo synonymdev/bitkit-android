@@ -3,8 +3,10 @@ package to.bitkit.security
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
@@ -24,6 +26,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.usecases.WipeStep
 import java.io.IOException
 import javax.inject.Provider
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -64,6 +67,34 @@ class PinVerifierTest : BaseUnitTest() {
         assertEquals(PinResult.Correct, sut.verify(PIN))
 
         assertEquals("8", store.attempts)
+    }
+
+    @Test
+    fun `correct last PIN survives a failed counter reset and a cold launch`() = test {
+        store.attempts = "1"
+        var writes = 0
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && ++writes == 2) throw IOException() }
+
+        assertEquals(PinResult.Correct, sut.verify(PIN))
+
+        val restarted = WipeCoordinator(context, testDispatcher, keychain, Provider { walletRepo }, Clock.System)
+        restarted.resumeAtLaunch()
+        testScheduler.runCurrent()
+        verify(walletRepo, never()).wipeWallet(any())
+        assertNull(store.wipePending)
+        assertEquals(WipeState.Idle, restarted.state.value)
+        assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
+        assertEquals(PIN, store.pin)
+    }
+
+    @Test
+    fun `a correct PIN cannot unlock if the counter reset and fallback both fail`() = test {
+        store.attempts = "1"
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
+
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        assertFalse(sut.canUseBiometrics.first())
+        verify(walletRepo, never()).wipeWallet(any())
     }
 
     @Test
@@ -171,6 +202,21 @@ class PinVerifierTest : BaseUnitTest() {
     }
 
     @Test
+    fun `biometrics reads the counter on the IO dispatcher`() = test {
+        val io = StandardTestDispatcher(testScheduler)
+        var dispatcher: ContinuationInterceptor? = null
+        whenever(keychain.pinAttemptsRemaining()).thenReturn(
+            flow {
+                dispatcher = currentCoroutineContext()[ContinuationInterceptor]
+                emit(Env.PIN_ATTEMPTS)
+            }
+        )
+
+        assertTrue(PinVerifier(io, keychain, coordinator).canUseBiometrics.first())
+        assertEquals(io, dispatcher)
+    }
+
+    @Test
     fun `biometrics are disallowed when attempts are exhausted or the gate is up`() = test {
         store.attempts = "3"
         assertTrue(sut.canUseBiometrics.first())
@@ -214,6 +260,16 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertNotNull(store.wipePending)
         verify(walletRepo).wipeWallet(any())
+    }
+
+    @Test
+    fun `a PIN removed between the presence check and read costs no attempt`() = test {
+        store.attempts = "1"
+        whenever(keychain.loadString(Keychain.Key.PIN.name)).thenReturn(null)
+
+        assertEquals(PinResult.Unavailable, sut.verify(WRONG_PIN))
+        assertEquals("1", store.attempts)
+        verify(walletRepo, never()).wipeWallet(any())
     }
 
     @Test

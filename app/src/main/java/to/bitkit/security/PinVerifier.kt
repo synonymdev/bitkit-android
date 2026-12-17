@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
@@ -56,7 +57,7 @@ class PinVerifier @Inject constructor(
                 true
             }
         emitAll(attempts)
-    }
+    }.flowOn(ioDispatcher)
 
     /** False while a wipe is pending or unverifiable, or once the PIN attempts are used up or cannot be read. */
     val canUseBiometrics: Flow<Boolean> = combine(wipeCoordinator.state, storedAttempts) { wipeState, attempts ->
@@ -89,6 +90,7 @@ class PinVerifier @Inject constructor(
         // A PIN that cannot be read is not counted, as a correct entry could never succeed against it
         val storedPin = runSuspendCatching { keychain.loadString(Keychain.Key.PIN.name) }
             .getOrElse { return unavailable("Failed to read PIN", it) }
+            ?: return unavailable("PIN disappeared during verification", AppError("No PIN set"))
         // Recorded before comparing, so no guess is ever compared without counting
         runSuspendCatching { saveAttempts(attemptsRemaining - 1) }
             .getOrElse { return unavailable("Failed to record PIN attempt", it) }
@@ -96,8 +98,15 @@ class PinVerifier @Inject constructor(
     }
 
     private suspend fun accept(): PinResult {
-        runSuspendCatching { saveAttempts(Env.PIN_ATTEMPTS) }
-            .onFailure { Logger.warn("Failed to reset PIN attempts", it, context = TAG) }
+        runSuspendCatching { saveAttempts(Env.PIN_ATTEMPTS) }.onFailure { error ->
+            Logger.warn("Failed to reset PIN attempts", error, context = TAG)
+            // A missing counter grants the full allowance. Deletion does not need encryption and
+            // avoids accepting a correct last PIN with a persisted zero that would wipe on restart.
+            runSuspendCatching {
+                keychain.delete(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)
+                check(keychain.loadPinAttemptsRemaining() == Env.PIN_ATTEMPTS)
+            }.getOrElse { return unavailable("Failed to clear PIN attempts", it) }
+        }
         return PinResult.Correct
     }
 

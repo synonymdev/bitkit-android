@@ -47,6 +47,10 @@ internal class InMemoryKeychain {
             beforeWrite(it.getArgument(0))
             set(it.getArgument(0), it.getArgument(1))
         }
+        whenever { keychain.delete(any()) }.doSuspendableAnswer {
+            beforeWrite(it.getArgument(0))
+            set(it.getArgument(0), null)
+        }
         whenever(keychain.pinAttemptsRemaining()).thenReturn(attemptsRemaining.map { decodePinAttemptsRemaining(it) })
     }
 

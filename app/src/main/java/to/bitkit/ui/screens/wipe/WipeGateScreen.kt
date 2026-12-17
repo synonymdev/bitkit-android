@@ -40,14 +40,16 @@ import to.bitkit.ui.theme.Colors
 
 @Composable
 fun WipeGateScreen(
+    isChannelMigrationPending: () -> Boolean,
     modifier: Modifier = Modifier,
     viewModel: WipeGateViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    Content(
+    WipeGateContent(
         uiState = uiState,
+        isChannelMigrationPending = isChannelMigrationPending,
         onClickRetry = viewModel::onRetry,
         onConfirmReset = viewModel::onReset,
         onClickExportLogs = { viewModel.zipLogsForSharing { context.shareZipFile(it) } },
@@ -56,12 +58,13 @@ fun WipeGateScreen(
 }
 
 @Composable
-private fun Content(
+internal fun WipeGateContent(
     uiState: WipeGateUiState,
     onClickRetry: () -> Unit,
     onConfirmReset: () -> Unit,
     onClickExportLogs: () -> Unit,
     modifier: Modifier = Modifier,
+    isChannelMigrationPending: () -> Boolean = { false },
 ) {
     // The launch check is quick, so the gate stays blank rather than flash a message
     if (uiState.mode == WipeGateMode.CHECKING) {
@@ -73,7 +76,7 @@ private fun Content(
         return
     }
 
-    var showResetDialog by remember { mutableStateOf(false) }
+    var resetDescription by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -153,9 +156,13 @@ private fun Content(
 
         if (uiState.mode == WipeGateMode.BLOCKED) {
             VerticalSpacer(16.dp)
+            val description = stringResource(R.string.security__reset_dialog_desc)
+            val warning = stringResource(R.string.security__reset_dialog_channel_migration)
             SecondaryButton(
                 text = stringResource(R.string.security__reset_button_reset),
-                onClick = { showResetDialog = true },
+                onClick = {
+                    resetDescription = if (isChannelMigrationPending()) "$description\n\n$warning" else description
+                },
                 testTag = "WipeGateReset",
             )
         }
@@ -171,16 +178,16 @@ private fun Content(
         VerticalSpacer(16.dp)
     }
 
-    if (showResetDialog) {
+    resetDescription?.let { description ->
         AppAlertDialog(
             title = stringResource(R.string.security__reset_dialog_title),
-            text = stringResource(R.string.security__reset_dialog_desc),
+            text = description,
             confirmText = stringResource(R.string.security__reset_confirm),
             onConfirm = {
-                showResetDialog = false
+                resetDescription = null
                 onConfirmReset()
             },
-            onDismiss = { showResetDialog = false },
+            onDismiss = { resetDescription = null },
         )
     }
 }
@@ -189,7 +196,7 @@ private fun Content(
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        Content(uiState = WipeGateUiState(), onClickRetry = {}, onConfirmReset = {}, onClickExportLogs = {})
+        WipeGateContent(uiState = WipeGateUiState(), onClickRetry = {}, onConfirmReset = {}, onClickExportLogs = {})
     }
 }
 
@@ -197,7 +204,7 @@ private fun Preview() {
 @Composable
 private fun Preview2() {
     AppThemeSurface {
-        Content(
+        WipeGateContent(
             uiState = WipeGateUiState(mode = WipeGateMode.FAILED, failedStep = "LDK_STORAGE"),
             onClickRetry = {},
             onConfirmReset = {},
@@ -210,7 +217,7 @@ private fun Preview2() {
 @Composable
 private fun Preview3() {
     AppThemeSurface {
-        Content(
+        WipeGateContent(
             uiState = WipeGateUiState(mode = WipeGateMode.BLOCKED),
             onClickRetry = {},
             onConfirmReset = {},

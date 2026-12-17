@@ -176,7 +176,7 @@ class MainActivity : FragmentActivity() {
                     isShowingMigrationLoading = isShowingMigrationLoading,
                     walletExists = walletExists,
                     isRecoveryMode = isRecoveryMode,
-                    wipeGate = { WipeGateScreen() },
+                    wipeGate = { WipeGateScreen(isChannelMigrationPending = appViewModel::isChannelMigrationPending) },
                     criticalUpdate = {
                         val lifecycle = LocalLifecycleOwner.current.lifecycle
                         DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
