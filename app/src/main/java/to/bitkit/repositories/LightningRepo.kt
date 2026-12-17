@@ -207,6 +207,7 @@ class LightningRepo @Inject constructor(
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
+    private val successfulSyncs = AtomicLong(0)
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
@@ -1212,11 +1213,16 @@ class LightningRepo @Inject constructor(
                         lastSuccessfulSyncAt = System.currentTimeMillis(),
                     )
                 }
+                successfulSyncs.incrementAndGet()
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
-        }.also {
-            _lightningState.update { state -> state.copy(isSyncingWallet = false) }
+        }.also { result ->
+            // A failure is recorded before the lock is released, so a send waiting on the lock sees it
+            val error = result.exceptionOrNull()?.takeUnless { it is CancellationException }
+            _lightningState.update { state ->
+                state.copy(isSyncingWallet = false, lastSyncError = error ?: state.lastSyncError)
+            }
             syncMutex.unlock()
         }.onFailure {
             if (it is CancellationException) {
@@ -1224,7 +1230,6 @@ class LightningRepo @Inject constructor(
                 if (syncPending.getAndSet(false)) syncAsync()
                 throw it
             }
-            _lightningState.update { state -> state.copy(lastSyncError = it) }
             startSyncRetryLoopIfNeeded()
         }
     }
@@ -1237,12 +1242,25 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        return sync().fold(
-            onSuccess = { Result.success(Unit) },
-            onFailure = {
-                Result.failure(SyncUnhealthyError())
-            },
-        )
+        val syncsBefore = successfulSyncs.get()
+        while (true) {
+            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, without
+            // asking for another, and goes ahead once a sync that ended after its request succeeded, else syncs itself.
+            if (syncMutex.isLocked) {
+                syncMutex.withLock { }
+            } else {
+                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+                if (run == SyncRun.Synced) return Result.success(Unit)
+                syncMutex.withLock { }
+            }
+            val state = _lightningState.value
+            val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
+            if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
+                // A sync requested while this send held the lock still runs
+                if (syncPending.getAndSet(false)) syncAsync()
+                return Result.success(Unit)
+            }
+        }
     }
 
     /** Clear pending sync flag. Called when manual pull-to-refresh takes priority. */
@@ -2610,7 +2628,12 @@ class LightningRepo @Inject constructor(
         // transfer send-all: skip UTXO selection to avoid LDK buffer; else use passed or auto-selected
         val utxosForSend = when {
             isTransfer && isMaxAmount -> null
-            else -> utxosToSpend ?: determineUtxosToSpend(sats, satsPerVByte)
+            utxosToSpend == null -> determineUtxosToSpend(sats, satsPerVByte)
+            // Coins picked automatically on a review before the sync may be spent by now, so they are picked again;
+            // coins the user picked stay as picked
+            settingsStore.data.first().coinSelectAuto && !areStillSpendable(utxosToSpend) ->
+                determineUtxosToSpend(sats, satsPerVByte)
+            else -> utxosToSpend
         }
 
         Logger.debug("UTXOs selected to spend: $utxosForSend", context = TAG)
@@ -3060,10 +3083,10 @@ class LightningRepo @Inject constructor(
         attempt: OnchainSendAttempt,
         timeout: Duration,
     ): Boolean {
-        // The requested sync runs on the serial LDK queue after any sync already in flight, so its success proves a
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
         // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
         val previousSync = lightningService.status?.latestOnchainWalletSyncTimestamp ?: 0uL
-        // The sync blocks on the LDK queue and ignores cancellation, so it runs apart and the wait keeps its limit.
+        // The sync blocks and ignores cancellation, so it runs apart and the wait keeps its limit.
         val requestedSyncSucceeded = AtomicBoolean(false)
         scope.launch { if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true) }
         withTimeoutOrNull(timeout) {
@@ -3127,6 +3150,13 @@ class LightningRepo @Inject constructor(
         ) {
             finishOnchainSendLocally(attempt)
             onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+        }
+    }
+
+    private suspend fun areStillSpendable(utxos: List<SpendableUtxo>): Boolean {
+        val spendable = lightningService.listSpendableOutputs().getOrNull()?.map { it.outpoint }?.toSet() ?: return true
+        return (utxos.isNotEmpty() && utxos.all { it.outpoint in spendable }).also {
+            if (!it) Logger.info("Picked UTXOs were spent during the sync, picking again", context = TAG)
         }
     }
 
