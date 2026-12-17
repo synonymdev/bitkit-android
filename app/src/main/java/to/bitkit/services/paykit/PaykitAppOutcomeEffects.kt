@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import android.content.Context
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
     private val notify: suspend (Notice) -> Unit,
+    private val swapHoldHash: (attemptId: String) -> String? = { null },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -60,6 +62,7 @@ class PaykitAppOutcomeEffects internal constructor(
         activityRepo: ActivityRepo,
         checks: PaykitPaymentChecks,
         usdtContacts: PaykitUsdtContacts,
+        rails: Lazy<PaykitLivePaymentRails>,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
@@ -95,6 +98,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 testTag = testTag,
             )
         },
+        swapHoldHash = { rails.get().swapHoldHash(it) },
     )
 
     override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
@@ -113,7 +117,7 @@ class PaykitAppOutcomeEffects internal constructor(
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
-                checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activity)))
+                checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
                 notify(Notice.NEEDS_CHECK)
             }
 
@@ -121,9 +125,16 @@ class PaykitAppOutcomeEffects internal constructor(
         }
     }
 
+    private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
+        // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
+        attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }
+            ?.let { runCatching { swapHoldHash(it.attemptId) }.getOrNull() }
+            ?.let { Activity.Wallet(it) }
+            ?: activity(attempt)
+
     // A missing activity must not hold back the outcome: it is acknowledged either way, and only the link is lost.
     private suspend fun link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
-        val activity = attempt?.let(::activity) ?: return
+        val activity = attempt?.let(::activityOf) ?: return
         val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
         runSuspendCatching { linkContact(publicKey, activity) }.onFailure {
             Logger.warn("Failed to link a Paykit payment to its contact", it, context = TAG)

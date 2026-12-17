@@ -164,6 +164,7 @@ class PaykitSpendingOnchainTest {
         verify(swaps, never()).dropFailedSwap(any())
         verify(swaps).claimInBackground(eq(SWAP_ID), any())
         assertEquals(SWAP_ID, sends().send(ATTEMPT)?.swapId)
+        assertEquals(HOLD_HASH, spending().holdHash(ATTEMPT))
     }
 
     @Test

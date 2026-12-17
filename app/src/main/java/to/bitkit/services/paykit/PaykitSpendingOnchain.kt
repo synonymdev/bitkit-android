@@ -146,6 +146,7 @@ class PaykitSpendingOnchain(
             sats = sats,
             startedAtMs = now(),
             swapId = payment.swapId,
+            holdHash = holdHash,
         )
         if (!matches || runCatching { sends.save(attemptId, record) }.isFailure) {
             swaps.dropFailedSwap(payment.swapId)
@@ -197,6 +198,9 @@ class PaykitSpendingOnchain(
             throw PaykitRailNotSent("no swap route")
         }
     }
+
+    /** The hold invoice hash of a swap saved under [attemptId], whose Lightning payment is its activity. */
+    fun holdHash(attemptId: String): String? = sends.send(attemptId)?.holdHash
 
     /**
      * Where a send saved under [attemptId] stands: its txid once known, failed once it ended unsent (Spark sent
@@ -273,6 +277,8 @@ data class PaykitRailOnchainSend(
     /** The withdrawals to [address] Spark knew before this one, so its own is told apart. */
     val earlierTxids: Set<String> = emptySet(),
     val swapId: String? = null,
+    /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
+    val holdHash: String? = null,
     val txid: String? = null,
     /** A savings transaction whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
