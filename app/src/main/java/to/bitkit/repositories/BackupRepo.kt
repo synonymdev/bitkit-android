@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -961,18 +962,17 @@ class BackupRepo @Inject constructor(
         // cached.
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         walletRepo.get().clearReceiveAddress()
-        try {
-            val reservations = privatePaykitAddressReservationRepo.get()
-            if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
-                reservations.reconcileReservedIndexesWithLdk()
-            }
-        } finally {
-            // Once cleared, Receive always gets a new address, also when nothing was raised here. Outside the wallet
-            // backup lock this merge runs under, which the receive state may wait on. A wipe, restore or stop
-            // cancels it.
-            receiveAddressJob?.cancel()
-            receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        val reservations = privatePaykitAddressReservationRepo.get()
+        if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
+            reservations.reconcileReservedIndexesWithLdk()
         }
+        // Once the ceilings are saved, Receive gets a new address, also when nothing was raised here. A failed or
+        // cancelled merge leaves the address cleared for the next refresh, rather than taking one under the old
+        // ceilings. Outside the wallet backup lock this merge runs under, which the receive state may wait on. A
+        // wipe, restore or stop cancels it.
+        currentCoroutineContext().ensureActive()
+        receiveAddressJob?.cancel()
+        receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
     }
 
     /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
