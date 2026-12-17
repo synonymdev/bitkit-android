@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
@@ -125,10 +126,28 @@ class ContactPaymentViewModel @Inject constructor(
         return true
     }
 
+    /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
         confirmed.clear()
+        val state = _uiState.value
+        if (state.isPaying || state.publicKey == null || state.plan == null) return
+        viewModelScope.launch {
+            val settings = settingsStore.data.first()
+            if (settings.requiresPaymentAuth) {
+                _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
+            } else {
+                payWithConfirmed()
+            }
+        }
+    }
+
+    fun onAuthorized() {
+        if (_uiState.value.authorization == null) return
+        _uiState.update { it.copy(authorization = null) }
         payWithConfirmed()
     }
+
+    fun onAuthorizationCancelled() = _uiState.update { it.copy(authorization = null) }
 
     fun confirmPay() {
         val confirmation = _uiState.value.confirmation ?: return
@@ -239,6 +258,8 @@ data class ContactPaymentUiState(
     val isClockBehind: Boolean = false,
     val isPaying: Boolean = false,
     val confirmation: PaykitPaymentConfirmation? = null,
+    /** While the payment check is open: whether it offers biometrics. */
+    val authorization: Boolean? = null,
 ) {
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?

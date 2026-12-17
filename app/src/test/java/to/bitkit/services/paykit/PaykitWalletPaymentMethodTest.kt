@@ -307,6 +307,44 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `verify rejects a preimage of a payment that received less than the proof's amount`() = runTest {
+        val proof = PaykitBitcoin.Proof.lightning(PREIMAGE)
+        val hash = checkNotNull(proof.settlementId).toHex()
+        rails.hash = hash
+        rails.received[hash] = 9L
+        rails.receivedMsats = 1_000uL
+        val lnurlProof = { sats: ULong ->
+            MethodProof(PaykitBitcoin.LIGHTNING_LNURL, null, PaykitBitcoin.amount(sats), "a", proof.json)
+        }
+
+        assertEquals(9uL, sut.verify(lnurlProof(1uL)))
+        assertNull(sut.verify(lnurlProof(1_000uL)))
+    }
+
+    @Test
+    fun `a lightning attempt stopped before its invoice was saved fails once pay is over`() = runTest {
+        var whilePaying: MethodOutcome? = null
+        rails.onInvoice = { whilePaying = sut.payment("attempt") }
+        rails.invoiceError = IllegalStateException("killed")
+
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay"))
+        assertEquals(MethodOutcome.Pending, whilePaying)
+
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "stopped",
+                endpoint = PaykitBitcoin.LIGHTNING_LNURL,
+                payload = "lnurl1pay",
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 0L,
+            ),
+        )
+        assertEquals(MethodOutcome.Failed, method().payment("stopped"))
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
     fun `verify accepts a txid paying the address`() = runTest {
         rails.receivedOnchain = Triple(TXID, ADDRESS, 1_000uL)
         val proof = PaykitBitcoin.Proof.onchain(TXID).json
@@ -340,6 +378,8 @@ class PaykitWalletPaymentMethodTest {
         val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
+        var receivedMsats = ULong.MAX_VALUE
+        var onInvoice: suspend () -> Unit = {}
         var receivedOnchain: Triple<String, String, ULong>? = null
 
         override fun spendableSats() = spendable
@@ -347,6 +387,7 @@ class PaykitWalletPaymentMethodTest {
         override fun paymentHash(bolt11: String) = hash
 
         override suspend fun invoice(lnurl: String, amountMsats: ULong): String {
+            onInvoice()
             invoiceError?.let { throw it }
             lnurlAsked = lnurl to amountMsats
             return INVOICE
@@ -382,7 +423,8 @@ class PaykitWalletPaymentMethodTest {
         override suspend fun onchainSend(attemptId: String) =
             onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.Pending
 
-        override suspend fun receivedLightning(paymentHash: String) = received[paymentHash]
+        override suspend fun receivedLightning(paymentHash: String, msats: ULong) =
+            received[paymentHash]?.takeIf { receivedMsats >= msats }
 
         override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? =
             3L.takeIf { receivedOnchain == Triple(txid, address, sats) }

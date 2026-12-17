@@ -183,6 +183,9 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
 
     fun clear(attemptId: String) = write { checks -> checks.filter { it.attemptId != attemptId } }
 
+    /** Reads the file again once the store it lives in was deleted, so no other wallet's checks stay on screen. */
+    fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyList()) } }
+
     private fun write(change: (List<PaykitPaymentCheck>) -> List<PaykitPaymentCheck>) = synchronized(lock) {
         val current = file.load()
         val changed = change(current)
@@ -213,6 +216,9 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
     val contacts: Flow<Map<String, String>> = flow { emitAll(state) }
 
     fun contact(transferId: String): String? = synchronized(lock) { file.load()[transferId] }
+
+    /** Reads the file again once the store it lives in was deleted, so no other wallet's contacts stay on screen. */
+    fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
 
     fun set(transferId: String, publicKey: String) = synchronized(lock) {
         val changed = file.load() + (transferId to publicKey)

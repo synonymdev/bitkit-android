@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PubkySwapRoutePayment
+import com.synonym.bitkitcore.PubkySwapRouteQuote
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
@@ -169,10 +170,22 @@ class PaykitSpendingOnchain(
         throw PaykitRailInDoubt()
     }
 
-    private suspend fun swapQuote(endpoint: PaykitEndpoint, sats: ULong) =
-        swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL).getOrNull()
-            .let { it as? PaykitRoute.Swap }?.quote
-            ?.takeIf { it.deliveredSat == sats && it.endpoint.value == endpoint.value && it.debitSat >= sats }
+    private suspend fun swapQuote(endpoint: PaykitEndpoint, sats: ULong): PubkySwapRouteQuote? {
+        val route = swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL).getOrElse {
+            Logger.warn("No Pubky Swaps route for a Paykit on-chain payment", it, context = TAG)
+            return null
+        }
+        val quote = (route as? PaykitRoute.Swap)?.quote
+        if (quote == null) {
+            Logger.warn("Pubky Swaps answered '${route::class.simpleName}', not a swap route", context = TAG)
+            return null
+        }
+        if (quote.deliveredSat != sats || quote.endpoint.value != endpoint.value || quote.debitSat < sats) {
+            Logger.warn("Pubky Swaps quote does not match the payment, dropped", context = TAG)
+            return null
+        }
+        return quote
+    }
 
     private suspend fun commitSwap(endpoint: PaykitEndpoint, sats: ULong, maxDebitSats: ULong?): PubkySwapRoutePayment {
         // A swap that would cost more than the fee the user reviewed is refused.

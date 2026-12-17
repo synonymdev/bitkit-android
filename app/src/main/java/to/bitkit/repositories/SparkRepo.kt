@@ -2612,10 +2612,20 @@ class SparkRepo @Inject constructor(
         it.paymentType != SparkPaymentType.SEND || hash == null || latestSend(hash)?.id == it.id
     }
 
-    /** Payment hashes of the Lightning payments Spark received. */
-    suspend fun receivedLightningPaymentHashes(): Set<String> =
-        lightningPaymentHashes { it.paymentType == SparkPaymentType.RECEIVE && it.status == PaymentStatus.COMPLETED }
+    /** The sats of each Lightning payment Spark received, by lowercase payment hash. */
+    suspend fun receivedLightningSats(): Map<String, ULong> = withContext(bgDispatcher) {
+        if (!sparkService.isConnected) return@withContext emptyMap()
+        runSuspendCatching { listPayments() }
+            .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
+            .getOrNull()
+            ?.filter { it.paymentType == SparkPaymentType.RECEIVE && it.status == PaymentStatus.COMPLETED }
+            ?.mapNotNull { payment ->
+                (payment.details as? PaymentDetails.Lightning)?.htlcDetails?.paymentHash?.lowercase()
+                    ?.let { it to payment.amount.toLong().toULong() }
+            }
+            ?.toMap()
             .orEmpty()
+    }
 
     /**
      * Payment hashes of the Lightning payments Spark sent or is sending, or null while Spark runs here but can't list
@@ -2645,16 +2655,6 @@ class SparkRepo @Inject constructor(
                 ?.groupBy({ it.first }, { it.second })
                 ?.mapValues { it.value.toSet() }
         }
-
-    private suspend fun lightningPaymentHashes(filter: (Payment) -> Boolean): Set<String>? = withContext(bgDispatcher) {
-        if (!sparkService.isConnected) return@withContext null
-        runSuspendCatching { listPayments() }
-            .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
-            .getOrNull()
-            ?.filter(filter)
-            ?.mapNotNull { (it.details as? PaymentDetails.Lightning)?.htlcDetails?.paymentHash?.lowercase() }
-            ?.toSet()
-    }
 
     /**
      * Seeds the restored send hashes from Spark's list once it has synced. An older invoice Spark hasn't listed is

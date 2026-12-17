@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
@@ -57,6 +58,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
          * endpoint, so the fee shown for review is the rate times this size.
          */
         const val ESTIMATED_VBYTES = 141uL
+
+        /**
+         * The fee is quoted to this fixed empty address: bitkit-core refuses a quote to the wallet's own address, and
+         * a recipient holding no USDT costs the most, so the cap covers any payee.
+         */
+        const val USDT_FEE_QUOTE_ADDRESS = "0x7a3f09c51d2e4b86a0c3e5f7d9b1a2c4e6f80913"
 
         fun defaultOption(request: PaykitIncomingRequest, spendingSats: ULong): PaymentRequestPayOption {
             if (request.isUsdt) return PaymentRequestPayOption.USDT
@@ -109,18 +116,36 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     private suspend fun loadUsdtFee(request: PaykitIncomingRequest) {
         val units = request.usdtUnits ?: return
-        // The request names no endpoint before Paykit picks one, so the fee is quoted to this wallet's own address.
-        runSuspendCatching { usdtRail.quote(usdtRail.ownAddress(), units) }
+        // The request names no endpoint before Paykit picks one, so the fee is quoted to a stand-in address.
+        runSuspendCatching { usdtRail.quote(USDT_FEE_QUOTE_ADDRESS, units) }
             .onSuccess { quote -> _uiState.update { it.copy(usdtFeeCap = quote.maximumFee) } }
             .onFailure { Logger.warn("Failed to quote a USDT payment request", it, context = TAG) }
     }
 
     fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
 
+    /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
         confirmed.clear()
+        val state = _uiState.value
+        if (state.isPaying || state.request == null || state.plan == null) return
+        viewModelScope.launch {
+            val settings = settingsStore.data.first()
+            if (settings.requiresPaymentAuth) {
+                _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
+            } else {
+                payWithConfirmed()
+            }
+        }
+    }
+
+    fun onAuthorized() {
+        if (_uiState.value.authorization == null) return
+        _uiState.update { it.copy(authorization = null) }
         payWithConfirmed()
     }
+
+    fun onAuthorizationCancelled() = _uiState.update { it.copy(authorization = null) }
 
     fun confirmPay() {
         val confirmation = _uiState.value.confirmation ?: return
@@ -206,6 +231,8 @@ data class PaymentRequestSheetUiState(
     val isPaying: Boolean = false,
     val isDeclining: Boolean = false,
     val confirmation: PaykitPaymentConfirmation? = null,
+    /** While the payment check is open: whether it offers biometrics. */
+    val authorization: Boolean? = null,
 ) {
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?

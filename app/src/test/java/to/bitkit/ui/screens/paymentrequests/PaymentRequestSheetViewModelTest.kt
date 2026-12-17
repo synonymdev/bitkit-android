@@ -18,6 +18,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -34,6 +35,8 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
+import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitUsdtQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -51,6 +54,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
     private val rails = mock<PaykitLivePaymentRails>()
+    private val usdtRail = mock<PaykitUsdtLiveRail>()
 
     private val request = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
@@ -68,7 +72,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         walletRepo = walletRepo,
         lightningRepo = lightningRepo,
         settingsStore = settingsStore,
-        usdtRail = mock<PaykitUsdtLiveRail>(),
+        usdtRail = usdtRail,
         rails = rails,
         pubkyRepo = pubkyRepo,
     )
@@ -97,6 +101,54 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a usdt request quotes its fee to the stand-in address and caps the plan by it`() = test {
+        whenever(usdtRail.quote(any(), any())).thenReturn(
+            PaykitUsdtQuote(
+                id = "quote",
+                units = 5_000_000uL,
+                maximumFee = 40_000uL,
+                recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+                isArbitrum = true,
+                expiresAtSeconds = 0,
+            )
+        )
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+
+        verify(usdtRail).quote(PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS, 5_000_000uL)
+        verify(usdtRail, never()).ownAddress()
+        assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
+        assertEquals(40_000uL, sut.uiState.value.plan?.usdtFeeCap)
+    }
+
+    @Test
+    fun `with the PIN on for payments it pays only once the check passes`() = test {
+        whenever(settingsStore.data)
+            .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+        assertEquals(false, sut.uiState.value.authorization)
+        sut.onAuthorizationCancelled()
+        advanceUntilIdle()
+        verify(requests, never()).pay(any(), any(), any())
+
+        sut.pay()
+        advanceUntilIdle()
+        sut.onAuthorized()
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.authorization)
+        verify(requests).pay(any(), any(), any())
     }
 
     @Test
