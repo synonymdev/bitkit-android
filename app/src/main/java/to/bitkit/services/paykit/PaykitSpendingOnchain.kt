@@ -224,7 +224,9 @@ class PaykitSpendingOnchain(
         attemptId: String,
         savings: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
     ): PaykitRailOnchainStatus {
-        val send = sends.send(attemptId) ?: return PaykitRailOnchainStatus.Pending
+        val send = runCatching { sends.send(attemptId) }
+            .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
+            .getOrNull() ?: return PaykitRailOnchainStatus.Pending
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
         if (send.failed) return PaykitRailOnchainStatus.Failed
@@ -256,7 +258,6 @@ class PaykitSpendingOnchain(
         },
     )
 
-    /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
     /** Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't. */
     fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = persist(
         attemptId,
@@ -280,6 +281,7 @@ class PaykitSpendingOnchain(
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
 
+    /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
     fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String?) {
         val send = PaykitRailOnchainSend(
             route = PaykitRailOnchainSend.Route.SAVINGS,
@@ -352,10 +354,5 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
             val send = sends[attemptId] ?: return@runCatching
             file.save(sends + (attemptId to change(send)))
         }.onFailure { Logger.warn("Failed to update Paykit on-chain send '$attemptId'", it, context = TAG) }
-    }
-
-    fun remove(attemptId: String) = synchronized(lock) {
-        runCatching { file.save(file.load() - attemptId) }
-            .onFailure { Logger.warn("Failed to remove Paykit on-chain send '$attemptId'", it, context = TAG) }
     }
 }
