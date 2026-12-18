@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -259,6 +260,10 @@ fun HomeScreen(
     val latestActivities by activityListViewModel.latestActivities.collectAsStateWithLifecycle()
     val hardwareIds by activityListViewModel.hardwareIds.collectAsStateWithLifecycle()
     val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
+    val pubkyPublicKey by appViewModel.pubkyPublicKey.collectAsStateWithLifecycle()
+    // A profile linked from Pubky Ring can't approve payments or requests yet, so it gets no requests bell.
+    val isRingIdentity by produceState(false, pubkyPublicKey) { value = appViewModel.isRingAdoptedIdentity() }
+    val showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable && !isRingIdentity
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -299,12 +304,8 @@ fun HomeScreen(
         profileDisplayImageUri = profileDisplayImageUri,
         showProfileButton = isPaykitEnabled,
         // The list stays reachable with nothing pending, as sent requests live there too.
-        showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable,
-        pendingPaymentRequestCount = if (isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable) {
-            payableRequestCount
-        } else {
-            0
-        },
+        showPaymentRequests = showPaymentRequests,
+        pendingPaymentRequestCount = if (showPaymentRequests) payableRequestCount else 0,
         onClickProfile = navigateToProfile,
         onClickPaymentRequests = { rootNavController.navigateTo(Routes.PaymentRequests) },
         latestActivities = latestActivities,

@@ -41,7 +41,7 @@ class PaymentRequestsViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
     private val checks: PaykitPaymentChecks,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "PaymentRequestsViewModel"
@@ -61,6 +61,12 @@ class PaymentRequestsViewModel @Inject constructor(
             // Subscribed before the first load, so a change during it, as the wallet opening, still reloads; changes
             // during a load fold into one more. Not `merge`: its channel drops no change, conflated or not.
             requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
+        }
+        viewModelScope.launch {
+            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
+            pubkyRepo.awaitInitialization()
+            val isRing = pubkyRepo.isRingAdoptedIdentity()
+            _uiState.update { it.copy(isUnavailable = isRing) }
         }
     }
 
@@ -117,6 +123,8 @@ data class PaymentRequestsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
+    /** A profile linked from Pubky Ring, which can't approve payments or requests yet. */
+    val isUnavailable: Boolean = false,
 ) {
     fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
 }
