@@ -558,6 +558,23 @@ class PubkyRepo @Inject constructor(
             launch { loadProfile() }
             launch { loadContactRecords() }
         }
+        removeLegacyPaymentEndpointsIfPending()
+    }
+
+    // Once after the update from Paykit v0.1, for a wallet that shared public endpoints and is never signed out.
+    private suspend fun removeLegacyPaymentEndpointsIfPending() {
+        if (!settingsStore.data.first().publicPaykitCleanupPending) return
+        removeLegacyPaymentEndpoints().onSuccess {
+            settingsStore.update { it.copy(publicPaykitCleanupPending = false) }
+        }
+    }
+
+    /** Deletes the signed-in identity's Paykit v0.1 payment endpoints; done when no identity is signed in. */
+    suspend fun removeLegacyPaymentEndpoints(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            _publicKey.value?.let { pubkyService.removeLegacyPaymentEndpoints(it) }
+            Unit
+        }.onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
     }
 
     private suspend fun restoreSession(expectedGeneration: Long? = null): Boolean {
