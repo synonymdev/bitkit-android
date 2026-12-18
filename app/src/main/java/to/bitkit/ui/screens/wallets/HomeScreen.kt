@@ -298,6 +298,8 @@ fun HomeScreen(
         profileDisplayName = profileDisplayName,
         profileDisplayImageUri = profileDisplayImageUri,
         showProfileButton = isPaykitEnabled,
+        // The list stays reachable with nothing pending, as sent requests live there too.
+        showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable,
         pendingPaymentRequestCount = if (isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable) {
             payableRequestCount
         } else {
@@ -436,6 +438,7 @@ private fun Content(
     profileDisplayName: String? = null,
     profileDisplayImageUri: String? = null,
     showProfileButton: Boolean = false,
+    showPaymentRequests: Boolean = false,
     pendingPaymentRequestCount: Int = 0,
     onClickProfile: () -> Unit = {},
     onClickPaymentRequests: () -> Unit = {},
@@ -538,6 +541,7 @@ private fun Content(
             profileDisplayName = profileDisplayName,
             profileDisplayImageUri = profileDisplayImageUri,
             showProfileButton = showProfileButton,
+            showPaymentRequests = showPaymentRequests,
             pendingPaymentRequestCount = pendingPaymentRequestCount,
             onClickProfile = {
                 dismissKeyboard {
@@ -1393,6 +1397,7 @@ private fun TopBar(
     profileDisplayImageUri: String? = null,
     showProfileButton: Boolean = false,
     onClickProfile: () -> Unit = {},
+    showPaymentRequests: Boolean = false,
     pendingPaymentRequestCount: Int = 0,
     onClickPaymentRequests: () -> Unit = {},
     showEditWidgets: Boolean = false,
@@ -1440,19 +1445,23 @@ private fun TopBar(
                 AppStatus(
                     onClick = onNavigateToAppStatus,
                 )
-                if (pendingPaymentRequestCount > 0) {
+                if (showPaymentRequests) {
                     val paymentRequestsDescription = stringResource(R.string.wallet__payment_requests)
-                    val pendingRequestsDescription = pluralStringResource(
-                        R.plurals.wallet__payment_requests_pending_count,
-                        pendingPaymentRequestCount,
-                        pendingPaymentRequestCount,
-                    )
+                    val pendingRequestsDescription = if (pendingPaymentRequestCount > 0) {
+                        pluralStringResource(
+                            R.plurals.wallet__payment_requests_pending_count,
+                            pendingPaymentRequestCount,
+                            pendingPaymentRequestCount,
+                        )
+                    } else {
+                        null
+                    }
                     IconButton(
                         onClick = onClickPaymentRequests,
                         modifier = Modifier
                             .semantics {
                                 contentDescription = paymentRequestsDescription
-                                stateDescription = pendingRequestsDescription
+                                pendingRequestsDescription?.let { stateDescription = it }
                             }
                             .testTag("PaymentRequestsBell"),
                     ) {
