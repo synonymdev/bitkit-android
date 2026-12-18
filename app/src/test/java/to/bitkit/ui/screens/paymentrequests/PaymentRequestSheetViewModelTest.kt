@@ -412,6 +412,30 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee rate still loading when pay quotes the fee never lands over what pay quoted`() = test {
+        val openRate = CompletableDeferred<Result<ULong>>()
+        var rateCalls = 0
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).doSuspendableAnswer {
+            if (rateCalls++ == 0) openRate.await() else Result.success(7uL)
+        }
+        stubSavingsFee(1_484uL)
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        sut.pay()
+        advanceUntilIdle()
+        stubSavingsFee(2_884uL)
+        openRate.complete(Result.success(5uL))
+        advanceUntilIdle()
+
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(7u, sut.uiState.value.satsPerVbyte)
+        assertEquals(1_484uL, sut.uiState.value.savingsFeeSats)
+    }
+
+    @Test
     fun `a fee rate that failed when the sheet opened is fetched on pay and the fee shown before paying`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("node starting")))
