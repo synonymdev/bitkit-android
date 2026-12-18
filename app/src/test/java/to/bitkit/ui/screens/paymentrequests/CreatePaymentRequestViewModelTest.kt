@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import android.content.Context
+import app.cash.turbine.test
 import com.synonym.paykit.ListEndpoint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,6 +25,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
@@ -34,6 +36,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,6 +69,19 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         activityRepo = activityRepo,
         pubkyRepo = pubkyRepo,
     )
+
+    @Test
+    fun `a pubky ring identity is offered no request from its contacts`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(PubkyProfile.placeholder(PAYER))))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+        val sut = createSut()
+
+        sut.canRequestFromContacts.test {
+            assertFalse(awaitItem())
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
 
     @Test
     fun `send offers a fresh invoice for the amount on the spending rail`() = test {
