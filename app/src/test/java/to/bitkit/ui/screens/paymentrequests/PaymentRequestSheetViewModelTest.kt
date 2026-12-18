@@ -362,6 +362,35 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings fee unquoted when the sheet opened is quoted on pay and shown before anything is paid`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node starting")))
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        sut.pay()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isPaying)
+        assertNull(sut.uiState.value.savingsFeeSats)
+
+        stubSavingsFee(1_484uL)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
+
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).pay(eq(request.id), any(), any())
+    }
+
+    @Test
     fun `a confirmed refusal pays again with every refusal said yes to`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
         val first = confirmation()

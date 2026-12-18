@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -81,6 +82,7 @@ class ContactPaymentViewModel @Inject constructor(
     // The latest load and fee quote only: an earlier one that lands later never shows over it.
     private var loadJob: Job? = null
     private var quoteJob: Job? = null
+    private var savingsQuoteJob: Job? = null
 
     fun load(publicKey: String) {
         if (_uiState.value.publicKey == publicKey) return
@@ -88,6 +90,7 @@ class ContactPaymentViewModel @Inject constructor(
         _uiState.update { ContactPaymentUiState(publicKey = publicKey) }
         loadJob?.cancel()
         quoteJob?.cancel()
+        savingsQuoteJob?.cancel()
         loadJob = viewModelScope.launch {
             val speed = settingsStore.data.first().defaultTransactionSpeed
             lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
@@ -113,6 +116,16 @@ class ContactPaymentViewModel @Inject constructor(
         }
         quoteJob?.cancel()
         quoteJob = viewModelScope.launch { loadSpendingOnchainFee(sats) }
+        savingsQuoteJob?.cancel()
+        savingsQuoteJob = viewModelScope.launch { loadSavingsFee(sats) }
+    }
+
+    // Quoted once the amount is confirmed, so the review shows the fee of the inputs coin selection picks, and Pay
+    // holds the payment to it.
+    private suspend fun loadSavingsFee(sats: ULong) {
+        val rate = _uiState.mapNotNull { it.satsPerVbyte }.first()
+        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate.toULong()) ?: return
+        _uiState.update { if (it.sats == sats && it.savingsFeeSats == null) it.copy(savingsFeeSats = fee) else it }
     }
 
     /** What paying an on-chain endpoint from spending costs now: a Spark withdrawal, else a Pubky Swap. */
@@ -165,16 +178,17 @@ class ContactPaymentViewModel @Inject constructor(
         // Busy from the tap, so neither a second tap nor Back runs beside the payment check.
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
+            val settings = settingsStore.data.first()
+            if (!settings.requiresPaymentAuth) {
+                reviewed = state
+                return@launch payWithConfirmed()
+            }
+            // Checked before the PIN too, so a fee that rose is shown before the user authorizes it.
             reviewed = withSavingsFee(state) ?: run {
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
-            val settings = settingsStore.data.first()
-            if (settings.requiresPaymentAuth) {
-                _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
-            } else {
-                payWithConfirmed()
-            }
+            _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
         }
     }
 
@@ -233,11 +247,18 @@ class ContactPaymentViewModel @Inject constructor(
     }
 
     private fun payWithConfirmed() {
-        val state = reviewed ?: return
-        val publicKey = state.publicKey ?: return
-        val plan = state.plan ?: return
+        val reviewedState = reviewed ?: return
+        val publicKey = reviewedState.publicKey ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
+            // Checked again right before paying, as the PIN or a confirmation can keep the review open for a while.
+            val state = withSavingsFee(reviewedState) ?: run {
+                confirmed.clear()
+                _uiState.update { it.copy(isPaying = false) }
+                return@launch
+            }
+            val plan = state.plan ?: return@launch _uiState.update { it.copy(isPaying = false) }
+            reviewed = state
             runSuspendCatching {
                 requests.payContact(publicKey, plan, state.publicEndpoint, confirmed.map { it.refusal })
             }.onSuccess {

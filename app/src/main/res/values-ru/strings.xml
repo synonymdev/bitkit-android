@@ -1377,6 +1377,7 @@
     <string name="wallet__payment_abandoned">Платеж Lightning был остановлен до завершения.</string>
     <string name="wallet__payment_expired">Срок действия этого платежа Lightning истек. Запросите новый счет.</string>
     <string name="wallet__payment_failed_description">Ваш мгновенный платеж не удался. Пожалуйста, попробуйте снова.</string>
+    <string name="wallet__payment_fee_quote_failed">Не удалось проверить сетевую комиссию, поэтому ничего не оплачено. Попробуйте ещё раз.</string>
     <string name="wallet__payment_invoice_request_expired">Срок действия этого запроса счета Lightning истек. Запросите новый счет.</string>
     <string name="wallet__payment_invoice_request_rejected">Получатель отклонил этот запрос счета Lightning.</string>
     <string name="wallet__payment_recipient_rejected">Получатель отклонил этот платеж Lightning. Проверьте счет и попробуйте снова.</string>

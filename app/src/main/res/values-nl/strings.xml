@@ -1358,6 +1358,7 @@
     <string name="wallet__payment_abandoned">De Lightning-betaling is gestopt voordat deze was voltooid.</string>
     <string name="wallet__payment_expired">Deze Lightning-betaling is verlopen. Vraag een nieuwe factuur aan.</string>
     <string name="wallet__payment_failed_description">Uw directe betaling is mislukt. Probeer het opnieuw.</string>
+    <string name="wallet__payment_fee_quote_failed">De netwerkkosten konden niet worden gecontroleerd, dus er is niets betaald. Probeer het opnieuw.</string>
     <string name="wallet__payment_invoice_request_expired">Deze Lightning-factuuraanvraag is verlopen. Vraag een nieuwe factuur aan.</string>
     <string name="wallet__payment_invoice_request_rejected">De ontvanger heeft deze Lightning-factuuraanvraag geweigerd.</string>
     <string name="wallet__payment_recipient_rejected">De ontvanger heeft deze Lightning-betaling geweigerd. Controleer de factuur en probeer het opnieuw.</string>

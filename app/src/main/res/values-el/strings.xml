@@ -1343,6 +1343,7 @@
     <string name="wallet__payment_abandoned">Η πληρωμή Lightning σταμάτησε πριν ολοκληρωθεί.</string>
     <string name="wallet__payment_expired">Αυτή η πληρωμή Lightning έληξε. Ζητήστε νέο τιμολόγιο.</string>
     <string name="wallet__payment_failed_description">Η άμεση πληρωμή σας απέτυχε. Παρακαλώ δοκιμάστε ξανά.</string>
+    <string name="wallet__payment_fee_quote_failed">Δεν ήταν δυνατός ο έλεγχος της χρέωσης δικτύου, οπότε δεν πληρώθηκε τίποτα. Δοκίμασε ξανά.</string>
     <string name="wallet__payment_invoice_request_expired">Αυτό το αίτημα τιμολογίου Lightning έληξε. Ζητήστε νέο τιμολόγιο.</string>
     <string name="wallet__payment_invoice_request_rejected">Ο παραλήπτης απέρριψε αυτό το αίτημα τιμολογίου Lightning.</string>
     <string name="wallet__payment_recipient_rejected">Ο παραλήπτης απέρριψε αυτήν την πληρωμή Lightning. Ελέγξτε το τιμολόγιο και δοκιμάστε ξανά.</string>

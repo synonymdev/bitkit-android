@@ -11,8 +11,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -74,7 +76,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     private suspend fun reviewing(sats: ULong = 25_000uL): ContactPaymentViewModel {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
-        stubSavingsFee(884uL)
+        stubSavingsFee(1_071uL)
         val sut = createSut()
         sut.load(PUBLIC_KEY)
         sut.setAmount(sats)
@@ -203,7 +205,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
                 PaykitMethodAttempt.Rail.ONCHAIN,
                 amountSats = 200_000uL,
                 satsPerVbyte = 7u,
-                savingsFeeCapSats = 884uL,
+                savingsFeeCapSats = 1_071uL,
             ),
             null,
             emptyList(),
@@ -214,15 +216,76 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     fun `a savings fee above the one shown pays nothing and shows the new fee`() = test {
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
-        // Shown before Pay: 7 sat/vB times the 141 vB estimate.
-        assertEquals(987uL, sut.uiState.value.estimatedFeeSats)
+        // Shown once the amount is confirmed: the quote from the inputs coin selection picks, above the 141 vB guess.
+        assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
 
-        stubSavingsFee(1_084uL)
+        stubSavingsFee(1_271uL)
         sut.pay()
         advanceUntilIdle()
 
         verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
-        assertEquals(1_084uL, sut.uiState.value.estimatedFeeSats)
+        assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+    }
+
+    @Test
+    fun `after a higher savings fee is shown a second pay is sent held to it`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+        stubSavingsFee(1_271uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            eq(PUBLIC_KEY),
+            argThat { savingsFeeCapSats == 1_271uL },
+            anyOrNull(),
+            any(),
+        )
+    }
+
+    @Test
+    fun `a savings fee that can't be quoted now pays nothing and keeps the shown fee for a retry`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node restarting")))
+
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+
+        stubSavingsFee(1_071uL)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).payContact(any(), any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a savings fee that rose while the PIN was open pays nothing and shows the new fee`() = test {
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
+        )
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+        sut.pay()
+        advanceUntilIdle()
+
+        stubSavingsFee(1_271uL)
+        sut.onAuthorized()
+        advanceUntilIdle()
+
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
     }
 
@@ -263,7 +326,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
                 PaykitMethodAttempt.Rail.ONCHAIN,
                 amountSats = 25_000uL,
                 satsPerVbyte = 7u,
-                savingsFeeCapSats = 884uL,
+                savingsFeeCapSats = 1_071uL,
             ),
             ONCHAIN,
             emptyList(),
