@@ -1887,6 +1887,29 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removing paykit v0_1 endpoints during a Ring adoption leaves them`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val loading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            loading.complete(Unit)
+            release.await()
+            throw TestAppError("Profile load failed")
+        }
+        val adoption = async { sut.adoptRingIdentity(identity) }
+        loading.await()
+
+        // The adopted identity shows, but its adoption may still roll back.
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
+        release.complete(Unit)
+        adoption.await()
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
     fun `saved profile load waits for initial restoration without a duplicate public read`() = test {
         sut.awaitInitialization()
         val restore = stubSavedSessionRestore()

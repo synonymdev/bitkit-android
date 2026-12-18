@@ -426,12 +426,14 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
-     * they are gone, false when no identity is signed in, so nothing ran.
+     * they are gone, false when no identity is signed in or a Ring adoption that may still roll back is under way, so
+     * nothing ran.
      */
     suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
         // Only the session: a profile load would write to the homeserver, racing the wipe that called this.
         awaitIdentity(loadData = false)
-        return deleteLegacyPaymentEndpoints(_publicKey.value ?: return Result.success(false))
+        val signIn = currentSignIn()?.takeIf { canRemoveLegacyEndpointsFor(it) } ?: return Result.success(false)
+        return deleteLegacyPaymentEndpoints(signIn.publicKey)
     }
 
     // Not waiting for initialization, which runs it after restoring the session.
