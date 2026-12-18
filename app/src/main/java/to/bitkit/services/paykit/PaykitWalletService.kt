@@ -281,8 +281,15 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key. */
-    fun canOpen(): Boolean =
-        PaykitFeatureFlags.arePaymentsAvailable && Env.paykitDispatchOrigin != null && ownSecretKeyHex() != null
+    fun canOpen(): Boolean = canOpen(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal fun canOpen(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean {
+        if (!paymentsAvailable || dispatchOrigin == null) return false
+        // A key that can't be read fails the caller, never counts as none.
+        return keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) != null &&
+            !keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+    }
 
     private val startsUnderway = MutableStateFlow(0)
 

@@ -179,8 +179,12 @@ class ProfileViewModel @Inject constructor(
                 val signIn = signOutSignIn
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
-                        if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            pubkyRepo.signOut(signIn, whileSignedOut = signIn == null).getOrThrow()
+                        when {
+                            // Only the identity the dialog showed signs out: one ended since fails with SignInChanged.
+                            signIn != null -> pubkyRepo.signOut(signIn).getOrThrow()
+                            // Shown while not restored yet, so the saved identity is the one to forget.
+                            !pubkyRepo.forgetUnrestoredIdentity().getOrThrow() ->
+                                pubkyRepo.signOut(null, whileSignedOut = true).getOrThrow()
                         }
                     }
                 }
