@@ -1363,6 +1363,7 @@
     <string name="wallet__payment_abandoned">Lightning platba byla zastavena před dokončením.</string>
     <string name="wallet__payment_expired">Platnost této Lightning platby vypršela. Vyžádejte si novou fakturu.</string>
     <string name="wallet__payment_failed_description">Vaše okamžitá platba se nezdařila. Zkuste to prosím znovu.</string>
+    <string name="wallet__payment_fee_quote_failed">Síťový poplatek se nepodařilo ověřit, proto nic nebylo zaplaceno. Zkuste to prosím znovu.</string>
     <string name="wallet__payment_invoice_request_expired">Platnost této žádosti o Lightning fakturu vypršela. Vyžádejte si novou fakturu.</string>
     <string name="wallet__payment_invoice_request_rejected">Příjemce tuto žádost o Lightning fakturu odmítl.</string>
     <string name="wallet__payment_recipient_rejected">Příjemce tuto Lightning platbu odmítl. Zkontrolujte fakturu a zkuste to znovu.</string>

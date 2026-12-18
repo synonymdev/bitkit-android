@@ -1342,6 +1342,7 @@
     <string name="wallet__payment_abandoned">تم إيقاف دفعة Lightning قبل اكتمالها.</string>
     <string name="wallet__payment_expired">انتهت صلاحية دفعة Lightning هذه. اطلب فاتورة جديدة.</string>
     <string name="wallet__payment_failed_description">فشل دفعك الفوري. يرجى المحاولة مرة أخرى.</string>
+    <string name="wallet__payment_fee_quote_failed">تعذّر التحقق من رسوم الشبكة، لذلك لم يتم دفع أي شيء. يرجى المحاولة مرة أخرى.</string>
     <string name="wallet__payment_invoice_request_expired">انتهت صلاحية طلب فاتورة Lightning هذا. اطلب فاتورة جديدة.</string>
     <string name="wallet__payment_invoice_request_rejected">رفض المستلم طلب فاتورة Lightning هذا.</string>
     <string name="wallet__payment_recipient_rejected">رفض المستلم دفعة Lightning هذه. تحقق من الفاتورة وحاول مرة أخرى.</string>

@@ -1248,6 +1248,7 @@
     <string name="wallet__payment_abandoned">Płatność Lightning została zatrzymana przed zakończeniem.</string>
     <string name="wallet__payment_expired">Ta płatność Lightning wygasła. Poproś o nową fakturę.</string>
     <string name="wallet__payment_failed_description">Natychmiastowa płatność nie powiodła się. Proszę spróbować ponownie.</string>
+    <string name="wallet__payment_fee_quote_failed">Nie udało się sprawdzić opłaty sieciowej, więc nic nie zostało zapłacone. Spróbuj ponownie.</string>
     <string name="wallet__payment_invoice_request_expired">To żądanie faktury Lightning wygasło. Poproś o nową fakturę.</string>
     <string name="wallet__payment_invoice_request_rejected">Odbiorca odrzucił to żądanie faktury Lightning.</string>
     <string name="wallet__payment_recipient_rejected">Odbiorca odrzucił tę płatność Lightning. Sprawdź fakturę i spróbuj ponownie.</string>

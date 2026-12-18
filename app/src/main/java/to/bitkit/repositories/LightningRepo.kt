@@ -3241,7 +3241,7 @@ class LightningRepo @Inject constructor(
         satsPerVByte: ULong,
         utxosToSpend: List<SpendableUtxo>?,
     ): Result<ULong> = withContext(bgDispatcher) {
-        runCatching { lightningService.calculateTotalFee(address, amountSats, satsPerVByte, utxosToSpend) }
+        runSuspendCatching { lightningService.calculateTotalFee(address, amountSats, satsPerVByte, utxosToSpend) }
     }
 
     suspend fun calculateTotalFee(
