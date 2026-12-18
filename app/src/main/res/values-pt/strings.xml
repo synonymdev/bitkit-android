@@ -1005,8 +1005,6 @@
     <string name="wallet__payment_request_held_after_restore">Este pedido ficou retido quando a sua carteira foi restaurada, e o contacto pode tê-lo cancelado. Pagar mesmo assim?</string>
     <string name="wallet__payment_request_may_be_paid">Um pagamento anterior deste pedido pode já ter sido concluído. Pagar novamente pode pagá-lo duas vezes.</string>
     <string name="wallet__payment_request_needs_check">Este pagamento pode já ter sido feito. Verifique-o antes de pagar novamente.</string>
-    <string name="wallet__payment_request_notification_text">{name} pede um pagamento. Abra o Bitkit para o pagar.</string>
-    <string name="wallet__payment_request_notification_title">Novo pedido de pagamento</string>
     <string name="wallet__payment_request_on_its_way">O seu pagamento está a caminho.</string>
     <string name="wallet__payment_request_other_wallet_failed">Outra das suas carteiras indicou que o pagamento deste pedido falhou. Se afinal foi concluído, pagar aqui pagá-lo-ia duas vezes.</string>
     <string name="wallet__payment_request_paid">O seu pagamento foi concluído.</string>
@@ -1733,6 +1731,8 @@
     <string name="wallet__payment_request_expired">O pedido de pagamento expirou.</string>
     <string name="wallet__payment_request_for">Para</string>
     <string name="wallet__payment_request_not_specified">Não especificado</string>
+    <string name="wallet__payment_request_notification_text">{name} pede um pagamento. Abra o Bitkit para o pagar.</string>
+    <string name="wallet__payment_request_notification_title">Novo pedido de pagamento</string>
     <string name="wallet__payment_request_paste">Colar</string>
     <string name="wallet__payment_request_rate_unavailable">As cotações de pagamento estão indisponíveis ou expiraram. Tente novamente quando estiver online.</string>
     <string name="wallet__selection_load_error">A Bitkit não conseguiu carregar as suas moedas. Tente novamente.</string>

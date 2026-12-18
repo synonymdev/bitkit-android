@@ -1558,8 +1558,6 @@
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
-    <string name="wallet__payment_request_notification_text">{name} requests a payment. Open Bitkit to pay it.</string>
-    <string name="wallet__payment_request_notification_title">New Payment Request</string>
     <string name="wallet__payment_restored_invoice">Bitkit can\'t confirm this invoice wasn\'t paid before you restored your wallet. Please request a new invoice.</string>
     <string name="wallet__payment_failed_description">Your instant payment failed. Please try again.</string>
     <string name="wallet__payment_fee_quote_failed">The network fee could not be checked, so nothing was paid. Please try again.</string>
@@ -1587,6 +1585,8 @@
     <string name="wallet__payment_request_may_be_paid">An earlier payment of this request may already have gone through. Paying again could pay it twice.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid. Check it before paying again.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
+    <string name="wallet__payment_request_notification_text">{name} requests a payment. Open Bitkit to pay it.</string>
+    <string name="wallet__payment_request_notification_title">New Payment Request</string>
     <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
     <string name="wallet__payment_request_other_wallet_failed">Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>

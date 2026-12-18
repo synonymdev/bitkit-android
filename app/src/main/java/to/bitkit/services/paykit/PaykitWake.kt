@@ -77,6 +77,7 @@ class PaykitRequestCheck @Inject constructor(
     private val preferences get() = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     private val mutex = Mutex()
 
+    /** Fails when the wallet could not be read, so the wake is retried. */
     suspend fun checkAndNotify(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching { mutex.withLock { check() } }
             .onFailure { Logger.warn("Failed to check for new Paykit payment requests", it, context = TAG) }
@@ -86,6 +87,8 @@ class PaykitRequestCheck @Inject constructor(
         if (!PaykitFeatureFlags.arePaymentsAvailable || !context.areNotificationsEnabled()) return
         val identity = pubkyRepo.publicKey.value ?: pubkyRepo.initialize().let { pubkyRepo.publicKey.value } ?: return
         val incoming = incomingRequests() ?: return
+        // A sign-out or another identity's sign-in while the feed was read: its requests are not this identity's.
+        if (pubkyRepo.publicKey.value != identity) return
         val notified = loadNotified(identity)
         val fresh = fresh(incoming, shownRequests.load(identity), notified)
         fresh.forEach { notify(it) }
@@ -97,15 +100,27 @@ class PaykitRequestCheck @Inject constructor(
 
     // A closed wallet opens for the wake only: it reads the feed and lists requests, with no payment resume and no
     // Allowance pay, which wait for the next start with the node. An open one, as with the node kept active, reads its
-    // feed already: its long poll takes the new request, which the next change shows.
+    // feed already: its long poll takes the new request, which the next change shows. An open wallet whose first feed
+    // read has not finished lists nothing, since a partial list would notify old requests and forget notified ones.
     private suspend fun incomingRequests(): List<PaykitIncomingRequest>? {
         if (walletService.nativeWallet == null) return walletService.openForWake()
-        val wasSynced = requests.isSynced
-        val isRead = withTimeoutOrNull(SYNC_TIMEOUT) {
-            if (wasSynced) requests.changes.first() else requests.changes.onStart { emit(Unit) }.first { requests.isSynced }
+        if (requests.isSynced) {
+            withTimeoutOrNull(SYNC_TIMEOUT) { requests.changes.first() }
+            return requests.incomingRequests()
         }
-        if (isRead == null) Logger.debug("Listed Paykit requests before the feed read finished", context = TAG)
+        val isRead = withTimeoutOrNull(SYNC_TIMEOUT) {
+            requests.changes.onStart { emit(Unit) }.first { requests.isSynced }
+        }
+        if (isRead == null) {
+            Logger.debug("Skipped the Paykit request check before the feed read finished", context = TAG)
+            return null
+        }
         return requests.incomingRequests()
+    }
+
+    /** The wipe: waits for a check under way, then forgets every notified request. */
+    suspend fun resetForWipe() = withContext(ioDispatcher) {
+        mutex.withLock { preferences.edit { clear() } }
     }
 
     private fun notify(request: PaykitIncomingRequest) {
@@ -144,6 +159,9 @@ class PaykitRequestCheckWorker @AssistedInject constructor(
     companion object {
         private const val WORK_NAME = "paykit-request-check"
 
+        /** How often a wake whose check failed runs, as the wake gateway's wakes do. */
+        private const val MAX_RUNS = 3
+
         /** A wake during a check queues one more, so a request that lands mid-read is still seen. */
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<PaykitRequestCheckWorker>()
@@ -157,8 +175,10 @@ class PaykitRequestCheckWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         // The open app reads the feed and presents new requests itself.
         if (App.currentActivity?.hasStartedActivity == true) return Result.success()
-        requestCheck.checkAndNotify()
-        return Result.success()
+        return requestCheck.checkAndNotify().fold(
+            onSuccess = { Result.success() },
+            onFailure = { if (runAttemptCount + 1 < MAX_RUNS) Result.retry() else Result.failure() },
+        )
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = ForegroundInfo(

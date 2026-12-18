@@ -1237,8 +1237,6 @@
     <string name="wallet__payment_request_held_after_restore">Dit verzoek werd vastgehouden toen je wallet werd hersteld, en het contact heeft het mogelijk geannuleerd. Toch betalen?</string>
     <string name="wallet__payment_request_may_be_paid">Een eerdere betaling van dit verzoek is mogelijk al gelukt. Opnieuw betalen kan het twee keer betalen.</string>
     <string name="wallet__payment_request_needs_check">Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.</string>
-    <string name="wallet__payment_request_notification_text">{name} vraagt om een betaling. Open Bitkit om te betalen.</string>
-    <string name="wallet__payment_request_notification_title">Nieuw betaalverzoek</string>
     <string name="wallet__payment_request_on_its_way">Je betaling is onderweg.</string>
     <string name="wallet__payment_request_other_wallet_failed">Een andere wallet van je meldde dat zijn betaling van dit verzoek mislukt is. Als die toch gelukt is, betaal je het hier twee keer.</string>
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>
@@ -1736,6 +1734,8 @@
     <string name="wallet__payment_request_expired">Het betaalverzoek is verlopen.</string>
     <string name="wallet__payment_request_for">Voor</string>
     <string name="wallet__payment_request_not_specified">Niet opgegeven</string>
+    <string name="wallet__payment_request_notification_text">{name} vraagt om een betaling. Open Bitkit om te betalen.</string>
+    <string name="wallet__payment_request_notification_title">Nieuw betaalverzoek</string>
     <string name="wallet__payment_request_paste">Plakken</string>
     <string name="wallet__payment_request_rate_unavailable">Wisselkoersen zijn niet beschikbaar of verlopen. Probeer het opnieuw wanneer u online bent.</string>
     <string name="wallet__selection_load_error">Bitkit kon uw coins niet laden. Probeer het opnieuw.</string>

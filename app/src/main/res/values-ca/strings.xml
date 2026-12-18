@@ -1236,8 +1236,6 @@
     <string name="wallet__payment_request_held_after_restore">Aquesta sol·licitud es va retenir en restaurar el teu moneder, i pot ser que el contacte l\'hagi cancel·lada. Vols pagar-la igualment?</string>
     <string name="wallet__payment_request_may_be_paid">Pot ser que un pagament anterior d\'aquesta sol·licitud ja s\'hagi completat. Pagar de nou podria pagar-la dues vegades.</string>
     <string name="wallet__payment_request_needs_check">Pot ser que aquest pagament ja s\'hagi fet. Comprova\'l abans de tornar a pagar.</string>
-    <string name="wallet__payment_request_notification_text">{name} sol·licita un pagament. Obre Bitkit per pagar-lo.</string>
-    <string name="wallet__payment_request_notification_title">Nova sol·licitud de pagament</string>
     <string name="wallet__payment_request_on_its_way">El teu pagament és en camí.</string>
     <string name="wallet__payment_request_other_wallet_failed">Un altre dels teus moneders ha informat que el seu pagament d\'aquesta sol·licitud ha fallat. Si al final s\'ha completat, pagar aquí la pagaria dues vegades.</string>
     <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>
@@ -1735,6 +1733,8 @@
     <string name="wallet__payment_request_expired">La sol·licitud de pagament ha caducat.</string>
     <string name="wallet__payment_request_for">Concepte</string>
     <string name="wallet__payment_request_not_specified">No especificat</string>
+    <string name="wallet__payment_request_notification_text">{name} sol·licita un pagament. Obre Bitkit per pagar-lo.</string>
+    <string name="wallet__payment_request_notification_title">Nova sol·licitud de pagament</string>
     <string name="wallet__payment_request_paste">Enganxar</string>
     <string name="wallet__payment_request_rate_unavailable">Els tipus de canvi del pagament no estan disponibles o han caducat. Torna-ho a provar quan tinguis connexió.</string>
     <string name="wallet__selection_load_error">Bitkit no ha pogut carregar les teves monedes. Torna-ho a provar.</string>

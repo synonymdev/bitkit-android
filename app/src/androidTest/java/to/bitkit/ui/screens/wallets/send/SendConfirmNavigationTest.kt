@@ -24,17 +24,15 @@ import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.mockito.kotlin.doReturn
-import org.mockito.kotlin.mock
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.sheets.SendRoute
@@ -68,6 +66,8 @@ class SendConfirmNavigationTest {
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
 
+    @Inject lateinit var paykitPushRegistration: PaykitPushRegistration
+
     @Before
     fun setup() {
         hiltRule.inject()
@@ -99,7 +99,7 @@ class SendConfirmNavigationTest {
                     widgetsStore,
                     widgetsRepo,
                     usdtPreferences,
-                    mock { on { needsAttention } doReturn MutableStateFlow(false) },
+                    paykitPushRegistration,
                 )
             }
             AppThemeSurface {
