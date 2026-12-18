@@ -271,6 +271,7 @@ class MainActivity : FragmentActivity() {
                         if (showForgotPinSheet) {
                             CompositionLocalProvider(LocalBottomSheetOverlayState provides authSheetOverlayState) {
                                 ForgotPinSheet(
+                                    isChannelMigrationPending = appViewModel.isChannelMigrationPending(),
                                     onDismiss = { appViewModel.setShowForgotPin(false) },
                                     onResetClick = { walletViewModel.wipeWallet(WipeReason.FORGOT_PIN) },
                                 )

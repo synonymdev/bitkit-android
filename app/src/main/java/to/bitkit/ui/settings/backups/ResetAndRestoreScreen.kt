@@ -31,9 +31,9 @@ import to.bitkit.security.WipeReason
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Sheet
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -137,12 +137,8 @@ private fun Content(
         }
 
         if (showConfirmDialog) {
-            val description = stringResource(R.string.security__reset_dialog_desc)
-            val channelMigration = stringResource(R.string.security__reset_dialog_channel_migration)
-            AppAlertDialog(
-                title = stringResource(R.string.security__reset_dialog_title),
-                text = if (isChannelMigrationPending) "$description\n\n$channelMigration" else description,
-                confirmText = stringResource(R.string.security__reset_confirm),
+            ResetWalletDialog(
+                isChannelMigrationPending = isChannelMigrationPending,
                 onConfirm = onResetConfirm,
                 onDismiss = onResetDismiss,
                 modifier = Modifier.testTag(ResetAndRestoreTestTags.RESET_DIALOG)

@@ -21,6 +21,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import to.bitkit.R
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BodyM
+import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppAlertDialog
@@ -51,7 +52,7 @@ fun RecoveryModeScreen(
     ) {
         Content(
             uiState = uiState,
-            walletExists = uiState.walletExists,
+            isChannelMigrationPending = uiState.showWipeConfirmation && appViewModel.isChannelMigrationPending(),
             onExportLogs = recoveryViewModel::onExportLogs,
             onShowSeed = {
                 if (uiState.isPinEnabled) {
@@ -103,7 +104,7 @@ fun RecoveryModeScreen(
 @Composable
 private fun Content(
     uiState: RecoveryUiState,
-    walletExists: Boolean,
+    isChannelMigrationPending: Boolean,
     onExportLogs: () -> Unit,
     onShowSeed: () -> Unit,
     onContactSupport: () -> Unit,
@@ -145,7 +146,7 @@ private fun Content(
                 SecondaryButton(
                     text = stringResource(R.string.security__display_seed),
                     onClick = onShowSeed,
-                    enabled = walletExists,
+                    enabled = uiState.walletExists,
                 )
 
                 SecondaryButton(
@@ -157,12 +158,12 @@ private fun Content(
                     text = stringResource(R.string.security__reset_graph_button),
                     isLoading = uiState.isResettingGraph,
                     onClick = onResetGraph,
-                    enabled = walletExists,
+                    enabled = uiState.walletExists,
                 )
 
                 SecondaryButton(
                     text = stringResource(R.string.security__wipe_app),
-                    enabled = walletExists,
+                    enabled = uiState.walletExists,
                     onClick = onWipeApp,
                 )
             }
@@ -170,11 +171,8 @@ private fun Content(
     }
 
     if (uiState.showWipeConfirmation) {
-        AppAlertDialog(
-            onDismissRequest = onWipeCancel,
-            title = stringResource(R.string.security__reset_dialog_title),
-            text = stringResource(R.string.security__reset_dialog_desc),
-            confirmText = stringResource(R.string.security__reset_confirm),
+        ResetWalletDialog(
+            isChannelMigrationPending = isChannelMigrationPending,
             onConfirm = onWipeConfirm,
             onDismiss = onWipeCancel,
         )
@@ -198,7 +196,7 @@ private fun Preview() {
     AppThemeSurface {
         Content(
             uiState = RecoveryUiState(),
-            walletExists = true,
+            isChannelMigrationPending = false,
             onExportLogs = {},
             onShowSeed = {},
             onContactSupport = {},

@@ -75,7 +75,7 @@ private fun Content(
     onBackClick: () -> Unit,
     onClickForgotPin: () -> Unit,
 ) {
-    val isLastAttempt = attemptsRemaining == 1
+    val showAttempts = attemptsRemaining in 1 until Env.PIN_ATTEMPTS
 
     Column(
         modifier = Modifier
@@ -100,8 +100,8 @@ private fun Content(
 
         VerticalSpacer(32.dp)
 
-        AnimatedVisibility(visible = attemptsRemaining < Env.PIN_ATTEMPTS) {
-            if (isLastAttempt) {
+        AnimatedVisibility(visible = showAttempts) {
+            if (attemptsRemaining == 1) {
                 BodyS(
                     text = stringResource(R.string.security__pin_last_attempt),
                     color = Colors.Brand,
@@ -110,7 +110,7 @@ private fun Content(
                         .fillMaxWidth()
                         .testTag("LastAttempt")
                 )
-            } else {
+            } else if (showAttempts) {
                 BodyS(
                     text = stringResource(R.string.security__pin_attempts)
                         .replace("{attemptsRemaining}", "$attemptsRemaining"),

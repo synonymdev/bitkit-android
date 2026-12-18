@@ -29,9 +29,9 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Caption
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.shared.util.screen
 import to.bitkit.ui.shared.util.shareZipFile
@@ -76,7 +76,7 @@ internal fun WipeGateContent(
         return
     }
 
-    var resetDescription by remember { mutableStateOf<String?>(null) }
+    var pendingChannelsAtReset by remember { mutableStateOf<Boolean?>(null) }
 
     Column(
         modifier = modifier
@@ -156,13 +156,9 @@ internal fun WipeGateContent(
 
         if (uiState.mode == WipeGateMode.BLOCKED) {
             VerticalSpacer(16.dp)
-            val description = stringResource(R.string.security__reset_dialog_desc)
-            val warning = stringResource(R.string.security__reset_dialog_channel_migration)
             SecondaryButton(
                 text = stringResource(R.string.security__reset_button_reset),
-                onClick = {
-                    resetDescription = if (isChannelMigrationPending()) "$description\n\n$warning" else description
-                },
+                onClick = { pendingChannelsAtReset = isChannelMigrationPending() },
                 testTag = "WipeGateReset",
             )
         }
@@ -178,16 +174,14 @@ internal fun WipeGateContent(
         VerticalSpacer(16.dp)
     }
 
-    resetDescription?.let { description ->
-        AppAlertDialog(
-            title = stringResource(R.string.security__reset_dialog_title),
-            text = description,
-            confirmText = stringResource(R.string.security__reset_confirm),
+    pendingChannelsAtReset?.let { pending ->
+        ResetWalletDialog(
+            isChannelMigrationPending = pending,
             onConfirm = {
-                resetDescription = null
+                pendingChannelsAtReset = null
                 onConfirmReset()
             },
-            onDismiss = { resetDescription = null },
+            onDismiss = { pendingChannelsAtReset = null },
         )
     }
 }

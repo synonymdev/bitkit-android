@@ -16,26 +16,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import to.bitkit.R
-import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BottomSheet
 import to.bitkit.ui.components.BottomSheetPreview
-import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.ResetWalletDescription
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
-import to.bitkit.ui.theme.Colors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForgotPinSheet(
+    isChannelMigrationPending: Boolean,
     onDismiss: () -> Unit,
     onResetClick: () -> Unit,
 ) {
     BottomSheet(onDismissRequest = onDismiss) {
         Content(
+            isChannelMigrationPending = isChannelMigrationPending,
             onBackClick = onDismiss,
             onResetClick = {
                 onDismiss()
@@ -47,6 +47,7 @@ fun ForgotPinSheet(
 
 @Composable
 private fun Content(
+    isChannelMigrationPending: Boolean,
     modifier: Modifier = Modifier,
     onBackClick: (() -> Unit)? = null,
     onResetClick: () -> Unit,
@@ -66,19 +67,24 @@ private fun Content(
         )
         VerticalSpacer(16.dp)
 
-        BodyM(
-            text = stringResource(R.string.security__pin_forgot_text),
-            color = Colors.White64,
-            modifier = Modifier.testTag("ForgotPIN")
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.weight(1f)
+        ) {
+            ResetWalletDescription(
+                description = stringResource(R.string.security__pin_forgot_text),
+                isChannelMigrationPending = isChannelMigrationPending,
+                modifier = Modifier.testTag("ForgotPIN")
+            )
 
-        FillHeight()
-        Image(
-            painter = painterResource(R.drawable.restore),
-            contentDescription = null,
-            modifier = Modifier.width(256.dp)
-        )
-        FillHeight()
+            Image(
+                painter = painterResource(R.drawable.restore),
+                contentDescription = null,
+                modifier = Modifier
+                    .width(256.dp)
+                    .weight(1f)
+            )
+        }
 
         PrimaryButton(
             text = stringResource(R.string.security__pin_forgot_reset),
@@ -95,6 +101,7 @@ private fun Preview() {
     AppThemeSurface {
         BottomSheetPreview {
             Content(
+                isChannelMigrationPending = false,
                 onBackClick = {},
                 onResetClick = {},
             )

@@ -160,7 +160,7 @@ private fun PinPad(
         }
         Subtitle(text = stringResource(R.string.security__pin_enter), modifier = Modifier.padding(bottom = 32.dp))
 
-        if (attemptsRemaining < Env.PIN_ATTEMPTS) {
+        if (attemptsRemaining in 1 until Env.PIN_ATTEMPTS) {
             if (isLastAttempt) {
                 BodyS(
                     text = stringResource(R.string.security__pin_last_attempt),
