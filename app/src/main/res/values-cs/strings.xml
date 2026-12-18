@@ -112,7 +112,7 @@
     <string name="contacts__nav_title">Kontakty</string>
     <string name="contacts__not_saved">Tento kontakt už není uložen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_unavailable">Kontakty zatím nejsou dostupné pro profil propojený z Pubky Ring, který zatím nemůže schvalovat platby Bitkit.</string>
+    <string name="contacts__ring_pay_unavailable">Placení kontaktům zatím není dostupné pro profil propojený z Pubky Ring, který zatím nemůže schvalovat platby Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Použít toto zařízení</string>
     <string name="contacts__signer_takeover_text">Váš profil je nastaven pro platby na jiném zařízení nebo v dřívější instalaci. Chcete ho místo toho používat na tomto zařízení? To druhé přestane platit a přijímat.</string>
     <string name="contacts__signer_takeover_title">Použít toto zařízení?</string>
