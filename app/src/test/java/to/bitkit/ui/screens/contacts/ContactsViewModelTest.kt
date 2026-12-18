@@ -177,4 +177,15 @@ class ContactsViewModelTest : BaseUnitTest() {
         verify(paykitWalletService, never()).launchStart()
         verify(pubkyRepo, never()).loadContacts()
     }
+
+    @Test
+    fun `a contact is added only once checked, loaded and with no signer takeover asked`() {
+        val ready = ContactsUiState(isIdentityChecked = true)
+
+        assertTrue(ready.canAddContact)
+        assertFalse(ContactsUiState().canAddContact)
+        assertFalse(ready.copy(isLoading = true).canAddContact)
+        assertFalse(ready.copy(showSignerTakeover = true).canAddContact)
+        assertFalse(ready.copy(isUnavailable = true).canAddContact)
+    }
 }

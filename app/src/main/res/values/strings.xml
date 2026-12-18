@@ -126,20 +126,10 @@
     <string name="contacts__edit_contact_title">Edit Contact</string>
     <string name="contacts__edit_public_note">Please note contact information is stored in public files. Changes you make to a contact in Bitkit will not update their profile.</string>
     <string name="contacts__edit_save_error">Failed to save contact</string>
-    <string name="contacts__import_all">Import All</string>
     <plurals name="contacts__import_friends_count">
         <item quantity="one">%1$d friend</item>
         <item quantity="other">%1$d friends</item>
     </plurals>
-    <string name="contacts__import_overview_headline">Found\n&lt;accent&gt;profile &amp; contacts&lt;/accent&gt;</string>
-    <string name="contacts__import_overview_subtitle">Bitkit found profile and contacts data connected to pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
-    <string name="contacts__import_select">Select</string>
-    <string name="contacts__import_select_all">Select all</string>
-    <string name="contacts__import_select_headline">Select\n&lt;accent&gt;contacts&lt;/accent&gt;</string>
-    <string name="contacts__import_select_none">Select none</string>
-    <string name="contacts__import_select_subtitle">Please select which friends you want to import.</string>
-    <string name="contacts__import_selected_count" tools:ignore="PluralsCandidate">%1$d selected</string>
-    <string name="contacts__import_title">Import</string>
     <string name="contacts__intro_add_contact">Add Contact</string>
     <string name="contacts__intro_description">Pay your contacts with just a tap. Send payments directly, to anyone, anywhere.</string>
     <string name="contacts__intro_title">Dynamic\n&lt;accent&gt;contacts&lt;/accent&gt;</string>
@@ -795,9 +785,7 @@
     <string name="profile__auth_approval_authorize">Authorize</string>
     <string name="profile__auth_approval_authorizing">Authorizing…</string>
     <string name="profile__auth_approval_before_continue">Before you continue</string>
-    <string name="profile__auth_approval_details">Details</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">This service will manage your private Paykit data and send Paykit messages for you. Your pubky secret and wallet keys stay private.</string>
     <string name="profile__auth_approval_permissions">Requested permissions</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_approval_service">A service is requesting permission to access and edit your &lt;accent&gt;%1$s&lt;/accent&gt; data.</string>
@@ -871,9 +859,6 @@
     <string name="profile__link_error_url_invalid">Enter a valid web link, such as example.com.</string>
     <string name="profile__link_error_url_length">Link must be 300 characters or fewer.</string>
     <string name="profile__nav_title">Profile</string>
-    <string name="profile__pay_contacts_description">Use Bitkit with your contacts to send payments directly, anytime, anywhere.</string>
-    <string name="profile__pay_contacts_headline">Let your\ncontacts\n&lt;accent&gt;pay you&lt;/accent&gt;</string>
-    <string name="profile__pay_contacts_title">Pay Contacts</string>
     <string name="profile__pubky_copied">pubky copied to clipboard</string>
     <string name="profile__public_key">Public Key</string>
     <string name="profile__restore_nav_title">Restore Profile</string>

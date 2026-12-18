@@ -59,6 +59,9 @@ class ContactDetailViewModel @Inject constructor(
 
     private var contactLoad: Job? = null
 
+    // The sign-in the contact loaded under: a delete or tag change belongs to it, never to one made since.
+    private var loadedSignIn: PubkySignIn? = null
+
     init {
         loadContact()
         observeContactUpdates()
@@ -66,11 +69,17 @@ class ContactDetailViewModel @Inject constructor(
 
     fun loadContact() {
         contactLoad?.cancel()
+        loadedSignIn = null
         contactLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
+            // A relaunch onto this screen restores the session first; the sign-in is known only after it.
+            pubkyRepo.awaitInitialization()
+            val signIn = pubkyRepo.currentSignIn()
             // A saved contact is read from the wallet, which a relaunch onto this screen may not have opened yet.
             if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
-            val cached = pubkyRepo.contacts.value.matchingContact()
+            // Only a sign-in that lasted through the load owns what it loaded; one made since never deletes or tags.
+            loadedSignIn = signIn?.takeIf { pubkyRepo.currentSignIn() == it }
+            val cached = savedContact(signIn)
             if (cached != null) {
                 _uiState.update {
                     it.copy(
@@ -85,7 +94,7 @@ class ContactDetailViewModel @Inject constructor(
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
                     // The saved contact may have arrived meanwhile; it and its tags win over this lookup.
-                    val saved = pubkyRepo.contacts.value.matchingContact()
+                    val saved = savedContact(signIn)
                     _uiState.update {
                         it.copy(
                             profile = saved ?: profile,
@@ -105,9 +114,21 @@ class ContactDetailViewModel @Inject constructor(
         }
     }
 
+    private fun savedContact(signIn: PubkySignIn?): PubkyProfile? =
+        // Only while the load's sign-in lasts: the contacts of one made since are another identity's.
+        // Signed out, as during a sign-out's teardown, the contacts still listed are the leaving identity's.
+        pubkyRepo.contacts.value.matchingContact().takeIf { signIn != null && pubkyRepo.currentSignIn() == signIn }
+
     private fun observeContactUpdates() {
         viewModelScope.launch {
             pubkyRepo.contacts.collect { contacts ->
+                val signIn = loadedSignIn ?: return@collect
+                // A sign-out or switch clears the contacts: nothing of the next identity shows here, and nothing
+                // waits on a delete or tag change that can no longer save.
+                if (pubkyRepo.currentSignIn() != signIn) {
+                    _uiState.update { it.copy(showDeleteDialog = false, showAddTagSheet = false) }
+                    return@collect
+                }
                 val updated = contacts.matchingContact() ?: return@collect
                 _uiState.update {
                     it.copy(
@@ -147,9 +168,10 @@ class ContactDetailViewModel @Inject constructor(
 
     fun deleteContact() {
         if (_uiState.value.isLoading) return
+        val signIn = loadedSignIn ?: return dismissDeleteConfirmation()
         _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
         viewModelScope.launch {
-            pubkyRepo.removeContact(publicKey)
+            pubkyRepo.removeContact(publicKey, signIn)
                 .onSuccess {
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,
@@ -189,21 +211,21 @@ class ContactDetailViewModel @Inject constructor(
         transform: (ImmutableList<String>) -> ImmutableList<String>,
         onSuccess: () -> Unit = {},
     ) {
-        val signIn = pubkyRepo.currentSignIn() ?: return
+        val signIn = loadedSignIn ?: return dismissAddTagSheet()
         viewModelScope.launch {
             tagPersistenceMutex.withLock {
                 contactLoad?.join()
                 if (!isTagChangeCurrent(signIn)) return@withLock
                 pubkyRepo.resolvePendingContactProfile(publicKey)
                 if (!isTagChangeCurrent(signIn)) return@withLock
-                val state = _uiState.value
                 // Only a saved contact keeps tags: one deleted meanwhile, or never saved, gets no override written.
                 val profile = pubkyRepo.contacts.value.matchingContact() ?: run {
                     onContactNotSaved()
                     return@withLock
                 }
-                val tags = transform(state.tags)
-                if (tags == state.tags) {
+                // From the saved tags, not the screen's, which may not show a change saved since.
+                val tags = transform(profile.tags.toImmutableList())
+                if (tags == profile.tags) {
                     onSuccess()
                     return@withLock
                 }
@@ -224,7 +246,8 @@ class ContactDetailViewModel @Inject constructor(
                     }
                     onSuccess()
                 }.onFailure {
-                    if (!isTagChangeCurrent(signIn)) return@onFailure
+                    // A sign-out, or a profile deletion under way, ends the change quietly, as a delete.
+                    if (it == PubkyContactError.SignInChanged || !isTagChangeCurrent(signIn)) return@onFailure
                     if (it == PubkyContactError.NotSaved) return@onFailure onContactNotSaved()
                     Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(

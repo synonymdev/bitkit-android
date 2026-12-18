@@ -35,12 +35,40 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val paykitWalletService = mock<PaykitWalletService>()
     private val walletStarts = MutableStateFlow(0)
+    private val signerTakeoverNeeded = MutableStateFlow(false)
 
     @Before
     fun setUp() {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
+        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
+    }
+
+    @Test
+    fun `a pubky ring identity shows contacts as unavailable and loads none`() = test {
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        signerTakeoverNeeded.value = true
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isUnavailable)
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertFalse(sut.uiState.value.showSignerTakeover)
+        verify(pubkyRepo, never()).loadContacts()
+    }
+
+    @Test
+    fun `signer takeover asks here too and passes the answer on`() = test {
+        val sut = createSut()
+        advanceUntilIdle()
+        signerTakeoverNeeded.value = true
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showSignerTakeover)
+        sut.answerSignerTakeover(true)
+        verify(paykitWalletService).answerSignerTakeover(true)
     }
 
     @Test

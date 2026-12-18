@@ -117,7 +117,7 @@ private fun Content(
                 HorizontalSpacer(8.dp)
                 ActionButton(
                     onClick = { showAddContactSheet = true },
-                    enabled = !uiState.isUnavailable,
+                    enabled = uiState.canAddContact,
                     iconRes = R.drawable.ic_plus,
                     modifier = Modifier.testTag("ContactsAddButton")
                 )
@@ -126,6 +126,7 @@ private fun Content(
         }
 
         when {
+            !uiState.isIdentityChecked -> LoadingState()
             uiState.isUnavailable -> BodyM(
                 text = stringResource(R.string.contacts__ring_unavailable),
                 color = Colors.White64,
@@ -149,9 +150,8 @@ private fun Content(
         }
     }
 
-    // A Pubky Ring identity can't add contacts here, even when the intro asked to open the sheet, so the sheet
-    // waits for the identity check.
-    if (showAddContactSheet && uiState.isIdentityChecked && !uiState.isUnavailable) {
+    // Even when the intro asked to open the sheet, it waits until a contact can be added.
+    if (showAddContactSheet && uiState.canAddContact) {
         AddContactSheet(
             currentPublicKey = uiState.myProfile?.publicKey,
             contacts = uiState.allContacts,
@@ -322,6 +322,7 @@ private fun Preview() {
                     PubkyProfile("pk4", "Craig Wrong", "", null, emptyList(), status = null),
                 ),
                 myProfile = PubkyProfile("pk0", "Satoshi Nakamoto", "", null, emptyList(), status = null),
+                isIdentityChecked = true,
             ),
             onBackClick = {},
             onClickMyProfile = {},

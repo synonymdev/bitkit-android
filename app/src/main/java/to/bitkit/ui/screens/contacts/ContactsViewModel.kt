@@ -117,4 +117,13 @@ data class ContactsUiState(
     val isIdentityChecked: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
+
+    /** Whether the screen shows only its loading state: before the identity check, or while the contacts first load. */
+    val isLoadingScreen: Boolean get() = !isIdentityChecked || isLoading && contacts.isEmpty()
+
+    /**
+     * Whether a contact can be added now: a Pubky Ring identity can't add one here, and none is added while the signer
+     * takeover is asked or the loading state shows.
+     */
+    val canAddContact: Boolean get() = !isLoadingScreen && !isUnavailable && !showSignerTakeover
 }

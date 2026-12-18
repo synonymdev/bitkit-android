@@ -52,7 +52,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         val sut = createSut()
         advanceUntilIdle()
         val result = CompletableDeferred<Result<Unit>>()
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).doSuspendableAnswer { result.await() }
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).doSuspendableAnswer { result.await() }
 
         sut.showDeleteConfirmation()
         sut.deleteProfile()
@@ -68,7 +68,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         sut.disconnectProfile()
         sut.showDeleteConfirmation()
         advanceUntilIdle()
-        verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry()
+        verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
         verify(pubkyRepo, never()).signOut()
         assertFalse(sut.uiState.value.showDeleteDialog)
@@ -102,7 +102,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         sut.showDeleteConfirmation()
         advanceUntilIdle()
         verify(pubkyRepo, times(1)).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
-        verify(pubkyRepo, never()).deleteProfileWithSessionRetry()
+        verify(pubkyRepo, never()).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).forgetUnrestoredIdentity()
         assertFalse(sut.uiState.value.showDeleteDialog)
 
@@ -201,7 +201,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `profile created in Bitkit keeps delete copy`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(Result.success(Unit))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -239,10 +239,12 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a relaunch onto the screen without a sign-in loads no profile`() = test {
-        createSut(notLoadedFirst = true)
+        val sut = createSut(notLoadedFirst = true)
         advanceUntilIdle()
 
         verifyBlocking(pubkyRepo, never()) { loadProfile() }
+        verify(pubkyRepo, times(1)).profileEditBase()
+        assertEquals("", sut.uiState.value.name)
     }
 
     @Test
@@ -263,7 +265,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a deletion a sign-in change stops ends quietly without the failure dialog`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(PubkyContactError.SignInChanged),
         )
         val sut = createSut()
@@ -301,6 +303,20 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion belongs to the sign-in the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+    }
+
+    @Test
     fun `an avatar upload a sign-out stops ends quietly on the sign-in the screen loaded`() = test {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
         val uri: Uri = mock()
@@ -330,8 +346,34 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry after a sign-out that kept the identity deletes on its new sign-in, never another identity's`() =
+        test {
+            val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+            val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+            whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+                .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+            val sut = createSut(signIn = signIn)
+            advanceUntilIdle()
+            sut.deleteProfile()
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.showDeleteFailureDialog)
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+
+            sut.retryDeleteProfile()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+            verify(pubkyRepo).deleteProfileWithSessionRetry(kept)
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.retryDeleteProfile()
+            advanceUntilIdle()
+            verify(pubkyRepo, times(2)).deleteProfileWithSessionRetry(signIn)
+        }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),
         )
 

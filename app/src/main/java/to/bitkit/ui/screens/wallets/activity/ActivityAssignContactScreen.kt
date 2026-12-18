@@ -52,6 +52,7 @@ import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PubkyContactAvatar
+import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -100,13 +101,37 @@ class ActivityAssignContactViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = isLoading) }
             }
         }
+        viewModelScope.launch {
+            paykitWalletService.signerTakeoverNeeded.collect { isNeeded ->
+                _uiState.update { it.copy(showSignerTakeover = isNeeded && !it.isUnavailable) }
+            }
+        }
         refresh()
     }
 
-    /** Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. */
+    /**
+     * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. As on the
+     * contacts list, a Pubky Ring identity's contacts stay unavailable and start nothing.
+     */
     fun refresh() {
-        viewModelScope.launch { pubkyRepo.loadContacts() }
+        viewModelScope.launch {
+            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
+            pubkyRepo.awaitInitialization()
+            val isRing = pubkyRepo.isRingAdoptedIdentity()
+            _uiState.update {
+                it.copy(
+                    isUnavailable = isRing,
+                    isIdentityChecked = true,
+                    showSignerTakeover = it.showSignerTakeover && !isRing,
+                )
+            }
+            if (isRing) return@launch
+            pubkyRepo.loadContacts()
+        }
     }
+
+    /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
+    fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 
     fun assignContact(activityId: String, publicKey: String) {
         // Claimed before launching, so a second tap on another contact finds it taken.
@@ -142,6 +167,10 @@ data class ActivityAssignContactUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isLoading: Boolean = false,
     val selectedContactKey: String? = null,
+    val showSignerTakeover: Boolean = false,
+    val isUnavailable: Boolean = false,
+    /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */
+    val isIdentityChecked: Boolean = false,
 )
 
 sealed interface ActivityAssignContactEffect {
@@ -169,6 +198,16 @@ fun ActivityAssignContactScreen(
         onBackClick = onBackClick,
         onContactClick = { viewModel.assignContact(activityId, it.publicKey) },
     )
+
+    if (uiState.showSignerTakeover) {
+        AppAlertDialog(
+            title = stringResource(R.string.contacts__signer_takeover_title),
+            text = stringResource(R.string.contacts__signer_takeover_text),
+            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
+            onConfirm = { viewModel.answerSignerTakeover(true) },
+            onDismiss = { viewModel.answerSignerTakeover(false) },
+        )
+    }
 }
 
 @Composable
@@ -185,7 +224,15 @@ private fun ActivityAssignContactContent(
         )
 
         when {
-            uiState.isLoading && uiState.contacts.isEmpty() -> {
+            uiState.isUnavailable -> BodyM(
+                text = stringResource(R.string.contacts__ring_unavailable),
+                color = Colors.White64,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("AssignContactUnavailable"),
+            )
+
+            !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize()
@@ -291,6 +338,7 @@ private fun Preview() {
         ActivityAssignContactContent(
             uiState = ActivityAssignContactUiState(
                 contacts = persistentListOf(PubkyProfile.placeholder("pubky1")),
+                isIdentityChecked = true,
             ),
         )
     }
