@@ -266,6 +266,8 @@ class PaykitLivePaymentRails @Inject constructor(
             address = address,
             sats = sats,
             speed = TransactionSpeed.Custom(satsPerVbyte),
+            // A prepared fee above the reviewed one sends nothing.
+            approvedMiningFeeSats = maxFeeSats,
             onPrepared = { txid -> spending.noteSavingsPrepared(attemptId, txid) },
             onBroadcast = { txid ->
                 broadcast = txid

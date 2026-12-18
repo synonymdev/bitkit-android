@@ -117,6 +117,8 @@ data class PaykitPaymentPlan(
     val viaSpending: Boolean = false,
     /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
     val spendingFeeCapSats: ULong? = null,
+    /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
+    val savingsFeeCapSats: ULong? = null,
     /** The USDT amount in atomic units. */
     val usdtUnits: ULong? = null,
     /** The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee. */
@@ -288,6 +290,7 @@ class PaykitWalletPaymentMethod(
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
+            savingsFeeCapSats = plan?.savingsFeeCapSats,
         )
         return payOnce(fresh) { attempt ->
             when (rail) {
@@ -382,7 +385,7 @@ class PaykitWalletPaymentMethod(
                 sats = msats / MSATS_PER_SAT,
                 satsPerVbyte = attempt.satsPerVbyte ?: 0u,
                 viaSpending = attempt.viaSpending,
-                maxFeeSats = attempt.spendingFeeCapSats,
+                maxFeeSats = if (attempt.viaSpending) attempt.spendingFeeCapSats else attempt.savingsFeeCapSats,
                 attemptId = attempt.attemptId,
                 note = note,
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
