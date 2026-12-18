@@ -31,6 +31,7 @@ import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -472,6 +473,26 @@ class EditProfileViewModelTest : BaseUnitTest() {
             verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == kept })
             verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == signIn })
         }
+
+    @Test
+    fun `a deletion waiting for this phone to take signing over names Contacts in its failure`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(PaykitSignerTakeoverNeededError()), Result.failure(TestAppError("Offline")))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertEquals(R.string.profile__delete_error_signer_takeover, sut.uiState.value.deleteFailureDescription)
+
+        sut.retryDeleteProfile()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertEquals(null, sut.uiState.value.deleteFailureDescription)
+    }
 
     @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {

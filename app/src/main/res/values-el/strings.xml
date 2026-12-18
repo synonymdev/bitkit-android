@@ -1558,6 +1558,7 @@
     <string name="profile__delete_confirm_description">Η διαγραφή του προφίλ σου το αφαιρεί από το Pubky. Οι επαφές μπορεί να διατηρούν ακόμα πληροφορίες προφίλ και πληρωμών που τους κοινοποιήθηκαν παλαιότερα.</string>
     <string name="profile__delete_confirm_title">Διαγραφή προφίλ;</string>
     <string name="profile__delete_error_description">Δεν μπορέσαμε να διαγράψουμε τα δεδομένα του προφίλ σου. Δοκίμασε ξανά ή αποσύνδεσε αυτό το pubky από το Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Αυτό το τηλέφωνο δεν είναι ακόμα αυτό που πληρώνει από τις επαφές σου. Άνοιξε τις Επαφές και επιβεβαίωσε ότι το αναλαμβάνει, και μετά διάγραψε ξανά το προφίλ.</string>
     <string name="profile__delete_error_title">Αδυναμία διαγραφής προφίλ</string>
     <string name="profile__delete_profile">Διαγραφή προφίλ</string>
     <string name="profile__delete_success">Το προφίλ διαγράφηκε</string>

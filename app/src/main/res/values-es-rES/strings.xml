@@ -1570,6 +1570,7 @@
     <string name="profile__delete_confirm_description">Al eliminar tu perfil, se elimina de Pubky. Es posible que tus contactos conserven la información de perfil y de pago que compartiste con ellos anteriormente.</string>
     <string name="profile__delete_confirm_title">¿Eliminar el perfil?</string>
     <string name="profile__delete_error_description">No pudimos eliminar los datos de tu perfil. Vuelve a intentarlo o desconecta este pubky de Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Este teléfono aún no es el que paga desde tus contactos. Abre Contactos y confirma que lo asuma, y después vuelve a eliminar el perfil.</string>
     <string name="profile__delete_error_title">No se pudo eliminar el perfil</string>
     <string name="profile__delete_profile">Eliminar perfil</string>
     <string name="profile__delete_success">Perfil eliminado</string>

@@ -663,6 +663,9 @@ class PaykitWalletService @Inject constructor(
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")
 
+/** The wallet opens only once the user lets this device take signing over, which the contacts list asks. */
+class PaykitSignerTakeoverNeededError : AppError("Paykit signing must move to this device first")
+
 /** The user's yes to taking signing over, good once and only for the start it launched in [generation]. */
 internal class TakeoverConsent(val generation: Long) {
     val isUsed = AtomicBoolean(false)

@@ -81,6 +81,7 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -1454,9 +1455,12 @@ class PubkyRepo @Inject constructor(
         // than leave them kept. One that can't (Paykit off, no Dispatch, a Ring or session-only key) holds none.
         val canOpen = signIn != null && paykitWalletService.canOpen()
         if (signIn != null && canOpen) {
+            // Only the contacts list asks to take signing over, so the wallet waited for here would never open.
+            if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
             val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
             if (!isOpen) {
                 requireCurrentAfterFailure(signIn)
+                if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
                 throw PaykitWalletClosedError()
             }
             requireCurrent(signIn)

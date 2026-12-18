@@ -1588,6 +1588,7 @@
     <string name="profile__delete_confirm_description">Удаление профиля удалит его из Pubky. У контактов могут остаться данные профиля и платёжные данные, которыми вы делились ранее.</string>
     <string name="profile__delete_confirm_title">Удалить Профиль?</string>
     <string name="profile__delete_error_description">Не удалось удалить данные вашего профиля. Повторите попытку или отключите этот pubky от Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Этот телефон пока не тот, который платит из ваших контактов. Откройте Контакты и подтвердите, что он берёт это на себя, затем снова удалите профиль.</string>
     <string name="profile__delete_error_title">Не Удалось Удалить Профиль</string>
     <string name="profile__delete_profile">Удалить Профиль</string>
     <string name="profile__delete_success">Профиль удалён</string>

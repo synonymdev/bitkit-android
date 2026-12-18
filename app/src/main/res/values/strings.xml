@@ -843,6 +843,7 @@
     <string name="profile__delete_confirm_description">Deleting your profile removes it from Pubky. Contacts may still retain profile and payment information previously shared with them.</string>
     <string name="profile__delete_confirm_title">Delete Profile?</string>
     <string name="profile__delete_error_description">We couldn\'t delete your profile data. Retry, or disconnect this pubky from Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">This phone isn\'t the one that pays from your contacts yet. Open Contacts and confirm it takes over, then delete the profile again.</string>
     <string name="profile__delete_error_title">Unable to Delete Profile</string>
     <string name="profile__delete_profile">Delete Profile</string>
     <string name="profile__delete_success">Profile deleted</string>

@@ -1571,6 +1571,7 @@
     <string name="profile__delete_confirm_description">Eliminar el teu perfil l\'esborra de Pubky. És possible que els contactes conservin la informació de perfil i de pagament que s\'hi hagi compartit abans.</string>
     <string name="profile__delete_confirm_title">Eliminar el perfil?</string>
     <string name="profile__delete_error_description">No hem pogut eliminar les dades del teu perfil. Torna-ho a provar o desconnecta aquest pubky de Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Aquest telèfon encara no és el que paga des dels teus contactes. Obre Contactes i confirma que en prengui el relleu, i després torna a eliminar el perfil.</string>
     <string name="profile__delete_error_title">No s\'ha pogut eliminar el perfil</string>
     <string name="profile__delete_profile">Eliminar perfil</string>
     <string name="profile__delete_success">Perfil eliminat</string>
