@@ -930,14 +930,20 @@ class BackupRepo @Inject constructor(
         val local = localForMerge { walletMergeFields() }
         val merged = mergeByRules(BackupCategory.WALLET, json.encodeToJsonElement(local), dataBytes)
         val localTransfers = local.transfers.associateBy { it.id }
-        merged.read<List<JsonElement>>("transfers").orEmpty()
+        val (held, added) = merged.read<List<JsonElement>>("transfers").orEmpty()
             .mapNotNull { it.readAs<TransferEntity>() }
-            // A transfer settled on the other device replaces this device's pending row, as the rules merge it.
-            .filter { localTransfers[it.id]?.let { mine -> it.isSettled && !mine.isSettled } ?: true }
+            .partition { it.id in localTransfers }
+        added
             // An exit still running on the other device has no record here to settle it, so it would stay counted.
             .filterNot { it.type == TransferType.SPARK_EXIT && !it.isSettled }
             .takeIf { it.isNotEmpty() }
             ?.let { db.transferDao().upsert(it) }
+        // A transfer settled on the other device settles this device's pending row in place, which keeps its own
+        // details. A Spark exit settles only by its own record here: another device settles one it has no record for.
+        held.filter { theirs ->
+            val mine = localTransfers.getValue(theirs.id)
+            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT
+        }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: currentTimeMillis()) }
         mergeStoredReservations(
             local = local,
             ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
@@ -1395,11 +1401,12 @@ class BackupRepo @Inject constructor(
                 )
             }
         }
-        val names = merged.read<Map<String, String>>("hwWalletNames").orEmpty() - local.hwWalletNames.orEmpty().keys
-        if (names.isNotEmpty()) hwWalletStore.restoreNames(names)
-        // A newer rename from the other device names a wallet this device already holds too.
+        // A newer rename from the other device names a wallet this device already holds too. Applied before the names
+        // below, which would otherwise count as names held here and hold back a rename dated earliest.
         val renames = merged.read<Map<String, HwWalletRename>>("hwWalletRenames").orEmpty()
         if (renames != local.hwWalletRenames) hwWalletStore.applyRenames(renames)
+        val names = merged.read<Map<String, String>>("hwWalletNames").orEmpty() - local.hwWalletNames.orEmpty().keys
+        if (names.isNotEmpty()) hwWalletStore.restoreNames(names)
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
@@ -1838,8 +1845,8 @@ class BackupRepo @Inject constructor(
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
         runSuspendCatching {
-            hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty())
             hwWalletStore.applyRenames(parsed.hwWalletRenames.orEmpty())
+            hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty())
         }.onFailure { Logger.warn("Failed to restore hardware wallet names", it, context = TAG) }
         // Unlike a name, a lost mark lets a wired pairing bring back data the user dropped: the copy stays due until
         // its marks are stored.

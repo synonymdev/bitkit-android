@@ -1088,18 +1088,30 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `wallet merge settles a transfer this device holds as pending and keeps one it settled`() = test {
-        val pending = TransferEntity(id = "t1", type = TransferType.TO_SPENDING, amountSats = 1000, createdAt = 1)
+        val pending = TransferEntity(
+            id = "t1",
+            type = TransferType.TO_SPENDING,
+            amountSats = 1000,
+            channelId = "mine",
+            createdAt = 1,
+        )
         val settledHere = pending.copy(id = "t2", isSettled = true)
-        whenever(transferDao.getAll()).thenReturn(listOf(pending, settledHere))
+        val exit = pending.copy(id = "exit", type = TransferType.SPARK_EXIT)
+        whenever(transferDao.getAll()).thenReturn(listOf(pending, settledHere, exit))
         // What the client's rules return: the settled copy of each transfer wins over a pending one.
-        val merged = walletCopy(transfers = listOf(pending.copy(isSettled = true), settledHere))
+        val theirs = pending.copy(channelId = null, isSettled = true, settledAt = 9)
+        val merged = walletCopy(transfers = listOf(theirs, settledHere, exit.copy(isSettled = true)))
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
         val stored = listOf(pending.copy(isSettled = true), settledHere.copy(isSettled = false))
         storeWalletCopy(walletCopy(transfers = stored))
 
         sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
 
-        verifyBlocking(transferDao) { upsert(listOf(pending.copy(isSettled = true))) }
+        // Only the settled fields change, in place: this device's details stay, and its running exit settles by its
+        // own record.
+        verifyBlocking(transferDao) { markSettled("t1", 9) }
+        verifyBlocking(transferDao, never()) { markSettled(eq("exit"), any()) }
+        verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
     }
 
     @Test

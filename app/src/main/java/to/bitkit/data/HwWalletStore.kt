@@ -116,8 +116,11 @@ class HwWalletStore @Inject constructor(
     suspend fun applyRenames(edits: Map<String, HwWalletRename>) = withContext(ioDispatcher) {
         if (edits.isEmpty()) return@withContext
         store.updateData { data ->
+            val names = data.hwWalletNames()
             val newer = edits.filter { (id, edit) ->
-                id.isNotBlank() && edit.name.isNotBlank() && edit.updatedAt > (data.nameEdits[id]?.updatedAt ?: -1)
+                // A name held here with no date, set before renames were dated, yields only to a dated rename.
+                val floor = data.nameEdits[id]?.updatedAt ?: if (id in names) 0L else -1L
+                id.isNotBlank() && edit.name.isNotBlank() && edit.updatedAt > floor
             }
             if (newer.isEmpty()) return@updateData data
             val paired = data.knownDevices.map { it.walletId }.toSet()
