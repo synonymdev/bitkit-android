@@ -23,7 +23,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -36,6 +35,7 @@ import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -60,8 +60,8 @@ class PaymentRequestSheetViewModel @Inject constructor(
         private const val TAG = "PaymentRequestSheetViewModel"
 
         /**
-         * A one-input, two-output native SegWit spend: the payee's address is known only once Paykit picks the
-         * endpoint, so the fee shown for review is the rate times this size.
+         * A one-input, two-output native SegWit spend: the size a contact payment's review prices, as its amount is
+         * still being typed.
          */
         const val ESTIMATED_VBYTES = 141uL
 
@@ -107,7 +107,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
                 _uiState.update { it.copy(isUsdtEnabled = isEnabled) }
                 if (isEnabled) loadUsdtFee(request)
             } else {
-                loadFeeRate()
+                loadSavingsFee(request)
                 loadSpendingOnchainFee(request)
             }
         }
@@ -123,11 +123,16 @@ class PaymentRequestSheetViewModel @Inject constructor(
         _uiState.update { if (it.request?.key == request.key) it.copy(spendingOnchainFeeSats = fee) else it }
     }
 
-    private suspend fun loadFeeRate() {
+    // The fee the inputs coin selection picks would pay, so the reviewed fee is the one the send is held to.
+    private suspend fun loadSavingsFee(request: PaykitIncomingRequest) {
         val speed = settingsStore.data.first().defaultTransactionSpeed
-        lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
-            _uiState.update { it.copy(speed = speed, satsPerVbyte = rate.toUInt()) }
+        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return
+        _uiState.update {
+            if (it.request?.key == request.key) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
         }
+        val sats = request.sats ?: return
+        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate) ?: return
+        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
     }
 
     private suspend fun loadUsdtFee(request: PaykitIncomingRequest) {
@@ -219,6 +224,10 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val plan = reviewed ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
+            if (!isSavingsFeeKept(request, plan)) {
+                _uiState.update { it.copy(isPaying = false) }
+                return@launch
+            }
             runSuspendCatching { requests.pay(request.id, plan, confirmed.map { it.refusal }) }
                 .onSuccess { onPayResult(it) }
                 .onFailure {
@@ -228,6 +237,23 @@ class PaymentRequestSheetViewModel @Inject constructor(
                 }
             _uiState.update { it.copy(isPaying = false) }
         }
+    }
+
+    // Quotes a savings payment again before paying: a fee above the reviewed one is shown for a new review instead.
+    private suspend fun isSavingsFeeKept(request: PaykitIncomingRequest, plan: PaykitPaymentPlan): Boolean {
+        val cap = plan.savingsFeeCapSats ?: return true
+        val rate = plan.satsPerVbyte ?: return true
+        val fee = PaykitSavingsFee.quote(lightningRepo, plan.amountSats, rate.toULong())
+        if (fee != null && fee <= cap) return true
+        confirmed.clear()
+        reviewed = null
+        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
+        ToastEventBus.send(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
+            description = context.getString(R.string.wallet__send_fee_changed_not_sent),
+        )
+        return false
     }
 
     private suspend fun onPayResult(result: PaykitPayResult) = when (result) {
@@ -284,6 +310,8 @@ data class PaymentRequestSheetUiState(
     val option: PaymentRequestPayOption? = null,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val satsPerVbyte: UInt? = null,
+    /** The network fee paying from savings costs, quoted from the inputs coin selection picks. */
+    val savingsFeeSats: ULong? = null,
     val usdtFeeCap: ULong? = null,
     /** The most paying from spending costs when the payee takes only on-chain, as shown for review. */
     val spendingOnchainFeeSats: ULong? = null,
@@ -312,7 +340,14 @@ data class PaymentRequestSheetUiState(
 
                 // On-chain pays whole sats only, so a request for a fraction of one gets no savings plan.
                 PaymentRequestPayOption.SAVINGS -> request.sats?.let { sats ->
-                    satsPerVbyte?.let { PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it) }
+                    val rate = satsPerVbyte ?: return null
+                    val fee = savingsFeeSats ?: return null
+                    PaykitPaymentPlan(
+                        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                        amountSats = sats,
+                        satsPerVbyte = rate,
+                        savingsFeeCapSats = fee,
+                    )
                 }
 
                 PaymentRequestPayOption.USDT -> request.usdtUnits?.let { units ->
@@ -325,9 +360,9 @@ data class PaymentRequestSheetUiState(
             }
         }
 
-    /** The on-chain fee shown for review: the rate times [PaymentRequestSheetViewModel.ESTIMATED_VBYTES]. */
+    /** The on-chain fee shown for review, the most the savings payment may pay. */
     val estimatedFeeSats: ULong?
-        get() = satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
+        get() = savingsFeeSats
 }
 
 private val PaykitIncomingRequest.payableSats: ULong?

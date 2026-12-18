@@ -44,6 +44,7 @@ import to.bitkit.services.paykit.PaykitUsdtQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -87,6 +88,12 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         usdtRepo = usdtRepo,
         pubkyRepo = pubkyRepo,
     )
+
+    private suspend fun stubSavingsFee(feeSats: ULong) {
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(feeSats))
+    }
 
     private fun confirmation(): PaykitPaymentConfirmation {
         val refusal = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.Blocked>() }
@@ -285,8 +292,9 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `pays from savings with the default speed's fee rate`() = test {
+    fun `pays from savings held to the fee of the inputs coin selection picks, plus a payee output's room`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(1_400uL)
         whenever(requests.pay(any(), any(), any()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
@@ -294,14 +302,39 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
+        // 1,400 sats for the picked inputs, and 12 vB at 7 sat/vB for a P2TR or P2WSH payee output.
+        assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
         sut.pay()
         advanceUntilIdle()
 
         verify(requests).pay(
             request.id,
-            PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 25_000uL, satsPerVbyte = 7u),
+            PaykitPaymentPlan(
+                PaykitMethodAttempt.Rail.ONCHAIN,
+                amountSats = 25_000uL,
+                satsPerVbyte = 7u,
+                savingsFeeCapSats = 1_484uL,
+            ),
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a savings fee that rose since the review pays nothing and shows the new fee`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(1_400uL)
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        stubSavingsFee(2_800uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(2_884uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test
@@ -357,6 +390,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             request = request.copy(amount = Amount("btc", "0.000250001")),
             option = PaymentRequestPayOption.SAVINGS,
             satsPerVbyte = 5u,
+            savingsFeeSats = 700uL,
         )
 
         assertNull(state.plan)
