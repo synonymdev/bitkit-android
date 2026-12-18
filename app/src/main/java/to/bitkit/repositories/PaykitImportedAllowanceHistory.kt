@@ -28,7 +28,10 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         private const val JOURNAL = "journal"
         private const val PAID_IDS = "autoPaidRequestIds"
         private const val PAID_SATS = "autoPaidSatsByAllowance"
-        private val FIELDS = listOf(GROUPS, JOURNAL, PAID_IDS, PAID_SATS)
+        private val LISTS = listOf(GROUPS, JOURNAL)
+
+        /** The automatic payment totals and the request ids they count, always taken and written together. */
+        private val TOTALS = listOf(PAID_IDS, PAID_SATS)
 
         /** The fields an allowance state needs to be read back on iOS, for an identity only the other device has. */
         private val NEW_ENTRY = listOf(
@@ -52,11 +55,14 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         merged.forEach { (identity, theirs) ->
             val mine = own[identity] as? JsonObject
             val entry = (saved[identity] as? JsonObject).orEmpty().toMutableMap()
-            FIELDS.filter { mine?.get(it).isEmpty() }.forEach { field ->
+            LISTS.filter { mine?.get(it).isEmpty() }.forEach { field ->
                 (theirs as? JsonObject)?.get(field)?.takeUnless { it.isEmpty() }?.let { entry[field] = it }
             }
-            val ownsTotals = !mine?.get(PAID_IDS).isEmpty() || !mine?.get(PAID_SATS).isEmpty()
-            val reconciled = if (ownsTotals) entry else entry.withJournalTotals()
+            val ownsTotals = mine.hasTotals()
+            if (!ownsTotals && (theirs as? JsonObject).hasTotals()) {
+                TOTALS.forEach { field -> (theirs as JsonObject)[field]?.let { entry[field] = it } ?: entry.remove(field) }
+            }
+            val reconciled = if (ownsTotals) entry - TOTALS.toSet() else entry.withJournalTotals()
             if (reconciled.isNotEmpty()) updated[identity] = JsonObject(reconciled)
         }
         if (updated != saved) keychain.upsertString(KEY, json.encodeToString(JsonObject(updated)))
@@ -77,9 +83,9 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         saved.forEach { (identity, history) ->
             val mine = own[identity] as? JsonObject
             val entry = ((allowances[identity] as? JsonObject) ?: NEW_ENTRY).toMutableMap()
-            (history as? JsonObject).orEmpty().forEach { (field, value) ->
-                if (mine?.get(field).isEmpty()) entry[field] = value
-            }
+            val saved = (history as? JsonObject).orEmpty()
+            LISTS.filter { mine?.get(it).isEmpty() }.forEach { field -> saved[field]?.let { entry[field] = it } }
+            if (!mine.hasTotals() && saved.hasTotals()) TOTALS.forEach { field -> saved[field]?.let { entry[field] = it } }
             allowances[identity] = JsonObject(entry)
         }
         val filled = JsonObject(payments + ("allowances" to JsonObject(allowances)))
@@ -139,6 +145,8 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         is JsonObject -> isEmpty()
         else -> false
     }
+
+    private fun JsonObject?.hasTotals(): Boolean = TOTALS.any { !this?.get(it).isEmpty() }
 
     private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
 }

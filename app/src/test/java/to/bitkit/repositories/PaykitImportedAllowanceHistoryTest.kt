@@ -152,6 +152,61 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `newer totals arriving without their request ids replace the saved ids too`() = test {
+        val first = paid("r1", 12uL)
+        sut.refresh(own = emptyMap(), merged = entry(journal = listOf(first), totals = 12uL, ids = listOf(first)))
+
+        sut.refresh(
+            own = emptyMap(),
+            merged = entry(journal = listOf(first, paid("r2", 7uL)), totals = 19uL, ids = emptyList()),
+        )
+
+        val saved = savedEntry()
+        assertEquals(mapOf(KEY to 19uL), saved.read<Map<String, ULong>>("autoPaidSatsByAllowance"))
+        assertEquals(emptySet(), saved.read<Set<PaykitPaymentRequestId>>("autoPaidRequestIds").orEmpty())
+    }
+
+    @Test
+    fun `a write never puts the other device's request ids next to this device's totals`() = test {
+        sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL)), totals = 12uL))
+        val own = """{"$PAYMENT_STATE":{"allowances":{"$IDENTITY":{"autoPaidSatsByAllowance":{"$KEY":3}}}}}"""
+            .toByteArray()
+
+        val filled = allowanceEntry(sut.fillGaps(own, own, PAYMENT_STATE))
+
+        assertEquals(mapOf(KEY to 3uL), filled.read<Map<String, ULong>>("autoPaidSatsByAllowance"))
+        assertEquals(null, filled["autoPaidRequestIds"])
+    }
+
+    @Test
+    fun `unreadable totals stay as they are`() = test {
+        val merged = mapOf(
+            IDENTITY to json.parseToJsonElement(
+                """{"journal":${json.encodeToJsonElement(listOf(paid("r1", 12uL)))},""" +
+                    """"autoPaidSatsByAllowance":"bad","autoPaidRequestIds":[]}"""
+            ),
+        )
+
+        sut.refresh(own = emptyMap(), merged = merged)
+
+        assertEquals(json.parseToJsonElement("\"bad\""), savedEntry()["autoPaidSatsByAllowance"])
+    }
+
+    @Test
+    fun `only successful automatic payments count, each once`() = test {
+        val journal = listOf(
+            paid("r1", 12uL),
+            paid("r1", 12uL),
+            paid("manual", 5uL).copy(isAutomatic = false),
+            paid("failed", 4uL).copy(stage = "failed"),
+        )
+
+        sut.refresh(own = emptyMap(), merged = entry(journal = journal))
+
+        assertEquals(mapOf(KEY to 12uL), savedEntry().read<Map<String, ULong>>("autoPaidSatsByAllowance"))
+    }
+
+    @Test
     fun `a write with nothing saved stays as built`() {
         val wallet = """{"paykitPaymentState":{"allowances":{}}}""".toByteArray()
 
@@ -183,11 +238,11 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
     }
 
     private fun allowanceEntry(wallet: ByteArray): JsonObject =
-        json.parseToJsonElement(String(wallet)).jsonObject[PAYMENT_STATE]!!.jsonObject["allowances"]!!
-            .jsonObject[IDENTITY]!!.jsonObject
+        json.parseToJsonElement(String(wallet)).jsonObject.getValue(PAYMENT_STATE).jsonObject.getValue("allowances")
+            .jsonObject.getValue(IDENTITY).jsonObject
 
     private fun savedEntry(): JsonObject =
-        json.parseToJsonElement(values.values.single()).jsonObject[IDENTITY]!!.jsonObject
+        json.parseToJsonElement(values.values.single()).jsonObject.getValue(IDENTITY).jsonObject
 
     private inline fun <reified T> JsonObject.read(field: String): T? =
         this[field]?.let { json.decodeFromJsonElement<T>(it) }
