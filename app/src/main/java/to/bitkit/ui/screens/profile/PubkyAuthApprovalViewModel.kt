@@ -620,4 +620,4 @@ private fun Throwable.isPostDeliveryAuthorizationFailure() =
 private fun Throwable.isRingTimeout() = causeChain().any { it is PubkyRingAuthTimeoutError }
 
 private val PubkyAuthClaim.requiresUsdtAddress: Boolean
-    get() = sharesUsdt && !sharesBitcoin && !includesPaykitAccess
+    get() = sharesUsdt && !sharesBitcoin

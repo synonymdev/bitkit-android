@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.wallets.receive
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
@@ -41,6 +43,7 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestSentScreen
 import to.bitkit.ui.screens.transfer.hardware.HwPassphrasePromptSheet
 import to.bitkit.ui.screens.wallets.send.AddTagScreen
 import to.bitkit.ui.shared.modifiers.sheetHeight
+import to.bitkit.ui.shared.util.rememberViewModelStoreOwner
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.composableWithDefaultTransitions
 import to.bitkit.ui.walletViewModel
@@ -56,12 +59,15 @@ fun ReceiveSheet(
     startRoute: ReceiveRoute = ReceiveRoute.QR,
     initialTab: ReceiveTab? = null,
     onBlockingChange: (Boolean) -> Unit = {},
+    onLockChange: (Boolean) -> Unit = {},
     onUsdtSelected: (Boolean) -> Unit = {},
     hardwareWalletId: String? = null,
     editInvoiceAmountViewModel: AmountInputViewModel = hiltViewModel(),
     hwReceiveViewModel: HwReceiveViewModel = hiltViewModel(),
-    createRequestViewModel: CreatePaymentRequestViewModel = hiltViewModel(key = "PaymentRequest-$presentationId"),
-    requestAmountViewModel: AmountInputViewModel = hiltViewModel(key = "PaymentRequestAmount-$presentationId"),
+    // The request's ViewModels are this presentation's, cleared once the sheet is gone.
+    requestViewModelStoreOwner: ViewModelStoreOwner = rememberViewModelStoreOwner("receive:$presentationId"),
+    createRequestViewModel: CreatePaymentRequestViewModel = hiltViewModel(requestViewModelStoreOwner),
+    requestAmountViewModel: AmountInputViewModel = hiltViewModel(requestViewModelStoreOwner),
 ) {
     val wallet = requireNotNull(walletViewModel)
     val navController = rememberNavController()
@@ -78,6 +84,8 @@ fun ReceiveSheet(
     }
     val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
     val canRequestFromContacts by createRequestViewModel.canRequestFromContacts.collectAsStateWithLifecycle()
+    // A request being sent holds the sheet open: no dismiss, and Back leaves no screen of it.
+    LaunchedEffect(createRequestState.isSending) { onLockChange(createRequestState.isSending) }
     LaunchedEffect(createRequestState.sent?.id) {
         if (createRequestState.sent == null) return@LaunchedEffect
         navController.navigateTo(ReceiveRoute.PaymentRequestSent) {
@@ -257,6 +265,8 @@ fun ReceiveSheet(
             ConnectionIssuesView(titleText = stringResource(R.string.wallet__receive_bitcoin))
         }
     }
+    // After the NavHost, so it also wins over Back within the sheet.
+    BackHandler(enabled = createRequestState.isSending) {}
 }
 
 @Stable

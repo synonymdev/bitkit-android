@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -58,7 +60,10 @@ class PaymentRequestsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun load() {
+    // One load at a time, so one that read earlier never shows over one that read later.
+    private val loadMutex = Mutex()
+
+    private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
             val incoming = requests.incomingRequests()
             val sent = requests.sentRequests()
@@ -70,9 +75,16 @@ class PaymentRequestsViewModel @Inject constructor(
                     checkedHashes = checked.toImmutableSet(),
                 )
             }
-        }.onFailure {
-            // The wallet opens after the node; the next change notification loads it.
-            if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
+        }.onFailure { error ->
+            // The wallet opens after the node; the next change notification loads it. A closed wallet, as after a
+            // sign-out or an identity switch, shows none of the requests it had.
+            if (error !is PaykitWalletClosedError) {
+                Logger.warn("Failed to load payment requests", error, context = TAG)
+                return@onFailure
+            }
+            _uiState.update {
+                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+            }
         }
         _uiState.update { it.copy(hasLoaded = true) }
     }

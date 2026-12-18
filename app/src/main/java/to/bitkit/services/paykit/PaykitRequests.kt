@@ -59,7 +59,7 @@ data class PaykitIncomingRequest(
         fun status(status: OneTimeRequestStatus, isReceipted: Boolean): Status = when {
             isReceipted -> Status.PAID
             else -> when (status) {
-                OneTimeRequestStatus.OPEN, OneTimeRequestStatus.UNRECORDED -> Status.PAYABLE
+                OneTimeRequestStatus.OPEN -> Status.PAYABLE
                 OneTimeRequestStatus.BEING_PAID_HERE -> Status.BEING_PAID
                 OneTimeRequestStatus.BEING_HANDLED_BY_OTHER_WALLET -> Status.HANDLED_ELSEWHERE
                 OneTimeRequestStatus.MAY_BE_PAID -> Status.MAY_BE_PAID
@@ -69,7 +69,8 @@ data class PaykitIncomingRequest(
                 OneTimeRequestStatus.EXPIRED -> Status.EXPIRED
                 OneTimeRequestStatus.HELD, OneTimeRequestStatus.DIVERGENT -> Status.HELD
                 OneTimeRequestStatus.BLOCKED -> Status.BLOCKED
-                OneTimeRequestStatus.OTHER -> Status.UNAVAILABLE
+                // Shown while its record is still owed, with no payment action, as Paykit's host guide says.
+                OneTimeRequestStatus.UNRECORDED, OneTimeRequestStatus.OTHER -> Status.UNAVAILABLE
             }
         }
     }
@@ -84,6 +85,9 @@ data class PaykitIncomingRequest(
 
     val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.MAY_BE_PAID
 
+    /** Whether the user can pay or dismiss it: Paykit asks before it pays a held or blocked one. */
+    val canAct: Boolean get() = isPayable || status == Status.HELD || status == Status.BLOCKED
+
     /** The request's identity, as both payee and request hash name it. */
     val key: String get() = "${id.payee.toHex()}:${id.requestHash.toHex()}"
 }
@@ -95,6 +99,9 @@ sealed interface PaykitPayResult {
 
     /** Paying needs the user's yes first: ask, and on a yes pay again with the refusal confirmed. */
     data class NeedsConfirmation(val confirmation: PaykitPaymentConfirmation) : PaykitPayResult
+
+    /** The payment may have gone out and its outcome is not known yet: it shows as pending, never as not sent. */
+    data object Pending : PaykitPayResult
 
     /** Paykit refused: nothing was paid. */
     data class Refused(val code: String) : PaykitPayResult
@@ -145,6 +152,9 @@ class PaykitPublicEndpoint(val appId: ByteArray, val identifier: String, val pay
         appId.contentEquals(other.appId) && identifier == other.identifier && payload == other.payload
 
     override fun hashCode(): Int = (appId.contentHashCode() * 31 + identifier.hashCode()) * 31 + payload.hashCode()
+
+    /** The endpoint's identity as a list key: the same endpoint from two of the payee's apps are two endpoints. */
+    val key: String get() = "${appId.toHex()}:$identifier:$payload"
 }
 
 /**

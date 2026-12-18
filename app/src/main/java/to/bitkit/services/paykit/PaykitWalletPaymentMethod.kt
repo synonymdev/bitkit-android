@@ -150,6 +150,7 @@ class PaykitWalletPaymentMethod(
     private val clock: Clock = Clock.System,
     private val lightningWait: Duration = LIGHTNING_WAIT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
+    private val isUsdtEnabled: suspend () -> Boolean = { true },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
@@ -202,6 +203,10 @@ class PaykitWalletPaymentMethod(
 
     // Attempts whose `pay` is still running in this process, counted per call.
     private val paying = mutableMapOf<String, Int>()
+
+    // When each attempt's `pay` last started or ended, on [payEvents], so a lookup can tell one moved under it.
+    private val lastPayEvent = mutableMapOf<String, Long>()
+    private var payEvents = 0L
 
     // region Selection
 
@@ -306,22 +311,33 @@ class PaykitWalletPaymentMethod(
             if (isNew) return send(attempt)
             unmarkPaying(fresh.attemptId)
             isMarked = false
-            return outcome(attempt)
+            // Read again after its own mark ended, so a pay that ended before is seen and a later one is not missed.
+            val since = payEvents()
+            // Never the attempt read before: a pay that ended since may have sent under it.
+            val current = runSuspendCatching { journal.attempt(attempt.attemptId) }.getOrNull()
+                ?: return MethodOutcome.Pending
+            return outcome(current, since)
         } finally {
             if (isMarked) unmarkPaying(fresh.attemptId)
         }
     }
 
     private fun markPaying(attemptId: String) {
-        synchronized(paying) { paying[attemptId] = (paying[attemptId] ?: 0) + 1 }
+        synchronized(paying) {
+            paying[attemptId] = (paying[attemptId] ?: 0) + 1
+            lastPayEvent[attemptId] = ++payEvents
+        }
     }
 
     private fun unmarkPaying(attemptId: String) {
         synchronized(paying) {
             val count = (paying[attemptId] ?: 0) - 1
             if (count > 0) paying[attemptId] = count else paying.remove(attemptId)
+            lastPayEvent[attemptId] = ++payEvents
         }
     }
+
+    private fun payEvents(): Long = synchronized(paying) { payEvents }
 
     private fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> =
         runCatching { journal.begin(attempt) }.getOrElse { throw MethodException.NotSubmitted("journal unavailable") }
@@ -335,16 +351,19 @@ class PaykitWalletPaymentMethod(
             attempt.payload
         }
         val paymentHash = rails.paymentHash(bolt11) ?: return markFailed(attempt, "invalid invoice")
-        save(attempt.attemptId) { it.copy(bolt11 = bolt11, paymentHash = paymentHash) }
+        val saved = saveBeforeSend(attempt.attemptId) { it.copy(bolt11 = bolt11, paymentHash = paymentHash) }
+        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, payEvents())
         runSuspendCatching { rails.payLightning(bolt11, msats) }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
             throw MethodException.Unknown("lightning send unanswered")
         }
         val deadline = TimeSource.Monotonic.markNow() + lightningWait
         while (deadline.hasNotPassedNow()) {
-            val saved = runCatching { journal.attempt(attempt.attemptId) }.getOrNull()
-            if (saved != null) {
-                val outcome = outcome(saved)
+            val since = payEvents()
+            val current = runSuspendCatching { journal.attempt(attempt.attemptId) }.getOrNull()
+            if (current != null) {
+                // This call's own send has ended; only another call still sending keeps it open.
+                val outcome = outcome(current, since, ownMarks = 1)
                 if (outcome != MethodOutcome.Pending) return outcome
             }
             delay(lightningPoll)
@@ -366,12 +385,14 @@ class PaykitWalletPaymentMethod(
                 maxFeeSats = attempt.spendingFeeCapSats,
                 attemptId = attempt.attemptId,
                 note = note,
-            ) { txid -> save(attempt.attemptId) { it.copy(txid = txid) } }
+            ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
-            throw MethodException.Unknown("on-chain send unanswered")
+            // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
+            Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
+            return MethodOutcome.Pending
         }
-        return save(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
+        return saveAfterSend(attempt.attemptId) { it.copy(txid = txid, state = PaykitMethodAttempt.State.PAID) }
             ?.let(::paidOutcome) ?: MethodOutcome.Pending
     }
 
@@ -397,6 +418,9 @@ class PaykitWalletPaymentMethod(
         units: ULong,
         plan: PaykitPaymentPlan?,
     ): MethodOutcome {
+        // The rail is registered by the build; a fresh attempt also needs the user's setting on. A retry of an attempt
+        // already journaled never comes here: it answers from the lookup.
+        if (!runSuspendCatching { isUsdtEnabled() }.getOrDefault(false)) return markFailed(attempt, "usdt off")
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
         val feeCap = attempt.usdtFeeCap?.takeIf { plan?.usdtUnits == units }
             ?: return markFailed(attempt, "needs the user")
@@ -409,7 +433,8 @@ class PaykitWalletPaymentMethod(
         val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address &&
             quote.expiresAtSeconds > nowSeconds
         if (!matches) return markFailed(attempt, "quote does not match")
-        save(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
+        val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
+        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, payEvents())
         runSuspendCatching { usdt.send(quote.id) }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
             throw MethodException.Unknown("usdt send unanswered")
@@ -418,74 +443,87 @@ class PaykitWalletPaymentMethod(
     }
 
     override suspend fun payment(attemptId: String): MethodOutcome? {
-        val attempt = runCatching { journal.attempt(attemptId) }.getOrElse {
-            throw MethodException.Unknown("journal unavailable")
-        } ?: return null
-        return outcome(attempt)
+        val since = payEvents()
+        // An unreadable journal may hide a send that went out, so the attempt stays open.
+        val attempt = runSuspendCatching { journal.attempt(attemptId) }.getOrElse { return MethodOutcome.Pending }
+            ?: return null
+        return outcome(attempt, since)
     }
 
-    /** The attempt's outcome from the journal, refreshed from its rail while it is open. */
-    private suspend fun outcome(attempt: PaykitMethodAttempt): MethodOutcome = when (attempt.state) {
-        PaykitMethodAttempt.State.PAID -> paidOutcome(attempt)
-        PaykitMethodAttempt.State.FAILED -> MethodOutcome.Failed
-        PaykitMethodAttempt.State.SUBMITTING -> when (attempt.rail) {
-            PaykitMethodAttempt.Rail.LIGHTNING -> lightningOutcome(attempt)
-            PaykitMethodAttempt.Rail.ONCHAIN -> onchainOutcome(attempt)
-            PaykitMethodAttempt.Rail.USDT -> usdtOutcome(attempt)
+    private suspend fun outcome(attempt: PaykitMethodAttempt, since: Long, ownMarks: Int = 0): MethodOutcome {
+        // From the journal, refreshed from the rail while open. `since` is the pay event count from before the read:
+        // a lookup ends the attempt unpaid only while no other `pay` of it runs and none started or ended since, as
+        // one may have sent after the read or while the rail was asked.
+        val lookup = Lookup(attempt, since, ownMarks)
+        return when (attempt.state) {
+            PaykitMethodAttempt.State.PAID -> paidOutcome(attempt)
+            PaykitMethodAttempt.State.FAILED -> MethodOutcome.Failed
+            // A pay under way is still sending: the rail is not asked, as it may not know of the send yet.
+            PaykitMethodAttempt.State.SUBMITTING if isPayMoving(lookup) -> MethodOutcome.Pending
+            PaykitMethodAttempt.State.SUBMITTING -> when (attempt.rail) {
+                PaykitMethodAttempt.Rail.LIGHTNING -> lightningOutcome(lookup)
+                PaykitMethodAttempt.Rail.ONCHAIN -> onchainOutcome(lookup)
+                PaykitMethodAttempt.Rail.USDT -> usdtOutcome(lookup)
+            }
         }
     }
 
-    private suspend fun lightningOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
+    private class Lookup(val attempt: PaykitMethodAttempt, val since: Long, val ownMarks: Int)
+
+    private suspend fun lightningOutcome(lookup: Lookup): MethodOutcome {
+        val attempt = lookup.attempt
         // Nothing is sent before the payment hash is saved, so once `pay` stopped without one nothing went out.
-        val paymentHash = attempt.paymentHash ?: return neverSent(attempt)
+        val paymentHash = attempt.paymentHash ?: return endUnpaid(lookup, "never sent")
         val payment = runSuspendCatching { rails.lightningPayment(paymentHash) }.getOrNull()
             ?: return MethodOutcome.Pending
         return when (payment.status) {
             PaykitRailPayment.Status.PENDING -> MethodOutcome.Pending
             // A failed attempt can be retried by the rail under the same hash, so only the rail's last word counts.
-            PaykitRailPayment.Status.FAILED -> markFailed(attempt, "lightning payment failed")
+            PaykitRailPayment.Status.FAILED -> endUnpaid(lookup, "lightning payment failed")
             PaykitRailPayment.Status.SUCCEEDED -> {
                 val preimage = payment.preimage ?: return MethodOutcome.Pending
-                save(attempt.attemptId) {
+                saveAfterSend(attempt.attemptId) {
                     it.copy(preimage = preimage, paidAtMs = payment.timestampMs, state = PaykitMethodAttempt.State.PAID)
                 }?.let(::paidOutcome) ?: MethodOutcome.Pending
             }
         }
     }
 
-    private suspend fun onchainOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
+    private suspend fun onchainOutcome(lookup: Lookup): MethodOutcome {
+        val attempt = lookup.attempt
         val txid = attempt.txid
         // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
         // has it, or says the send ended unsent.
         val sent = if (txid == null) {
             when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
-                PaykitRailOnchainStatus.Failed -> return markFailed(attempt, "on-chain send failed")
+                PaykitRailOnchainStatus.Failed -> return endUnpaid(lookup, "on-chain send failed")
                 // Only the rail's own refusal mark says so: a send without a record, as after a restore, stays pending.
-                PaykitRailOnchainStatus.NeverSent -> return neverSent(attempt)
+                PaykitRailOnchainStatus.NeverSent -> return endUnpaid(lookup, "never sent")
                 PaykitRailOnchainStatus.Pending, null -> null
             }
         } else {
             txid.takeIf { runSuspendCatching { rails.isOnchainSent(it) }.getOrDefault(false) }
         } ?: return MethodOutcome.Pending
-        return save(attempt.attemptId) { it.copy(txid = sent, state = PaykitMethodAttempt.State.PAID) }
+        return saveAfterSend(attempt.attemptId) { it.copy(txid = sent, state = PaykitMethodAttempt.State.PAID) }
             ?.let(::paidOutcome) ?: MethodOutcome.Pending
     }
 
-    private suspend fun usdtOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
+    private suspend fun usdtOutcome(lookup: Lookup): MethodOutcome {
+        val attempt = lookup.attempt
         val usdt = usdt ?: return MethodOutcome.Pending
         // Nothing is sent before the transfer ID is saved, so once `pay` stopped without one nothing went out.
-        val transferId = attempt.usdtTransferId ?: return neverSent(attempt)
+        val transferId = attempt.usdtTransferId ?: return endUnpaid(lookup, "never sent")
         val transfer = runSuspendCatching { usdt.transfer(transferId) }.getOrElse { return MethodOutcome.Pending }
-            ?: return neverSent(attempt)
+            ?: return endUnpaid(lookup, "never sent")
         return when (transfer.status) {
-            PaykitUsdtTransfer.Status.FAILED -> markFailed(attempt, "usdt transfer failed")
+            PaykitUsdtTransfer.Status.FAILED -> endUnpaid(lookup, "usdt transfer failed")
             PaykitUsdtTransfer.Status.PENDING -> MethodOutcome.Pending
             PaykitUsdtTransfer.Status.CONFIRMED -> {
                 val address = PaykitUsdtProfile.address(attempt.payload) ?: return MethodOutcome.Pending
                 val proof = runSuspendCatching { usdt.proof(transferId, address, attempt.attemptId) }.getOrNull()
                     ?: return MethodOutcome.Pending
-                save(attempt.attemptId) {
+                saveAfterSend(attempt.attemptId) {
                     it.copy(
                         usdtProofJson = proof.json.decodeToString(),
                         paidAtMs = transfer.timestampSeconds * MS_PER_SECOND,
@@ -496,9 +534,27 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    private fun neverSent(attempt: PaykitMethodAttempt): MethodOutcome {
-        if (synchronized(paying) { attempt.attemptId in paying }) return MethodOutcome.Pending
-        return markFailed(attempt, "never sent")
+    private fun endUnpaid(lookup: Lookup, reason: String): MethodOutcome {
+        if (isPayMoving(lookup)) return MethodOutcome.Pending
+        // Ended only once the journal holds it, so an unsaved end never reads as failed, and only from submitting in
+        // the same update, so an attempt that ended meanwhile keeps how it ended.
+        val saved = saveAfterSend(lookup.attempt.attemptId) {
+            if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@saveAfterSend it
+            it.copy(state = PaykitMethodAttempt.State.FAILED)
+        } ?: return MethodOutcome.Pending
+        return when (saved.state) {
+            PaykitMethodAttempt.State.PAID -> paidOutcome(saved)
+            PaykitMethodAttempt.State.SUBMITTING -> MethodOutcome.Pending
+            PaykitMethodAttempt.State.FAILED -> {
+                Logger.info("Failed Paykit method attempt: '$reason'", context = TAG)
+                MethodOutcome.Failed
+            }
+        }
+    }
+
+    private fun isPayMoving(lookup: Lookup): Boolean = synchronized(paying) {
+        val id = lookup.attempt.attemptId
+        (paying[id] ?: 0) > lookup.ownMarks || (lastPayEvent[id] ?: 0L) > lookup.since
     }
 
     // The journal covers this device only, never the whole account.
@@ -564,4 +620,20 @@ class PaykitWalletPaymentMethod(
         runCatching { journal.update(attemptId, change) }.getOrElse {
             throw MethodException.Unknown("journal unavailable")
         }
+
+    // Saved only on an attempt still submitting; nothing is sent unless it is.
+    private fun saveBeforeSend(
+        attemptId: String,
+        change: (PaykitMethodAttempt) -> PaykitMethodAttempt,
+    ): PaykitMethodAttempt = runCatching {
+        journal.update(attemptId) { if (it.state == PaykitMethodAttempt.State.SUBMITTING) change(it) else it }
+    }.getOrNull() ?: throw MethodException.NotSubmitted("journal unavailable")
+
+    // Once something may have gone out, a journal failure leaves the attempt pending, never unknown or failed.
+    private fun saveAfterSend(
+        attemptId: String,
+        change: (PaykitMethodAttempt) -> PaykitMethodAttempt,
+    ): PaykitMethodAttempt? = runCatching { journal.update(attemptId, change) }
+        .onFailure { Logger.warn("Failed to save Paykit method attempt '$attemptId'", it, context = TAG) }
+        .getOrNull()
 }

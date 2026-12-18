@@ -19,15 +19,19 @@ in the foreground unless a step says otherwise.
   whose card follows the request's status: Queued for delivery, Waiting for payment, Proof submitted,
   Paid. Savings is offered only from the 546-sat dust limit; Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
-  per request in each app process, on a Paykit feed change, after unlock or when the app comes to the
-  foreground, and never over another sheet. The sheet shows From, For ("Not specified" without a
+  per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
+  every requests change once the Paykit wallet has read its feed, so one that arrives while the app is
+  in use opens too; never over another sheet, a sheet still closing or an open drawer, and never before
+  that first feed read. A request whose sheet was shown, by itself or from the bell, never opens by
+  itself again, across relaunches and identity switches, until the wallet is wiped. The sheet shows From, For ("Not specified" without a
   note), the expiry, Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. Dismiss declines the request;
   closing the sheet leaves it pending.
 - When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
-  it), Pay first shows a confirmation dialog (`PaymentRequestConfirmDialog`).
-- The Home bell (`PaymentRequestsBell`) shows while a request is payable and opens the Payment
-  Requests list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones.
+  it), Pay first shows a confirmation dialog (`PaymentRequestConfirmDialog`). A blocked or held request
+  shows "Action required" in the list with Pay, which leads to that dialog, and Dismiss.
+- The Home bell (`PaymentRequestsBell`) shows while a request is payable, blocked or held and opens
+  the Payment Requests list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
 
@@ -44,10 +48,6 @@ that reach Bitkit's graph through the regtest RGS server, and an issuer that can
 bolt11 invoice without route hints as the request's only endpoint. Before running it, export the
 graph's node list from the LDK debug screen and check the payee is listed; otherwise report the
 journey as blocked.
-
-`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
-`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
-before Retry (bitkit-docker README, "Homeserver proxy").
 
 `success-dismissal.xml` matches iOS's journey: after paying a Lightning request the sheet closes
 with no error toast or duplicate payment; closing a later unpaid request sends nothing.
@@ -100,5 +100,5 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 
 `automatic-presentation.xml` checks that each received request is presented once and waits for an
 open sheet. `review-refresh.xml` sends a second request while the first sheet is open, then checks
-that the open review stays usable and the second request is presented on the next feed change or
-foreground. These steps set no arrival deadline.
+that the open review stays usable and the second request is presented the next time the app
+comes to the foreground. These steps set no arrival deadline.

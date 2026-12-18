@@ -156,7 +156,7 @@ private fun LazyListScope.incomingCards(
     items(requests, key = { it.key }) { request ->
         val needsCheck = uiState.needsCheck(request)
         // A payment that may already have gone out is never offered again.
-        val isPayable = request.isPayable && !needsCheck
+        val canAct = request.canAct && !needsCheck
         PaymentRequestCard(
             contact = contacts.contactFor(request.payee),
             amount = request.amount.toPaykitAmount(),
@@ -170,8 +170,8 @@ private fun LazyListScope.incomingCards(
             ),
             testTagId = request.id.requestHash.toHex(),
             isBusy = request.key in uiState.busyKeys,
-            onPay = { onPay(request) }.takeIf { isPayable },
-            onDecline = { onDecline(request) }.takeIf { isPayable },
+            onPay = { onPay(request) }.takeIf { canAct },
+            onDecline = { onDecline(request) }.takeIf { canAct },
         )
     }
 }
