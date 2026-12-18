@@ -1573,6 +1573,7 @@
     <string name="profile__delete_confirm_description">La suppression de votre profil le retire de Pubky. Vos contacts peuvent encore conserver les informations de profil et de paiement que vous leur avez partagées.</string>
     <string name="profile__delete_confirm_title">Supprimer le profil ?</string>
     <string name="profile__delete_error_description">Nous n\'avons pas pu supprimer les données de votre profil. Réessayez ou déconnectez ce pubky de Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Ce téléphone n\'est pas encore celui qui paie depuis vos contacts. Ouvrez Contacts et confirmez qu\'il prend le relais, puis supprimez à nouveau le profil.</string>
     <string name="profile__delete_error_title">Impossible de supprimer le profil</string>
     <string name="profile__delete_profile">Supprimer le profil</string>
     <string name="profile__delete_success">Profil supprimé</string>

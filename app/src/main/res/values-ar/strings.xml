@@ -1557,6 +1557,7 @@
     <string name="profile__delete_confirm_description">يؤدي حذف ملفك الشخصي إلى إزالته من Pubky. قد تحتفظ جهات الاتصال بمعلومات الملف الشخصي والدفع التي شاركتها معهم سابقًا.</string>
     <string name="profile__delete_confirm_title">حذف الملف الشخصي؟</string>
     <string name="profile__delete_error_description">تعذر علينا حذف بيانات ملفك الشخصي. أعد المحاولة، أو افصل هذا الـ pubky عن Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">هذا الهاتف ليس بعد الهاتف الذي يدفع من جهات اتصالك. افتح جهات الاتصال وأكّد أن يتولى الدفع، ثم احذف الملف الشخصي مرة أخرى.</string>
     <string name="profile__delete_error_title">تعذر حذف الملف الشخصي</string>
     <string name="profile__delete_profile">حذف الملف الشخصي</string>
     <string name="profile__delete_success">تم حذف الملف الشخصي</string>

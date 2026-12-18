@@ -1572,6 +1572,7 @@
     <string name="profile__delete_confirm_description">Durch das Löschen deines Profils wird es von Pubky entfernt. Kontakte können zuvor mit ihnen geteilte Profil- und Zahlungsinformationen weiterhin behalten.</string>
     <string name="profile__delete_confirm_title">Profil löschen?</string>
     <string name="profile__delete_error_description">Wir konnten deine Profildaten nicht löschen. Versuche es erneut oder trenne diesen pubky von Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Dieses Telefon ist noch nicht das, das aus deinen Kontakten zahlt. Öffne Kontakte und bestätige die Übernahme, dann lösche das Profil erneut.</string>
     <string name="profile__delete_error_title">Profil kann nicht gelöscht werden</string>
     <string name="profile__delete_profile">Profil löschen</string>
     <string name="profile__delete_success">Profil gelöscht</string>

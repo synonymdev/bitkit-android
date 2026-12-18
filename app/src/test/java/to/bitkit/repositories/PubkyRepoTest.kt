@@ -95,6 +95,7 @@ import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -3602,6 +3603,20 @@ class PubkyRepoTest : BaseUnitTest() {
         advanceTimeBy(PubkyRepo.CONTACTS_WALLET_OPEN_TIMEOUT + 1.seconds)
 
         assertIs<PaykitWalletClosedError>(deletion.await().exceptionOrNull())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `a profile deletion on a phone asked to take signing over fails at once and names that`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        signerTakeoverNeeded.value = true
+
+        val result = sut.deleteProfile()
+
+        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
+        verify(paykitWalletService, never()).launchStart()
         verify(paykitWalletService, never()).deleteAllContacts()
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }

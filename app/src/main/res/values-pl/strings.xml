@@ -1575,6 +1575,7 @@
     <string name="profile__delete_confirm_description">Usunięcie profilu usuwa go z Pubky. Kontakty mogą nadal przechowywać udostępnione im wcześniej dane profilu i płatności.</string>
     <string name="profile__delete_confirm_title">Usunąć profil?</string>
     <string name="profile__delete_error_description">Nie udało się usunąć danych Twojego profilu. Spróbuj ponownie lub odłącz ten pubky od Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Ten telefon nie jest jeszcze tym, który płaci z Twoich kontaktów. Otwórz Kontakty i potwierdź przejęcie, a potem ponownie usuń profil.</string>
     <string name="profile__delete_error_title">Nie można usunąć profilu</string>
     <string name="profile__delete_profile">Usuń profil</string>
     <string name="profile__delete_success">Profil usunięty</string>
