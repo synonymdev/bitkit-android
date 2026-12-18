@@ -37,6 +37,7 @@ import to.bitkit.ui.components.HorizontalSpacer
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SearchInput
+import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppAlertDialog
@@ -55,11 +56,19 @@ fun ContactsScreen(
     onClickContact: (String) -> Unit,
     onAddContact: (String) -> Unit = {},
     onScanQr: () -> Unit = {},
+    onOpenImport: () -> Unit = {},
     openAddContactSheet: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.refresh() }
+    LaunchedEffect(Unit) {
+        viewModel.effects.collect {
+            when (it) {
+                ContactsEffect.OpenImport -> onOpenImport()
+            }
+        }
+    }
 
     Content(
         uiState = uiState,
@@ -69,6 +78,7 @@ fun ContactsScreen(
         onSearchTextChange = { viewModel.onSearchTextChange(it) },
         onAddContact = onAddContact,
         onScanQr = onScanQr,
+        onImportFromPubky = viewModel::importFromPubky,
         openAddContactSheet = openAddContactSheet,
     )
 
@@ -92,6 +102,7 @@ private fun Content(
     onSearchTextChange: (String) -> Unit,
     onAddContact: (String) -> Unit,
     onScanQr: () -> Unit,
+    onImportFromPubky: () -> Unit,
     openAddContactSheet: Boolean,
 ) {
     var showAddContactSheet by rememberSaveable { mutableStateOf(openAddContactSheet) }
@@ -130,8 +141,11 @@ private fun Content(
             uiState.isLoading && uiState.contacts.isEmpty() -> LoadingState()
             uiState.isEmpty && uiState.searchText.isBlank() -> EmptyState(
                 myProfile = uiState.myProfile,
+                canImportFromPubky = uiState.canImportFromPubky,
+                isPreparingImport = uiState.isPreparingImport,
                 onClickMyProfile = onClickMyProfile,
                 onAddContact = { showAddContactSheet = true },
+                onImportFromPubky = onImportFromPubky,
             )
             else -> ContactsList(
                 contacts = uiState.contacts,
@@ -257,8 +271,11 @@ private fun LoadingState() {
 @Composable
 private fun EmptyState(
     myProfile: PubkyProfile?,
+    canImportFromPubky: Boolean,
+    isPreparingImport: Boolean,
     onClickMyProfile: () -> Unit,
     onAddContact: () -> Unit,
+    onImportFromPubky: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize()
@@ -298,6 +315,14 @@ private fun EmptyState(
                 onClick = onAddContact,
                 modifier = Modifier.testTag("ContactsEmptyAddButton")
             )
+            if (canImportFromPubky) {
+                SecondaryButton(
+                    text = stringResource(R.string.contacts__import_from_pubky),
+                    onClick = onImportFromPubky,
+                    isLoading = isPreparingImport,
+                    modifier = Modifier.testTag("ContactsImportFromPubky")
+                )
+            }
         }
     }
 }
@@ -323,6 +348,7 @@ private fun Preview() {
             onSearchTextChange = {},
             onAddContact = {},
             onScanQr = {},
+            onImportFromPubky = {},
             openAddContactSheet = false,
         )
     }

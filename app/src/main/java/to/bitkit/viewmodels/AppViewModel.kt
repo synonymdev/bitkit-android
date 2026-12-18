@@ -810,6 +810,18 @@ class AppViewModel @Inject constructor(
                 }
             }
         }
+        viewModelScope.launch {
+            pubkyRepo.contactImportFailure.collect { error ->
+                if (error != null) {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.common__error),
+                        description = error.message,
+                    )
+                    pubkyRepo.clearContactImportFailure()
+                }
+            }
+        }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
@@ -6092,6 +6104,12 @@ class AppViewModel @Inject constructor(
         sheet is Sheet.LnurlAuth ||
         sheet is Sheet.Pin ||
         sheet is Sheet.PubkyAuth
+
+    fun discardPendingPubkyImport() {
+        viewModelScope.launch {
+            pubkyRepo.discardPendingImport()
+        }
+    }
 
     private fun processDeeplink(
         uri: Uri,

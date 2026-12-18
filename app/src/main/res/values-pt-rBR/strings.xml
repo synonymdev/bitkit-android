@@ -94,6 +94,17 @@
     <string name="contacts__edit_contact_title">Editar Contato</string>
     <string name="contacts__edit_public_note">Observe que as informações de contato são armazenadas em arquivos públicos. As alterações que você fizer em um contato na Bitkit não atualizarão o perfil dele.</string>
     <string name="contacts__edit_save_error">Falha ao salvar contato</string>
+    <string name="contacts__import_all">Importar Todos</string>
+    <string name="contacts__import_from_pubky">Importar do Pubky</string>
+    <string name="contacts__import_overview_headline">Perfil e contatos\n&lt;accent&gt;encontrados&lt;/accent&gt;</string>
+    <string name="contacts__import_overview_subtitle">A Bitkit encontrou dados de perfil e contatos vinculados à pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
+    <string name="contacts__import_select">Selecionar</string>
+    <string name="contacts__import_select_all">Selecionar todos</string>
+    <string name="contacts__import_select_headline">Selecionar\n&lt;accent&gt;contatos&lt;/accent&gt;</string>
+    <string name="contacts__import_select_none">Desmarcar todos</string>
+    <string name="contacts__import_select_subtitle">Selecione quais amigos você deseja importar.</string>
+    <string name="contacts__import_selected_count">%1$d selecionados</string>
+    <string name="contacts__import_title">Importar</string>
     <string name="contacts__intro_add_contact">Adicionar Contato</string>
     <string name="contacts__intro_description">Pague seus contatos com apenas um toque. Envie pagamentos diretamente, para qualquer pessoa, em qualquer lugar.</string>
     <string name="contacts__intro_title">Contatos\n&lt;accent&gt;dinâmicos&lt;/accent&gt;</string>
