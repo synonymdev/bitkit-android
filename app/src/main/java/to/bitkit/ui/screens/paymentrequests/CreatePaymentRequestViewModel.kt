@@ -63,20 +63,32 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
         /** How long the contacts check stays subscribed after the screen stops listening. */
         private const val SUBSCRIPTION_TIMEOUT_MS = 5_000L
+
+        /**
+         * Whether Receive offers a request to a contact: Paykit payments on, someone to ask, and an identity that isn't
+         * Pubky Ring's, which has no Paykit wallet to send from. [isRing] is read only when the rest allows a request.
+         */
+        suspend fun canRequestFromContacts(
+            arePaymentsAvailable: Boolean,
+            isUiEnabled: Boolean,
+            hasContacts: Boolean,
+            isRing: suspend () -> Boolean,
+        ): Boolean = arePaymentsAvailable && isUiEnabled && hasContacts && !isRing()
     }
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
 
-    /**
-     * Whether Receive offers a request to a contact: Paykit payments on, someone to ask, and an identity that isn't
-     * Pubky Ring's, which has no Paykit wallet to send from.
-     */
+    /** Whether Receive offers a request to a contact, as [canRequestFromContacts] decides. */
     val canRequestFromContacts: StateFlow<Boolean> = combine(
         settingsStore.isPaykitEnabled,
         contacts,
     ) { enabled, list ->
-        PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(enabled) && list.isNotEmpty() &&
-            !pubkyRepo.isRingAdoptedIdentity()
+        canRequestFromContacts(
+            arePaymentsAvailable = PaykitFeatureFlags.arePaymentsAvailable,
+            isUiEnabled = PaykitFeatureFlags.isUiEnabled(enabled),
+            hasContacts = list.isNotEmpty(),
+            isRing = { pubkyRepo.isRingAdoptedIdentity() },
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS), false)
 
     private val _uiState = MutableStateFlow(CreatePaymentRequestUiState())
