@@ -43,6 +43,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
+    private val signInFlow = MutableStateFlow<PubkySignIn?>(signIn)
 
     @Test
     fun `deleting contact emits deleted effect`() = test {
@@ -123,6 +124,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("")
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.signIn).thenReturn(signInFlow)
         val initialized = CompletableDeferred<Unit>()
         whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.takeIf { initialized.isCompleted } }
@@ -148,6 +150,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("")
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.signIn).thenReturn(signInFlow)
         var current: PubkySignIn? = signIn
         whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
         whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
@@ -503,6 +506,22 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out that leaves the contacts unchanged still closes the delete dialog and the tag sheet`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+        sut.showAddTagSheet()
+
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+        signInFlow.value = null
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.showAddTagSheet)
+    }
+
+    @Test
     fun `a saved contact is found under another form of its key`() = test {
         val saved = PubkyProfile.placeholder(CANONICAL_PUBLIC_KEY).copy(name = "Alice")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(saved)))
@@ -518,6 +537,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo.also {
             whenever(it.currentSignIn()).thenReturn(signIn)
             whenever(it.isCurrent(signIn)).thenReturn(true)
+            whenever(it.signIn).thenReturn(signInFlow)
         },
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
     )

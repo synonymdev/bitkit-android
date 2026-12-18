@@ -120,6 +120,13 @@ class ContactDetailViewModel @Inject constructor(
         pubkyRepo.contacts.value.matchingContact().takeIf { signIn != null && pubkyRepo.currentSignIn() == signIn }
 
     private fun observeContactUpdates() {
+        // The contacts may not change on a sign-out or switch, as when none were listed, so the sign-in closes too.
+        viewModelScope.launch {
+            pubkyRepo.signIn.collect { current ->
+                val signIn = loadedSignIn ?: return@collect
+                if (current != signIn) _uiState.update { it.copy(showDeleteDialog = false, showAddTagSheet = false) }
+            }
+        }
         viewModelScope.launch {
             pubkyRepo.contacts.collect { contacts ->
                 val signIn = loadedSignIn ?: return@collect

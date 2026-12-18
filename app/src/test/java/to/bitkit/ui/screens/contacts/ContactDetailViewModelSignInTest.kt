@@ -130,6 +130,7 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
     private fun createSut(): ContactDetailViewModel {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(signIn))
         return ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
