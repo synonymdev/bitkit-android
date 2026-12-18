@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
@@ -85,6 +86,8 @@ class SendPendingObservationDeviceTest {
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
 
+    @Inject lateinit var watchLinkGate: WatchLinkGate
+
     @Inject lateinit var vssStoreIdProvider: VssStoreIdProvider
 
     @Test
@@ -131,6 +134,7 @@ class SendPendingObservationDeviceTest {
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
+                watchLinkGate,
             )
             var recovered by mutableStateOf<Pair<String, Long>?>(null)
             composeTestRule.setContent {

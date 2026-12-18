@@ -3,6 +3,10 @@ name: E2E Migration
 on:
   workflow_dispatch:
     inputs:
+      debug_apk:
+        description: "Troubleshoot with unminified debug APK"
+        type: boolean
+        default: false
       e2e_branch:
         description: "Branch of synonymdev/bitkit-e2e-tests to use (main | default-feature-branch | custom branch name)"
         required: false
@@ -64,14 +68,23 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
 
-      - name: Build debug app (regtest)
+      - name: Build E2E app (regtest)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHATWOOT_API: ${{ secrets.CHATWOOT_API }}
           E2E: true
+          E2E_MINIFY: ${{ !inputs.debug_apk }}
           E2E_BACKEND: network
         run: ./gradlew :app:assembleDevDebug
+
+      - name: Archive E2E R8 mapping
+        if: ${{ !inputs.debug_apk }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-mapping-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/build/outputs/mapping/devDebug/mapping.txt
+          if-no-files-found: error
 
       - name: Rename APK
         run: |

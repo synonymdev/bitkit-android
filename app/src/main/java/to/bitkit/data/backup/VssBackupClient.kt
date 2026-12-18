@@ -10,6 +10,7 @@ import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
 import com.synonym.vssclient.vssMarkSeen
+import com.synonym.vssclient.vssMergeJson
 import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
 import com.synonym.vssclient.vssPutMerged
@@ -222,6 +223,12 @@ class VssBackupClient @Inject constructor(
         Unit
     }
 
+    /**
+     * Merges another device's [stored] copy of [key] into this device's [local] one by the client's field rules, and
+     * returns the merged copy. A stored copy the rules can't read throws [VssMergeHandlerException.Undecodable].
+     */
+    fun mergeJson(key: String, local: ByteArray, stored: ByteArray): ByteArray = vssMergeJson(key, local, stored)
+
     private suspend fun <T> withMergeHandler(
         key: String,
         merge: suspend (ByteArray) -> Unit,
@@ -331,7 +338,7 @@ class VssBackupClient @Inject constructor(
                 .also { job.complete() }
                 .getOrElse {
                     failure = it
-                    if (isMerge && it is IllegalArgumentException) {
+                    if (isMerge && (it is IllegalArgumentException || it is VssMergeHandlerException.Undecodable)) {
                         if (isWrite) {
                             Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
                         }

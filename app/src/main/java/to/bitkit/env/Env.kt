@@ -28,12 +28,6 @@ internal data class LocalSparkSettings(val configBase64: String, val chainUrl: S
 
 @Suppress("ConstPropertyName", "KotlinConstantConditions", "SimplifyBooleanWithConstants")
 internal object Env {
-    /**
-     * Whether the phone offers pairing with a Wear OS watch. Off on mainnet for as long as the watch app is: two live
-     * Spark instances on one seed are not safe until the real-time sync server is on (#2152).
-     */
-    val isWatchLinkEnabled: Boolean get() = network != Network.BITCOIN
-
     val isUsdtEnabled: Boolean get() = (network == Network.BITCOIN || isDebug) &&
         usdtRpcUrl != null && usdtBundlerUrl.isNotBlank()
     val usdtBundlerUrl: String get() = BuildConfig.USDT_BUNDLER_URL
@@ -60,7 +54,7 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
-    val isDebug = BuildConfig.DEBUG
+    val isDebug = BuildConfig.BUILD_TYPE == "debug"
 
     const val isE2eTest = BuildConfig.E2E
     val e2eBackend = BuildConfig.E2E_BACKEND.lowercase()
@@ -266,6 +260,16 @@ internal object Env {
     const val BITREFILL_URL = "https://embed.bitrefill.com"
     const val BITREFILL_APP = "Bitkit"
     const val BITREFILL_REF = "AL6dyZYt"
+
+    /** Pubky Market, served by the Pubky App at `/shop`. */
+    const val PUBKY_MARKET_URL = "https://pubky.app/shop"
+
+    /** Pubky Market on the staging Pubky App, behind HTTP Basic auth that the browser asks for. */
+    const val PUBKY_MARKET_STAGING_URL = "https://staging.pubky.app/shop"
+
+    /** Regtest builds open the staging Market; every other network opens production. */
+    val pubkyMarketUrl: String
+        get() = if (network == Network.REGTEST) PUBKY_MARKET_STAGING_URL else PUBKY_MARKET_URL
 
     val homegateUrl: String
         get() {

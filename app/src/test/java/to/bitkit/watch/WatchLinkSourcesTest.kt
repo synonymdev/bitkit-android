@@ -73,6 +73,15 @@ class WatchLinkSourcesTest {
     }
 
     @Test
+    fun `the capability the watch finds the phone by is kept through the release build's resource shrinking`() {
+        val wear = File(root, "app/src/main/res/values/wear.xml").readText()
+        val keep = File(root, "app/src/main/res/raw/keep.xml").readText()
+
+        assertTrue("android_wear_capabilities" in wear)
+        assertTrue("@array/android_wear_capabilities" in keep)
+    }
+
+    @Test
     fun `the link's log lines never include the recovery phrase, a key or a code`() {
         val logging = listOf(
             "app/src/main/java/to/bitkit/repositories/WatchLinkRepo.kt",

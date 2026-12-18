@@ -2,11 +2,18 @@ package to.bitkit.ui.sheets
 
 import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
+import org.lightningdevkit.ldknode.NodeStatus
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
+import to.bitkit.models.NodeLifecycleState
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendUiState
+import to.bitkit.viewmodels.awaitsSavingsSync
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -21,6 +28,48 @@ class SendSheetSyncOverlayTest {
         assertTrue(forwardsAmountEvent(quote, isAmountActive = true))
         assertFalse(forwardsAmountEvent(quote, isAmountActive = false))
         assertTrue(forwardsAmountEvent(SendEvent.AmountContinue, isAmountActive = false))
+    }
+
+    @Test
+    fun `a savings send waits for the first on-chain sync`() {
+        val savings = SendUiState(payMethod = SendMethod.ONCHAIN)
+
+        assertTrue(savings.awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.awaitsSavingsSync(hasSavingsHistory = true))
+        assertFalse(savings.copy(payMethod = SendMethod.LIGHTNING).awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(hardwareWalletId = "jade").awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(isPreparedFeeReview = true).awaitsSavingsSync(hasSavingsHistory = false))
+        assertFalse(savings.copy(paykitUsesUsdt = true).awaitsSavingsSync(hasSavingsHistory = false))
+    }
+
+    @Test
+    fun `a wallet synced on an earlier run has savings history before this run syncs`() {
+        val synced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        val neverSynced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn null }
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+
+        assertTrue(running.copy(nodeStatus = synced).hasSavingsHistory)
+        assertFalse(running.copy(nodeStatus = synced).hasSyncedSavings)
+        assertFalse(running.copy(nodeStatus = neverSynced).hasSavingsHistory)
+        assertFalse(running.hasSavingsHistory)
+        assertTrue(running.copy(nodeStatus = neverSynced, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
+        assertFalse(LightningState(nodeStatus = synced).hasSavingsHistory)
+    }
+
+    @Test
+    fun `savings confirm shows the overlay until the first sync, unless another source can be picked there`() {
+        fun waits(
+            isConfirmStep: Boolean = true,
+            awaitsSavingsSync: Boolean = true,
+            isContactPayment: Boolean = false,
+            canSwitchFundingSource: Boolean = false,
+        ) = waitsForSavingsSync(isConfirmStep, awaitsSavingsSync, isContactPayment, canSwitchFundingSource)
+
+        assertTrue(waits())
+        assertFalse(waits(awaitsSavingsSync = false))
+        assertFalse(waits(isConfirmStep = false))
+        assertFalse(waits(isContactPayment = true))
+        assertFalse(waits(canSwitchFundingSource = true))
     }
 
     @Test

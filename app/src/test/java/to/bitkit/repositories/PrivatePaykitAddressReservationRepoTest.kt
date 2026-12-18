@@ -620,6 +620,35 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeBackup raises ceilings and adds exclusions while keeping assignments`() = test {
+        val assignment = PrivatePaykitStoredAssignmentData(
+            addressType = "nativeSegwit",
+            receiveIndex = 1,
+            address = PRIVATE_ADDRESS,
+        )
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+            contactAssignments = mapOf(CONTACT_KEY to assignment),
+            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
+        )
+
+        assertTrue(sut.mergeBackup(mapOf("nativeSegwit" to 4, "taproot" to 2), setOf("old")).getOrThrow())
+
+        assertEquals(
+            PrivatePaykitReservationData(
+                reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+                contactAssignments = mapOf(CONTACT_KEY to assignment),
+                quarantinedPublicAddresses = setOf("old"),
+                restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6, "nativeSegwit" to 4),
+            ),
+            reservationData.value,
+        )
+        val version = sut.backupStateVersion.value
+        assertFalse(sut.mergeBackup(mapOf("nativeSegwit" to 1), setOf("old")).getOrThrow())
+        assertEquals(version, sut.backupStateVersion.value)
+    }
+
+    @Test
     fun `nextReusableReceiveAddress skips restored private receive indexes`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 2),
@@ -649,6 +678,38 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertEquals("address506", result)
         verify(lightningRepo).revealReceiveAddresses(505, AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `an issued receive address a ceiling raised later covers is unavailable`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address3", index = 3)),
+        )
+        assertEquals("address3", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertFalse(sut.isUnavailableForReusableReceive("address3"))
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 3), emptySet()).getOrThrow()
+
+        assertTrue(sut.isUnavailableForReusableReceive("address3"))
+        verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a merged ceiling below this device's own reservation still covers the issued receive address`() = test {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address12", index = 12)),
+            Result.success(AddressDerivationInfo(address = "address13", index = 13)),
+        )
+        assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertEquals("address13", sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet()).getOrThrow()
+
+        assertTrue(
+            sut.isUnavailableForReusableReceive("address12"),
+            "Receive still offers index 12, which the other device reserved for a contact",
+        )
     }
 
     @Test

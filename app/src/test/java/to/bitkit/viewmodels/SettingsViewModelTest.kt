@@ -22,6 +22,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkData
+import to.bitkit.data.WatchLinkGate
+import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.ContactPaymentSettingsRepo
@@ -33,6 +36,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -77,6 +81,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
         whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
+        whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
@@ -341,6 +346,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
         usdtPreferences = usdtPreferences,
+        watchLinkGate = WatchLinkGate(settingsStore, WatchLinkStore(InMemoryDataStore(WatchLinkData()))),
     )
 
     private class SettingsViewModelTestError(message: String) : AppError(message)

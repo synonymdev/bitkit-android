@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -100,6 +101,8 @@ import to.bitkit.utils.ServiceError
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -174,11 +177,12 @@ class LightningServiceTest : BaseUnitTest() {
 
     private fun createService(
         ldkDispatcher: CoroutineDispatcher = testDispatcher,
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
         isAppInBackground: () -> Boolean = { this.isAppInBackground },
     ): LightningService =
         LightningService(
             bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
+            ioDispatcher = ioDispatcher,
             keychain = keychain,
             vssStoreIdProvider = vssStoreIdProvider,
             settingsStore = settingsStore,
@@ -815,6 +819,188 @@ class LightningServiceTest : BaseUnitTest() {
         sut.stop()
 
         verify(node, never()).destroy()
+    }
+
+    @Test
+    fun `a wallet sync leaves the LDK queue free and a stop waits for it`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-sync-ldk")
+        val io = newSingleThreadDispatcher("test-sync-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                stop.join()
+            }
+            verify(node).stop()
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `listing payments after a wallet sync waits for the sync in progress`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-list-ldk")
+        // Two IO threads, so a listing that skipped the lock would not just queue behind the blocked sync's thread
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listPayments()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val listing = async(Dispatchers.Default) { sut.listPayments() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).listPayments()
+
+            releaseSync.countDown()
+            val payments = withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                listing.await()
+            }
+            assertEquals(emptyList(), payments)
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-balance-ldk")
+        val io = newSingleThreadDispatcher("test-balance-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseLookup.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+            }
+            verify(node).stop()
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-skip-ldk")
+        val io = newSingleThreadDispatcher("test-skip-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
+            delay(RELEASE_GATE_PROBE_MS)
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
+
+            releaseLookup.countDown()
+            val result = withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+                sync.await()
+            }
+            assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
+            verify(node).stop()
+            verify(node, never()).syncWallets()
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a CPFP boost waits for the wallet sync in progress`() = runBlocking<Unit> {
+        val ldk = newSingleThreadDispatcher("test-cpfp-ldk")
+        val io = newSingleThreadDispatcher("test-cpfp-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val boostStarted = CountDownLatch(1)
+            val boost = async(Dispatchers.Default) {
+                boostStarted.countDown()
+                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
+            }
+            assertTrue(boostStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            delay(RELEASE_GATE_PROBE_MS)
+            // The CPFP child is built from the wallet state, so it must not start before the sync ends
+            verify(node, never()).onchainPayment()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                boost.await()
+            }
+            verify(node).onchainPayment()
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
     }
 
     // Regression: a cancelled caller must not abandon teardown, leaving the rust node to the GC finalizer

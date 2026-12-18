@@ -4,8 +4,10 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
+import com.synonym.bitkitcore.CrossChainTransfer
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -44,6 +46,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1458,6 +1461,56 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup offers a missing usdt send's settled delivery to the core queue`() = test {
+        val storedV1 = mock<LightningActivity> {
+            on { id } doReturn "usdt-send"
+            on { walletId } doReturn "wallet0"
+            on { message } doReturn ""
+            on { crossChain } doReturn mock<CrossChainTransfer>()
+        }
+        val remote = mock<Activity.Lightning> { on { v1 } doReturn storedV1 }
+        stubActivities(emptyList())
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredSettledUsdtDelivery(storedV1)).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(remote),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredSettledUsdtDelivery(storedV1)
+    }
+
+    @Test
+    fun `mergeStoredBackup gives a pending usdt send here the settled delivery stored`() = test {
+        val transfer = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null)
+        val pending = usdtSendActivity(
+            PaymentState.PENDING,
+            transfer.copy(status = CrossChainTransferRecordStatus.PENDING),
+        )
+        val settled = usdtSendActivity(
+            PaymentState.SUCCEEDED,
+            transfer.copy(status = CrossChainTransferRecordStatus.COMPLETED, deliveredAmount = "9800000"),
+        )
+        stubActivities(listOf(Activity.Lightning(pending)))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredSettledUsdtDelivery(settled)).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(Activity.Lightning(settled)),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredSettledUsdtDelivery(settled)
+    }
+
+    @Test
     fun `restoreFromBackup applies every slice and signals tag changes`() = test {
         val tagsBefore = sut.activityTagsChanged.value
 
@@ -1638,6 +1691,17 @@ class ActivityRepoTest : BaseUnitTest() {
         activities = listOf(testActivity),
         activityTags = listOf(backupTags),
         closedChannels = listOf(backupClosedChannel),
+    )
+
+    private fun usdtSendActivity(status: PaymentState, transfer: CrossChainTransferRecord) = LightningActivity.create(
+        walletId = "wallet0",
+        id = "usdt-send",
+        txType = PaymentType.SENT,
+        status = status,
+        value = 10_000uL,
+        invoice = "ethereum:0x1111111111111111111111111111111111111111",
+        timestamp = 100uL,
+        crossChain = transfer.toCore(),
     )
 
     private suspend fun stubActivities(activities: List<Activity>) {

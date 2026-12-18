@@ -53,6 +53,7 @@ import to.bitkit.repositories.toCrossChainTransfer
 import to.bitkit.repositories.toUsdtSpendingQuote
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
+import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendUiState
@@ -901,6 +902,111 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a spending route lookup that failed is asked again until spending can pay`() = test {
+        offerSpending()
+        whenever(sparkRepo.usdtRoute(any(), any()))
+            .thenReturn(Result.failure(AppError("offline")), Result.failure(AppError("offline")))
+            .thenReturn(Result.success(spendingRoute))
+        val viewModel = createViewModel()
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.canPayFromSpending)
+        verify(sparkRepo, times(3)).usdtRoute(any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a spending route lookup is not asked again once the review is left`() = test {
+        offerSpending()
+        whenever(sparkRepo.usdtRoute(any(), any())).thenReturn(Result.failure(AppError("offline")))
+        val viewModel = createViewModel()
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.edit()
+        advanceUntilIdle()
+
+        verify(sparkRepo, times(1)).usdtRoute(any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `the own usdt address never goes on from spending when usdt is rate limited`() = test {
+        offerSpending()
+        val viewModel = createViewModel(walletState = UsdtWalletState(address = quote.recipient.uppercase()))
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.RateLimited()))
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.RateLimited()))
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        advanceUntilIdle()
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertEquals(R.string.usdt__error_rate_limit, viewModel.state.value.error)
+
+        viewModel.edit()
+        viewModel.quoteMaximum(quote.recipient, quote.destination) { error("Max must not quote Spending") }.join()
+        advanceUntilIdle()
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `max keeps usdt the user picked when usdt can't quote it`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        advanceUntilIdle()
+        viewModel.selectSource(UsdtPaySource.USDT, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        viewModel.edit()
+        viewModel.quoteMaximum(quote.recipient, quote.destination) { error("Max must keep USDT") }.join()
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a new amount goes on from spending after a picked usdt can't quote`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
+            viewModel.quote(quote.recipient, "10", quote.destination).join()
+            advanceUntilIdle()
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            viewModel.selectSource(UsdtPaySource.USDT, quote.recipient, "10", quote.destination)
+            advanceUntilIdle()
+            assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+
+            // The amount page has no Pay from, so only Continue can reach Spending again.
+            viewModel.edit()
+            viewModel.quote(quote.recipient, "12", quote.destination).join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            assertEquals(spendingQuote, viewModel.state.value.spendingQuote)
+            assertNull(viewModel.state.value.error)
+
+            // Going on from Spending drops the USDT pick, so Max goes on from Spending too.
+            whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+            viewModel.edit()
+            viewModel.quoteMaximum(quote.recipient, quote.destination) {}.join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+        }
+    }
+
+    @Test
     fun `paykit payments never offer spending`() = test {
         offerSpending()
         val viewModel = createViewModel()
@@ -1093,10 +1199,11 @@ class UsdtViewModelTest : BaseUnitTest() {
     fun `max goes on from spending when usdt can't quote it`() = test {
         offerSpending()
         val viewModel = createViewModel()
+        // Spending's maximum needs no exchange rate.
+        currencyState.value = CurrencyState()
         whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
         Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
-            // Max names what the recipient gets, after the fees.
-            core.`when`<String> { usdtFormatAmount(spendingQuote.recipientGets) }.thenReturn("1")
+            core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
             var amount: String? = null
 
             viewModel.quoteMaximum(quote.recipient, quote.destination) { amount = it }.join()
@@ -1104,6 +1211,41 @@ class UsdtViewModelTest : BaseUnitTest() {
 
             assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
             assertEquals("1", amount)
+            // An Orchestra deposit never pays Spark's Lightning fee, so Max spends the whole balance.
+            verify(sparkRepo).quoteUsdt(any(), any(), any(), any(), eq(100_000uL), eq(true))
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a spending max quoted again after it expired is the max continue reuses`() = test {
+        offerSpending()
+        val expiresAt = nowTimestamp().epochSecond.toULong() + 600u
+        val first = spendingQuote.copy(id = "max-1", isMaximum = true, expiresAt = expiresAt)
+        val second = first.copy(id = "max-2", usdtAmount = 999_000uL)
+        whenever(sparkRepo.quoteUsdt(any(), any(), any(), any(), any(), eq(true)))
+            .thenReturn(Result.success(first), Result.success(second))
+        whenever(sparkRepo.sendUsdt(any())).thenReturn(Result.failure(UsdtSpendingError.QuoteExpired()))
+        val viewModel = createViewModel()
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(first.usdtAmount) }.thenReturn("1")
+            core.`when`<String> { usdtFormatAmount(second.usdtAmount) }.thenReturn("0.999")
+            viewModel.quoteMaximum(quote.recipient, quote.destination) {}.join()
+            viewModel.quote(quote.recipient, "1", quote.destination).join()
+            advanceUntilIdle()
+            viewModel.confirm().join()
+            viewModel.authenticationVerified()
+            advanceUntilIdle()
+            assertEquals(second, viewModel.state.value.spendingQuote)
+
+            viewModel.edit()
+            viewModel.quote(quote.recipient, "0.999", quote.destination).join()
+            advanceUntilIdle()
+
+            assertEquals(second, viewModel.state.value.spendingQuote)
+            verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), eq(false))
         }
     }
 
@@ -1116,10 +1258,10 @@ class UsdtViewModelTest : BaseUnitTest() {
             fee = 0uL
         )
 
-        assertEquals(emptyList(), base.warnings(sendableSats = 10_000uL, warnOver100 = true, transferFee = 0uL))
+        assertEquals(emptyList(), base.warnings(spendingSats = 10_000uL, warnOver100 = true, transferFee = 0uL))
         assertEquals(
             listOf(SanityWarning.OVER_HALF_BALANCE),
-            base.warnings(sendableSats = 1_999uL, warnOver100 = true, transferFee = 0uL),
+            base.warnings(spendingSats = 1_999uL, warnOver100 = true, transferFee = 0uL),
         )
         assertEquals(
             listOf(SanityWarning.VALUE_OVER_100_USD),

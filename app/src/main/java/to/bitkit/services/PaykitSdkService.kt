@@ -115,7 +115,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.Network
-import to.bitkit.BuildConfig
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyStore
@@ -2313,7 +2312,7 @@ class PaykitSdkService @Inject constructor(
             try {
                 operation()
             } finally {
-                if (BuildConfig.DEBUG) {
+                if (Env.isDebug) {
                     Logger.debug(
                         "Finished Paykit operation '$name' trace='$trace' " +
                             "queue='$queue' work='${admitted.elapsedNow()}'",
@@ -2328,7 +2327,7 @@ class PaykitSdkService @Inject constructor(
         val started = TimeSource.Monotonic.markNow()
         refreshPaykitKey()
         operationLock.checkProfileRemoval()
-        if (BuildConfig.DEBUG) Logger.debug("Prepared Paykit key duration='${started.elapsedNow()}'", context = TAG)
+        if (Env.isDebug) Logger.debug("Prepared Paykit key duration='${started.elapsedNow()}'", context = TAG)
         return runSuspendCatching { block(handle()) }
             .onFailure(::invalidatePaykitKeyIfNeeded)
             .getOrThrow()
@@ -2366,7 +2365,7 @@ class PaykitSdkService @Inject constructor(
                     .onFailure(::invalidatePaykitKeyIfNeeded)
                     .getOrThrow()
             } finally {
-                if (BuildConfig.DEBUG) {
+                if (Env.isDebug) {
                     Logger.debug("Read Paykit backup revision duration='${started.elapsedNow()}'", context = TAG)
                 }
             }

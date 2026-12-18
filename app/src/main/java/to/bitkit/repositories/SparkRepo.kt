@@ -19,6 +19,7 @@ import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SdkException
 import breez_sdk_spark.SendOnchainFeeQuote
 import breez_sdk_spark.SendPaymentMethod
+import breez_sdk_spark.SyncError
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
@@ -72,6 +73,7 @@ import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
 import to.bitkit.services.CoreService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.utils.Logger
@@ -111,6 +113,7 @@ class SparkRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
+    private val nodeServiceFgState: NodeServiceFgState,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -1113,9 +1116,17 @@ class SparkRepo @Inject constructor(
         val info = runSuspendCatching { sparkService.getInfo() }
             .onFailure { Logger.warn("Failed to read Spark's sync state", it, context = TAG) }
             .getOrNull() ?: return false
-        info.lastSyncError?.let { Logger.warn("Spark's last sync failed: '$it'", context = TAG) }
+        info.lastSyncError?.let { logSyncError("Spark's last sync failed", it) }
         val syncedAt = info.lastSyncedAt
         return info.lastSyncError == null && syncedAt != null && (seconds == null || syncedAt > seconds)
+    }
+
+    private fun logSyncError(message: String, error: SyncError) {
+        if (nodeServiceFgState.isNetworkRestricted) {
+            Logger.debug("$message in the background: '$error'", context = TAG)
+        } else {
+            Logger.warn("$message: '$error'", context = TAG)
+        }
     }
 
     private fun sendAmountSats(amountSats: ULong?, invoice: Bolt11InvoiceDetails): ULong =
@@ -1620,9 +1631,12 @@ class SparkRepo @Inject constructor(
             }
         }
 
-    /** Whether Spending can pay USDT addresses now: cross-chain sends are on, and Spark is usable and can send. */
+    /**
+     * Whether Spending can pay USDT addresses now: cross-chain sends are on, and Spark is usable and holds sats, all
+     * of which a USDT payment can spend.
+     */
     fun canPayUsdt(): Boolean =
-        sparkService.isCrossChainEnabled && _state.value.isUsable && _state.value.sendableSats > 0uL
+        sparkService.isCrossChainEnabled && _state.value.isUsable && _state.value.spendingSats > 0uL
 
     /** Orchestra's route that pays [recipient] on [destination] from Spending, or null when none does. */
     suspend fun usdtRoute(recipient: String, destination: UsdtDestination): Result<CrossChainRoutePair?> =
@@ -2122,7 +2136,7 @@ class SparkRepo @Inject constructor(
 
     private suspend fun refresh() = refreshMutex.withLock {
         val info = sparkService.getInfo()
-        info.lastSyncError?.let { Logger.warn("Failed to sync Spark, balances may be stale: '$it'", context = TAG) }
+        info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
         val payments = listPayments()
         val claimedPayments = payments

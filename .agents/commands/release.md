@@ -311,13 +311,13 @@ Print the path to the local draft. Store it for the summary. Slack posting is de
 
 Manually run the [Release workflow](https://github.com/synonymdev/bitkit-android/actions/workflows/release.yml) on tag `{rcTag}` and wait for it to pass. The workflow accepts the tag as the build ref and runs on `workflow_dispatch`. Pushing the RC tag or the final tag just creates a Git ref.
 
-Download the `bitkit-release-{newVersionCode}-<run-number>` artifact from that run. Verify its source SHA against `{rcTag}` and check its `SHA256SUMS.txt`. Retain the complete verified download (APKs, AAB, native symbols and original manifest) in internal release storage per RC before replacing any draft assets. Record the run URL, source SHA, version code and checksums with it. GitHub Actions artifacts expire.
+Download the `bitkit-release-{newVersionCode}-<run-number>` artifact from that run. Verify its source SHA against `{rcTag}` and check its `SHA256SUMS.txt`. Retain the complete verified download (APKs, AAB, native symbols, R8 mapping and original manifest) in internal release storage per RC before replacing any draft assets. Record the run URL, source SHA, version code and checksums with it. GitHub Actions artifacts expire.
 
-The workflow produces the signed APKs, the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together. It resolves upstream native debug symbol artifacts and verifies the archive matches the packaged libraries. Play Console may only show delete/replace controls after native symbols are uploaded.
+The workflow produces the signed APKs, the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together. It also packages the R8 mapping file `mapping-{newVersionCode}.txt`: Play reads the mapping from the AAB; the separate file is for retracing crashes from the APKs. It resolves upstream native debug symbol artifacts and verifies the archive matches the packaged libraries. Play Console may only show delete/replace controls after native symbols are uploaded.
 
 ### 8. Attach the Candidate APK for Mainnet QA
 
-Verify the draft points to `{rcTag}` before uploading the APKs and native symbols from that workflow artifact. When replacing a candidate, remove superseded candidate APKs, symbols and checksums from the draft after verifying the new assets. Keep approved notes and unrelated assets. If attaching a checksum manifest, include only attached files and retain the original workflow manifest alongside the AAB.
+Verify the draft points to `{rcTag}` before uploading the APKs, native symbols and R8 mapping from that workflow artifact. When replacing a candidate, remove superseded candidate APKs, symbols, mappings and checksums from the draft after verifying the new assets. Keep approved notes and unrelated assets. If attaching a checksum manifest, include only attached files and retain the original workflow manifest alongside the AAB.
 
 Use the signed mainnet APK from the draft for device QA. Keep the signed AAB and its checksum from the same workflow run for Play submission once mainnet APK QA approves the candidate.
 
@@ -375,7 +375,7 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
 
 Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
 
-Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols and matching manifest if any are missing or differ. Remove superseded candidate assets and verify the restored checksums. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
+Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols, mapping and matching manifest if any are missing or differ. Remove superseded candidate assets and verify the restored checksums. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
 
 ### 10. Required Release Handoffs
 
@@ -403,6 +403,7 @@ Final tag: {final tag or pending QA approval}
 Draft release: {release URL}
 APK uploaded: bitkit-mainnet-release-{newVersionCode}-universal.apk
 Native debug symbols uploaded: native-debug-symbols-{newVersionCode}.zip
+R8 mapping uploaded: mapping-{newVersionCode}.txt
 Store release notes: .ai/release-notes-{newVersionName}.md
 Store-note checks: .ai/store-notes-check-{newVersionName}.md ({generation status}; store readback {pending | verified})
 Release notes doc: {Google Doc URL or "(not created)"} ({sharing status from 6b})

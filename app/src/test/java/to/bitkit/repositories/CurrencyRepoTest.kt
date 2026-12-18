@@ -29,6 +29,7 @@ import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.FxRate
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.services.CurrencyService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import java.math.BigDecimal
@@ -92,6 +93,7 @@ class CurrencyRepoTest : BaseUnitTest() {
             currencyService = currencyService,
             settingsStore = settingsStore,
             cacheStore = cacheStore,
+            nodeServiceFgState = NodeServiceFgState(),
             enablePolling = false,
             clock = clock
         )
@@ -297,6 +299,7 @@ class CurrencyRepoTest : BaseUnitTest() {
             currencyService = currencyService,
             settingsStore = settingsStore,
             cacheStore = cacheStore,
+            nodeServiceFgState = NodeServiceFgState(),
             enablePolling = false,
             clock = clock,
         )

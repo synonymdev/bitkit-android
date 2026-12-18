@@ -79,17 +79,17 @@ The sheet can appear at most three times while the balance remains above the thr
 
 ## Watch Pair
 
-The Watch Pair sheet (`WatchPairSheet`, tag `PairedWatchPrompt`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, no watch is paired or being removed, and a Wear OS watch connected to the phone has Bitkit, is reached directly and was neither offered before nor paired with this phone (`WatchLinkRepo.watchToOfferPairing`).
+The Watch Pair sheet (`WatchPairSheet`, tag `PairedWatchPrompt`) is eligible while the watch link is enabled (`SettingsStore.isWatchLinkEnabled`, off on mainnet unless Dev Settings turns it on), the phone holds a wallet, no watch is paired or being removed, and a Wear OS watch connected to the phone has Bitkit, is reached directly and was neither offered before nor paired with this phone (`WatchLinkRepo.watchToOfferPairing`).
 
 - `Pair` (`PairedWatchPromptPair`) opens the Watch sheet (`Sheet.Watch(pairNodeId)`) on a pairing with the watch the sheet offered, as Pair Watch there does: the watch's Pair screen opens, both devices show the code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN.
 - `Later` (`PairedWatchPromptLater`) dismisses the sheet.
-- `Later` or any other dismissal notes the watch's node id in the phone's link store, so the sheet shows once per watch. `Pair` does not: only a successful pairing notes the watch, so a pairing that fails (no PIN, a timeout, a cancel) lets the sheet return on the next app start, and unpairing a paired watch does not bring it back. Wiping the phone's wallet forgets the noted watches. Another watch can still get its own sheet. The Watch sheet in Settings › General › Watch always offers Pair Watch.
+- `Later` or any other dismissal notes the watch's node id in the phone's link store, so the sheet shows once per watch. `Pair` does not: only a successful pairing notes the watch, so a pairing that fails (no PIN, a timeout, a cancel) lets the sheet return on the next app start, and unpairing a paired watch does not bring it back. Wiping the phone's wallet forgets the noted watches. Another watch can still get its own sheet. While new pairings are allowed, the Watch sheet in Settings › General › Watch always offers Pair Watch.
 
 See `docs/wear.md`, Pairing › Pair prompt.
 
 ## Watch Install
 
-The Watch Install sheet (`WatchInstallSheet`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, `watchInstallPromptSeen` is false, and a Wear OS watch connected to the phone has no Bitkit (`WatchLinkRepo.watchWithoutApp`).
+The Watch Install sheet (`WatchInstallSheet`) is eligible while the watch link is enabled (`SettingsStore.isWatchLinkEnabled`, off on mainnet unless Dev Settings turns it on), the phone holds a wallet, `watchInstallPromptSeen` is false, and a Wear OS watch connected to the phone has no Bitkit (`WatchLinkRepo.watchWithoutApp`).
 
 - `Install` opens Bitkit's Play listing on that watch (`market://details?id=<application id>` through `RemoteActivityHelper`), shows the toast "Continue on your watch." and dismisses the sheet. When the watch is gone or the listing cannot be opened, it shows the "not reachable" error toast and the sheet stays, not marked seen.
 - `Later` dismisses the sheet.
