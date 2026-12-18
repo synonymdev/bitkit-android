@@ -70,7 +70,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
-        verify(pubkyRepo, never()).signOut()
+        verify(pubkyRepo, never()).signOut(anyOrNull(), any())
         assertFalse(sut.uiState.value.showDeleteDialog)
 
         result.complete(Result.failure(TestAppError("Offline")))
@@ -370,6 +370,52 @@ class EditProfileViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
             verify(pubkyRepo, times(2)).deleteProfileWithSessionRetry(signIn)
         }
+
+    @Test
+    fun `a delete after a sign-out that kept the identity deletes on its new sign-in`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        sut.deleteProfile()
+        advanceUntilIdle()
+        sut.dismissDeleteFailureDialog()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+        verify(pubkyRepo).deleteProfileWithSessionRetry(kept)
+    }
+
+    @Test
+    fun `a sign-out from the failure dialog signs out only the identity the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever { pubkyRepo.signOut(anyOrNull(), any()) }
+            .thenReturn(Result.success(Unit), Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+
+        sut.effects.test {
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { signOut(kept, false) }
+        verifyBlocking(pubkyRepo) { signOut(signIn, false) }
+        verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
+    }
 
     @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {

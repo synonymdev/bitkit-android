@@ -273,19 +273,11 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun deleteProfile() {
-        viewModelScope.launch {
-            // The profile the screen loaded: a sign-in made since is another identity's, which this never deletes.
-            attemptDeleteProfile(editBase.signIn)
-        }
+        viewModelScope.launch { attemptDeleteProfile(loadedIdentitySignIn()) }
     }
 
     fun retryDeleteProfile() {
-        viewModelScope.launch {
-            // A sign-out that failed to revoke and kept the identity signed it in again: the retry runs on that
-            // sign-in of the same key, never on another identity's.
-            val loaded = editBase.signIn
-            attemptDeleteProfile(pubkyRepo.currentSignIn()?.takeIf { it.publicKey == loaded?.publicKey } ?: loaded)
-        }
+        viewModelScope.launch { attemptDeleteProfile(loadedIdentitySignIn()) }
     }
 
     fun dismissDeleteFailureDialog() {
@@ -300,11 +292,13 @@ class EditProfileViewModel @Inject constructor(
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
                         if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            pubkyRepo.signOut().getOrThrow()
+                            val signIn = loadedIdentitySignIn()
+                            pubkyRepo.signOut(signIn, whileSignedOut = signIn == null).getOrThrow()
                         }
                     }
                 }
-                if (result.isSuccess) {
+                // Another identity signed in since: the one this screen showed is signed out already.
+                if (result.isSuccess || result.exceptionOrNull() == PubkyContactError.SignInChanged) {
                     _effects.emit(EditProfileEffect.DisconnectSuccess)
                 } else {
                     ToastEventBus.send(
@@ -317,6 +311,13 @@ class EditProfileViewModel @Inject constructor(
                 _uiState.update { it.copy(isDeleting = false) }
             }
         }
+    }
+
+    private fun loadedIdentitySignIn(): PubkySignIn? {
+        // A sign-out that failed to revoke kept the identity under a new sign-in of the same key; a sign-in of
+        // another key is another identity's, which this screen never deletes or signs out.
+        val loaded = editBase.signIn
+        return pubkyRepo.currentSignIn()?.takeIf { it.publicKey == loaded?.publicKey } ?: loaded
     }
 
     private suspend fun attemptDeleteProfile(signIn: PubkySignIn?) {
