@@ -43,14 +43,15 @@ class ContactActivityViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ContactActivityUiState())
     val uiState: StateFlow<ContactActivityUiState> = _uiState.asStateFlow()
 
+    // Above init, whose first load sets it.
+    private var loadJob: Job? = null
+
     init {
         loadContact()
         loadActivities()
         observeContactUpdates()
         observeActivityUpdates()
     }
-
-    private var loadJob: Job? = null
 
     /** A newer load replaces one still running, so a stale result never overwrites newer activity. */
     fun loadActivities() {
