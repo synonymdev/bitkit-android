@@ -425,8 +425,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer kept
-     * without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
+     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer
+     * kept without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
      */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         val wallet = openWallet()
