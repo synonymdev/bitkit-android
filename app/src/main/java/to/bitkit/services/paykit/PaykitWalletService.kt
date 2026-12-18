@@ -424,14 +424,20 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. */
+    /**
+     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer kept
+     * without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
+     */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val list = wallet.allowList()
-        val known = (list.peers.filter { it.kept }.map { it.pubky } + list.deny).map { it.toList() }.toSet()
-        distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
+        val denied = list.deny.map { it.toList() }.toSet()
+        val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
+        distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
+            val held = kept[peer.toList()]
+            if (held?.reply != null) return@mapNotNull null
             requireStillOpen(wallet)
-            wallet.keepPeer(peer)
+            if (held == null) wallet.keepPeer(peer)
             wallet.allowConnect(peer)
             PubkyPublicKeyFormat.fromBytes(peer)
         }
