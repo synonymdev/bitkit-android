@@ -337,6 +337,17 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `a received payment of an invoice with no description takes its request's note, and keeps one it has`() {
+        val received = failedSend(message = "").copy(txType = PaymentType.RECEIVED, status = PaymentState.SUCCEEDED)
+        val noted = received.withRequestNote("Dinner")
+
+        assertEquals("Dinner", noted.message)
+        assertEquals("Dinner", noted.withPaymentUpdate(payment(), bolt11(), PaymentState.SUCCEEDED, null).message)
+        assertEquals("Dinner", noted.withRequestNote("Other").message)
+        assertEquals("", failedSend(message = "").withRequestNote("Dinner").message)
+    }
+
+    @Test
     fun `a swap hold shows the delivered amount, the rest as fee, and the payment's note`() {
         val description = "pubky-swap reverse f3fd5a9e"
         val hold = PaykitSwapHold(deliveredSats = 20_000uL, note = "Swap")

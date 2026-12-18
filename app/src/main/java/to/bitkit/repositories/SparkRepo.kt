@@ -74,6 +74,7 @@ import to.bitkit.models.safe
 import to.bitkit.services.CoreService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
+import to.bitkit.services.withRequestNote
 import to.bitkit.services.withSwapHold
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -2995,6 +2996,7 @@ class SparkRepo @Inject constructor(
             contact = existing?.contact,
             seenAt = existing?.seenAt,
         ).withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
+            .withRequestNote(cacheStore.data.first().paykitRequestNotes[id.lowercase()])
         val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
         if (!saved) {

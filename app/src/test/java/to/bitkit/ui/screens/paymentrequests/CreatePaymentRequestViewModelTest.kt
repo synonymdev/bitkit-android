@@ -60,6 +60,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         walletRepo = walletRepo,
         settingsStore = settingsStore,
         usdtPreferences = usdtPreferences,
+        cacheStore = mock(),
         pubkyRepo = pubkyRepo,
     )
 
