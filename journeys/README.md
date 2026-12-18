@@ -151,7 +151,6 @@ that drive them are removed here and come back with the PR that brings their flo
 | Journeys | Back with |
 | --- | --- |
 | `contacts/import-all-contacts.xml`, `contacts/import-friend-count.xml`, `contacts/import-selected-contacts.xml`, `pubky-profile/contact-import-after-leaving.xml` | synonymdev/bitkit-android#2376, with the Pubky Ring contact import |
-| `contacts/contact-pay-font-scale-recreation.xml`, `contacts/contact-pay-private-link-pending.xml`, `contacts/save-during-endpoint-discovery.xml`, `payment-requests/` (`README.md`, `automatic-presentation`, `confirmation-controls`, `contact-request-or-pay`, `contact-request-or-pay-compact`, `delete-and-readd-contact`, `minimum-onchain-amount`, `public-node-lightning-endpoint`, `request-note-too-long`, `request-summary`, `review-refresh`, `success-dismissal`), `paykit-amount-layout.xml`, `paykit-spark-route.xml`, `paykit-swap-route.xml`, `paykit-swap-restore.xml` | synonymdev/bitkit-android#2385 |
 | `allowances/`, `subscriptions/`, `payment-requests/delete-contact-with-active-subscription.xml` | the allowances and subscriptions PR |
 | `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
 | `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
