@@ -149,7 +149,6 @@ that drive them are removed here and come back with the PR that brings their flo
 
 | Journeys | Back with |
 | --- | --- |
-| `contacts/README.md`, `contacts/delete-contact-from-edit.xml`, `contacts/delete-newly-saved-contact.xml`, `contacts/link-contact-after-resume.xml`, `deeplinks/pubky-contact.xml`, `pubky-profile/contacts-list-loading.xml`, `pubky-marketplace/shop-contact-import.md` | synonymdev/bitkit-android#2376 |
 | `contacts/import-all-contacts.xml`, `contacts/import-friend-count.xml`, `contacts/import-selected-contacts.xml`, `pubky-profile/contact-import-after-leaving.xml` | synonymdev/bitkit-android#2376, with the Pubky Ring contact import |
 | `contacts/contact-pay-font-scale-recreation.xml`, `contacts/contact-pay-private-link-pending.xml`, `contacts/save-during-endpoint-discovery.xml`, `payment-requests/` (`README.md`, `automatic-presentation`, `confirmation-controls`, `contact-request-or-pay`, `contact-request-or-pay-compact`, `delete-and-readd-contact`, `minimum-onchain-amount`, `public-node-lightning-endpoint`, `request-note-too-long`, `request-summary`, `review-refresh`, `success-dismissal`), `paykit-amount-layout.xml`, `paykit-spark-route.xml`, `paykit-swap-route.xml`, `paykit-swap-restore.xml` | synonymdev/bitkit-android#2385 |
 | `allowances/`, `subscriptions/`, `payment-requests/delete-contact-with-active-subscription.xml` | the allowances and subscriptions PR |
