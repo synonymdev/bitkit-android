@@ -33,6 +33,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -527,6 +528,36 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             sut.resetForWipe()
 
             assertEquals(Result.success(CLAIM_TXID), claim)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a claim wait never advances a swap dropped during its hold lookup`() = test {
+        // A swap a restore found again, with its hold payment on record.
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        val lookup = CompletableDeferred<Unit>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer {
+            lookup.await()
+            // A stale answer, read before the node failed the payment.
+            Result.success(listOf(holdPayment(PaymentStatus.PENDING)))
+        }
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
+
+            val claim = async { sut.awaitClaim(SWAP_ID) }
+            runCurrent()
+            // The node's failure event drops the swap while the lookup is running.
+            sut.dropFailedSwap(SWAP_ID)
+            lookup.complete(Unit)
+            advanceUntilIdle()
+
+            assertIs<PubkySwapHoldFailedException>(claim.await().exceptionOrNull())
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, never())
         }
     }
 

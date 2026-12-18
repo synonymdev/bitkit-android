@@ -452,8 +452,9 @@ class PubkySwapsRouteRepo @Inject constructor(
         // not yet synced.
         val checksHold = untilConfirmed || swapId !in committed
         while (true) {
-            // A swap whose hold failed, also while the app was closed or over Spark, is never funded.
-            if (swapId in dropped || checksHold && isHoldFailed(swapId)) {
+            // A swap whose hold failed, also while the app was closed or over Spark, is never funded. The lookup goes
+            // first, so a drop that lands during it, as on the node's failure event, still stops the swap here.
+            if (checksHold && isHoldFailed(swapId) || swapId in dropped) {
                 return Result.failure(PubkySwapHoldFailedException(swapId))
             }
             val wallet = wipes.value
