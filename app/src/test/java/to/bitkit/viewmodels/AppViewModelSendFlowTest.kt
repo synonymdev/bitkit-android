@@ -2364,8 +2364,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `ring identity is checked again once a sign-out teardown ends`() = test {
         var isRing = true
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenAnswer { isRing }
-        assertNull(sut.isRingIdentity.value)
-        backgroundScope.launch { sut.isRingIdentity.collect {} }
+        // Kept current with nothing collecting it, as Home may be away.
         pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
         advanceUntilIdle()
         assertEquals(true, sut.isRingIdentity.value)
