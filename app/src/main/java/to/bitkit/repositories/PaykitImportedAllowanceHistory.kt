@@ -1,0 +1,107 @@
+package to.bitkit.repositories
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.PaykitAllowanceStateBackup
+import to.bitkit.models.safe
+
+/**
+ * The allowance history another device's wallet backup carries for each identity: groups, journal and automatic payment
+ * totals this device has none of. It is kept apart from this device's allowance state, so nothing here is ever paid,
+ * recovered or merged as this device's own, and fills only the backup copy this device writes. Without it, a write that
+ * skips the merge for a copy already seen would upload this device's empty lists over the other device's history.
+ */
+class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
+    companion object {
+        private val KEY = Keychain.Key.PAYKIT_IMPORTED_ALLOWANCE_HISTORY.name
+        private val json = Json { ignoreUnknownKeys = true }
+        private const val GROUPS = "groups"
+        private const val JOURNAL = "journal"
+        private const val PAID_IDS = "autoPaidRequestIds"
+        private const val PAID_SATS = "autoPaidSatsByAllowance"
+        private val FIELDS = listOf(GROUPS, JOURNAL, PAID_IDS, PAID_SATS)
+    }
+
+    /**
+     * Saves, for each field this device's own entry [own] lacks, the merged value when the merge returned one; an empty
+     * one keeps the saved value, as an older app uploads empty lists. The totals then count each successful automatic
+     * payment of the saved journal not counted yet, as an iOS copy carries a journal without totals. Throws when the
+     * history can't be saved, so the merge fails rather than the next write dropping it.
+     */
+    suspend fun refresh(own: Map<String, JsonElement>, merged: Map<String, JsonElement>) {
+        val saved = load()
+        val updated = saved.toMutableMap()
+        merged.forEach { (identity, theirs) ->
+            val mine = own[identity] as? JsonObject
+            val entry = (saved[identity] as? JsonObject).orEmpty().toMutableMap()
+            FIELDS.filter { mine?.get(it).isEmpty() }.forEach { field ->
+                (theirs as? JsonObject)?.get(field)?.takeUnless { it.isEmpty() }?.let { entry[field] = it }
+            }
+            val ownsTotals = !mine?.get(PAID_IDS).isEmpty() || !mine?.get(PAID_SATS).isEmpty()
+            val reconciled = if (ownsTotals) entry else entry.withJournalTotals()
+            if (reconciled.isNotEmpty()) updated[identity] = JsonObject(reconciled)
+        }
+        if (updated != saved) keychain.upsertString(KEY, json.encodeToString(JsonObject(updated)))
+    }
+
+    /**
+     * [wallet], a wallet backup this device is about to write, with each allowance field it has empty filled from the
+     * saved history. Throws when the history can't be read, so the write never drops it.
+     */
+    fun fillGaps(walletBytes: ByteArray, paymentStateField: String): ByteArray {
+        val saved = load()
+        if (saved.isEmpty()) return walletBytes
+        val wallet = json.parseToJsonElement(String(walletBytes)) as? JsonObject ?: return walletBytes
+        val payments = wallet[paymentStateField] as? JsonObject ?: JsonObject(emptyMap())
+        val allowances = (payments["allowances"] as? JsonObject).orEmpty().toMutableMap()
+        saved.forEach { (identity, history) ->
+            val entry = (allowances[identity] as? JsonObject).orEmpty().toMutableMap()
+            (history as? JsonObject).orEmpty().forEach { (field, value) ->
+                if (entry[field].isEmpty()) entry[field] = value
+            }
+            allowances[identity] = JsonObject(entry)
+        }
+        val filled = JsonObject(payments + ("allowances" to JsonObject(allowances)))
+        return JsonObject(wallet + (paymentStateField to filled)).toString().toByteArray()
+    }
+
+    private fun load(): Map<String, JsonElement> {
+        val value = keychain.loadString(KEY) ?: return emptyMap()
+        return json.parseToJsonElement(value) as? JsonObject ?: emptyMap()
+    }
+
+    private fun Map<String, JsonElement>.withJournalTotals(): Map<String, JsonElement> {
+        val journal = this[JOURNAL]?.decodeOrNull<List<JsonElement>>().orEmpty()
+            .mapNotNull { it.decodeOrNull<PaykitAllowanceStateBackup.JournalEntry>() }
+        val counted = this[PAID_IDS]?.decodeOrNull<Set<PaykitPaymentRequestId>>().orEmpty().toMutableSet()
+        val totals = this[PAID_SATS]?.decodeOrNull<Map<String, ULong>>().orEmpty().toMutableMap()
+        val uncounted = journal.filter {
+            it.isAutomatic && it.stage.equals("succeeded", ignoreCase = true) && it.requestId !in counted
+        }
+        if (uncounted.isEmpty()) return this
+        uncounted.forEach {
+            if (!counted.add(it.requestId)) return@forEach
+            val key = PaykitAllowance.key(it.requestId.counterparty, it.allowanceId)
+            totals[key] = (totals[key] ?: 0uL).safe() + it.amountSats.safe()
+        }
+        return this + mapOf(PAID_IDS to json.encodeToJsonElement(counted), PAID_SATS to json.encodeToJsonElement(totals))
+    }
+
+    private inline fun <reified T> JsonElement.decodeOrNull(): T? =
+        runCatching { json.decodeFromJsonElement<T>(this) }.getOrNull()
+
+    private fun JsonElement?.isEmpty(): Boolean = when (this) {
+        null, JsonNull -> true
+        is JsonArray -> isEmpty()
+        is JsonObject -> isEmpty()
+        else -> false
+    }
+
+    private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
+}
