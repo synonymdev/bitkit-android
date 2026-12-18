@@ -243,7 +243,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a relaunch onto the screen without a sign-in loads no profile`() = test {
-        val sut = createSut(notLoadedFirst = true)
+        val sut = createSut(signIn = null, notLoadedFirst = true)
         advanceUntilIdle()
 
         verifyBlocking(pubkyRepo, never()) { loadProfile() }
@@ -527,46 +527,37 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `edits typed before the deferred restore stay and save on the sign-in it restored`() = test {
+    fun `edits wait for the deferred restore and start from the profile it loads`() = test {
         whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
             .thenReturn(Result.success(Unit))
         val sut = createSut(signIn = null)
         advanceUntilIdle()
 
+        assertTrue(sut.uiState.value.isRestoring)
         sut.onNameChange("Alice Renamed")
-        val restored = restoreWhileOpen()
-
-        assertEquals("Alice Renamed", sut.uiState.value.name)
-        assertEquals(1, sut.uiState.value.links.size)
+        sut.onBioChange("")
+        sut.removeTag(0)
         sut.save()
         advanceUntilIdle()
+        assertEquals("Alice", sut.uiState.value.name)
+        assertEquals(1, sut.uiState.value.tags.size)
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+
+        val restored = restoreWhileOpen()
+        assertFalse(sut.uiState.value.isRestoring)
+        assertTrue(sut.uiState.value.links.isEmpty())
+        sut.onNameChange("Alice Renamed")
+        sut.save()
+        advanceUntilIdle()
+
         verify(pubkyRepo).saveProfile(
             eq("Alice Renamed"),
-            any(),
-            any(),
-            any(),
-            anyOrNull(),
+            eq("Hello"),
+            eq(emptyList()),
+            eq(listOf("friend")),
+            eq("https://example.com/avatar.jpg"),
             argThat { this.signIn == restored },
         )
-    }
-
-    @Test
-    fun `a deferred restore during a save leaves the form alone`() = test {
-        val result = CompletableDeferred<Result<Unit>>()
-        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
-            .doSuspendableAnswer { result.await() }
-        val sut = createSut(signIn = null)
-        advanceUntilIdle()
-
-        sut.save()
-        advanceUntilIdle()
-        restoreWhileOpen()
-
-        assertTrue(sut.uiState.value.isSaving)
-        assertFalse(sut.uiState.value.isLoading)
-        assertEquals(1, sut.uiState.value.links.size)
-        result.complete(Result.success(Unit))
-        advanceUntilIdle()
     }
 
     @Test
@@ -589,7 +580,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         isRingIdentity: Boolean = false,
         ringCheck: CompletableDeferred<Boolean>? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
-        signIn: PubkySignIn? = null,
+        signIn: PubkySignIn? = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0),
         notLoadedFirst: Boolean = false,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
