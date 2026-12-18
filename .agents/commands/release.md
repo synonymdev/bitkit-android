@@ -428,14 +428,14 @@ Release branch: release-{newVersionName}
 Candidate tag: {rcTag}
 Final tag: {final tag or pending QA approval}
 Draft release: {verified URL or pending with reason}
-APK uploaded: bitkit-mainnet-release-{newVersionCode}-universal.apk
-Native debug symbols uploaded: native-debug-symbols-{newVersionCode}.zip
-R8 mapping uploaded: mapping-{newVersionCode}.txt
-Store release notes: .ai/release-notes-{newVersionName}.md
-Locale coverage: report provisional or verified mapping in the shared Google Doc
-Store-note checks: .ai/store-notes-check-{newVersionName}.md ({generation status}; store readback {pending | verified})
+Draft APK: {verified upload or pending with reason and retained artifact location}
+Draft native debug symbols: {verified upload or pending with reason and retained artifact location}
+Draft R8 mapping: {verified upload or pending with reason and retained artifact location}
+Store release notes: {local notes path or pending with reason}
+Locale coverage: {verified or provisional mapping, or pending with reason}
+Store-note checks: {check record path if available} ({generation status}; store readback {pending | verified})
 Release notes doc: {Google Doc URL or "(not created)"} ({sharing status from 6b})
-Slack draft: .ai/slack-release-{newVersionName}.md ({posted parent+reply | deferred — waiting for sibling RC | single-platform hotfix posted | already posted | skipped})
+Slack draft: .ai/slack-release-{newVersionName}.md ({posted parent+reply | deferred with reason | single-platform hotfix posted | already posted | skipped})
 
 Sanity plan: {canonical PR QA Notes URL or pending reason} ({generated | generated — evidence pending | deferred | blocked})
 Local plan: .ai/release-sanity-{newVersionName}.md (only when generated)
@@ -443,7 +443,8 @@ Local plan: .ai/release-sanity-{newVersionName}.md (only when generated)
 Next steps:
 - If sanity planning is deferred/blocked: resume step 8a once candidates/method are available; apply `/release-sanity {newVersionName}` without re-cutting the release
 - Refresh provisional sanity coverage when pending test results settle or candidate revisions change
-- If Slack was deferred: post once the sibling RC is ready, or choose single-platform hotfix if this cut ships alone (no TODOs in the reply)
+- If this RC's draft is pending: resume step 5 before synchronizing store notes, attaching the retained build artifacts or preparing the Slack announcement
+- If Slack was deferred: resolve the recorded blocker, then recheck readiness in step 8b before posting
 - Send any #bitkit-native Slack drafts from the Slack app (if not already)
 - Share the release notes doc with Jacobo for review (if domain share is still pending, apply it first)
 - QA the signed mainnet APK from the release draft before submitting its matching AAB to Play
