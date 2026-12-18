@@ -365,7 +365,10 @@ class PubkySwapsRouteRepo @Inject constructor(
                     advanceInBackground(swapId)
                     Result.failure(PubkySwapClaimTimeoutException(swapId, lastFailure))
                 }
-                else -> claim.onSuccess { advanceInBackground(swapId) }.onFailure { untrack(swapId) }
+                else -> claim.onSuccess { advanceInBackground(swapId) }.onFailure {
+                    if (it is PubkySwapHoldFailedException) dropped.add(swapId)
+                    untrack(swapId)
+                }
             }
         }
 
@@ -418,21 +421,49 @@ class PubkySwapsRouteRepo @Inject constructor(
         }.onFailure { Logger.warn("Failed to drop finished Pubky Swaps route '$swapId'", it, context = TAG) }
     }
 
+    // A hold the send flow recorded is kept, and a swap finished, dropped or wiped since the advance gets none.
+    // Returns whether this call recorded the hold.
+    private suspend fun recordHold(swapId: String, holdPaymentHash: String, wallet: Long): Boolean {
+        if (holdPaymentHash.isEmpty() || swapId in dropped) return false
+        var isRecorded = false
+        runSuspendCatching {
+            cacheStore.update {
+                isRecorded = false
+                val isRecordable = swapId in it.unfinishedPubkySwaps && swapId !in it.pubkySwapHoldHashes
+                if (!isRecordable || wipes.value != wallet) return@update it
+                isRecorded = true
+                it.copy(pubkySwapHoldHashes = it.pubkySwapHoldHashes + (swapId to holdPaymentHash))
+            }
+        }.onFailure {
+            isRecorded = false
+            Logger.warn("Failed to record hold payment of Pubky Swaps route '$swapId'", it, context = TAG)
+        }
+        return isRecorded
+    }
+
     private suspend fun pollClaim(
         swapId: String,
         interval: Duration,
         untilConfirmed: Boolean,
         onPending: (Throwable) -> Unit,
     ): Result<String> {
+        // The send flow watches the hold of a swap it committed, so its claim wait leaves the hold to it. Every other
+        // wait checks the hold before each advance: an earlier lookup may have failed, or found it pending or Spark
+        // not yet synced.
+        val checksHold = untilConfirmed || swapId !in committed
         while (true) {
-            // A swap whose hold failed, also while the app was closed or over Spark, is never funded.
-            if (swapId in dropped || untilConfirmed && isHoldFailed(swapId)) {
+            // A swap whose hold failed, also while the app was closed or over Spark, is never funded. The lookup goes
+            // first, so a drop that lands during it, as on the node's failure event, still stops the swap here.
+            if (checksHold && isHoldFailed(swapId) || swapId in dropped) {
                 return Result.failure(PubkySwapHoldFailedException(swapId))
             }
+            val wallet = wipes.value
             // A failed advance, such as a transient Electrum error, is retried: the swap is already funded. A swap
             // bitkit-core has no record of, as one carried over by a metadata backup, never advances, so it ends here.
             val advance = withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }
             advance.exceptionOrNull()?.let { if (it is PubkySwapException.NotFound) return Result.failure(it) }
+            // A restored swap has no hold payment on record, so the hash bitkit-core reports lets its failure stop it.
+            val isNewHold = advance.getOrNull()?.let { recordHold(swapId, it.paymentHashHex, wallet) } == true
             val state = advance
                 .onFailure {
                     Logger.warn("Failed to advance Pubky Swaps route '$swapId'", it, context = TAG)
@@ -448,6 +479,11 @@ class PubkySwapsRouteRepo @Inject constructor(
                     Logger.debug("Pubky Swaps route '$swapId': $state", context = TAG)
                     onPending(AppError("Swap '$swapId' not claimed yet: '$state'"))
                 }
+            }
+            // The node's failure event matched no swap while this hold was not on record, so it is checked now rather
+            // than after the pause.
+            if (isNewHold && checksHold && isHoldFailed(swapId)) {
+                return Result.failure(PubkySwapHoldFailedException(swapId))
             }
             delay(interval)
         }
