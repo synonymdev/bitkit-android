@@ -53,7 +53,7 @@ class PaymentRequestsScreenTest {
         var paid: PaykitIncomingRequest? = null
         var declined: PaykitIncomingRequest? = null
         setContent(
-            PaymentRequestsUiState(incoming = persistentListOf(request), hasLoaded = true),
+            PaymentRequestsUiState(incoming = persistentListOf(request), hasLoaded = true, isIdentityChecked = true),
             onPay = { paid = it },
             onDecline = { declined = it },
         )
@@ -77,6 +77,7 @@ class PaymentRequestsScreenTest {
                 incoming = persistentListOf(incoming(2, PaykitIncomingRequest.Status.PAID)),
                 sent = persistentListOf(active, sent("done", PaykitSentRequest.Status.DECLINED)),
                 hasLoaded = true,
+                isIdentityChecked = true,
             ),
             onCancel = { cancelled = it },
         )
@@ -98,6 +99,7 @@ class PaymentRequestsScreenTest {
             PaymentRequestsUiState(
                 incoming = persistentListOf(request),
                 hasLoaded = true,
+                isIdentityChecked = true,
                 busyKeys = persistentSetOf(request.key),
             ),
             onPay = { paid = true },
@@ -110,7 +112,10 @@ class PaymentRequestsScreenTest {
     @Test
     fun emptyStateKeepsRequestPaymentAction() {
         var requested = false
-        setContent(PaymentRequestsUiState(hasLoaded = true), onRequestPayment = { requested = true })
+        setContent(
+            PaymentRequestsUiState(hasLoaded = true, isIdentityChecked = true),
+            onRequestPayment = { requested = true },
+        )
 
         composeTestRule.onNodeWithTag("PaymentRequestsEmptyIllustration").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestRequestPayment").performClick()
@@ -121,10 +126,25 @@ class PaymentRequestsScreenTest {
     fun pubkyRingProfileGetsNoPayOrRequestAction() {
         val request = incoming(4, PaykitIncomingRequest.Status.PAYABLE)
         setContent(
-            PaymentRequestsUiState(incoming = persistentListOf(request), hasLoaded = true, isUnavailable = true),
+            PaymentRequestsUiState(
+                incoming = persistentListOf(request),
+                hasLoaded = true,
+                isUnavailable = true,
+                isIdentityChecked = true,
+            ),
         )
 
         composeTestRule.onNodeWithTag("PaymentRequestsUnavailable").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestPay-${request.id.requestHash.toHex()}").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("PaymentRequestRequestPayment").assertDoesNotExist()
+    }
+
+    @Test
+    fun noPayOrRequestActionBeforeTheIdentityIsChecked() {
+        val request = incoming(5, PaykitIncomingRequest.Status.PAYABLE)
+        setContent(PaymentRequestsUiState(incoming = persistentListOf(request), hasLoaded = true))
+
+        composeTestRule.onNodeWithTag("PaymentRequestsLoading").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestPay-${request.id.requestHash.toHex()}").assertDoesNotExist()
         composeTestRule.onNodeWithTag("PaymentRequestRequestPayment").assertDoesNotExist()
     }

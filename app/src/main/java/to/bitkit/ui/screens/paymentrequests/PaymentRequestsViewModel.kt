@@ -66,7 +66,7 @@ class PaymentRequestsViewModel @Inject constructor(
             // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
             pubkyRepo.awaitInitialization()
             val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update { it.copy(isUnavailable = isRing) }
+            _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
         }
     }
 
@@ -125,6 +125,8 @@ data class PaymentRequestsUiState(
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
     /** A profile linked from Pubky Ring, which can't approve payments or requests yet. */
     val isUnavailable: Boolean = false,
+    /** Whether [isUnavailable] is known; until then no pay or request action shows. */
+    val isIdentityChecked: Boolean = false,
 ) {
     fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
 }
