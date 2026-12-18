@@ -101,7 +101,6 @@
     <string name="contacts__nav_title">Contactes</string>
     <string name="contacts__not_saved">Aquest contacte ja no està desat</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_unavailable">Els contactes encara no estan disponibles per a un perfil vinculat des de Pubky Ring, que encara no pot aprovar pagaments de Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Fes servir aquest dispositiu</string>
     <string name="contacts__signer_takeover_text">El teu perfil està configurat per a pagaments en un altre dispositiu o en una instal·lació anterior. Vols fer-lo servir en aquest dispositiu? L\'altre deixarà de pagar i rebre.</string>
     <string name="contacts__signer_takeover_title">Vols fer servir aquest dispositiu?</string>

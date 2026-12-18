@@ -127,13 +127,6 @@ private fun Content(
 
         when {
             !uiState.isIdentityChecked -> LoadingState()
-            uiState.isUnavailable -> BodyM(
-                text = stringResource(R.string.contacts__ring_unavailable),
-                color = Colors.White64,
-                modifier = Modifier
-                    .padding(16.dp)
-                    .testTag("ContactsUnavailable"),
-            )
             uiState.isLoading && uiState.contacts.isEmpty() -> LoadingState()
             uiState.isEmpty && uiState.searchText.isBlank() -> EmptyState(
                 myProfile = uiState.myProfile,

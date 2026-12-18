@@ -20,7 +20,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -41,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
@@ -66,6 +69,7 @@ import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyModerationBot
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkyProfileLink
@@ -202,6 +206,9 @@ class PubkyRepo @Inject constructor(
         /** How long a contact profile resolved in this session is shown without being looked up again. */
         internal val CONTACT_PROFILE_FRESHNESS = 10.minutes
 
+        /** Longest one follow's profile read in the import preview may run. */
+        internal val IMPORT_FOLLOW_LOOKUP_TIMEOUT = 10.seconds
+
         /** Longest a profile deletion waits for the wallet holding the identity's contacts to open. */
         internal val CONTACTS_WALLET_OPEN_TIMEOUT = 30.seconds
 
@@ -314,6 +321,22 @@ class PubkyRepo @Inject constructor(
 
     private val _isLoadingContacts = MutableStateFlow(false)
     val isLoadingContacts: StateFlow<Boolean> = _isLoadingContacts.asStateFlow()
+
+    private val _pendingImportProfile = MutableStateFlow<PubkyProfile?>(null)
+    val pendingImportProfile: StateFlow<PubkyProfile?> = _pendingImportProfile.asStateFlow()
+
+    private val _pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+    val pendingImportContacts: StateFlow<List<PubkyProfile>> = _pendingImportContacts.asStateFlow()
+
+    private val activeContactImports = MutableStateFlow(0)
+    val isImportingContacts: StateFlow<Boolean> = activeContactImports.map { it > 0 }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    private val _contactImportVersion = MutableStateFlow(0L)
+    val contactImportVersion: StateFlow<Long> = _contactImportVersion.asStateFlow()
+
+    private val _contactImportFailure = MutableStateFlow<Throwable?>(null)
+    val contactImportFailure: StateFlow<Throwable?> = _contactImportFailure.asStateFlow()
 
     private val _isLoadingProfile = MutableStateFlow(false)
     val isLoadingProfile: StateFlow<Boolean> = _isLoadingProfile.asStateFlow()
@@ -819,9 +842,8 @@ class PubkyRepo @Inject constructor(
             signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
 
             clearProfileIfIdentityChanged(publicKey)
-            // Ring owns the adopted identity's contacts, so neither the list nor the saved overrides carry over,
-            // into backups either.
-            clearContactState()
+            // Overrides a failed sign-out left are another identity's; the contacts Bitkit keeps for this one load
+            // with the adoption, below.
             runSuspendCatching {
                 pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
             }.onFailure { Logger.warn("Failed to clear adopted contact overrides", it, context = TAG) }
@@ -1433,7 +1455,10 @@ class PubkyRepo @Inject constructor(
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
-            data.copy(contactProfileOverrides = emptyMap())
+            data.copy(
+                contactProfileOverrides = emptyMap(),
+                ringContacts = data.ringContacts - ringKey(signIn.publicKey),
+            )
         }
         notifyBackupStateChanged()
         synchronized(contactsLock) {
@@ -1945,9 +1970,13 @@ class PubkyRepo @Inject constructor(
                 reload = false
                 runSuspendCatching {
                     withContext(ioDispatcher) {
-                        val keys = paykitWalletService.contacts()
-                        val overrides = pubkyStore.data.first().contactProfileOverrides
-                        keys.map { savedContact(it, overrides) }
+                        val data = pubkyStore.data.first()
+                        val overrides = data.contactProfileOverrides
+                        if (keepsRingContacts()) {
+                            data.ringContacts[ringKey(pk)].orEmpty().map { savedRingContact(it, overrides) }
+                        } else {
+                            paykitWalletService.contacts().map { savedContact(it, overrides) }
+                        }
                     }
                 }.onSuccess { savedContacts ->
                     if (!isCurrent(signIn)) {
@@ -2044,11 +2073,7 @@ class PubkyRepo @Inject constructor(
             contactWriteMutex.withLock {
                 // The open wallet belongs to whoever is signed in now, so it must still be this sign-in.
                 requireContactWritable(signIn)
-                // A sign-out closes the wallet under the add, which then fails as closed: that is the sign-out's.
-                runSuspendCatching { paykitWalletService.keepContacts(listOf(prefixedKey)) }.onFailure {
-                    requireCurrentAfterFailure(signIn)
-                    throw it
-                }
+                keepContacts(signIn, listOf(profile))
                 synchronized(contactsLock) {
                     requireCurrent(signIn)
                     cacheSessionContactProfiles(signIn.publicKey, listOf(profile))
@@ -2096,6 +2121,11 @@ class PubkyRepo @Inject constructor(
             contactWriteMutex.withLock {
                 requireContactWritable(signIn)
                 if (_contacts.value.none { it.publicKey == prefixedKey }) throw PubkyContactError.NotSaved
+                if (keepsRingContacts()) {
+                    updateRingContacts(signIn) { current ->
+                        current.map { if (it.publicKey == prefixedKey) it.copy(name = name.trim()) else it }
+                    }
+                }
                 upsertContactProfileOverride(updatedProfile, signIn)
                 synchronized(contactsLock) {
                     requireCurrent(signIn)
@@ -2124,10 +2154,15 @@ class PubkyRepo @Inject constructor(
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             contactWriteMutex.withLock {
                 requireContactWritable(signIn)
-                // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
-                runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
-                    requireCurrentAfterFailure(signIn)
-                    throw it
+                if (keepsRingContacts()) {
+                    updateRingContacts(signIn) { current -> current.filter { it.publicKey != prefixedKey } }
+                } else {
+                    // A sign-out closes the wallet under the removal, which then fails as closed: that is the
+                    // sign-out's.
+                    runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
+                        requireCurrentAfterFailure(signIn)
+                        throw it
+                    }
                 }
                 requireCurrent(signIn)
                 forgetContactProfile(prefixedKey)
@@ -2143,6 +2178,137 @@ class PubkyRepo @Inject constructor(
     }.recoverCatching {
         if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
         throw it
+    }
+
+    /**
+     * Saves [profiles], the follows [prepareImport] resolved, without looking them up again: to the Paykit wallet's
+     * allow list, or for a Ring identity to the contacts Bitkit keeps. Contacts already saved and duplicate selections
+     * are skipped. A failed batch leaves them all pending for retry, and keeping a peer again is harmless, so the retry
+     * saves the rest. The import runs in the repository scope, so it finishes even when the caller is cancelled,
+     * rejects an ended sign-in, and clears the import once it succeeds. A success bumps [contactImportVersion] and a
+     * failure sets [contactImportFailure], so both reach the app after the import screens are gone. An import stopped
+     * by an identity change, such as a sign-out, reports nothing.
+     */
+    suspend fun importContacts(profiles: List<PubkyProfile>): Result<Unit> =
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val signIn = currentSignIn()
+            activeContactImports.update { it + 1 }
+            try {
+                saveImportedContacts(profiles, signIn)
+                    .onSuccess {
+                        if (signIn != null && isCurrent(signIn)) _contactImportVersion.update { it + 1 }
+                    }
+                    .onFailure { error ->
+                        if (error.hasCause(PubkyContactError.SignInChanged) || signIn != null && !isCurrent(signIn)) {
+                            Logger.info("Stopped a contact import after the identity changed", context = TAG)
+                            return@onFailure
+                        }
+                        Logger.error("Failed to import contacts", error, context = TAG)
+                        _contactImportFailure.update { error }
+                    }
+            } finally {
+                activeContactImports.update { it - 1 }
+            }
+        }.await()
+
+    private suspend fun saveImportedContacts(
+        profiles: List<PubkyProfile>,
+        expectedSignIn: PubkySignIn?,
+    ): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            // Signed out before the import began: that is the sign-out's, as for an add.
+            val signIn = expectedSignIn ?: throw PubkyContactError.SignInChanged
+            val imported = contactWriteMutex.withLock {
+                requireContactWritable(signIn)
+                val existing = _contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+                val imported = profiles.filter { existing.add(it.publicKey) }.map { it.withNameFallback() }
+                if (imported.isNotEmpty()) keepContacts(signIn, imported)
+                synchronized(contactsLock) {
+                    requireCurrent(signIn)
+                    cacheSessionContactProfiles(signIn.publicKey, imported)
+                    updateContacts { current ->
+                        val currentKeys = current.map { it.publicKey }.toSet()
+                        (current + imported.filter { it.publicKey !in currentKeys }).sortedBy { it.name.lowercase() }
+                    }
+                    clearPendingImportState()
+                }
+                imported
+            }
+            markContactsLoaded(signIn)
+            Logger.info("Imported '${imported.size}' contacts", context = TAG)
+        }
+    }
+
+    /**
+     * Looks up the signed-in identity's follows for the import overview, leaving out its own key and the pubky.app
+     * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
+     * placeholder. The user waits on the Pubky Ring choice row until it returns, so each lookup still running after
+     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] is cancelled and treated as failed.
+     */
+    suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
+        clearPendingImport()
+        val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+        val pk = signIn.publicKey
+        withContext(ioDispatcher) {
+            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
+            // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
+            val contactKeys = pubkyService.getContacts(pk)
+                .mapNotNull { PubkyPublicKeyFormat.canonicalized(it) }
+                .distinct()
+                .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
+            Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
+
+            val resolvedFollows = coroutineScope {
+                contactKeys.map { prefixedKey -> async { prefixedKey to resolveFollow(prefixedKey) } }.awaitAll()
+            }
+            val contacts = resolvedFollows.map { (key, profile) ->
+                profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
+            }.sortedBy { it.name.lowercase() }
+
+            val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
+                ?: resolveContactProfile(pk, retry = true).getOrNull()
+            // A sign-out, even back into the same identity, ends this preparation.
+            synchronized(contactsLock) {
+                requireCurrent(signIn)
+                cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
+                _pendingImportProfile.update { ownProfile }
+                _pendingImportContacts.update { contacts }
+            }
+        }
+    }
+
+    private suspend fun resolveFollow(prefixedKey: String): PubkyProfile? = runCatching {
+        withTimeout(IMPORT_FOLLOW_LOOKUP_TIMEOUT) { resolveProfileOnce(prefixedKey) }
+    }.onFailure {
+        if (it is CancellationException && it !is TimeoutCancellationException) throw it
+        if (it is TimeoutCancellationException) {
+            Logger.warn(
+                "Timed out resolving follow '${redacted(prefixedKey)}' after '$IMPORT_FOLLOW_LOOKUP_TIMEOUT'",
+                context = TAG,
+            )
+        } else {
+            Logger.warn("Failed to resolve follow '${redacted(prefixedKey)}'", it, context = TAG)
+        }
+    }.getOrNull()
+
+    suspend fun clearPendingImport() = withContext(ioDispatcher) { clearPendingImportState() }
+
+    /**
+     * Drops the pending import when the user leaves the import screens, unless an import is running: that import
+     * clears it once it succeeds and keeps it when it fails, so the follows it could not save stay pending.
+     */
+    suspend fun discardPendingImport() = withContext(ioDispatcher) {
+        if (activeContactImports.value > 0) return@withContext
+        clearPendingImportState()
+    }
+
+    fun clearContactImportFailure() {
+        _contactImportFailure.update { null }
+    }
+
+    private fun clearPendingImportState() {
+        _pendingImportProfile.update { null }
+        _pendingImportContacts.update { emptyList() }
     }
 
     // endregion
@@ -2810,6 +2976,7 @@ class PubkyRepo @Inject constructor(
             updateContacts { emptyList() }
             clearSessionContactProfiles()
             _contactsLoadVersion.update { 0L }
+            clearPendingImportState()
         }
         _contactsLoadCompletionVersion.update { 0L }
     }
@@ -2879,11 +3046,22 @@ class PubkyRepo @Inject constructor(
         return SavedContact(profile, label = null, needsRefresh = true, showsLabelOnly = true)
     }
 
+    // A Ring contact shows the name kept for it, which the user may have edited, over the one its profile has.
+    private fun savedRingContact(contact: RingContact, overrides: Map<String, PubkyProfileData>): SavedContact {
+        if (contact.publicKey in overrides) return savedContact(contact.publicKey, overrides)
+        val label = contact.name.takeIf { it.isNotBlank() }
+        val profile = PubkyProfile.forDisplay(publicKey = contact.publicKey, name = label, imageUrl = null)
+        return SavedContact(profile, label = label, needsRefresh = true, showsLabelOnly = true)
+    }
+
+    private fun PubkyProfile.withLabel(label: String?): PubkyProfile =
+        if (label.isNullOrBlank()) withNameFallback() else copy(name = label)
+
     private fun SavedContact.withSessionProfile(owner: String, now: Long): SavedContact {
         if (!needsRefresh) return this
         val cached = sessionContactProfile(owner, profile.publicKey) ?: return this
         return copy(
-            profile = cached.profile.withNameFallback(label),
+            profile = cached.profile.withLabel(label),
             needsRefresh = !cached.isFresh(now),
             showsLabelOnly = false,
         )
@@ -2921,7 +3099,7 @@ class PubkyRepo @Inject constructor(
         val resolved = resolveContactProfile(publicKey, retry = false)
             .onFailure { Logger.warn("Failed to resolve contact '${redacted(publicKey)}'", it, context = TAG) }
             .getOrNull() ?: return
-        val refreshed = RefreshedContact(contact, resolved.withNameFallback(contact.label))
+        val refreshed = RefreshedContact(contact, resolved.withLabel(contact.label))
         synchronized(contactsLock) {
             if (_publicKey.value != owner || !lookup.isActive) return
             cacheSessionContactProfiles(owner, listOf(resolved))
@@ -3024,6 +3202,43 @@ class PubkyRepo @Inject constructor(
                 contactProfileOverrides = data.contactProfileOverrides + (prefixedKey to profile.toProfileData()),
             )
         }
+        notifyBackupStateChanged()
+    }
+
+    // Until its Paykit wallet opens, a Ring identity's contacts live in the store instead of the wallet's allow list.
+    private suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !paykitWalletService.isOpen.value
+
+    private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
+
+    // Under contactWriteMutex, after requireContactWritable.
+    private suspend fun keepContacts(signIn: PubkySignIn, profiles: List<PubkyProfile>) {
+        if (keepsRingContacts()) {
+            val kept = profiles.map { RingContact(it.publicKey, it.ringName()) }
+            val keys = kept.mapTo(mutableSetOf()) { it.publicKey }
+            updateRingContacts(signIn) { current -> current.filter { it.publicKey !in keys } + kept }
+            return
+        }
+        // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
+        runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
+            requireCurrentAfterFailure(signIn)
+            throw it
+        }
+    }
+
+    // A placeholder's name is its key, kept blank so the contact's profile name shows once it is found.
+    private fun PubkyProfile.ringName(): String =
+        name.takeUnless { it == PubkyPublicKeyFormat.display(publicKey) }.orEmpty()
+
+    private suspend fun updateRingContacts(signIn: PubkySignIn, transform: (List<RingContact>) -> List<RingContact>) {
+        val key = ringKey(signIn.publicKey)
+        pubkyStore.update { data ->
+            // Checked as the store applies the write, as for an override.
+            if (!isCurrent(signIn)) return@update data
+            val contacts = transform(data.ringContacts[key].orEmpty())
+            val ringContacts = data.ringContacts - key
+            data.copy(ringContacts = if (contacts.isEmpty()) ringContacts else ringContacts + (key to contacts))
+        }
+        requireCurrent(signIn)
         notifyBackupStateChanged()
     }
 

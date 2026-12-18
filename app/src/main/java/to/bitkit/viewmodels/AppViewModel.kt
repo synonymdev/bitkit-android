@@ -2291,16 +2291,13 @@ class AppViewModel @Inject constructor(
         // Locked during the wait: the link waits for the unlock instead of a toast over the lock screen.
         if (isContactLink && deferLockedScan(scan)) return false
         if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return false
-        // As for a scan: a Pubky Ring identity can't add a contact, but its own profile and known contacts still open.
+        // As for a scan: the own key opens the profile, a known contact its detail and a new key the add.
         val key = PubkyContactLink.publicKey(uri)?.takeIf { isContactLink }
             ?: return canPrepareSend(scan.walletGeneration)
         return pubkyKeyRoute(key, scan.walletGeneration) != PubkyKeyRoute.Dropped
     }
 
-    /**
-     * Where a scanned or linked pubky [key] opens. A Pubky Ring identity can't add a contact, so that one is dropped
-     * with a toast, as is any key once the wallet changed from [walletGeneration].
-     */
+    /** Where a scanned or linked pubky [key] opens; dropped once the wallet changed from [walletGeneration]. */
     @VisibleForTesting
     internal suspend fun pubkyKeyRoute(
         key: String,
@@ -2314,21 +2311,10 @@ class AppViewModel @Inject constructor(
             contacts = pubkyRepo.contacts.value,
             isPaykitEnabled = isPaykitEnabled,
         )
-        val isRingContactAdd = route is Routes.AddContact && pubkyRepo.isRingAdoptedIdentity()
         // After the last wait, so a wallet changed meanwhile gets nothing of this key.
         if (!canPrepareSend(walletGeneration)) return PubkyKeyRoute.Dropped
-        if (isRingContactAdd) {
-            showRingContactsUnavailableToast()
-            return PubkyKeyRoute.Dropped
-        }
         return route?.let { PubkyKeyRoute.Open(it) } ?: PubkyKeyRoute.None
     }
-
-    private suspend fun showRingContactsUnavailableToast() = ToastEventBus.send(
-        type = Toast.ToastType.ERROR,
-        title = context.getString(R.string.common__error),
-        description = context.getString(R.string.contacts__ring_unavailable),
-    )
 
     private suspend fun awaitPubkyAuthIdentity() {
         while (pubkyRepo.awaitIdentityReady() == PubkyIdentityReadiness.Unavailable) {
@@ -2348,8 +2334,8 @@ class AppViewModel @Inject constructor(
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
             return true
         }
-        // A Pubky Ring identity's wallet never opens here; the caller explains that instead of waiting.
-        if (pubkyRepo.isRingAdoptedIdentity()) return true
+        // A Pubky Ring identity's wallet never opens here: its contacts are the ones Bitkit keeps.
+        if (pubkyRepo.isRingAdoptedIdentity()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
         return pubkyRepo.awaitContactsAvailable() && pubkyRepo.refreshContacts()
     }
