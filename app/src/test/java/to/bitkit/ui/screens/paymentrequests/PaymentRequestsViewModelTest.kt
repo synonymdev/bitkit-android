@@ -134,6 +134,29 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val ring = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
         advanceUntilIdle()
         assertTrue(ring.uiState.value.isUnavailable)
+        assertTrue(ring.uiState.value.isIdentityChecked)
+    }
+
+    @Test
+    fun `no payment or request is offered until the identity is checked`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isIdentityChecked)
+        assertFalse(sut.uiState.value.isUnavailable)
+
+        initialized.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.isUnavailable)
     }
 }
 

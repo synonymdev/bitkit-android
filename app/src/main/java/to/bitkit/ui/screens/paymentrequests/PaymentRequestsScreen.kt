@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -52,6 +53,7 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
@@ -114,7 +116,16 @@ internal fun PaymentRequestsContent(
             onBackClick = onBack,
             actions = { DrawerNavIcon() },
         )
-        if (uiState.hasLoaded && uiState.incoming.isEmpty() && uiState.sent.isEmpty()) {
+        if (!uiState.isIdentityChecked) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                GradientCircularProgressIndicator(modifier = Modifier.testTag("PaymentRequestsLoading"))
+            }
+        } else if (uiState.hasLoaded && uiState.incoming.isEmpty() && uiState.sent.isEmpty()) {
             EmptyState(modifier = Modifier.weight(1f))
         } else {
             LazyColumn(
@@ -136,16 +147,17 @@ internal fun PaymentRequestsContent(
                 }
             }
         }
-        if (uiState.isUnavailable) {
-            BodyM(
+        when {
+            !uiState.isIdentityChecked -> Unit
+            uiState.isUnavailable -> BodyM(
                 text = stringResource(R.string.contacts__ring_pay_unavailable),
                 color = Colors.White64,
                 modifier = Modifier
                     .padding(16.dp)
                     .testTag("PaymentRequestsUnavailable"),
             )
-        } else {
-            PrimaryButton(
+
+            else -> PrimaryButton(
                 text = stringResource(R.string.wallet__payment_request_request_payment),
                 onClick = onRequestPayment,
                 modifier = Modifier
@@ -387,6 +399,7 @@ private fun Preview() {
                     ),
                 ),
                 hasLoaded = true,
+                isIdentityChecked = true,
             ),
             contacts = persistentListOf(),
             onBack = {},
