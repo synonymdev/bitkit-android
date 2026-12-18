@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -459,11 +460,21 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
             // Once the retry fails too, the swap is dropped and its polling ends.
             whenever(lightningRepo.getPayments()).thenReturn(
-                Result.success(listOf(holdPayment(PaymentStatus.FAILED), retry.copy(status = PaymentStatus.FAILED))),
+                Result.success(listOf(retry.copy(status = PaymentStatus.FAILED), holdPayment(PaymentStatus.FAILED))),
             )
             advanceUntilIdle()
             assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
         }
+    }
+
+    @Test
+    fun `resumeUnfinishedSwaps keeps a swap whose pending retry is listed before the failed attempt`() = test {
+        assertRetryListedFirstKeepsSwap(PaymentStatus.PENDING)
+    }
+
+    @Test
+    fun `resumeUnfinishedSwaps keeps a swap whose paid retry is listed before the failed attempt`() = test {
+        assertRetryListedFirstKeepsSwap(PaymentStatus.SUCCEEDED)
     }
 
     @Test
@@ -774,6 +785,34 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         deliveredSat = 20_000u,
         destinationAddress = "address",
     )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.assertRetryListedFirstKeepsSwap(retryStatus: PaymentStatus) {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        val retry = holdPayment(retryStatus).copy(id = "retry")
+        whenever(lightningRepo.getPayments())
+            .thenReturn(Result.success(listOf(retry, holdPayment(PaymentStatus.FAILED))))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // The retry failing too drops the swap, which ends its polling.
+            whenever(lightningRepo.getPayments()).thenReturn(
+                Result.success(listOf(retry.copy(status = PaymentStatus.FAILED), holdPayment(PaymentStatus.FAILED))),
+            )
+            advanceUntilIdle()
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
 
     private fun holdPayment(status: PaymentStatus) = PaymentDetails(
         id = HOLD_HASH,
