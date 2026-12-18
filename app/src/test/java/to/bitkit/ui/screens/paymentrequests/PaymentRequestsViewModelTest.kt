@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
@@ -110,5 +111,27 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.uiState.value.incoming.isEmpty())
         assertTrue(sut.uiState.value.sent.isEmpty())
         assertTrue(sut.uiState.value.checkedHashes.isEmpty())
+    }
+}
+
+// On an immediate main dispatcher, as the app's, init's collector loads before the constructor ends.
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatcher()) {
+    private val requests = mock<PaykitWalletRequests>()
+    private val checks = mock<PaykitPaymentChecks>()
+    private val pubkyRepo = mock<PubkyRepo>()
+
+    @Test
+    fun `the first load runs while the view model is still being built`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(listOf(PaykitSentRequest("id", "pubkypayer", 1uL, "", 0L)))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+
+        assertTrue(sut.uiState.value.hasLoaded)
+        assertEquals(1, sut.uiState.value.sent.size)
     }
 }
