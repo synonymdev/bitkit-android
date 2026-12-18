@@ -391,6 +391,30 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee rate that failed when the sheet opened is fetched on pay and the fee shown before paying`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node starting")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+        assertTrue(sut.uiState.value.canPay)
+
+        sut.pay()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isPaying)
+        assertNull(sut.uiState.value.satsPerVbyte)
+
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(1_484uL)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(7u, sut.uiState.value.satsPerVbyte)
+        assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
+    }
+
+    @Test
     fun `a confirmed refusal pays again with every refusal said yes to`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
         val first = confirmation()
@@ -448,6 +472,16 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
 
         assertNull(state.plan)
         assertNotNull(state.copy(request = request).plan)
+    }
+
+    @Test
+    fun `pay stays tappable from savings while the fee is unquoted, and not for a fraction of a sat`() {
+        val state = PaymentRequestSheetUiState(request = request, option = PaymentRequestPayOption.SAVINGS)
+
+        assertNull(state.plan)
+        assertTrue(state.canPay)
+        assertFalse(state.copy(request = request.copy(amount = Amount("btc", "0.000250001"))).canPay)
+        assertFalse(state.copy(option = null).canPay)
     }
 
     @Test
