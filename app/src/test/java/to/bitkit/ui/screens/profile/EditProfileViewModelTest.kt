@@ -527,6 +527,49 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `edits typed before the deferred restore stay and save on the sign-in it restored`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+
+        sut.onNameChange("Alice Renamed")
+        val restored = restoreWhileOpen()
+
+        assertEquals("Alice Renamed", sut.uiState.value.name)
+        assertEquals(1, sut.uiState.value.links.size)
+        sut.save()
+        advanceUntilIdle()
+        verify(pubkyRepo).saveProfile(
+            eq("Alice Renamed"),
+            any(),
+            any(),
+            any(),
+            anyOrNull(),
+            argThat { this.signIn == restored },
+        )
+    }
+
+    @Test
+    fun `a deferred restore during a save leaves the form alone`() = test {
+        val result = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .doSuspendableAnswer { result.await() }
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+
+        sut.save()
+        advanceUntilIdle()
+        restoreWhileOpen()
+
+        assertTrue(sut.uiState.value.isSaving)
+        assertFalse(sut.uiState.value.isLoading)
+        assertEquals(1, sut.uiState.value.links.size)
+        result.complete(Result.success(Unit))
+        advanceUntilIdle()
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),
