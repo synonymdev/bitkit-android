@@ -1,6 +1,9 @@
 package to.bitkit.usecases
 
+import android.content.Context
+import androidx.datastore.dataStoreFile
 import com.google.firebase.messaging.FirebaseMessaging
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
@@ -33,6 +36,7 @@ import javax.inject.Singleton
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val backupRepo: BackupRepo,
     private val keychain: Keychain,
     private val coreService: CoreService,
@@ -112,6 +116,7 @@ class WipeWalletUseCase @Inject constructor(
         // The Pubky sign-in ends first, so a contact write the closing wallet fails reports the wipe, not an error.
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         step("wipe Paykit wallet") { paykitWalletService.wipe() }
+        step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
         // After the Paykit wallet stops, so no send starts a swap claim, and before the keychain and cache go.
         pubkySwapsRouteRepo.resetForWipe()
         // Before the keychain goes, so no request check under way saves the shown requests back after it.
@@ -142,6 +147,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** Paykit v0.1 stores nothing reads any more, kept for the history until a wipe, as master's wipe cleared. */
+        internal val PAYKIT_LEGACY_FILES = listOf("private_paykit_cache.json", "paykit_outbound_delivery.json")
     }
 }
 
