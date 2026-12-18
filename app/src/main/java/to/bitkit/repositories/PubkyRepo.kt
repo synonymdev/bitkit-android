@@ -2312,7 +2312,8 @@ class PubkyRepo @Inject constructor(
      * Looks up the signed-in identity's follows for the import overview, leaving out its own key and the pubky.app
      * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
      * placeholder. The user waits on the Pubky Ring choice row until it returns, so each lookup still running after
-     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] is cancelled and treated as failed.
+     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] is cancelled and treated as failed. Fails, leaving nothing pending, when there
+     * are follows but its own profile can't be read.
      */
     suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
         clearPendingImport()
@@ -2339,6 +2340,8 @@ class PubkyRepo @Inject constructor(
             // A sign-out, even back into the same identity, ends this preparation.
             synchronized(contactsLock) {
                 requireCurrent(signIn)
+                // The overview shows the follows under the own profile and drops an import without it.
+                check(ownProfile != null || contacts.isEmpty()) { "Failed to load your profile for the import" }
                 cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
                 _pendingImportProfile.update { ownProfile }
                 _pendingImportContacts.update { contacts }
