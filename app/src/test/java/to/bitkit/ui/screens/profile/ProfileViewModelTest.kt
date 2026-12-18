@@ -39,6 +39,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val SHOWN_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+private val SIGN_IN = PubkySignIn(publicKey = "pubkyalice", generation = 0)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModelTest : BaseUnitTest() {
@@ -307,26 +308,50 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sign out signs out only the identity the screen shows`() = test {
+    fun `sign out signs out only the identity shown when its dialog opened`() = test {
         val shown = PubkySignIn(publicKey = SHOWN_KEY, generation = 0)
-        val sut = createSut(createProfile(), publicKey = SHOWN_KEY)
+        val signIn = MutableStateFlow<PubkySignIn?>(shown)
+        val sut = createSut(createProfile(), publicKey = SHOWN_KEY, signIn = signIn)
         advanceUntilIdle()
         whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.success(Unit))
 
         sut.effects.test {
-            whenever(pubkyRepo.currentSignIn()).thenReturn(shown)
+            sut.showSignOutConfirmation()
             sut.signOut()
             advanceUntilIdle()
             assertEquals(ProfileEffect.SignedOut, awaitItem())
 
-            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+            sut.showSignOutConfirmation()
+            val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+            signIn.value = other
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.showSignOutDialog)
+            whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
             sut.signOut()
             advanceUntilIdle()
-            assertEquals(ProfileEffect.SignedOut, awaitItem())
+            expectNoEvents()
         }
 
-        verifyBlocking(pubkyRepo) { signOut(shown, false) }
-        verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
+        verifyBlocking(pubkyRepo, times(2)) { signOut(shown, false) }
+        verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a tag added from a sheet opened for another identity is never saved`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(SIGN_IN)
+        val sut = createSut(createProfile(tags = listOf("Founder")), signIn = signIn)
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+        val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+        signIn.value = other
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(createProfile(), "revision", signIn = other))
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showAddTagSheet)
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
     }
 
     @Test
@@ -440,13 +465,18 @@ class ProfileViewModelTest : BaseUnitTest() {
         isLoadingFlow: MutableStateFlow<Boolean> = MutableStateFlow(isLoading),
         isRestoringFlow: MutableStateFlow<Boolean> = MutableStateFlow(false),
         cachedProfile: PubkyCachedProfile? = null,
+        signIn: MutableStateFlow<PubkySignIn?> = MutableStateFlow(SIGN_IN),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
     ): ProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(profileFlow)
-        whenever(pubkyRepo.profileEditBase()).thenAnswer { ProfileEditBase(profileFlow.value, "revision") }
+        whenever(pubkyRepo.profileEditBase()).thenAnswer {
+            ProfileEditBase(profileFlow.value, "revision", signIn = signIn.value)
+        }
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.readOnlyProfile).thenReturn(readOnlyProfileFlow)
         whenever(pubkyRepo.publicKey).thenReturn(publicKeyFlow)
         whenever(pubkyRepo.isLoadingProfile).thenReturn(isLoadingFlow)
