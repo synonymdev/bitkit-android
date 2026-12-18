@@ -186,7 +186,7 @@ private fun Content(
                 else -> PrimaryButton(
                     text = stringResource(R.string.wallet__payment_request_pay),
                     onClick = onPay,
-                    enabled = uiState.plan != null && !uiState.isDeclining,
+                    enabled = uiState.canPay && !uiState.isDeclining,
                     isLoading = uiState.isPaying,
                     modifier = Modifier
                         .weight(1f)
