@@ -40,6 +40,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -61,6 +63,7 @@ import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
 import to.bitkit.data.HwWalletData
+import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PaykitOutboundDeliveryStore
 import to.bitkit.data.PrivatePaykitReservationData
@@ -232,6 +235,8 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.backupSnapshot() }.thenReturn(emptyMap())
         whenever { hwWalletStore.loadBackedUpDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
+        whenever { hwWalletStore.backupRenames() }.thenReturn(emptyMap())
+        whenever { hwWalletStore.applyRenames(any()) }.thenReturn(Unit)
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -1082,6 +1087,91 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         assertEquals(json.parseToJsonElement(String(merged)), json.parseToJsonElement(String(data.firstValue)))
     }
+
+    @Test
+    fun `wallet merge settles a transfer this device holds as pending and keeps one it settled`() = test {
+        val pending = TransferEntity(
+            id = "t1",
+            type = TransferType.TO_SPENDING,
+            amountSats = 1000,
+            channelId = "mine",
+            createdAt = 1,
+        )
+        val settledHere = pending.copy(id = "t2", isSettled = true)
+        val exit = pending.copy(id = "exit", type = TransferType.SPARK_EXIT)
+        whenever(transferDao.getAll()).thenReturn(listOf(pending, settledHere, exit))
+        // This node's balances are known and hold no balance for the channel.
+        whenever(lightningService.balances).thenReturn(balances())
+        // What the client's rules return: the settled copy of each transfer wins over a pending one.
+        val theirs = pending.copy(channelId = null, isSettled = true, settledAt = 9)
+        val merged = walletCopy(transfers = listOf(theirs, settledHere, exit.copy(isSettled = true)))
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        val stored = listOf(pending.copy(isSettled = true), settledHere.copy(isSettled = false))
+        storeWalletCopy(walletCopy(transfers = stored))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        // Only the settled fields change, in place: this device's details stay, and its running exit settles by its
+        // own record.
+        verifyBlocking(transferDao) { markSettled("t1", 9) }
+        verifyBlocking(transferDao, never()) { markSettled(eq("exit"), any()) }
+        verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
+    }
+
+    @Test
+    fun `wallet merge keeps a to-savings transfer pending while this node still holds its sweep`() = test {
+        val mine = TransferEntity(
+            id = "fc",
+            type = TransferType.FORCE_CLOSE,
+            amountSats = 75_000,
+            channelId = "chan-x",
+            createdAt = 1,
+        )
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        // This node still claims the channel's output: the sweep has not confirmed.
+        whenever(lightningService.balances).thenReturn(
+            balances(PendingSweepBalance.PendingBroadcast(channelId = "chan-x", amountSatoshis = 75_000u))
+        )
+        // The other phone's node has no balance for chan-x, so its sync settled the imported row.
+        val theirs = mine.copy(isSettled = true, settledAt = 9)
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(walletCopy(transfers = listOf(theirs)))
+        storeWalletCopy(walletCopy(transfers = listOf(theirs)))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao, never()) { markSettled(eq("fc"), any()) }
+    }
+
+    @Test
+    fun `wallet merge keeps a channel transfer pending while this node's balances are unknown`() = test {
+        val mine = TransferEntity(
+            id = "cc",
+            type = TransferType.COOP_CLOSE,
+            amountSats = 50_000,
+            channelId = "chan-y",
+            createdAt = 1,
+        )
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        whenever(lightningService.balances).thenReturn(null)
+        val theirs = mine.copy(isSettled = true, settledAt = 9)
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(walletCopy(transfers = listOf(theirs)))
+        storeWalletCopy(walletCopy(transfers = listOf(theirs)))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao, never()) { markSettled(eq("cc"), any()) }
+    }
+
+    private fun balances(vararg sweeps: PendingSweepBalance) = BalanceDetails(
+        totalOnchainBalanceSats = 0u,
+        spendableOnchainBalanceSats = 0u,
+        totalAnchorChannelsReserveSats = 0u,
+        totalLightningBalanceSats = 0u,
+        lightningBalances = emptyList(),
+        pendingBalancesFromChannelClosures = sweeps.toList(),
+    )
 
     @Test
     fun `wallet merge never applies the other device's Paykit state, USDT export or payment guards`() = test {
@@ -3671,7 +3761,8 @@ class BackupRepoTest : BaseUnitTest() {
         // copy's other cache fields, which only the other device holds.
         val merged = """{"cache": {"deletedActivities": ["a", "b"], "addressSearchLastUsedReceiveIndexes": {"w": 7},
             "sparkExitNextFundingIndexes": {"k1": 5, "k2": 3, "k3": -1},
-            "sparkSendHashes": ["their-hold"]}, "hwWalletNames": {"w1": "Mine", "w2": "Other"}}"""
+            "sparkSendHashes": ["their-hold"]}, "hwWalletNames": {"w1": "Mine", "w2": "Other"},
+            "hwWalletRenames": {"w1": {"name": "Theirs", "updatedAt": 9}}}"""
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.METADATA.name), any(), any()))
             .thenReturn(merged.toByteArray())
 
@@ -3685,7 +3776,11 @@ class BackupRepoTest : BaseUnitTest() {
             assertEquals(mapOf("k1" to 5, "k2" to 3), cacheData.value.sparkExitNextFundingIndexes)
             assertEquals(setOf("k1", "k2"), cacheData.value.sparkExitFundingRecoveryPending)
             assertEquals(emptyList(), cacheData.value.sparkSendHashes)
-            verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+            // A newer rename of a wallet this device holds is applied too, by its time, before the added names.
+            inOrder(hwWalletStore) {
+                verifyBlocking(hwWalletStore) { applyRenames(mapOf("w1" to HwWalletRename("Theirs", 9))) }
+                verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+            }
         } finally {
             sut.stopObservingBackups()
         }
@@ -4216,6 +4311,37 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup()
 
         verifyBlocking(hwWalletStore) { restoreNames(names) }
+    }
+
+    @Test
+    fun `metadata restore applies the backed up dated renames`() = test {
+        val renames = mapOf(HARDWARE_WALLET_ID to HwWalletRename("Cold Storage", 7))
+        stubMetadataRestore(
+            envelope = metadataEnvelope(metadata = listOf(preActivityMetadata()), hwWalletRenames = renames),
+        )
+
+        sut.performFullRestoreFromLatestBackup()
+
+        inOrder(hwWalletStore) {
+            verifyBlocking(hwWalletStore) { applyRenames(renames) }
+            verifyBlocking(hwWalletStore) { restoreNames(any()) }
+        }
+    }
+
+    @Test
+    fun `metadata backup carries the dated renames`() = test {
+        stubMetadataBackupReads()
+        val renames = mapOf(HARDWARE_WALLET_ID to HwWalletRename("Cold Storage", 7))
+        whenever { hwWalletStore.backupRenames() }.thenReturn(renames)
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(renames, payload.hwWalletRenames)
     }
 
     @Test
@@ -4963,12 +5089,14 @@ class BackupRepoTest : BaseUnitTest() {
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
         droppedJadeWalletIds: List<String>? = null,
+        hwWalletRenames: Map<String, HwWalletRename>? = null,
     ) = json.encodeToString(
         MetadataBackupV1(
             createdAt = 123,
             tagMetadata = metadata,
             cache = cache,
             hwWalletNames = hwWalletNames,
+            hwWalletRenames = hwWalletRenames,
             droppedJadeWalletIds = droppedJadeWalletIds,
         )
     )
