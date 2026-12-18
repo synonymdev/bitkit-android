@@ -1872,6 +1872,17 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removing paykit v0_1 endpoints restores a deferred session first`() = test {
+        val restore = stubSavedSessionRestore()
+        sut.initialize()
+        assertNull(sut.publicKey.value)
+        restore.answer = { VALID_SELF_KEY }
+
+        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
+        verifyBlocking(pubkyService, atLeastOnce()) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+    }
+
+    @Test
     fun `saved profile load waits for initial restoration without a duplicate public read`() = test {
         sut.awaitInitialization()
         val restore = stubSavedSessionRestore()

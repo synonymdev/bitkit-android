@@ -423,11 +423,11 @@ class PubkyRepo @Inject constructor(
     private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = isCurrent(signIn) && !isAdoptingRingIdentity
 
     /**
-     * Deletes the signed-in identity's Paykit v0.1 payment endpoints. True once they are gone, false when no identity
-     * is signed in, so nothing ran.
+     * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
+     * they are gone, false when no identity is signed in, so nothing ran.
      */
     suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
-        awaitInitialization()
+        awaitIdentityReady()
         return deleteLegacyPaymentEndpoints(_publicKey.value ?: return Result.success(false))
     }
 
