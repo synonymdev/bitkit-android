@@ -852,7 +852,7 @@ from VSS and never writes there.
   build when the interface gains a call, when another file names the library, or when any source names one of the
   library's store, delete, put, list or LDK calls. The sign-in itself asks the LNURL-auth server for a token and
   changes nothing on VSS; in the library's source the client's constructor and its get make no put or delete
-  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.27).
+  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged through the shipped 0.5.28).
 - **No client kept.** The library keeps one client for the process, with keys derived from the seed. Each import
   builds it, reads and shuts it down, so nothing of the wallet stays in it once the read is over. The library runs
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
@@ -895,8 +895,8 @@ from VSS and never writes there.
   currency, QuickPay, the import time and the day's QuickPay spend. An import that a wipe overtook is taken out
   again, so a removed wallet's settings never reach the next wallet.
 - **Logging.** The import logs its outcome only. The seed, the store id and the backup's content are never logged.
-- **Size.** vss-client adds `libvss_rust_client_ffi.so` to the watch app: 4.3 MB for `arm64-v8a`, 2.8 MB for
-  `armeabi-v7a` and 4.8 MB for `x86_64`, about 2.0 MB gzipped for arm64, plus about 0.2 MB of bindings in the
+- **Size.** vss-client adds `libvss_rust_client_ffi.so` to the watch app: 2.9 MB for `arm64-v8a`, 2.1 MB for
+  `armeabi-v7a` and 3.3 MB for `x86_64`, about 1.6 MB gzipped for arm64 (0.5.28), plus about 0.2 MB of bindings in the
   debug dex. It ships its own R8 rules, and `:wear:minifyDevReleaseWithR8` passes with it.
 - **Checked on the emulator.** On the API 37 emulator a dev build signed in to the staging VSS and imported the
   settings backup of its restored wallet 1.8 s after the wallet synced (2026-11-28).
