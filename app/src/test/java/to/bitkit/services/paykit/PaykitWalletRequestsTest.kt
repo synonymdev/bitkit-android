@@ -101,8 +101,9 @@ class PaykitWalletRequestsTest {
         contactPay: PaykitContactPayWallet? = null,
         canPayWithoutRequest: Boolean = false,
         effects: PaykitOutcomeEffects? = null,
+        openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
-        wallet = { wallet },
+        wallet = openWallet,
         orders = orders,
         journal = PaykitMethodJournal(
             PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
@@ -342,6 +343,21 @@ class PaykitWalletRequestsTest {
             }
             assertEquals(errors.size, changes.size)
         }
+
+    @Test
+    fun `a request a shutdown cut short leaves no order though the wallet is no longer open`() = runTest {
+        var open: NativeWallet? = wallet
+        sut = createSut(openWallet = { open })
+        whenever(wallet.sendRequest(any(), any())).thenAnswer {
+            // A shutdown clears the open wallet before it closes the one sending.
+            open = null
+            throw WalletException.Closed()
+        }
+
+        assertFailsWith<WalletException.Closed> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+
+        assertTrue(orders.load().isEmpty())
+    }
 
     @Test
     fun `a request that may have gone out keeps its order`() = runTest {
