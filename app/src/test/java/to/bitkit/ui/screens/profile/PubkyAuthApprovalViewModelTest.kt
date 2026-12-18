@@ -895,7 +895,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server")).thenReturn(prepared)
         whenever(watchOnlyAccountRepo.beginAuthorization(prepared.account.id)).thenReturn(false)
         whenever { pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload) }
-            .thenReturn(Result.failure(PubkyRingAuthTimeoutError()))
+            .thenReturn(Result.failure(AppError(PubkyRingAuthTimeoutError())))
         val sut = createSut()
 
         sut.load(authUrl)
@@ -1551,6 +1551,35 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
         verifyBlocking(watchOnlyAccountRepo, times(2)) { prepareUnsignedClaim(authUrl, "paykit server", reused.id) }
         verifyBlocking(watchOnlyAccountRepo, never()) { prepareUnsignedClaim(authUrl, "paykit server", null) }
+    }
+
+    @Test
+    fun `reused account stays pinned when its approval times out`() = test {
+        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
+        val reused = activeAccount(id = "old", accountIndex = 1, isTrackingEnabled = false)
+        existingAccounts.value = listOf(reused)
+        val prepared = PreparedWatchOnlyAccountClaim(reused, ByteArray(84))
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
+            Result.success(
+                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
+            ),
+        )
+        whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", reused.id)).thenReturn(prepared)
+        whenever(pubkyRepo.approveAuthWithCompanionClaim(authUrl, clientId, prepared.payload))
+            .thenReturn(Result.failure(AppError(PubkyRingAuthTimeoutError())))
+        val sut = createSut()
+
+        sut.load(authUrl)
+        advanceUntilIdle()
+        sut.approveWatchOnlyConsent(authUrl)
+        sut.selectAccount(authUrl, reused.id)
+        sut.confirmAccountChoice(authUrl)
+        sut.confirmAuthorize(authUrl)
+        advanceUntilIdle()
+
+        verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(reused.id, false) }
+        verifyBlocking(watchOnlyAccountRepo, never()) { markActive(any()) }
+        assertFalse(sut.uiState.value.showsAccountChoice)
     }
 
     @Test

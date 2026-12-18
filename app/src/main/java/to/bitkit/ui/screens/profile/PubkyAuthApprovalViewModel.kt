@@ -408,15 +408,16 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         if (approvalResult.isFailure) {
             val approvalError = checkNotNull(approvalResult.exceptionOrNull()) { "Authorization failed" }
+            val timedOut = approvalError.isRingTimeout()
             preparedClaim?.let { claim ->
                 when {
-                    // The server holds the reused account now, so a retry must share the same one.
-                    isReused && approvalError.isPostDeliveryAuthorizationFailure() ->
+                    // The server holds (or may hold, after a timeout) the reused account, so a retry shares it.
+                    isReused && (timedOut || approvalError.isPostDeliveryAuthorizationFailure()) ->
                         pinDeliveredAccount(authUrl, claim.account.id)
                     // A timed-out approval may have delivered the account, so its tracking stays on.
                     !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
-                        preserveAuthorizingState || approvalError is PubkyRingAuthTimeoutError,
+                        preserveAuthorizingState || timedOut,
                     )
                 }
             }
@@ -610,14 +611,13 @@ private class InFlightAuthorization(
     var uiState: PubkyAuthApprovalUiState? = null
 }
 
-private fun Throwable.isPostDeliveryAuthorizationFailure(): Boolean {
-    var current: Throwable? = this
-    while (current != null) {
-        if (current is PubkyCompanionClaimException.AuthorizationFailure) return true
-        current = current.cause
-    }
-    return false
-}
+private fun Throwable.causeChain() = generateSequence(this) { it.cause }
+
+private fun Throwable.isPostDeliveryAuthorizationFailure() =
+    causeChain().any { it is PubkyCompanionClaimException.AuthorizationFailure }
+
+// Service calls wrap errors in AppError, so the timeout can sit anywhere in the cause chain.
+private fun Throwable.isRingTimeout() = causeChain().any { it is PubkyRingAuthTimeoutError }
 
 private val PubkyAuthClaim.requiresUsdtAddress: Boolean
     get() = sharesUsdt && !sharesBitcoin
