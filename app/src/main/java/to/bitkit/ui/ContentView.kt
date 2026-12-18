@@ -1516,14 +1516,19 @@ private fun PaykitRouteGuard(
     }
 }
 
+/** The Ring contact import keeps contacts in Bitkit's own store until the wallet enrolls: it needs no payments. */
+internal fun Routes.opensWithoutPaykitPayments(): Boolean =
+    this is Routes.ContactImportOverview || this is Routes.ContactImportSelect
+
 /** Contacts live on the Paykit wallet's allow list, so they open with Paykit payments; until then: Coming soon. */
 @Composable
 private fun ContactsRouteGuard(
     settingsViewModel: SettingsViewModel,
     navController: NavHostController,
+    route: Routes? = null,
     content: @Composable () -> Unit,
 ) {
-    if (!PaykitFeatureFlags.arePaymentsAvailable) {
+    if (!PaykitFeatureFlags.arePaymentsAvailable && route?.opensWithoutPaykitPayments() != true) {
         ComingSoonScreen(
             onWalletOverviewClick = { navController.navigateToHome() },
             onBackClick = { navController.popBackStack() }
@@ -1665,7 +1670,7 @@ private fun NavGraphBuilder.contacts(
         }
     }
     deepLinkableComposable<Routes.ContactImportOverview> {
-        ContactsRouteGuard(settingsViewModel, navController) {
+        ContactsRouteGuard(settingsViewModel, navController, Routes.ContactImportOverview) {
             val viewModel: ContactImportOverviewViewModel = hiltViewModel()
             ContactImportOverviewScreen(
                 viewModel = viewModel,
@@ -1678,7 +1683,7 @@ private fun NavGraphBuilder.contacts(
         }
     }
     deepLinkableComposable<Routes.ContactImportSelect> {
-        ContactsRouteGuard(settingsViewModel, navController) {
+        ContactsRouteGuard(settingsViewModel, navController, Routes.ContactImportSelect) {
             val viewModel: ContactImportSelectViewModel = hiltViewModel()
             ContactImportSelectScreen(
                 viewModel = viewModel,
