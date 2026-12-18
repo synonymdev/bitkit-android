@@ -112,7 +112,7 @@
     <string name="contacts__nav_title">Contatos</string>
     <string name="contacts__not_saved">Este contato não está mais salvo</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_unavailable">Os contatos ainda não estão disponíveis para um perfil vinculado pelo Pubky Ring, que ainda não pode aprovar pagamentos do Bitkit.</string>
+    <string name="contacts__ring_pay_unavailable">Pagar contatos ainda não está disponível para um perfil vinculado pelo Pubky Ring, que ainda não pode aprovar pagamentos do Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Usar este dispositivo</string>
     <string name="contacts__signer_takeover_text">Seu perfil está configurado para pagamentos em outro dispositivo ou em uma instalação anterior. Usá-lo neste dispositivo? O outro deixará de pagar e receber.</string>
     <string name="contacts__signer_takeover_title">Usar este dispositivo?</string>
