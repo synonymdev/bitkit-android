@@ -269,6 +269,21 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a savings payment is sent held to the fee its review showed, kept in its attempt`() = runTest {
+        rails.plan = PaykitPaymentPlan(
+            PaykitMethodAttempt.Rail.ONCHAIN,
+            amountSats = 1_000uL,
+            satsPerVbyte = 7u,
+            savingsFeeCapSats = 1_484uL,
+        )
+
+        sut.pay(payment(onchain, ADDRESS))
+
+        assertEquals(false to 1_484uL, rails.onchainSpending)
+        assertEquals(1_484uL, journal().attempt("attempt")?.savingsFeeCapSats)
+    }
+
+    @Test
     fun `a journal failing after an on-chain send leaves the payment pending`() = runTest {
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
         val spied = spy(journal)

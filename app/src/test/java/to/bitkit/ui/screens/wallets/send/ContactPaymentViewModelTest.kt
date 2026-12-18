@@ -74,7 +74,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     private suspend fun reviewing(sats: ULong = 25_000uL): ContactPaymentViewModel {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
-        stubSavingsFee(800uL)
+        stubSavingsFee(884uL)
         val sut = createSut()
         sut.load(PUBLIC_KEY)
         sut.setAmount(sats)
@@ -203,7 +203,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
                 PaykitMethodAttempt.Rail.ONCHAIN,
                 amountSats = 200_000uL,
                 satsPerVbyte = 7u,
-                // 800 sats for the picked inputs, and 12 vB at 7 sat/vB for a P2TR or P2WSH payee output.
                 savingsFeeCapSats = 884uL,
             ),
             null,
@@ -218,7 +217,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         // Shown before Pay: 7 sat/vB times the 141 vB estimate.
         assertEquals(987uL, sut.uiState.value.estimatedFeeSats)
 
-        stubSavingsFee(1_000uL)
+        stubSavingsFee(1_084uL)
         sut.pay()
         advanceUntilIdle()
 
@@ -324,7 +323,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     private suspend fun stubSavingsFee(feeSats: ULong) {
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
-        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.success(feeSats))
     }
 }
