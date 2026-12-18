@@ -416,6 +416,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         verifyBlocking(pubkyRepo) { signOut(kept, false) }
         verifyBlocking(pubkyRepo) { signOut(signIn, false) }
         verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
     }
 
     @Test
