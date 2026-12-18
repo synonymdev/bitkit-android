@@ -188,7 +188,16 @@ class ContactPaymentViewModel @Inject constructor(
         val rate = state.satsPerVbyte ?: return null
         val shown = state.estimatedFeeSats ?: return null
         val fee = PaykitSavingsFee.quote(lightningRepo, state.sats, rate.toULong())
-        if (fee != null && fee <= shown) return state.copy(savingsFeeSats = fee)
+        if (fee == null) {
+            // Unquoted now, as while the node restarts: the fee shown stays, and Pay can be tried again.
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.common__error),
+                description = context.getString(R.string.wallet__payment_fee_quote_failed),
+            )
+            return null
+        }
+        if (fee <= shown) return state.copy(savingsFeeSats = fee)
         _uiState.update { if (it.sats == state.sats) it.copy(savingsFeeSats = fee) else it }
         ToastEventBus.send(
             type = Toast.ToastType.WARNING,

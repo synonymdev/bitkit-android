@@ -1663,6 +1663,7 @@
     <string name="wallet__send_error_support">Contact Support</string>
     <string name="wallet__send_error_tx_failed">Transaction Failed</string>
     <string name="wallet__send_fee_and_speed">Speed and fee</string>
+    <string name="wallet__payment_fee_quote_failed">The network fee could not be checked, so nothing was paid. Please try again.</string>
     <string name="wallet__send_fee_changed_not_sent">The network fee is higher than the one you confirmed, so the payment was not sent. Please try again.</string>
     <string name="wallet__send_fee_custom">Set Custom Fee</string>
     <string name="wallet__send_fee_error">Fee Invalid</string>

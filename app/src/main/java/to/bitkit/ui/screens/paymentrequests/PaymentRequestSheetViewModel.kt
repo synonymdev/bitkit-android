@@ -244,7 +244,17 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val cap = plan.savingsFeeCapSats ?: return true
         val rate = plan.satsPerVbyte ?: return true
         val fee = PaykitSavingsFee.quote(lightningRepo, plan.amountSats, rate.toULong())
-        if (fee != null && fee <= cap) return true
+        if (fee == null) {
+            // Unquoted now, as while the node restarts: the reviewed fee stays, and Pay can be tried again.
+            confirmed.clear()
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.common__error),
+                description = context.getString(R.string.wallet__payment_fee_quote_failed),
+            )
+            return false
+        }
+        if (fee <= cap) return true
         confirmed.clear()
         reviewed = null
         _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }

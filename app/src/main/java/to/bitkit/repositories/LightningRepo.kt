@@ -3234,6 +3234,16 @@ class LightningRepo @Inject constructor(
         )
     }
 
+    /** The fee of sending [amountSats] to [address] at [satsPerVByte], with no fee rate fetch and no fallback. */
+    suspend fun calculateTotalFeeAtRate(
+        address: Address,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxosToSpend: List<SpendableUtxo>?,
+    ): Result<ULong> = withContext(bgDispatcher) {
+        runCatching { lightningService.calculateTotalFee(address, amountSats, satsPerVByte, utxosToSpend) }
+    }
+
     suspend fun calculateTotalFee(
         amountSats: ULong,
         address: Address? = null,
