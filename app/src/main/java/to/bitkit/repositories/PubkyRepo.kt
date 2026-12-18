@@ -1856,7 +1856,7 @@ class PubkyRepo @Inject constructor(
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
         withContext<Unit>(ioDispatcher) {
             val signIn = currentSignIn() ?: return@withContext
-            shopContactImporter.importPage(signIn, refreshContacts = { loadContactRecords() }) { isCurrent(signIn) }
+            shopContactImporter.importAll(signIn, refreshContacts = { loadContactRecords() }) { isCurrent(signIn) }
         }
     }.onFailure {
         Logger.warn("Failed to import Shop contacts", it, context = TAG)
