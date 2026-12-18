@@ -1879,7 +1879,11 @@ class PubkyRepoTest : BaseUnitTest() {
         restore.answer = { VALID_SELF_KEY }
 
         assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
-        verifyBlocking(pubkyService, atLeastOnce()) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        advanceUntilIdle()
+
+        // A wipe calls this, so the restore starts no profile load and no second removal.
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(any()) }
     }
 
     @Test

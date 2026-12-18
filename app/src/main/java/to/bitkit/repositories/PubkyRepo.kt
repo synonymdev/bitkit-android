@@ -384,12 +384,14 @@ class PubkyRepo @Inject constructor(
      * Restoration waits for active identity work and runs in the repository scope, so cancelling the caller does not
      * interrupt it. Profile and contact loading are not awaited.
      */
-    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = withContext(ioDispatcher) {
+    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = awaitIdentity(loadData = true)
+
+    private suspend fun awaitIdentity(loadData: Boolean): PubkyIdentityReadiness = withContext(ioDispatcher) {
         awaitInitialization()
         if (_publicKey.value != null) return@withContext PubkyIdentityReadiness.Ready
         scope.async {
             val restored = restoreSession()
-            if (restored) {
+            if (restored && loadData) {
                 scope.launch { loadIdentityData() }
             }
         }.await()
@@ -427,7 +429,8 @@ class PubkyRepo @Inject constructor(
      * they are gone, false when no identity is signed in, so nothing ran.
      */
     suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
-        awaitIdentityReady()
+        // Only the session: a profile load would write to the homeserver, racing the wipe that called this.
+        awaitIdentity(loadData = false)
         return deleteLegacyPaymentEndpoints(_publicKey.value ?: return Result.success(false))
     }
 
