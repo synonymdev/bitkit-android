@@ -344,7 +344,7 @@ class PaykitLivePaymentRails @Inject constructor(
         return if (paid >= sats) confirmedAt.toLong() * MS_PER_SECOND else null
     }
 
-    private fun invoiceMsats(bolt11: String): ULong? =
+    override fun invoiceMsats(bolt11: String): ULong? =
         runCatching { Bolt11Invoice.fromStr(bolt11).amountMilliSatoshis() }.getOrNull()
 }
 
