@@ -26,7 +26,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.WalletRepo
@@ -41,7 +40,6 @@ import to.bitkit.services.paykit.PaykitPublicEndpoint
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheetViewModel
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -411,12 +409,14 @@ data class ContactPaymentUiState(
             if (sats == 0uL) return null
             return when (option) {
                 PaymentRequestPayOption.SPENDING -> PaykitPaymentPlan.spending(sats, spendingOnchainFeeSats)
-                PaymentRequestPayOption.SAVINGS -> satsPerVbyte?.let {
+                PaymentRequestPayOption.SAVINGS -> {
+                    val rate = satsPerVbyte ?: return null
+                    val fee = savingsFeeSats ?: return null
                     PaykitPaymentPlan(
                         rail = PaykitMethodAttempt.Rail.ONCHAIN,
                         amountSats = sats,
-                        satsPerVbyte = it,
-                        savingsFeeCapSats = savingsFeeSats,
+                        satsPerVbyte = rate,
+                        savingsFeeCapSats = fee,
                     )
                 }
 
@@ -424,13 +424,9 @@ data class ContactPaymentUiState(
             }
         }
 
-    /**
-     * The on-chain fee shown for review: the one Pay quoted, else the rate times
-     * [PaymentRequestSheetViewModel.ESTIMATED_VBYTES].
-     */
+    /** The on-chain fee shown for review, the most the savings payment may pay; none until it is quoted. */
     val estimatedFeeSats: ULong?
         get() = savingsFeeSats
-            ?: satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
 }
 
 sealed interface ContactPaymentEffect {
