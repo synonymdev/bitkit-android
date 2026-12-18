@@ -227,7 +227,7 @@ Map each locale to reviewed wording in the local file and synchronize the labels
 
 #### Synchronize the English GitHub summary
 
-Read the latest unpublished GitHub draft for the intended version. Use the approved English summary for the approved candidate. Insert or update the summary once. Use this layout with standard Markdown spacing:
+Read the latest unpublished GitHub draft for the intended version. Use the English summary selected for this candidate after the language checks. Insert or update the summary once. Use this layout with standard Markdown spacing:
 
 ```markdown
 ## Store Release Notes
