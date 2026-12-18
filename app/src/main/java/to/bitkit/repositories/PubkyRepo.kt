@@ -613,7 +613,9 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = isCurrent(signIn) && !isAdoptingRingIdentity
+    // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
+    // sign-in is already visible.
+    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
 
     /**
      * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
