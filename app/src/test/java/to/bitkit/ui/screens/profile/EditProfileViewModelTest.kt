@@ -432,7 +432,24 @@ class EditProfileViewModelTest : BaseUnitTest() {
             assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
         }
 
+        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
         verifyBlocking(pubkyRepo) { signOut(null, true) }
+    }
+
+    @Test
+    fun `a sign-out from a screen loaded signed out forgets the unrestored identity and signs nothing out`() = test {
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(true))
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo, never()) { signOut(anyOrNull(), any()) }
     }
 
     @Test
