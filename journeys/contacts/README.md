@@ -9,7 +9,8 @@ wallet's allow list once it opens for that identity. When another device holds t
 wallet, Contacts shows "Use This Device?" first.
 
 Every journey here needs a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true; with it
-off, Contacts and its screens show Coming Soon. Use identities created in Bitkit, not Ring.
+off, Contacts and its screens show Coming Soon. Use identities created in Bitkit, not Ring, except for
+the import journeys, which need a Ring identity.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again. It requires two disposable identities.
@@ -19,3 +20,13 @@ contact again. Deleted contact screens must not remain in Back history.
 
 `delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
 the Contact deleted toast, then Contacts.
+
+The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
+`import-friend-count.xml`) start from the import overview, which opens after a Pubky Ring sign-in
+whose identity has a profile and follows other pubkys, or from Import from Pubky
+(`ContactsImportFromPubky`) on the empty contacts list of a signed-in Ring identity. A finished import
+opens the Profile screen. The imported contacts stay in Bitkit until the identity's Paykit wallet
+opens.
+
+`import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one
+follow, "N friends" otherwise, and the locale's own forms in Russian.
