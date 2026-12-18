@@ -26,7 +26,6 @@ import com.synonym.bitkitcore.pubkyRevokeGrantSession
 import com.synonym.bitkitcore.pubkySecretKeyFromMnemonic
 import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
-import com.synonym.bitkitcore.pubkySessionList
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.bitkitcore.publishPubkyProfile
 import com.synonym.bitkitcore.uploadPubkyAppAvatar
@@ -98,6 +97,10 @@ class PubkyService @Inject constructor(
         /** Where Paykit v0.1 published payment endpoints, one file per method, beside its own state files. */
         private const val LEGACY_PAYKIT_PATH = "/pub/paykit/v0/"
         private val LEGACY_PAYKIT_STATE_FILES = setOf("app-registry.json", "shared-state.bin")
+
+        /** Where Bitkit 2.6.0 to 3.2.0 published its Paykit v0.1 payment endpoints. */
+        private const val LEGACY_BITKIT_ENDPOINTS_PATH = "/pub/paykit/v0/apps/bitkit/endpoints/"
+        private const val LEGACY_LIST_PAGE_SIZE: UShort = 100u
 
         /**
          * Capabilities Bitkit's own session asks for: the pubky.app profile and Bitkit's profile copy. A session from
@@ -174,17 +177,9 @@ class PubkyService @Inject constructor(
 
     fun currentPublicKey(): String? = session?.publicKey
 
-    /**
-     * Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. The Paykit v0.1
-     * payment endpoints go first, while the session can still delete them.
-     */
+    /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
     suspend fun signOut(): Unit = pubkyCall {
-        session?.let {
-            runSuspendCatching { deleteLegacyPaymentEndpoints(it.sessionSecret) }.onFailure { error ->
-                Logger.warn("Failed to remove Paykit v0.1 payment endpoints", error, context = TAG)
-            }
-            pubkyRevokeGrantSession(it.sessionSecret, clientId)
-        }
+        session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
         clearSessionAccess()
     }
 
@@ -193,7 +188,7 @@ class PubkyService @Inject constructor(
      * keep paying them, and no Bitkit since reads or removes them.
      */
     suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = pubkyCall {
-        deleteLegacyPaymentEndpoints(requireSessionFor(expectedIdentity))
+        deleteLegacyPaymentEndpoints(expectedIdentity, requireSessionFor(expectedIdentity))
     }
 
     suspend fun clearSessionAccess(): Unit = ServiceQueue.PUBKY.background {
@@ -468,22 +463,38 @@ class PubkyService @Inject constructor(
         }
     }
 
-    private suspend fun deleteLegacyPaymentEndpoints(secret: String) {
-        val listed = runSuspendCatching { pubkySessionList(secret, LEGACY_PAYKIT_PATH) }.getOrElse {
-            if (it.message?.contains(" 404 ") == true) return
-            throw it
+    // The flat files under /pub/paykit/v0/ but its state files, and every file of Bitkit's endpoints folder. Each file
+    // is tried, and the first failure is thrown once all were.
+    private suspend fun deleteLegacyPaymentEndpoints(publicKey: String, secret: String) {
+        val flat = listLegacyPaths(publicKey, LEGACY_PAYKIT_PATH).filter {
+            val name = it.removePrefix(LEGACY_PAYKIT_PATH)
+            name.isNotEmpty() && '/' !in name && name !in LEGACY_PAYKIT_STATE_FILES
         }
-        listed.map { "/" + it.removePrefix("pubky://").substringAfter('/') }
-            .filter {
-                val name = it.removePrefix(LEGACY_PAYKIT_PATH)
-                it.startsWith(LEGACY_PAYKIT_PATH) && name.isNotEmpty() && '/' !in name &&
-                    name !in LEGACY_PAYKIT_STATE_FILES
+        val bitkit = listLegacyPaths(publicKey, LEGACY_BITKIT_ENDPOINTS_PATH).filterNot { it.endsWith('/') }
+        var failure: Throwable? = null
+        (flat + bitkit).forEach { path ->
+            runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
+                if (PaykitHomeserver.isMissingFile(it)) return@onFailure
+                failure?.addSuppressed(it) ?: run { failure = it }
             }
-            .forEach { path ->
-                runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
-                    if (!PaykitHomeserver.isMissingFile(it)) throw it
-                }
+        }
+        failure?.let { throw it }
+    }
+
+    private suspend fun listLegacyPaths(publicKey: String, directory: String): List<String> {
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        val uri = "pubky://${rawKey.removePrefix("pubky")}$directory"
+        val paths = mutableListOf<String>()
+        var cursor: String? = null
+        while (true) {
+            val page = runSuspendCatching { listPubkyDirectoryPage(uri, cursor, LEGACY_LIST_PAGE_SIZE) }.getOrElse {
+                if (it.message?.contains(" 404 ") == true) emptyList() else throw it
             }
+            page.mapTo(paths) { "/" + it.removePrefix("pubky://").substringAfter('/') }
+            if (page.size < LEGACY_LIST_PAGE_SIZE.toInt()) break
+            cursor = page.last()
+        }
+        return paths.filter { it.startsWith(directory) }
     }
 
     private fun ownSessionSecret(publicKey: String): String? =

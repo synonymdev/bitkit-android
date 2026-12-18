@@ -37,6 +37,7 @@ class PubkyServiceTest : BaseUnitTest() {
         /** The JVM class holding bitkit-core's top-level functions, which Kotlin cannot name. */
         private const val CORE_FUNCTIONS_CLASS = "com.synonym.bitkitcore.Bitkitcore_androidKt"
         private const val REVOKE = "pubkyRevokeGrantSession"
+        private const val LEGACY_ROOT = "pubky://5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy/pub/paykit/v0/"
         private const val OTHER_KEY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
         private const val DISPATCH_CAPABILITIES =
             "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
@@ -97,30 +98,49 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sign-out deletes the Paykit v0_1 payment endpoints before it revokes the session`() = test {
+    fun `removing the Paykit v0_1 payment endpoints deletes every one past a failure and a full listing page`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
         val deleted = mutableListOf<String>()
-        val root = "pubky://${PUBLIC_KEY.removePrefix("pubky")}/pub/paykit/v0/"
+        val flatPage = (1..100).map { "${LEGACY_ROOT}private/receipts/$it" }
+        val listed = mapOf(
+            "$LEGACY_ROOT|null" to flatPage,
+            "$LEGACY_ROOT|${flatPage.last()}" to listOf(
+                "${LEGACY_ROOT}onchain",
+                "${LEGACY_ROOT}app-registry.json",
+                "${LEGACY_ROOT}shared-state.bin",
+            ),
+            "${LEGACY_ROOT}apps/bitkit/endpoints/|null" to listOf("${LEGACY_ROOT}apps/bitkit/endpoints/lightning"),
+        )
 
         ServiceQueue.PUBKY.background {
             mockCoreFunctions {
                 val name = it.method.name.substringBefore('-')
                 coreCalls += name
                 when (name) {
-                    "pubkySessionList" -> listOf(
-                        "${root}onchain",
-                        "${root}app-registry.json",
-                        "${root}shared-state.bin",
-                        "${root}private/receipts/1",
-                    )
-                    "pubkySessionDelete" -> deleted.add(it.arguments[1] as String).let { _ -> Unit }
+                    "listPubkyDirectoryPage" -> listed["${it.arguments[0]}|${it.arguments[1]}"].orEmpty()
+                    "pubkySessionDelete" -> {
+                        val path = it.arguments[1] as String
+                        deleted += path
+                        if (path.endsWith("onchain")) throw PubkyException.WriteFailed("responded with an error: 500 ")
+                        Unit
+                    }
                     else -> null
                 }
-            }.use { sut.signOut() }
+            }.use { runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) } }
         }
 
-        assertEquals(listOf("/pub/paykit/v0/onchain"), deleted)
-        assertTrue(coreCalls.indexOf("pubkySessionDelete") < coreCalls.indexOf(REVOKE))
+        assertEquals(listOf("/pub/paykit/v0/onchain", "/pub/paykit/v0/apps/bitkit/endpoints/lightning"), deleted)
+    }
+
+    @Test
+    fun `the session sign-out deletes no Paykit v0_1 payment endpoints`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
+
+        onPubkyQueue { sut.signOut() }
+
+        assertTrue("listPubkyDirectoryPage" !in coreCalls)
+        assertTrue("pubkySessionDelete" !in coreCalls)
+        assertTrue(REVOKE in coreCalls)
     }
 
     @Test
@@ -355,7 +375,7 @@ class PubkyServiceTest : BaseUnitTest() {
                 "fetchPubkyFileBounded" -> file.also { _ -> publicReads += it.arguments[0] }
                 "pubkySessionPut" -> puts.add(it.arguments[2] as ByteArray).let { _ -> null }
                 "pubkySessionDelete" -> deleteError?.let { error -> throw error }
-                "pubkySessionList" -> emptyList<String>()
+                "listPubkyDirectoryPage" -> emptyList<String>()
                 else -> null
             }
         }.use { block() }

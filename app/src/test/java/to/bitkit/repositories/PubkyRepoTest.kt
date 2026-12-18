@@ -1211,6 +1211,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out the user asks for removes the paykit v0_1 endpoints before it revokes the session`() =
+        test {
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            clearInvocations(pubkyService)
+
+            sut.signOut()
+
+            val order = inOrder(pubkyService)
+            order.verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            order.verifyBlocking(pubkyService) { signOut() }
+        }
+
+    @Test
     fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
         authenticateForTesting()
         whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
@@ -1803,6 +1816,33 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restored identity removes its paykit v0_1 endpoints once and remembers it`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        sut = createSut()
+
+        sut.initialize()
+        sut.restoreSessionIfNeeded()
+
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
+    fun `removing paykit v0_1 endpoints with no identity signed in reports that nothing ran`() = test {
+        sut.awaitInitialization()
+
+        assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
     fun `saved profile load waits for initial restoration without a duplicate public read`() = test {
         sut.awaitInitialization()
         val restore = stubSavedSessionRestore()
@@ -2322,6 +2362,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verifyBlocking(pubkyService) { signOut() }
+        // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
         verifyBlocking(paykitWalletService) { forgetIdentity() }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
