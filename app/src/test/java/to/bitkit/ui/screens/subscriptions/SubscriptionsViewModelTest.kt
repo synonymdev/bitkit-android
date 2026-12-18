@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
     private val requestChanges = MutableSharedFlow<Unit>()
-    private val requests = mock<PaykitWalletRequests> { on { updates } doReturn requestChanges }
+    private val requests = mock<PaykitWalletRequests> { on { changes } doReturn requestChanges }
     private val allowances = mock<PaykitWalletAllowances> { on { updates } doReturn MutableSharedFlow() }
     private val checks = mock<PaykitPaymentChecks> { on { all() } doReturn emptyList() }
     private val v01Notice = mock<PaykitV01SubscriptionsNotice> { on { shouldShow() } doReturn true }

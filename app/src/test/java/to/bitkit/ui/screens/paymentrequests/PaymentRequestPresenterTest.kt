@@ -41,7 +41,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     @Test
     fun `a closed wallet counts nothing of the identity before`() = test {
         whenever(requests.isSynced).thenReturn(true)
-        whenever(requests.incomingRequests()).thenReturn(listOf(payable())).thenThrow(PaykitWalletClosedError())
+        whenever(requests.incomingRequests())
+            .thenReturn(listOf(payable()))
+            .thenAnswer { throw PaykitWalletClosedError() }
         val sut = presenter()
 
         sut.presentNext({ false }) {}
