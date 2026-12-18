@@ -52,6 +52,10 @@ class PaymentRequestsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PaymentRequestsUiState())
     val uiState: StateFlow<PaymentRequestsUiState> = _uiState.asStateFlow()
 
+    // One load at a time, so one that read earlier never shows over one that read later. Above init, whose collector
+    // can load before the constructor ends on an immediate dispatcher.
+    private val loadMutex = Mutex()
+
     init {
         viewModelScope.launch {
             // Subscribed before the first load, so a change during it, as the wallet opening, still reloads; changes
@@ -59,9 +63,6 @@ class PaymentRequestsViewModel @Inject constructor(
             requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
         }
     }
-
-    // One load at a time, so one that read earlier never shows over one that read later.
-    private val loadMutex = Mutex()
 
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
