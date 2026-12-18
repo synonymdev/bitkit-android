@@ -15,6 +15,7 @@ import kotlin.coroutines.cancellation.CancellationException
 internal class PubkyIdentityOperations(
     private val beforeTransition: suspend () -> Unit = {},
     private val beforeWipeDrain: () -> Unit = {},
+    private val afterWipe: () -> Unit = {},
     private val afterInterruptedRestore: () -> Unit = {},
 ) {
     private val lock = Any()
@@ -93,6 +94,7 @@ internal class PubkyIdentityOperations(
             }
             return run(operation, block).also { wiped = true }
         } finally {
+            afterWipe()
             val restoreInterrupted = synchronized(lock) {
                 wiping = false
                 wipeOperation = null

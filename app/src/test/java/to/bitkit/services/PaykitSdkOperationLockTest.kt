@@ -413,7 +413,7 @@ class PaykitSdkOperationLockTest {
     }
 
     @Test
-    fun `revoked admission fails queued work at the lock and admits later work`() = runTest {
+    fun `revoked admission fails queued work at the lock and admits later work once the wipe ends`() = runTest {
         val lock = PaykitSdkOperationLock()
         val holder = CompletableDeferred<Unit>()
         val active = launch { lock.withLock { holder.await() } }
@@ -428,6 +428,39 @@ class PaykitSdkOperationLockTest {
 
         assertTrue(queued.await().isWalletWipeInProgress())
         assertFalse(ran)
+        lock.endWipeStart()
+        assertEquals(1, lock.withLock { 1 })
+    }
+
+    @Test
+    fun `a starting wipe refuses new calls until its barrier but admits its own setup`() = runTest {
+        val lock = PaykitSdkOperationLock()
+        val holder = CompletableDeferred<Unit>()
+        val active = launch { lock.withLock { holder.await() } }
+        runCurrent()
+
+        lock.revokeAdmittedOperations()
+        // A call that arrives after the revoke would otherwise take the lock ahead of the wipe's barrier.
+        assertTrue(assertFailsWith<PaykitException.Storage> { lock.withLock {} }.isWalletWipeInProgress())
+        assertTrue(assertFailsWith<PaykitException.Storage> { lock.withoutLock {} }.isWalletWipeInProgress())
+        val setup = async { lock.withWipeSetup { lock.withLock { "setup" } } }
+        runCurrent()
+        holder.complete(Unit)
+        active.join()
+        assertEquals("setup", setup.await())
+
+        assertEquals("wiped", lock.withWalletWipe { "wiped" })
+        assertEquals(1, lock.withLock { 1 })
+    }
+
+    @Test
+    fun `a wipe that stops before its barrier reopens admission`() = runTest {
+        val lock = PaykitSdkOperationLock()
+
+        lock.revokeAdmittedOperations()
+        assertTrue(assertFailsWith<PaykitException.Storage> { lock.withLock {} }.isWalletWipeInProgress())
+        lock.endWipeStart()
+
         assertEquals(1, lock.withLock { 1 })
     }
 

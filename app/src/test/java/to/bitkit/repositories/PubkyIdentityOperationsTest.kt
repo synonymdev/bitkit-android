@@ -22,6 +22,19 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class PubkyIdentityOperationsTest {
     @Test
+    fun `a wipe ends what it began after it fails as well as after it succeeds`() = runTest {
+        var began = 0
+        var ended = 0
+        val operations = PubkyIdentityOperations(beforeWipeDrain = { began++ }, afterWipe = { ended++ })
+
+        operations.wipe {}
+        assertFailsWith<IllegalStateException> { operations.wipe { error("wipe failed") } }
+
+        assertEquals(2, began)
+        assertEquals(2, ended)
+    }
+
+    @Test
     fun `removal excludes identity replacement through local completion`() = runTest {
         val operations = PubkyIdentityOperations()
         val local = CompletableDeferred<Unit>()

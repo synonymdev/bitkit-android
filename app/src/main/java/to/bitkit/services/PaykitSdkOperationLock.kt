@@ -37,6 +37,9 @@ internal class PaykitSdkOperationLock(
     private var interactiveBypasses = 0
     private var generation = 0L
     private var isWiping = false
+
+    /** A wipe revoked admitted calls and has not yet passed its barrier: only its own setup is admitted. */
+    private var isWipeStarting = false
     private var profileRemoval: ProfileRemoval? = null
     private var profileRemovalGeneration = 0L
 
@@ -56,16 +59,17 @@ internal class PaykitSdkOperationLock(
         if (ownsWipe()) return operation()
         val removal = currentCoroutineContext()[ProfileRemoval]
         val removalGeneration = synchronized(stateLock) { profileRemovalGeneration }
-        val admittedGeneration = admit()
+        val wipeSetup = isWipeSetup()
+        val admittedGeneration = admit(wipeSetup)
         if (!allowPublicReadInitialization) {
             checkRecoveryAccess()
             checkProfileRemoval(removal)
             currentCoroutineContext()[PaykitProfileLogout]?.requireCurrent()
         }
-        acquire(priority, admittedGeneration)
+        acquire(priority, admittedGeneration, wipeSetup)
         return try {
             currentCoroutineContext().ensureActive()
-            checkAdmitted(admittedGeneration)
+            checkAdmitted(admittedGeneration, wipeSetup)
             if (!allowPublicReadInitialization) {
                 checkRecoveryAccess()
                 checkProfileRemoval(removal)
@@ -159,26 +163,42 @@ internal class PaykitSdkOperationLock(
      */
     suspend fun <T> withoutLock(operation: suspend () -> T): T {
         if (ownsWipe()) return operation()
-        val admittedGeneration = admit()
+        val wipeSetup = isWipeSetup()
+        val admittedGeneration = admit(wipeSetup)
         currentCoroutineContext().ensureActive()
         return operation().also {
             currentCoroutineContext().ensureActive()
-            checkAdmitted(admittedGeneration)
+            checkAdmitted(admittedGeneration, wipeSetup)
         }
     }
 
     /**
-     * Fails callers admitted so far once they reach the lock, so wipe drains never wait on their queued native calls.
-     * Admission stays open; [withWalletWipe] still takes the barrier later.
+     * Fails callers admitted so far once they reach the lock, so wipe drains never wait on their queued native calls,
+     * and refuses new ones until [withWalletWipe] ends or [endWipeStart] runs, so none takes the lock ahead of the
+     * barrier. Only the wipe's own setup, run in [withWipeSetup], is admitted meanwhile.
      */
     fun revokeAdmittedOperations() {
-        synchronized(stateLock) { if (!isWiping) generation++ }
+        synchronized(stateLock) {
+            if (isWiping) return
+            isWipeStarting = true
+            generation++
+        }
     }
+
+    /** Reopens admission after a wipe that revoked it ended, also one that never reached [withWalletWipe]. */
+    fun endWipeStart() {
+        synchronized(stateLock) { isWipeStarting = false }
+    }
+
+    /** Runs the starting wipe's own SDK setup, which new callers can't join while [revokeAdmittedOperations] holds. */
+    suspend fun <T> withWipeSetup(operation: suspend () -> T): T = withContext(WipeSetup(this)) { operation() }
+
+    private suspend fun isWipeSetup() = currentCoroutineContext()[WipeSetup]?.owner === this
 
     suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
         check(currentCoroutineContext()[ProfileRemoval] == null) { "Profile removal cannot start a wallet wipe" }
         val removal = synchronized(stateLock) {
-            checkAvailable()
+            checkAvailable(allowWipeStart = true)
             isWiping = true
             generation++
             profileRemoval
@@ -194,15 +214,18 @@ internal class PaykitSdkOperationLock(
                 release()
             }
         } finally {
-            synchronized(stateLock) { isWiping = false }
+            synchronized(stateLock) {
+                isWiping = false
+                isWipeStarting = false
+            }
         }
     }
 
-    private suspend fun acquire(priority: Priority, admittedGeneration: Long? = null) {
+    private suspend fun acquire(priority: Priority, admittedGeneration: Long? = null, wipeSetup: Boolean = false) {
         val waiter = synchronized(stateLock) {
             // An ordinary caller may have suspended after admission while holding an outer repository mutex.
             // Never enqueue it behind the wipe that could now be draining that mutex.
-            admittedGeneration?.let(::checkAdmitted)
+            admittedGeneration?.let { checkAdmitted(it, wipeSetup) }
             if (!isLocked) {
                 isLocked = true
                 return
@@ -244,18 +267,18 @@ internal class PaykitSdkOperationLock(
         }
     }
 
-    private fun admit(): Long = synchronized(stateLock) {
-        checkAvailable()
+    private fun admit(wipeSetup: Boolean): Long = synchronized(stateLock) {
+        checkAvailable(wipeSetup)
         generation
     }
 
-    private fun checkAdmitted(admittedGeneration: Long) = synchronized(stateLock) {
-        checkAvailable()
+    private fun checkAdmitted(admittedGeneration: Long, wipeSetup: Boolean) = synchronized(stateLock) {
+        checkAvailable(wipeSetup)
         if (admittedGeneration != generation) throw wipeError()
     }
 
-    private fun checkAvailable() {
-        if (isWiping) throw wipeError()
+    private fun checkAvailable(allowWipeStart: Boolean = false) {
+        if (isWiping || isWipeStarting && !allowWipeStart) throw wipeError()
     }
 
     private fun wipeError() = PaykitException.Storage(
@@ -307,6 +330,10 @@ internal class PaykitSdkOperationLock(
                 )
             }
         }
+    }
+
+    private class WipeSetup(val owner: PaykitSdkOperationLock) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<WipeSetup>
     }
 
     private class WipeContext(

@@ -2157,15 +2157,22 @@ class PaykitSdkService @Inject constructor(
         operationLock.revokeAdmittedOperations()
     }
 
+    /** Reopens SDK admission once the wipe that began it ends, whether or not it reached its barrier. */
+    internal fun endWalletWipe() = operationLock.endWipeStart()
+
     suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
         revokeProfileLogout()
         // Drain setup before closing admission, so cleanup cannot await setup queued behind its own barrier.
-        runSuspendCatching { initialize() }
-            .onFailure {
-                Logger.warn("Failed to initialize Paykit before wallet wipe", it, context = TAG)
-                runSuspendCatching { preparePublicProfileRecovery() }
-                    .onFailure { Logger.warn("Failed to prepare public access before wallet wipe", it, context = TAG) }
-            }
+        operationLock.withWipeSetup {
+            runSuspendCatching { initialize() }
+                .onFailure {
+                    Logger.warn("Failed to initialize Paykit before wallet wipe", it, context = TAG)
+                    runSuspendCatching { preparePublicProfileRecovery() }
+                        .onFailure {
+                            Logger.warn("Failed to prepare public access before wallet wipe", it, context = TAG)
+                        }
+                }
+        }
         return operationLock.withWalletWipe {
             // Removal has drained. Bootstrap publication never waits for the SDK lock.
             identityRepublishMutex.withLock {

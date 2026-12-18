@@ -253,6 +253,7 @@ class PubkyRepo @Inject constructor(
     private val identityOperations = PubkyIdentityOperations(
         beforeTransition = ::requireNoPendingRemoval,
         beforeWipeDrain = pubkyService::beginWalletWipe,
+        afterWipe = pubkyService::endWalletWipe,
         afterInterruptedRestore = { scope.launch { resumeInterruptedRestore() } },
     )
     private val deferredRestoreMutex = Mutex()
