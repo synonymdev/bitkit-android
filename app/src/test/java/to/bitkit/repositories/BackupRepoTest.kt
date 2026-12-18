@@ -58,6 +58,7 @@ import to.bitkit.data.HwWalletData
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
+import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
@@ -1435,6 +1436,7 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(listOf(hardwareTagMetadata)))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)
@@ -1444,6 +1446,32 @@ class BackupRepoTest : BaseUnitTest() {
         }
         val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
         assertEquals(listOf(preActivityMetadata(), hardwareTagMetadata), payload.tagMetadata)
+    }
+
+    @Test
+    fun `metadata backup carries the ring identities' contacts`() = test {
+        stubMetadataBackupReads()
+        val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        whenever(pubkyRepo.snapshotRingContacts()).thenReturn(Result.success(ringContacts))
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(ringContacts, payload.pubkyRingContacts)
+    }
+
+    @Test
+    fun `a restore hands the backed-up ring contacts to the repository`() = test {
+        val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        stubMetadataRestore(envelope = metadataEnvelope(pubkyRingContacts = ringContacts))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(pubkyRepo) { restoreRingContacts(ringContacts) }
     }
 
     @Test
@@ -2311,6 +2339,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
     }
 
     private fun stubActivityRestore(
@@ -2337,12 +2366,14 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreSessionBackupState(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreContactProfileOverrides(anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.restoreRingContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         // Read back by the rewrite through getMetadataBackupPayload().
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }
             .thenReturn(Result.success(restorableMetadata))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
     }
 
     private fun iosFixture(name: String) =
@@ -2383,11 +2414,13 @@ class BackupRepoTest : BaseUnitTest() {
         metadata: List<PreActivityMetadata> = emptyList(),
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
+        pubkyRingContacts: Map<String, List<RingContact>>? = null,
     ) = json.encodeToString(
         MetadataBackupV1(
             createdAt = 123,
             tagMetadata = metadata,
             cache = cache,
+            pubkyRingContacts = pubkyRingContacts,
             hwWalletNames = hwWalletNames,
         )
     )
@@ -2632,6 +2665,8 @@ class BackupRepoTest : BaseUnitTest() {
 
     private companion object {
         const val HARDWARE_WALLET_ID = "trezor:abc123"
+        const val RING_IDENTITY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        const val RING_CONTACT = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
 
         /** Past the 10 minute restore gate, counted from the 1 000 ms the clock starts at. */
         const val RESTORE_GATE_EXPIRED_AT = 700_000L

@@ -74,6 +74,7 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
+import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
@@ -3741,6 +3742,46 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.loadContacts()
 
         assertEquals(listOf("Alice" to "New"), sut.contacts.value.map { it.name to it.bio })
+    }
+
+    @Test
+    fun `restored ring contacts merge per identity and skip those already kept`() = test {
+        var stored = PubkyStoreData(
+            ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Kept"))),
+        )
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
+            Unit
+        }
+        val backup = mapOf(
+            VALID_SELF_KEY to listOf(
+                RingContact(NON_CANONICAL_CONTACT_KEY_A, "Backed up"),
+                RingContact(VALID_CONTACT_KEY_B, "Bob"),
+            ),
+            VALID_CONTACT_KEY_B to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")),
+        )
+
+        assertTrue(sut.restoreRingContacts(backup).isSuccess)
+
+        assertEquals(
+            mapOf(
+                VALID_SELF_KEY to listOf(
+                    RingContact(VALID_CONTACT_KEY_A, "Kept"),
+                    RingContact(VALID_CONTACT_KEY_B, "Bob"),
+                ),
+                VALID_CONTACT_KEY_B to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")),
+            ),
+            stored.ringContacts,
+        )
+    }
+
+    @Test
+    fun `the ring contacts snapshot leaves out identities without contacts`() = test {
+        val kept = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
+        val stored = PubkyStoreData(ringContacts = kept + (VALID_CONTACT_KEY_B to emptyList()))
+        whenever(pubkyStore.data).thenReturn(flowOf(stored))
+
+        assertEquals(kept, sut.snapshotRingContacts().getOrThrow())
     }
 
     @Test

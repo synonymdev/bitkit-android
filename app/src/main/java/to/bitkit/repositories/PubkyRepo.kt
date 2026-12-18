@@ -48,6 +48,7 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
+import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
@@ -2434,6 +2435,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    suspend fun snapshotRingContacts(): Result<Map<String, List<RingContact>>?> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            pubkyStore.data.first().ringContacts.filterValues { it.isNotEmpty() }.takeUnless { it.isEmpty() }
+        }
+    }
+
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             withInitializedLock {
@@ -2509,6 +2516,21 @@ class PubkyRepo @Inject constructor(
             // again, and one already done is redone.
             synchronized(contactsLock) { contactsRevision++ }
             if (paykitWalletService.isOpen.value) loadContactRecords()
+        }
+    }
+
+    /**
+     * Merges the backed-up Ring identities' contacts into the stored ones, per identity, leaving out those already
+     * kept. They belong to no sign-in, so the merge writes whoever is signed in.
+     */
+    suspend fun restoreRingContacts(backup: Map<String, List<RingContact>>?): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            if (backup.isNullOrEmpty()) return@withContext
+            pubkyStore.update { data -> data.copy(ringContacts = mergedRingContacts(data.ringContacts, backup)) }
+            notifyBackupStateChanged()
+            // A Ring identity signed in now shows the restored contacts: a load under way reads them again.
+            synchronized(contactsLock) { contactsRevision++ }
+            if (currentSignIn() != null) loadContactRecords()
         }
     }
 
@@ -3059,6 +3081,26 @@ class PubkyRepo @Inject constructor(
             return PubkyContactError.AlreadyExists
         }
         return null
+    }
+
+    private fun mergedRingContacts(
+        stored: Map<String, List<RingContact>>,
+        backup: Map<String, List<RingContact>>,
+    ): Map<String, List<RingContact>> {
+        val merged = stored.toMutableMap()
+        backup.forEach { (identity, contacts) ->
+            val key = PubkyPublicKeyFormat.canonicalized(identity) ?: return@forEach
+            val current = merged[key].orEmpty()
+            val known = current.mapTo(mutableSetOf()) { it.publicKey }
+            val added = contacts.mapNotNull { contact ->
+                val publicKey = PubkyPublicKeyFormat.canonicalized(contact.publicKey)
+                    ?.takeIf { it != key && known.add(it) }
+                    ?: return@mapNotNull null
+                contact.copy(publicKey = publicKey)
+            }
+            if (added.isNotEmpty()) merged[key] = current + added
+        }
+        return merged
     }
 
     private fun String.ensurePubkyPrefix(): String =

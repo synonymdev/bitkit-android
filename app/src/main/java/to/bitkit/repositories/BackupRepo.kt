@@ -1070,6 +1070,7 @@ class BackupRepo @Inject constructor(
         val cacheData = cacheStore.data.first()
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrDefault(null)
+        val pubkyRingContacts = pubkyRepo.snapshotRingContacts().getOrDefault(null)
 
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
@@ -1077,6 +1078,7 @@ class BackupRepo @Inject constructor(
             cache = cacheData.withoutDeviceOnlyFields(),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
+            pubkyRingContacts = pubkyRingContacts,
             hwWalletNames = hwWalletNames,
             sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
         )
@@ -1435,7 +1437,12 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky contact profile overrides", it, context = TAG)
             }
             .isSuccess
-        val complete = persisted && sessionRestored && overridesRestored
+        val ringContactsRestored = pubkyRepo.restoreRingContacts(parsed.pubkyRingContacts)
+            .onFailure {
+                Logger.warn("Failed to restore pubky ring contacts", it, context = TAG)
+            }
+            .isSuccess
+        val complete = persisted && sessionRestored && overridesRestored && ringContactsRestored
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
