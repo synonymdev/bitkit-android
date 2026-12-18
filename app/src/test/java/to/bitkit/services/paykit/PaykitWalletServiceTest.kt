@@ -495,7 +495,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `an import keeps only peers that are neither contacts nor blocked`() = test {
         val list = allowList(
-            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)),
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())),
             deny = listOf(BOB_BYTES),
         )
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
@@ -508,6 +508,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet, times(1)).allowConnect(CAROL_BYTES)
         verify(wallet, never()).keepPeer(ALICE_BYTES)
         verify(wallet, never()).keepPeer(BOB_BYTES)
+    }
+
+    @Test
+    fun `an import finishes a peer kept without its connect grant`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        assertEquals(listOf(ALICE), sut.importContacts(listOf(ALICE)))
+
+        verify(wallet).allowConnect(ALICE_BYTES)
+        verify(wallet, never()).keepPeer(ALICE_BYTES)
     }
 
     @Test
