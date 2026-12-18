@@ -538,6 +538,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
@@ -6287,23 +6288,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Ring identity's new pubky key is dropped with a toast`() = test {
+    fun `a Ring identity's new pubky key opens adding it as a contact`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
-        advanceUntilIdle()
 
-        assertEquals(PubkyKeyRoute.Dropped, route)
-        verify(toastManager).enqueue(any())
+        assertIs<Routes.AddContact>(assertIs<PubkyKeyRoute.Open>(route).route)
     }
 
     @Test
-    fun `a pubky key is dropped without a toast when the wallet changes during the Ring check`() = test {
+    fun `a pubky key is dropped without a toast when the wallet changes during the identity read`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).doSuspendableAnswer {
+        whenever(pubkyRepo.storedIdentityPublicKey()).doSuspendableAnswer {
             walletGeneration++
-            true
+            null
         }
 
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)

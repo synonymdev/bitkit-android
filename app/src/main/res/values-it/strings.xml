@@ -94,6 +94,17 @@
     <string name="contacts__edit_contact_title">Modifica Contatto</string>
     <string name="contacts__edit_public_note">Tieni presente che le informazioni dei contatti sono salvate in file pubblici. Le modifiche che apporti a un contatto in Bitkit non aggiorneranno il suo profilo.</string>
     <string name="contacts__edit_save_error">Impossibile salvare il contatto</string>
+    <string name="contacts__import_all">Importa Tutti</string>
+    <string name="contacts__import_from_pubky">Importa da Pubky</string>
+    <string name="contacts__import_overview_headline">Trovati\n&lt;accent&gt;profilo e contatti&lt;/accent&gt;</string>
+    <string name="contacts__import_overview_subtitle">Bitkit ha trovato dati di profilo e contatti collegati al pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
+    <string name="contacts__import_select">Seleziona</string>
+    <string name="contacts__import_select_all">Seleziona tutti</string>
+    <string name="contacts__import_select_headline">Seleziona\n&lt;accent&gt;contatti&lt;/accent&gt;</string>
+    <string name="contacts__import_select_none">Deseleziona tutti</string>
+    <string name="contacts__import_select_subtitle">Seleziona gli amici che vuoi importare.</string>
+    <string name="contacts__import_selected_count">%1$d selezionati</string>
+    <string name="contacts__import_title">Importa</string>
     <string name="contacts__intro_add_contact">Aggiungi Contatto</string>
     <string name="contacts__intro_description">Paga i tuoi contatti con un semplice tocco. Invia pagamenti direttamente, a chiunque, ovunque.</string>
     <string name="contacts__intro_title">Contatti\n&lt;accent&gt;dinamici&lt;/accent&gt;</string>
@@ -1632,6 +1643,7 @@
     <string name="profile__delete_confirm_description">Eliminando il profilo lo rimuovi da Pubky. I contatti potrebbero conservare le informazioni di profilo e di pagamento condivise in precedenza con loro.</string>
     <string name="profile__delete_confirm_title">Eliminare il Profilo?</string>
     <string name="profile__delete_error_description">Non è stato possibile eliminare i dati del tuo profilo. Riprova, oppure disconnetti questo pubky da Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Questo telefono non è ancora quello che paga dai tuoi contatti. Apri Contatti e conferma che subentri, poi elimina di nuovo il profilo.</string>
     <string name="profile__delete_error_title">Impossibile Eliminare il Profilo</string>
     <string name="profile__delete_profile">Elimina Profilo</string>
     <string name="profile__delete_success">Profilo eliminato</string>

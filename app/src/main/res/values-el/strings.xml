@@ -94,6 +94,17 @@
     <string name="contacts__edit_contact_title">Επεξεργασία επαφής</string>
     <string name="contacts__edit_public_note">Τα στοιχεία των επαφών αποθηκεύονται σε δημόσια αρχεία. Οι αλλαγές που κάνεις σε μια επαφή στο Bitkit δεν θα ενημερώσουν το προφίλ της.</string>
     <string name="contacts__edit_save_error">Αποτυχία αποθήκευσης επαφής</string>
+    <string name="contacts__import_all">Εισαγωγή όλων</string>
+    <string name="contacts__import_from_pubky">Εισαγωγή από το Pubky</string>
+    <string name="contacts__import_overview_headline">Βρέθηκαν\n&lt;accent&gt;προφίλ και επαφές&lt;/accent&gt;</string>
+    <string name="contacts__import_overview_subtitle">Το Bitkit βρήκε δεδομένα προφίλ και επαφών συνδεδεμένα με το pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
+    <string name="contacts__import_select">Επιλογή</string>
+    <string name="contacts__import_select_all">Επιλογή όλων</string>
+    <string name="contacts__import_select_headline">Επιλογή\n&lt;accent&gt;επαφών&lt;/accent&gt;</string>
+    <string name="contacts__import_select_none">Καμία επιλογή</string>
+    <string name="contacts__import_select_subtitle">Επίλεξε ποιους φίλους θέλεις να εισαγάγεις.</string>
+    <string name="contacts__import_selected_count">%1$d επιλεγμένα</string>
+    <string name="contacts__import_title">Εισαγωγή</string>
     <string name="contacts__intro_add_contact">Προσθήκη επαφής</string>
     <string name="contacts__intro_description">Πλήρωσε τις επαφές σου με ένα μόνο πάτημα. Στείλε πληρωμές απευθείας, σε οποιονδήποτε, οπουδήποτε.</string>
     <string name="contacts__intro_title">Δυναμικές\n&lt;accent&gt;επαφές&lt;/accent&gt;</string>
@@ -1614,6 +1625,7 @@
     <string name="profile__delete_confirm_description">Η διαγραφή του προφίλ σου το αφαιρεί από το Pubky. Οι επαφές μπορεί να διατηρούν ακόμα πληροφορίες προφίλ και πληρωμών που τους κοινοποιήθηκαν παλαιότερα.</string>
     <string name="profile__delete_confirm_title">Διαγραφή προφίλ;</string>
     <string name="profile__delete_error_description">Δεν μπορέσαμε να διαγράψουμε τα δεδομένα του προφίλ σου. Δοκίμασε ξανά ή αποσύνδεσε αυτό το pubky από το Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">Αυτό το τηλέφωνο δεν είναι ακόμα αυτό που πληρώνει από τις επαφές σου. Άνοιξε τις Επαφές και επιβεβαίωσε ότι το αναλαμβάνει, και μετά διάγραψε ξανά το προφίλ.</string>
     <string name="profile__delete_error_title">Αδυναμία διαγραφής προφίλ</string>
     <string name="profile__delete_profile">Διαγραφή προφίλ</string>
     <string name="profile__delete_success">Το προφίλ διαγράφηκε</string>
