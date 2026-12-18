@@ -366,6 +366,15 @@ internal fun LightningActivity.withSwapHold(hold: PaykitSwapHold?, description: 
 }
 
 /**
+ * Shows the [note] of the sent payment request a received payment pays, when its invoice had room for no description.
+ * A message the row already has, such as one kept from an earlier sync, stays.
+ */
+internal fun LightningActivity.withRequestNote(note: String?): LightningActivity {
+    if (note.isNullOrEmpty() || txType != PaymentType.RECEIVED || message.isNotEmpty()) return this
+    return copy(message = note)
+}
+
+/**
  * Undoes [withSwapHold] on a stored row, back to the hold payment's [grossSats] and its own fee, so a payment update
  * that keeps the stored fee doesn't count the swap fee twice.
  */
@@ -986,7 +995,8 @@ class ActivityService(
             ?.takeIf { it is Activity.Lightning }
             ?.let { (it as Activity.Lightning).v1.contact }
 
-        val swapHold = cacheStore.data.first().paykitSwapHolds[payment.id.lowercase()]
+        val cache = cacheStore.data.first()
+        val swapHold = cache.paykitSwapHolds[payment.id.lowercase()]
         val ln = if (existingActivity is Activity.Lightning) {
             existingActivity.v1.withoutSwapHold(swapHold, payment.amountSats).withPaymentUpdate(
                 payment = payment,
@@ -1010,6 +1020,7 @@ class ActivityService(
             )
         }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
             .withSwapHold(swapHold, kind.description)
+            .withRequestNote(cache.paykitRequestNotes[payment.id.lowercase()])
 
         if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
             updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))
