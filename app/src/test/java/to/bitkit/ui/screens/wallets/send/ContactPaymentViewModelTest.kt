@@ -340,6 +340,24 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings fee that rose before pay shows the new fee instead of asking for the PIN`() = test {
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
+        )
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+
+        stubSavingsFee(1_271uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.authorization)
+        assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+    }
+
+    @Test
     fun `a savings fee that rose while the PIN was open pays nothing and shows the new fee`() = test {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
