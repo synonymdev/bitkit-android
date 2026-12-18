@@ -897,7 +897,7 @@ class BackupRepo @Inject constructor(
                 if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
                 val built = merged.get()?.let { withStoredWallet(data, it) } ?: data
                 // Also when the merge was skipped for a copy already seen, so the other device's history stays.
-                importedAllowanceHistory.fillGaps(built, PAYKIT_PAYMENT_STATE)
+                importedAllowanceHistory.fillGaps(built, data, PAYKIT_PAYMENT_STATE)
             }
         }
     }

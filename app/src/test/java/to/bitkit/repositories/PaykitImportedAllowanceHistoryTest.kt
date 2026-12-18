@@ -60,7 +60,10 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
         sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL)), totals = 12uL))
         val before = values.toMap()
 
-        sut.refresh(own = emptyMap(), merged = mapOf(IDENTITY to json.parseToJsonElement("""{"groups":[],"journal":[]}""")))
+        sut.refresh(
+            own = emptyMap(),
+            merged = mapOf(IDENTITY to json.parseToJsonElement("""{"groups":[],"journal":[]}"""))
+        )
 
         assertEquals(before, values)
     }
@@ -71,9 +74,12 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
 
         sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL), paid("r2", 7uL))))
 
-        assertEquals(listOf("r1", "r2"), savedEntry().read<List<PaykitAllowanceStateBackup.JournalEntry>>("journal")?.map {
-            it.requestId.paymentRequestId
-        })
+        assertEquals(
+            listOf("r1", "r2"),
+            savedEntry().read<List<PaykitAllowanceStateBackup.JournalEntry>>("journal")?.map {
+                it.requestId.paymentRequestId
+            }
+        )
     }
 
     @Test
@@ -89,25 +95,48 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
     fun `a write fills only the fields this device has empty, adding its first group`() = test {
         sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL)), totals = 12uL))
         val group = json.parseToJsonElement("""[{"id":"mine"}]""")
-        val wallet = JsonObject(
-            mapOf(PAYMENT_STATE to JsonObject(mapOf("allowances" to JsonObject(mapOf(IDENTITY to JsonObject(mapOf("groups" to group))))))),
-        )
+        val ownEntry = JsonObject(mapOf(IDENTITY to JsonObject(mapOf("groups" to group))))
+        val wallet = JsonObject(mapOf(PAYMENT_STATE to JsonObject(mapOf("allowances" to ownEntry))))
 
-        val filled = json.parseToJsonElement(String(sut.fillGaps(wallet.toString().toByteArray(), PAYMENT_STATE)))
-            .jsonObject[PAYMENT_STATE]!!.jsonObject["allowances"]!!.jsonObject[IDENTITY]!!.jsonObject
+        val bytes = wallet.toString().toByteArray()
+
+        val filled = allowanceEntry(sut.fillGaps(bytes, bytes, PAYMENT_STATE))
 
         assertEquals(group, filled["groups"])
-        assertEquals(listOf("r1"), filled.read<List<PaykitAllowanceStateBackup.JournalEntry>>("journal")?.map {
-            it.requestId.paymentRequestId
-        })
+        assertEquals(
+            listOf("r1"),
+            filled.read<List<PaykitAllowanceStateBackup.JournalEntry>>("journal")?.map {
+                it.requestId.paymentRequestId
+            }
+        )
         assertEquals(mapOf(KEY to 12uL), filled.read<Map<String, ULong>>("autoPaidSatsByAllowance"))
+    }
+
+    @Test
+    fun `a write puts the reconciled totals over the stale ones the merged copy brought`() = test {
+        val first = paid("r1", 12uL)
+        sut.refresh(own = emptyMap(), merged = entry(journal = listOf(first), totals = 12uL, ids = listOf(first)))
+        sut.refresh(own = emptyMap(), merged = entry(journal = listOf(first, paid("r2", 7uL))))
+        // The merged copy keeps the totals an Android copy stored next to the journal an iOS copy brought.
+        val built = JsonObject(
+            mapOf(
+                PAYMENT_STATE to JsonObject(
+                    mapOf("allowances" to JsonObject(entry(listOf(first), totals = 12uL, ids = listOf(first)))),
+                ),
+            ),
+        ).toString().toByteArray()
+        val own = """{"$PAYMENT_STATE":{"allowances":{}}}""".toByteArray()
+
+        val filled = allowanceEntry(sut.fillGaps(built, own, PAYMENT_STATE))
+
+        assertEquals(mapOf(KEY to 19uL), filled.read<Map<String, ULong>>("autoPaidSatsByAllowance"))
     }
 
     @Test
     fun `a write with nothing saved stays as built`() {
         val wallet = """{"paykitPaymentState":{"allowances":{}}}""".toByteArray()
 
-        assertContentEquals(wallet, sut.fillGaps(wallet, PAYMENT_STATE))
+        assertContentEquals(wallet, sut.fillGaps(wallet, wallet, PAYMENT_STATE))
     }
 
     private fun paid(request: String, sats: ULong) = PaykitAllowanceStateBackup.JournalEntry(
@@ -133,6 +162,10 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
         )
         return mapOf(IDENTITY to json.encodeToJsonElement(backup))
     }
+
+    private fun allowanceEntry(wallet: ByteArray): JsonObject =
+        json.parseToJsonElement(String(wallet)).jsonObject[PAYMENT_STATE]!!.jsonObject["allowances"]!!
+            .jsonObject[IDENTITY]!!.jsonObject
 
     private fun savedEntry(): JsonObject =
         json.parseToJsonElement(values.values.single()).jsonObject[IDENTITY]!!.jsonObject

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitAllowanceStateBackup
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 
 /**
@@ -26,6 +27,15 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         private const val PAID_IDS = "autoPaidRequestIds"
         private const val PAID_SATS = "autoPaidSatsByAllowance"
         private val FIELDS = listOf(GROUPS, JOURNAL, PAID_IDS, PAID_SATS)
+
+        /** The fields an allowance state needs to be read back on iOS, for an identity only the other device has. */
+        private val NEW_ENTRY = listOf(
+            GROUPS,
+            JOURNAL,
+            "presentedProposalIds",
+            "unannouncedOfferIds",
+            "notifiedRequestIds",
+        ).associateWith { JsonArray(emptyList()) }
     }
 
     /**
@@ -51,19 +61,22 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
     }
 
     /**
-     * [wallet], a wallet backup this device is about to write, with each allowance field it has empty filled from the
-     * saved history. Throws when the history can't be read, so the write never drops it.
+     * [walletBytes], a wallet backup this device is about to write, with each allowance field this device's own copy
+     * [ownBytes] has empty set from the saved history, which holds the newest of what the merges brought, reconciled
+     * totals included. Throws when the history can't be read, so the write never drops it.
      */
-    fun fillGaps(walletBytes: ByteArray, paymentStateField: String): ByteArray {
+    fun fillGaps(walletBytes: ByteArray, ownBytes: ByteArray, paymentStateField: String): ByteArray {
         val saved = load()
         if (saved.isEmpty()) return walletBytes
         val wallet = json.parseToJsonElement(String(walletBytes)) as? JsonObject ?: return walletBytes
+        val own = (json.parseToJsonElement(String(ownBytes)) as? JsonObject)?.allowances(paymentStateField).orEmpty()
         val payments = wallet[paymentStateField] as? JsonObject ?: JsonObject(emptyMap())
         val allowances = (payments["allowances"] as? JsonObject).orEmpty().toMutableMap()
         saved.forEach { (identity, history) ->
-            val entry = (allowances[identity] as? JsonObject).orEmpty().toMutableMap()
+            val mine = own[identity] as? JsonObject
+            val entry = ((allowances[identity] as? JsonObject) ?: NEW_ENTRY).toMutableMap()
             (history as? JsonObject).orEmpty().forEach { (field, value) ->
-                if (entry[field].isEmpty()) entry[field] = value
+                if (mine?.get(field).isEmpty()) entry[field] = value
             }
             allowances[identity] = JsonObject(entry)
         }
@@ -76,22 +89,35 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
         return json.parseToJsonElement(value) as? JsonObject ?: emptyMap()
     }
 
+    private fun JsonObject.allowances(paymentStateField: String): JsonObject? =
+        (this[paymentStateField] as? JsonObject)?.get("allowances") as? JsonObject
+
     private fun Map<String, JsonElement>.withJournalTotals(): Map<String, JsonElement> {
         val journal = this[JOURNAL]?.decodeOrNull<List<JsonElement>>().orEmpty()
             .mapNotNull { it.decodeOrNull<PaykitAllowanceStateBackup.JournalEntry>() }
         val counted = this[PAID_IDS]?.decodeOrNull<Set<PaykitPaymentRequestId>>().orEmpty().toMutableSet()
+        val countedKeys = counted.mapTo(mutableSetOf()) { it.normalized() }
         val totals = this[PAID_SATS]?.decodeOrNull<Map<String, ULong>>().orEmpty().toMutableMap()
         val uncounted = journal.filter {
-            it.isAutomatic && it.stage.equals("succeeded", ignoreCase = true) && it.requestId !in counted
+            it.isAutomatic &&
+                it.stage.equals("succeeded", ignoreCase = true) &&
+                it.requestId.normalized() !in countedKeys
         }
         if (uncounted.isEmpty()) return this
         uncounted.forEach {
-            if (!counted.add(it.requestId)) return@forEach
+            if (!countedKeys.add(it.requestId.normalized())) return@forEach
+            counted.add(it.requestId)
             val key = PaykitAllowance.key(it.requestId.counterparty, it.allowanceId)
             totals[key] = (totals[key] ?: 0uL).safe() + it.amountSats.safe()
         }
-        return this + mapOf(PAID_IDS to json.encodeToJsonElement(counted), PAID_SATS to json.encodeToJsonElement(totals))
+        return this + mapOf(
+            PAID_IDS to json.encodeToJsonElement(counted),
+            PAID_SATS to json.encodeToJsonElement(totals),
+        )
     }
+
+    private fun PaykitPaymentRequestId.normalized() =
+        copy(counterparty = PubkyPublicKeyFormat.normalized(counterparty) ?: counterparty)
 
     private inline fun <reified T> JsonElement.decodeOrNull(): T? =
         runCatching { json.decodeFromJsonElement<T>(this) }.getOrNull()

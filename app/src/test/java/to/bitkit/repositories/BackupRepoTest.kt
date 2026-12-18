@@ -1118,7 +1118,10 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.putMerged(eq(BackupCategory.WALLET.name), any(), any(), any()) }
             .doSuspendableAnswer {
                 val value = it.getArgument<suspend () -> ByteArray>(3)()
-                vssBackupClient.putObject(BackupCategory.WALLET.name, value).map { item -> MergedCopy.of(value, item.version) }
+                vssBackupClient.putObject(
+                    BackupCategory.WALLET.name,
+                    value
+                ).map { item -> MergedCopy.of(value, item.version) }
             }
         sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
 
@@ -1126,7 +1129,10 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         val written = json.decodeFromString<WalletBackupV1>(String(data.secondValue))
         assertEquals(listOf(payment), written.paykitPaymentState?.allowances?.get(identity)?.journal)
-        assertEquals(setOf(payment.requestId), written.paykitPaymentState?.allowances?.get(identity)?.autoPaidRequestIds)
+        assertEquals(
+            setOf(payment.requestId),
+            written.paykitPaymentState?.allowances?.get(identity)?.autoPaidRequestIds
+        )
     }
 
     @Test
