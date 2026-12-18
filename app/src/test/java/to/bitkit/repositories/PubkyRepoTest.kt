@@ -19,7 +19,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -28,10 +30,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -86,6 +91,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -162,8 +168,11 @@ class PubkyRepoTest : BaseUnitTest() {
         sut = createSut()
     }
 
-    private fun createSut(httpClient: HttpClient = mock()) = PubkyRepo(
-        ioDispatcher = testDispatcher,
+    private fun createSut(
+        httpClient: HttpClient = mock(),
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
+    ) = PubkyRepo(
+        ioDispatcher = ioDispatcher,
         pubkyService = pubkyService,
         keychain = keychain,
         sharedPubkyClient = sharedPubkyClient,
@@ -233,7 +242,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `approval never signs a grant sign-in that names another pubky`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
-        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1).wireValue
+        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
         val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&spk=$other"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
@@ -253,7 +262,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `approval never signs a grant sign-in with a repeated or malformed expected signer`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
-        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1).wireValue
+        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
@@ -636,6 +645,201 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restore whose service can't start clears the old identity and fails without signing in`() = test {
+        whenever(pubkyService.initialize()).thenAnswer { throw TestAppError("Startup failed") }
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        val repo = createSut()
+        repo.awaitInitialization()
+        val version = repo.backupStateVersion.value
+
+        val result = repo.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed))
+
+        assertTrue(result.isFailure)
+        assertTrue(repo.backupStateVersion.value > version)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertNull(repo.publicKey.value)
+    }
+
+    @Test
+    fun `an external session restore succeeds although the service can't start`() = test {
+        whenever(pubkyService.initialize()).thenAnswer { throw TestAppError("Startup failed") }
+        val repo = createSut()
+        repo.awaitInitialization()
+
+        val result = repo.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.ExternalSession))
+
+        assertTrue(result.isSuccess)
+        assertNull(repo.publicKey.value)
+    }
+
+    @Test
+    fun `a teardown clears the public key before the sign-out finishes`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val revoking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.signOut()).doSuspendableAnswer {
+            revoking.complete(Unit)
+            release.await()
+        }
+
+        val signOut = async { sut.signOut() }
+        revoking.await()
+
+        assertNull(sut.publicKey.value)
+        assertNull(sut.signIn.value)
+        release.complete(Unit)
+        assertTrue(signOut.await().isSuccess)
+    }
+
+    @Test
+    fun `a load started during a Ring adoption waits for the adoption's own load`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val loading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            loading.complete(Unit)
+            release.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Adopted"))
+        }
+        val adoption = async { sut.adoptRingIdentity(identity) }
+        loading.await()
+
+        val load = async { sut.loadProfile() }
+        runCurrent()
+
+        assertFalse(load.isCompleted)
+        verifyBlocking(pubkyService, times(1)) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+        release.complete(Unit)
+        assertTrue(adoption.await().isSuccess)
+        load.await()
+        assertEquals("Adopted", sut.profile.value?.name)
+    }
+
+    @Test
+    fun `a local seed restore that fails after its sign-in rolls it back and ends signed out`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        whenever(pubkyService.signIn("derived_secret")).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenAnswer { throw TestAppError("Bad key") }
+        whenever(pubkyService.clearSessionAccess()).thenAnswer { throw TestAppError("Keychain busy") }
+
+        val result = sut.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed))
+
+        assertTrue(result.isFailure)
+        // Once by the restore's teardown, once by the rollback.
+        verifyBlocking(pubkyService, times(2)) { clearSessionAccess() }
+        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertNull(sut.publicKey.value)
+        assertNull(sut.signIn.value)
+    }
+
+    @Test
+    fun `a teardown's backup state notice sees the keys and signed-in state already cleared`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val deleted = mutableSetOf<String>()
+        whenever(keychain.delete(any())).thenAnswer {
+            deleted += it.getArgument<String>(0)
+            Unit
+        }
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.backupStateVersion.drop(1).collect {
+                seen += Keychain.Key.PUBKY_SECRET_KEY.name in deleted && sut.profile.value == null &&
+                    sut.publicKey.value == null
+            }
+        }
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertTrue(seen.isNotEmpty())
+        assertTrue(seen.all { it })
+    }
+
+    @Test
+    fun `a load started while a Ring adoption caches its handed-off profile waits for it`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        var armed = false
+        val caching = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyStore.update(any())).doSuspendableAnswer {
+            if (armed) {
+                armed = false
+                caching.complete(Unit)
+                release.await()
+            }
+            Unit
+        }
+        val handoff = PubkyProfile.forDisplay(identity, name = "Ring Profile", imageUrl = null)
+        val adoption = async {
+            sut.adoptRingIdentity(identity) {
+                armed = true
+                handoff
+            }
+        }
+        caching.await()
+
+        val load = async { sut.loadProfile() }
+        runCurrent()
+
+        assertFalse(load.isCompleted)
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+        release.complete(Unit)
+        assertTrue(adoption.await().isSuccess)
+        load.await()
+    }
+
+    @Test
+    fun `a local seed restore cancelled during its teardown signs nothing in`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        val clearing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.clearSessionAccess()).doSuspendableAnswer {
+            clearing.complete(Unit)
+            release.await()
+        }
+        val backup = PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)
+        val restore = async { sut.restoreSessionBackupState(backup) }
+        clearing.await()
+
+        restore.cancel()
+        release.complete(Unit)
+        restore.join()
+
+        verifyBlocking(pubkyService, never()) { signIn("derived_secret") }
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `a local seed restore cancelled during its sign-in still completes it`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val signingIn = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn("derived_secret")).doSuspendableAnswer {
+            signingIn.complete(Unit)
+            release.await()
+        }
+        val backup = PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)
+        val restore = async { sut.restoreSessionBackupState(backup) }
+        signingIn.await()
+
+        restore.cancel()
+        release.complete(Unit)
+        restore.join()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService, times(1)) { clearSessionAccess() }
+    }
+
+    @Test
     fun `restoreSessionBackupState stops the Paykit wallet before it switches identity`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
 
@@ -973,7 +1177,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `hasSecretKey should mark backup state changed when stale local secret is removed`() = test {
+    fun `hasSecretKey reports no key for a stale local secret and leaves it stored`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val staleSecret = "stale_secret"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(staleSecret)
@@ -983,8 +1187,8 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.hasSecretKey()
 
         assertFalse(result)
-        assertEquals(backupVersion + 1, sut.backupStateVersion.value)
-        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertEquals(backupVersion, sut.backupStateVersion.value)
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
     }
 
     @Test
@@ -1004,6 +1208,19 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(paykitWalletService).shutdown()
         order.verify(pubkyService).signOut()
         order.verify(paykitWalletService).forgetIdentity()
+    }
+
+    @Test
+    fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
+        authenticateForTesting()
+        whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
+
+        val result = sut.signOut()
+
+        assertTrue(result.isSuccess)
+        verifyBlocking(paykitWalletService, times(2)) { forgetIdentity() }
+        verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        assertNull(sut.signIn.value)
     }
 
     @Test
@@ -1945,6 +2162,100 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out started during a refresh waits for it and ends signed out`() = test {
+        val secretKey = "local_secret"
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
+        val signingIn = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn(secretKey)).doSuspendableAnswer {
+            signingIn.complete(Unit)
+            release.await()
+        }
+        val refresh = async { sut.refreshSessionIfPossible() }
+        signingIn.await()
+
+        val signOut = async { sut.signOut() }
+        runCurrent()
+        verifyBlocking(pubkyService, never()) { signOut() }
+        release.complete(Unit)
+
+        assertEquals(true, refresh.await().getOrNull())
+        assertTrue(signOut.await().isSuccess)
+        assertNull(sut.publicKey.value)
+        assertNull(sut.signIn.value)
+        verifyBlocking(pubkyService) { signOut() }
+    }
+
+    @Test
+    fun `a refresh started during a sign-out waits for it and the app ends signed out`() = test {
+        var secretKey: String? = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { secretKey }
+        whenever(keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { secretKey = null }
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val revoking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.signOut()).doSuspendableAnswer {
+            revoking.complete(Unit)
+            release.await()
+        }
+        val signOut = async { sut.signOut() }
+        revoking.await()
+
+        val refresh = async { sut.refreshSessionIfPossible() }
+        runCurrent()
+        verifyBlocking(pubkyService, never()) { signIn("local_secret") }
+        release.complete(Unit)
+
+        assertTrue(signOut.await().isSuccess)
+        assertEquals(false, refresh.await().getOrNull())
+        assertNull(sut.publicKey.value)
+        assertNull(sut.signIn.value)
+        verifyBlocking(pubkyService, never()) { signIn("local_secret") }
+    }
+
+    @Test
+    fun `a Ring adoption whose profile load its session refuses fails without a refresh`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(createProfileCopy(name = "Copy"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
+
+        assertTrue(sut.adoptRingIdentity(identity).isFailure)
+
+        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
+        assertNull(adoptedSource)
+        assertNull(sut.signIn.value)
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `a restore cancelled during its teardown still leaves the app signed out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val clearing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.clearSessionAccess()).doSuspendableAnswer {
+            clearing.complete(Unit)
+            release.await()
+        }
+        val restore = async { sut.restoreSessionBackupState(null) }
+        clearing.await()
+
+        restore.cancel()
+        release.complete(Unit)
+        restore.join()
+
+        assertNull(sut.signIn.value)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+    }
+
+    @Test
     fun `a Ring adoption under way shows no sign-in until the adopted one starts`() = test {
         val identity = stubRingCredential()
         val signedIn = CompletableDeferred<Unit>()
@@ -2018,30 +2329,65 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Ring adoption stopped after another identity took over leaves that identity alone`() = test {
+    fun `a Ring adoption started before startup runs waits for it`() = test {
         val identity = stubRingCredential()
-        var session: String? = null
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
-        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
-            session = "adopted_session"
-            Unit
-        }
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        // Startup is queued on this dispatcher; the adoption starts on it at once, ahead of startup.
+        val startup = StandardTestDispatcher(testScheduler)
+        sut = createSut(ioDispatcher = startup)
+        var result: Result<Boolean>? = null
+
+        launch(startup, start = CoroutineStart.UNDISPATCHED) { result = sut.adoptRingIdentity(identity) }
+        advanceUntilIdle()
+
+        // Startup, finding no saved session, ran first, so it signed nothing out of the adopted identity.
+        assertTrue(checkNotNull(result).isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `a sign-out started before startup runs waits for it`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Saved")))
+        // Startup is queued on this dispatcher; the sign-out starts on it at once, ahead of startup.
+        val startup = StandardTestDispatcher(testScheduler)
+        sut = createSut(ioDispatcher = startup)
+        var result: Result<Unit>? = null
+
+        launch(startup, start = CoroutineStart.UNDISPATCHED) { result = sut.signOut() }
+        advanceUntilIdle()
+
+        // Startup restored the saved session first, so the sign-out ended it instead of startup bringing it back.
+        assertTrue(checkNotNull(result).isSuccess)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(pubkyService) { signOut() }
+    }
+
+    @Test
+    fun `a wipe during a Ring adoption's profile load waits for the adoption to finish`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         val loading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
-            // While the adoption loads the profile unlocked, the app is wiped and another identity saves its session.
-            sut.wipeLocalState()
-            session = "replacement_session"
             loading.complete(Unit)
-            awaitCancellation()
+            release.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Adopted"))
         }
         val adoption = async { sut.adoptRingIdentity(identity) }
         loading.await()
 
-        adoption.cancelAndJoin()
+        val wipe = async { sut.wipeLocalState() }
+        runCurrent()
+        assertFalse(wipe.isCompleted)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        release.complete(Unit)
 
-        assertEquals("replacement_session", session)
-        verifyBlocking(pubkyService, never()) { signOut() }
-        verifyBlocking(keychain, times(1)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        assertTrue(adoption.await().isSuccess)
+        wipe.await()
+        assertNull(sut.publicKey.value)
     }
 
     @Test
@@ -2052,6 +2398,58 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertNull(adoptedSource)
+    }
+
+    @Test
+    fun `a Ring adoption cancelled while it saves its source leaves no source behind`() = test {
+        val identity = stubRingCredential()
+        whenever(keychain.upsertString(eq(Keychain.Key.SHARED_PUBKY_SOURCE.name), any())).thenAnswer {
+            // The write lands, then the caller is cancelled before it returns.
+            adoptedSource = it.getArgument(1)
+            throw CancellationException("cancelled")
+        }
+
+        assertFailsWith<CancellationException> { sut.adoptRingIdentity(identity) }
+
+        assertNull(adoptedSource)
+        assertNull(sut.signIn.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `a secret key check cancelled while it derives the key keeps the stored key`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("stored_secret")
+        whenever(pubkyService.publicKeyFromSecret("stored_secret"))
+            .thenAnswer { throw CancellationException("cancelled") }
+
+        assertFailsWith<CancellationException> { sut.hasSecretKey() }
+
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+    }
+
+    @Test
+    fun `a failed keychain delete leaves the other deletes and the sign-out to run`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(keychain.delete(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { throw TestAppError("Keychain busy") }
+
+        sut.wipeLocalState()
+
+        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertNull(adoptedSource)
+        assertNull(sut.signIn.value)
+    }
+
+    @Test
+    fun `a cancelled keychain delete cancels the wipe`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.delete(Keychain.Key.PAYKIT_SESSION.name))
+            .thenAnswer { throw CancellationException("cancelled") }
+
+        assertFailsWith<CancellationException> { sut.wipeLocalState() }
+
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
     }
 
     @Test
@@ -2359,10 +2757,10 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
 
         val selections = listOf(
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1),
             PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
-            requireNotNull(PubkyAuthClaim.fromWireValue("watch-only-account-v1.paykit-access-v1")),
+            PubkyAuthClaim.USDT_ADDRESS_V1,
+            PubkyAuthClaim.BITCOIN_AND_USDT,
+            requireNotNull(PubkyAuthClaim.fromWireValue("usdt-address-v1.watch-only-account-v1")),
         )
         for (claimType in selections) {
             val payload = if (claimType.includesWatchOnlyAccount) ByteArray(84).apply { this[0] = 1 } else byteArrayOf()
@@ -2384,6 +2782,25 @@ class PubkyRepoTest : BaseUnitTest() {
                 )
             }
         }
+    }
+
+    @Test
+    fun `approveAuthWithCompanionClaim rejects the removed Paykit access claim alone or combined`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+
+        val claims = listOf(
+            "paykit-access-v1",
+            "paykit-access-v1.watch-only-account-v1",
+            "watch-only-account-v1.paykit-access-v1",
+            "usdt-address-v1.paykit-access-v1",
+        )
+        for (claim in claims) {
+            val authUrl = "pubkyauth://signin?caps=/pub/paykit/:rw&x-bitkit-claim=$claim"
+            val result = sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", ByteArray(84))
+
+            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull(), claim)
+        }
+        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -2669,6 +3086,64 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verifyBlocking(pubkyService) { signIn(secretKey) }
         verifyBlocking(pubkyService, times(2)) { publishPubkyProfile(any(), anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a profile write under the initialize lock refreshes its session in place`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.signIn("local_secret")).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New")))
+
+        assertTrue(sut.createIdentity("New", "", emptyList(), emptyList(), null).isSuccess)
+
+        verifyBlocking(pubkyService) { signIn("local_secret") }
+        verifyBlocking(pubkyService, times(2)) { publishPubkyProfile(any(), anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a profile write while the initialize lock is busy fails without waiting for it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val signingIn = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn("local_secret")).doSuspendableAnswer {
+            signingIn.complete(Unit)
+            release.await()
+        }
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
+        val refresh = async { sut.refreshSessionIfPossible() }
+        signingIn.await()
+
+        val save = async { saveNewProfile() }
+        runCurrent()
+
+        assertTrue(save.isCompleted)
+        assertTrue(save.await().isFailure)
+        verifyBlocking(pubkyService, times(1)) { signIn("local_secret") }
+        release.complete(Unit)
+        refresh.await()
+    }
+
+    @Test
+    fun `a new identity's profile write its session refuses fails without a refresh`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.signIn("local-secret")).thenReturn(Unit)
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
+
+        assertTrue(sut.createIdentity("Test", "", emptyList(), emptyList(), null).isFailure)
+
+        verifyBlocking(pubkyService, times(1)) { signIn("local-secret") }
+        verifyBlocking(pubkyService, times(1)) { publishPubkyProfile(any(), anyOrNull(), any()) }
+        assertNull(sut.publicKey.value)
     }
 
     @Test
@@ -3241,24 +3716,27 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
     }
 
     @Test
-    fun `restoreSessionBackupState should keep local secret when local seed sign in fails`() = test {
+    fun `an offline local seed sign-in leaves no saved key and notifies the backup state`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
         whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
         whenever(pubkyService.signIn("derived_secret")).thenThrow(RuntimeException("offline"))
+        val version = sut.backupStateVersion.value
 
         val result = sut.restoreSessionBackupState(
             PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed),
         )
 
         assertTrue(result.isFailure)
-        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        assertTrue(sut.backupStateVersion.value > version)
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PUBKY_SECRET_KEY.name), any()) }
+        // Once by the restore's teardown, once by the sign-in's rollback.
+        verifyBlocking(pubkyService, times(2)) { clearSessionAccess() }
+        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
         assertNull(sut.publicKey.value)
         assertFalse(sut.isAuthenticated.value)

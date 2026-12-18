@@ -560,7 +560,6 @@
     <string name="profile__add_link_note">Observação: Qualquer link que você adicionar ficará visível publicamente.</string>
     <string name="profile__add_tag">Adicionar Tag</string>
     <string name="profile__auth_approval_authorize">Autorizar</string>
-    <string name="profile__auth_approval_details">Detalhes</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_approval_title">Autorizar</string>
     <string name="profile__auth_error_other_pubky">Esta solicitação é para %1$s, não para o pubky desta carteira.</string>
@@ -1479,7 +1478,6 @@
     <string name="profile__auth_approval_authorizing">Autorizando…</string>
     <string name="profile__auth_approval_before_continue">Antes de continuar</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Este serviço gerenciará seus dados privados do Paykit e enviará mensagens do Paykit por você. O segredo da sua pubky e as chaves da sua carteira permanecem privados.</string>
     <string name="profile__auth_approval_permissions">Permissões solicitadas</string>
     <string name="profile__auth_approval_service">Um serviço está solicitando permissão para acessar e editar seus dados de &lt;accent&gt;%1$s&lt;/accent&gt;.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; está solicitando permissão para acessar e editar seus dados de &lt;accent&gt;%2$s&lt;/accent&gt;.</string>

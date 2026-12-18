@@ -560,7 +560,6 @@
     <string name="profile__add_link_note">Poznámka: Jakýkoli odkaz, který přidáte, bude veřejně viditelný.</string>
     <string name="profile__add_tag">Vložit tag</string>
     <string name="profile__auth_approval_authorize">Autorizovat</string>
-    <string name="profile__auth_approval_details">Podrobnosti</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_approval_title">Autorizovat</string>
     <string name="profile__auth_error_other_pubky">Tento požadavek je určen pro %1$s, ne pro pubky této peněženky.</string>
@@ -1479,7 +1478,6 @@
     <string name="profile__auth_approval_authorizing">Autorizování…</string>
     <string name="profile__auth_approval_before_continue">Než budete pokračovat</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Tato služba bude spravovat vaše soukromá data Paykit a odesílat za vás zprávy Paykit. Tajný klíč vašeho pubky a klíče peněženky zůstanou soukromé.</string>
     <string name="profile__auth_approval_permissions">Požadovaná oprávnění</string>
     <string name="profile__auth_approval_service">Služba žádá o oprávnění k přístupu k vašim datům &lt;accent&gt;%1$s&lt;/accent&gt; a k jejich úpravám.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; žádá o oprávnění k přístupu k vašim datům &lt;accent&gt;%2$s&lt;/accent&gt; a k jejich úpravám.</string>

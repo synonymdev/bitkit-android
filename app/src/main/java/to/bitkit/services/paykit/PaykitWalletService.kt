@@ -54,7 +54,7 @@ class PaykitWalletService @Inject constructor(
     private val keychain: Keychain,
     private val json: Json,
     private val pubkyRepo: Lazy<PubkyRepo>,
-    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "PaykitWalletService"
@@ -246,9 +246,9 @@ class PaykitWalletService @Inject constructor(
         private set
 
     /** Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. */
-    suspend fun start() {
-        if (!PaykitFeatureFlags.arePaymentsAvailable) return
-        val dispatchOrigin = Env.paykitDispatchOrigin ?: return
+    suspend fun start() = withContext(ioDispatcher) {
+        if (!PaykitFeatureFlags.arePaymentsAvailable) return@withContext
+        val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withContext
         start(dispatchOrigin)
     }
 
@@ -280,7 +280,8 @@ class PaykitWalletService @Inject constructor(
     /** Runs a wallet just opened, or shuts it down when a stop overtook the open, even if the start is cancelled. */
     @VisibleForTesting
     internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean) {
-        if (isCurrent) return runWallet(wallet)
+        // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
+        if (isCurrent && currentCoroutineContext().isActive) return runWallet(wallet)
         withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down stale Paykit wallet: '${describe(it)}'", context = TAG) }
@@ -321,9 +322,11 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // The generation moves at the call, so even a stop cancelled before it runs ends a start in flight. The rest runs
+    // on the IO dispatcher, as the keychain, store and Keystore calls under it block.
     private suspend fun <T> stop(block: suspend () -> T): T {
         generation.incrementAndGet()
-        return mutex.withLock { block() }
+        return withContext(ioDispatcher) { mutex.withLock { block() } }
     }
 
     private suspend fun shutdownLocked() {
@@ -349,9 +352,11 @@ class PaykitWalletService @Inject constructor(
     }.onFailure { Logger.warn("Failed to read the Pubky identity key for Paykit", it, context = TAG) }.getOrNull()
 
     private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
+        val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()
-        // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
+        val state = stateStore.loadFor(identity)
+        // No marker for this identity on this device: the store was copied or restored, or another identity's sign-out
+        // could not drop its marker, so it never goes live; enroll anew.
         if (state == null && store.exists) store.delete()
 
         val host = WalletHost(
@@ -371,7 +376,7 @@ class PaykitWalletService @Inject constructor(
                 clientId = PubkyService.clientId,
             )
             // Taking over signing from another device needs the user's yes, which the contacts flow asks for.
-            return flow.enroll(identitySecret, dispatchOrigin, confirmSignerTakeover = { false })
+            return flow.enroll(identity, identitySecret, dispatchOrigin, confirmSignerTakeover = { false })
         } finally {
             identitySecret.fill(0)
         }
@@ -380,11 +385,17 @@ class PaykitWalletService @Inject constructor(
     private suspend fun runFeed(wallet: NativeWallet) {
         runSuspendCatching { wallet.resumePayments() }
             .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
-            .onFailure { Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG) }
+            .onFailure {
+                // A wallet shut down under the resume has no feed left to read.
+                if (it is WalletException.Closed) return
+                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
+            }
         while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
                 .onFailure {
+                    // A wallet shut down under the read has no feed left to read.
+                    if (it is WalletException.Closed) return
                     Logger.warn("Failed to read Paykit feed: '${describe(it)}'", context = TAG)
                     delay(RETRY_DELAY)
                 }

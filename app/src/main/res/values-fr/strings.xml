@@ -542,7 +542,6 @@
     <string name="profile__add_link_note">Remarque : tout lien que vous ajoutez sera visible publiquement.</string>
     <string name="profile__add_tag">Ajouter une étiquette</string>
     <string name="profile__auth_approval_authorize">Autoriser</string>
-    <string name="profile__auth_approval_details">Détails</string>
     <string name="profile__auth_approval_relay">Relais</string>
     <string name="profile__auth_approval_title">Autoriser</string>
     <string name="profile__auth_error_other_pubky">Cette demande est destinée à %1$s, pas au pubky de ce portefeuille.</string>
@@ -1477,7 +1476,6 @@
     <string name="profile__auth_approval_authorizing">Autorisation…</string>
     <string name="profile__auth_approval_before_continue">Avant de continuer</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Ce service gérera vos données Paykit privées et enverra des messages Paykit à votre place. Le secret de votre pubky et les clés de votre portefeuille restent privés.</string>
     <string name="profile__auth_approval_permissions">Autorisations demandées</string>
     <string name="profile__auth_approval_service">Un service demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%1$s&lt;/accent&gt; et de les modifier.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%2$s&lt;/accent&gt; et de les modifier.</string>

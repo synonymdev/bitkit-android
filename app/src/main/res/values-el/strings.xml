@@ -554,7 +554,6 @@
     <string name="other__update_text">Ενημέρωσε το Bitkit στην τελευταία έκδοση για νέες λειτουργίες και διορθώσεις σφαλμάτων!</string>
     <string name="other__update_title">Ενημέρωσε\n&lt;accent&gt;το Bitkit&lt;/accent&gt;</string>
     <string name="profile__add_tag">Προσθήκη ετικέτας</string>
-    <string name="profile__auth_approval_details">Λεπτομέρειες</string>
     <string name="profile__auth_approval_ok">ΟΚ</string>
     <string name="profile__auth_approval_relay">Αναμεταδότης</string>
     <string name="profile__auth_error_other_pubky">Αυτό το αίτημα προορίζεται για το %1$s, όχι για το pubky αυτού του πορτοφολιού.</string>
@@ -1461,7 +1460,6 @@
     <string name="profile__auth_approval_authorize">Εξουσιοδότηση</string>
     <string name="profile__auth_approval_authorizing">Εξουσιοδότηση…</string>
     <string name="profile__auth_approval_before_continue">Πριν συνεχίσεις</string>
-    <string name="profile__auth_approval_paykit_access_description">Αυτή η υπηρεσία θα διαχειρίζεται τα ιδιωτικά δεδομένα Paykit σου και θα στέλνει μηνύματα Paykit για σένα. Το μυστικό του pubky σου και τα κλειδιά του πορτοφολιού σου παραμένουν ιδιωτικά.</string>
     <string name="profile__auth_approval_permissions">Ζητούμενα δικαιώματα</string>
     <string name="profile__auth_approval_service">Μια υπηρεσία ζητά άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%1$s&lt;/accent&gt; σου.</string>
     <string name="profile__auth_approval_service_named">Το &lt;accent&gt;%1$s&lt;/accent&gt; ζητά άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%2$s&lt;/accent&gt; σου.</string>

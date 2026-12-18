@@ -1,10 +1,16 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.HomeserverException
+import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletEvent
+import com.synonym.paykit.WalletEventData
+import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -12,6 +18,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -32,10 +41,13 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletServiceTest : BaseUnitTest() {
     companion object {
         private const val DISPATCH_ORIGIN = "https://dispatch.example"
@@ -45,14 +57,50 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkyService = mock<PubkyService>()
     private val sut = PaykitWalletService(
         store = store,
-        pubkyService = mock<PubkyService>(),
+        pubkyService = pubkyService,
         keychain = keychain,
         json = Json,
         pubkyRepo = Lazy { pubkyRepo },
         ioDispatcher = Dispatchers.IO,
     )
+
+    @Test
+    fun `acknowledgement stops before the first event this layer does not handle`() {
+        val events = listOf(
+            WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other),
+            WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Inbox(mock<InboxEvent>())),
+            WalletEvent(byteArrayOf(3), emptyList(), WalletEventData.Other),
+        )
+
+        assertContentEquals(byteArrayOf(1), PaykitWalletService.lastHandledId(events))
+        assertNull(PaykitWalletService.lastHandledId(events.drop(1)))
+        assertNull(PaykitWalletService.lastHandledId(emptyList()))
+    }
+
+    @Test
+    fun `an error is described by its kind, never by its message`() {
+        assertEquals("unexpected", PaykitWalletService.describe(IllegalStateException("secret aa")))
+        assertEquals("homeserver timeout", PaykitWalletService.describe(HomeserverException.Timeout()))
+    }
+
+    @Test
+    fun `a store with no enrollment of this identity is deleted before the wallet enrolls`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn("pubkyself")
+        // Copied from another identity's enrollment: it is dropped, and the store with it.
+        val copied = PaykitEnrollmentState(reference = "00", clientKey = "00", authSecret = "00", identity = "other")
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(copied))
+        whenever(store.exists).thenReturn(true)
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+        verify(store).delete()
+    }
 
     @Test
     fun `a wipe while the dispatch session is extended keeps the wallet closed`() = test {
@@ -145,6 +193,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet whose start was cancelled as it opened is shut down and never runs`() = test {
+        val wallet = mock<NativeWallet>()
+
+        launch {
+            currentCoroutineContext().cancel()
+            sut.runIfCurrent(wallet, isCurrent = true)
+        }.join()
+
+        verifyBlocking(wallet) { shutdown() }
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `a shutdown cancelled while the wallet closes still closes it`() = test {
         var isClosed = false
         val closing = CompletableDeferred<Unit>()
@@ -211,6 +272,51 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(feedEnded)
         verifyBlocking(wallet) { shutdown() }
+    }
+
+    @Test
+    fun `a feed whose wallet was closed under it stops reading`() = test {
+        // On the test's clock, so a feed that kept retrying would read again within the minute.
+        val service = PaykitWalletService(
+            store = store,
+            pubkyService = pubkyService,
+            keychain = keychain,
+            json = Json,
+            pubkyRepo = Lazy { pubkyRepo },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        var reads = 0
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer {
+            reads++
+            throw WalletException.Closed()
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.minutes)
+
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun `a feed whose wallet was closed before it resumed payments reads nothing`() = test {
+        val service = PaykitWalletService(
+            store = store,
+            pubkyService = pubkyService,
+            keychain = keychain,
+            json = Json,
+            pubkyRepo = Lazy { pubkyRepo },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.Closed() }
+
+        service.runWallet(wallet)
+        runCurrent()
+
+        verifyBlocking(wallet) { resumePayments() }
+        verifyBlocking(wallet, never()) { receive() }
     }
 
     @Test

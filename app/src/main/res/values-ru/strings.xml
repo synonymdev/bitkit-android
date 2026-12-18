@@ -570,7 +570,6 @@
     <string name="profile__add_link_note">Примечание: Любая ссылка, которую вы добавите, будет видна всем.</string>
     <string name="profile__add_tag">Добавить Тег</string>
     <string name="profile__auth_approval_authorize">Авторизовать</string>
-    <string name="profile__auth_approval_details">Подробности</string>
     <string name="profile__auth_approval_ok">Ок</string>
     <string name="profile__auth_approval_relay">Ретранслятор</string>
     <string name="profile__auth_approval_title">Авторизовать</string>
@@ -1492,7 +1491,6 @@
     <string name="profile__add_tag_placeholder">Например: «Разработчик»</string>
     <string name="profile__auth_approval_authorizing">Авторизация…</string>
     <string name="profile__auth_approval_before_continue">Прежде чем продолжить</string>
-    <string name="profile__auth_approval_paykit_access_description">Этот сервис будет управлять вашими приватными данными Paykit и отправлять сообщения Paykit от вашего имени. Секрет вашего pubky и ключи кошелька остаются приватными.</string>
     <string name="profile__auth_approval_permissions">Запрашиваемые разрешения</string>
     <string name="profile__auth_approval_service">Сервис запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%1$s&lt;/accent&gt; и их изменение.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%2$s&lt;/accent&gt; и их изменение.</string>

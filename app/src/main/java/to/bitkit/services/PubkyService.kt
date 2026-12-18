@@ -47,10 +47,12 @@ import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitHomeserver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
@@ -124,13 +126,12 @@ class PubkyService @Inject constructor(
      * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
      * identity's session is extended. Returns whether it was replaced.
      */
-    suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = ServiceQueue.PUBKY.background {
-        initialize()
+    suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = pubkyCall {
         val current = checkNotNull(session) { "No Pubky session to extend" }
         check(PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
             "The Pubky session belongs to another identity"
         }
-        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@background false
+        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@pubkyCall false
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
@@ -149,14 +150,13 @@ class PubkyService @Inject constructor(
         isConfigured = true
     }
 
-    suspend fun initializeAndImportSession(secret: String): Result<String> = ServiceQueue.PUBKY.background {
-        initialize()
+    suspend fun initializeAndImportSession(secret: String): Result<String> = pubkyCall {
         runSuspendCatching { importSession(secret) }
     }
 
     // region Session management
 
-    suspend fun importSession(secret: String): String = ServiceQueue.PUBKY.background {
+    suspend fun importSession(secret: String): String = pubkyCall {
         val imported = pubkyImportGrantSession(
             sessionSecret = secret,
             clientId = clientId,
@@ -170,7 +170,7 @@ class PubkyService @Inject constructor(
     fun currentPublicKey(): String? = session?.publicKey
 
     /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
-    suspend fun signOut(): Unit = ServiceQueue.PUBKY.background {
+    suspend fun signOut(): Unit = pubkyCall {
         session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
         clearSessionAccess()
     }
@@ -186,11 +186,11 @@ class PubkyService @Inject constructor(
 
     // region Key derivation
 
-    suspend fun secretKeyFromMnemonic(mnemonic: String): String = ServiceQueue.PUBKY.background {
+    suspend fun secretKeyFromMnemonic(mnemonic: String): String = pubkyCall {
         deriveSecretKey(mnemonic)
     }
 
-    suspend fun publicKeyFromSecret(secretKeyHex: String): String = ServiceQueue.PUBKY.background {
+    suspend fun publicKeyFromSecret(secretKeyHex: String): String = pubkyCall {
         pubkyPublicKeyFromSecret(secretKeyHex)
     }
 
@@ -208,7 +208,7 @@ class PubkyService @Inject constructor(
     // region Homeserver auth
 
     suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
-        ServiceQueue.PUBKY.background {
+        pubkyCall {
             activate(registerIdentity(secretKeyHex, homeserverZ32, signupCode), secretKeyHex)
         }
 
@@ -217,7 +217,7 @@ class PubkyService @Inject constructor(
         secretKeyHex: String,
         homeserverZ32: String,
         signupCode: String?,
-    ): PubkyGrantSession = ServiceQueue.PUBKY.background {
+    ): PubkyGrantSession = pubkyCall {
         pubkyGrantSignUp(
             secretKeyHex = secretKeyHex,
             homeserverPublicKey = homeserverZ32,
@@ -233,7 +233,7 @@ class PubkyService @Inject constructor(
         }
 
     /** Signs in again, keeping the Dispatch paths when the identity's current session already holds them. */
-    suspend fun signIn(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
+    suspend fun signIn(secretKeyHex: String): Unit = pubkyCall {
         val current = session
         val keepsDispatch = current != null &&
             current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) &&
@@ -250,7 +250,7 @@ class PubkyService @Inject constructor(
         (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(",")
 
     /** Rebroadcasts the identity record when one exists. Returns false only when the network reports none. */
-    suspend fun hasIdentityRecord(publicKey: String): Boolean = ServiceQueue.PUBKY.background {
+    suspend fun hasIdentityRecord(publicKey: String): Boolean = pubkyCall {
         pubkyRepublishIdentity(publicKey)
     }
 
@@ -261,7 +261,10 @@ class PubkyService @Inject constructor(
             republishMutex.withLock {
                 val now = nowMillis()
                 if (identity == republishedKey && now < nextRepublishAt) return@withLock
-                runSuspendCatching { pubkyRepublishIdentity(identity) }
+                runSuspendCatching {
+                    initialize()
+                    pubkyRepublishIdentity(identity)
+                }
                     .onSuccess {
                         // No record found yet (a DHT miss or a new identity): the next call tries again.
                         if (!it) return@onSuccess
@@ -277,19 +280,19 @@ class PubkyService @Inject constructor(
 
     // region Auth approval
 
-    suspend fun parseAuthUrl(url: String): PubkyAuthDetails = ServiceQueue.PUBKY.background {
+    suspend fun parseAuthUrl(url: String): PubkyAuthDetails = pubkyCall {
         parsePubkyAuthUrl(url)
     }
 
     suspend fun validateSignupRequest(authorizationUrl: String?, homeserverPublicKey: String): Unit =
-        ServiceQueue.PUBKY.background {
+        pubkyCall {
             authorizationUrl?.let { parsePubkyAuthUrl(it) }
             normalizePubkyPublicKey(homeserverPublicKey)
             Unit
         }
 
     /** Throws unless [publicKey] decodes to an Ed25519 point. */
-    suspend fun validatePublicKey(publicKey: String): Unit = ServiceQueue.PUBKY.background {
+    suspend fun validatePublicKey(publicKey: String): Unit = pubkyCall {
         normalizePubkyPublicKey(publicKey)
         Unit
     }
@@ -299,7 +302,7 @@ class PubkyService @Inject constructor(
         expectedCapabilities: String,
         approvedClientId: String,
         secretKeyHex: String,
-    ) = ServiceQueue.PUBKY.background {
+    ) = pubkyCall {
         republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
         withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
             pubkyApproveGrantAuth(
@@ -312,7 +315,7 @@ class PubkyService @Inject constructor(
     }
 
     /** Approves a legacy Pubky Ring signup's cookie authorization, which has no grant client to check. */
-    suspend fun approveRingAuth(authUrl: String, secretKeyHex: String) = ServiceQueue.PUBKY.background {
+    suspend fun approveRingAuth(authUrl: String, secretKeyHex: String) = pubkyCall {
         republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
         withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
             approvePubkyAuth(authUrl, secretKeyHex)
@@ -325,7 +328,7 @@ class PubkyService @Inject constructor(
         approvedClientId: String,
         secretKeyHex: String,
         claim: PubkyAuthCompanionClaim,
-    ) = ServiceQueue.PUBKY.background {
+    ) = pubkyCall {
         republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
         withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
             pubkyApproveAuthWithCompanionClaim(
@@ -373,16 +376,16 @@ class PubkyService @Inject constructor(
         update: PubkyProfileUpdate,
         expectedRevision: String?,
         expectedIdentity: String,
-    ): PubkyProfileSnapshot = ServiceQueue.PUBKY.background {
+    ): PubkyProfileSnapshot = pubkyCall {
         publishPubkyProfile(requireSessionFor(expectedIdentity), update, expectedRevision)
     }
 
-    suspend fun deletePubkyProfile(expectedRevision: String, expectedIdentity: String) = ServiceQueue.PUBKY.background {
+    suspend fun deletePubkyProfile(expectedRevision: String, expectedIdentity: String) = pubkyCall {
         coreDeletePubkyProfile(requireSessionFor(expectedIdentity), expectedRevision)
     }
 
     suspend fun uploadPubkyAppAvatar(bytes: ByteArray, contentType: String, expectedIdentity: String): String =
-        ServiceQueue.PUBKY.background { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
+        pubkyCall { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
 
     /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
     suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellablePublicRead {
@@ -395,15 +398,18 @@ class PubkyService @Inject constructor(
 
     /** Writes Bitkit's profile copy, only while [expectedIdentity] is signed in. */
     suspend fun publishBitkitProfileCopy(data: PubkyProfileData, expectedIdentity: String) =
-        ServiceQueue.PUBKY.background {
+        pubkyCall {
             pubkySessionPut(requireSessionFor(expectedIdentity), BITKIT_PROFILE_COPY_PATH, data.toBitkitProfileCopy())
         }
 
     /** Deletes Bitkit's profile copy, if any, only while [expectedIdentity] is signed in. */
-    suspend fun deleteBitkitProfileCopy(expectedIdentity: String) = ServiceQueue.PUBKY.background {
+    suspend fun deleteBitkitProfileCopy(expectedIdentity: String) = pubkyCall {
         val secret = requireSessionFor(expectedIdentity)
-        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES) ?: return@background
-        pubkySessionDelete(secret, BITKIT_PROFILE_COPY_PATH)
+        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES) ?: return@pubkyCall
+        // Another device may delete it between the two calls; gone is what the delete asked for.
+        runSuspendCatching { pubkySessionDelete(secret, BITKIT_PROFILE_COPY_PATH) }.onFailure {
+            if (!PaykitHomeserver.isMissingFile(it)) throw it
+        }
     }
 
     suspend fun getContacts(publicKey: String): List<String> = cancellablePublicRead {
@@ -440,7 +446,15 @@ class PubkyService @Inject constructor(
         ownSessionSecret(expectedIdentity) ?: throw PubkyProfileIdentityChangedError()
 
     private suspend fun <T> cancellablePublicRead(block: suspend CoroutineScope.() -> T): T =
-        ServiceQueue.PUBKY.background(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
+        pubkyCall(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
+
+    private suspend fun <T> pubkyCall(
+        context: CoroutineContext = ServiceQueue.PUBKY.queueContext,
+        block: suspend CoroutineScope.() -> T,
+    ): T = ServiceQueue.PUBKY.background(context) {
+        initialize()
+        block()
+    }
 }
 
 class PubkyRingAuthTimeoutError : AppError("Ring authorization timed out")

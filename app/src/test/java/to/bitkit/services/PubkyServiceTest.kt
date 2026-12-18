@@ -1,6 +1,7 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.PubkyAuthDetails
+import com.synonym.bitkitcore.PubkyClientConfig
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
@@ -49,6 +50,8 @@ class PubkyServiceTest : BaseUnitTest() {
     private val publicReads = mutableListOf<Any?>()
     private val puts = mutableListOf<ByteArray>()
     private var signInCapabilities = ""
+    private val clientConfig = mock<PubkyClientConfig>()
+    private val configured = mutableListOf<String>()
 
     @Test
     fun `sign-out keeps the session when the revocation fails so a retry revokes it`() = test {
@@ -67,6 +70,17 @@ class PubkyServiceTest : BaseUnitTest() {
         assertEquals("session-secret", sut.sessionSecret(PUBLIC_KEY))
         verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
         verify(keychain, never()).delete(Keychain.Key.PUBKY_SECRET_KEY.name)
+    }
+
+    @Test
+    fun `every Pubky call configures the client first, once`() = test {
+        onPubkyQueue {
+            sut.validatePublicKey(PUBLIC_KEY)
+            sut.fetchBitkitProfileCopy(OTHER_KEY)
+        }
+
+        assertEquals(listOf("defaultPubkyClientConfig", "pubkyConfigureClient"), configured)
+        assertEquals(listOf("normalizePubkyPublicKey", "fetchPubkyFileBounded"), coreCalls)
     }
 
     @Test
@@ -176,6 +190,21 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile copy another device deleted first counts as deleted`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val copy = PubkyProfileData(name = "Alice", bio = "", tags = emptyList()).toBitkitProfileCopy()
+        val missing = PubkyException.WriteFailed(
+            "delete failed: Request failed: Server responded with an error: 404 Not Found",
+        )
+        val failed = PubkyException.WriteFailed("delete failed: Request failed: Server responded with an error: 500 x")
+
+        onPubkyQueue(file = copy, deleteError = missing) { sut.deleteBitkitProfileCopy(PUBLIC_KEY) }
+        assertFailsWith<AppError> {
+            onPubkyQueue(file = copy, deleteError = failed) { sut.deleteBitkitProfileCopy(PUBLIC_KEY) }
+        }
+    }
+
+    @Test
     fun `approval accepts an http relay and the client the user approved`() {
         withAuthDetails(relay = "https://relay.example/inbox/", clientId = "example.app") {
             assertEquals("example.app", sut.validatedApprovalClientId(AUTH_URL, "example.app"))
@@ -212,7 +241,16 @@ class PubkyServiceTest : BaseUnitTest() {
 
     /** bitkit-core's functions are static on the JVM; [answer] stands in for each one called on this thread. */
     private fun mockCoreFunctions(answer: (InvocationOnMock) -> Any?) =
-        mockStatic(Class.forName(CORE_FUNCTIONS_CLASS), Answer { answer(it) })
+        mockStatic(
+            Class.forName(CORE_FUNCTIONS_CLASS),
+            Answer {
+                when (it.method.name.substringBefore('-')) {
+                    "defaultPubkyClientConfig" -> clientConfig.also { _ -> configured += "defaultPubkyClientConfig" }
+                    "pubkyConfigureClient" -> null.also { _ -> configured += "pubkyConfigureClient" }
+                    else -> answer(it)
+                }
+            },
+        )
 
     private suspend fun signInWith(capabilities: String) {
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
@@ -230,6 +268,7 @@ class PubkyServiceTest : BaseUnitTest() {
         keyOwner: String = PUBLIC_KEY,
         signIn: PubkyGrantSession? = null,
         file: ByteArray? = null,
+        deleteError: Throwable? = null,
         block: suspend () -> T,
     ): T = ServiceQueue.PUBKY.background {
         mockCoreFunctions {
@@ -242,6 +281,7 @@ class PubkyServiceTest : BaseUnitTest() {
                 "pubkySessionGet" -> file.also { _ -> sessionGets += listOf(it.arguments[0], it.arguments[1]) }
                 "fetchPubkyFileBounded" -> file.also { _ -> publicReads += it.arguments[0] }
                 "pubkySessionPut" -> puts.add(it.arguments[2] as ByteArray).let { _ -> null }
+                "pubkySessionDelete" -> deleteError?.let { error -> throw error }
                 else -> null
             }
         }.use { block() }

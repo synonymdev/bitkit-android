@@ -554,7 +554,6 @@
     <string name="other__update_text">يرجى تحديث Bitkit إلى أحدث إصدار للحصول على ميزات جديدة وإصلاحات!</string>
     <string name="other__update_title">تحديث\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
     <string name="profile__add_tag">إضافة علامة</string>
-    <string name="profile__auth_approval_details">التفاصيل</string>
     <string name="profile__auth_approval_ok">حسنًا</string>
     <string name="profile__auth_approval_relay">المُرحّل</string>
     <string name="profile__auth_error_other_pubky">هذا الطلب موجّه إلى %1$s، وليس إلى pubky هذه المحفظة.</string>
@@ -1460,7 +1459,6 @@
     <string name="profile__auth_approval_authorize">تفويض</string>
     <string name="profile__auth_approval_authorizing">جارٍ التفويض…</string>
     <string name="profile__auth_approval_before_continue">قبل المتابعة</string>
-    <string name="profile__auth_approval_paykit_access_description">ستدير هذه الخدمة بيانات Paykit الخاصة بك وترسل رسائل Paykit نيابةً عنك. يبقى سر pubky ومفاتيح محفظتك خاصة.</string>
     <string name="profile__auth_approval_permissions">الأذونات المطلوبة</string>
     <string name="profile__auth_approval_service">تطلب خدمة إذنًا للوصول إلى بيانات &lt;accent&gt;%1$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
     <string name="profile__auth_approval_service_named">يطلب &lt;accent&gt;%1$s&lt;/accent&gt; إذنًا للوصول إلى بيانات &lt;accent&gt;%2$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>

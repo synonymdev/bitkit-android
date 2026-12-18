@@ -1474,9 +1474,7 @@
     <string name="profile__auth_approval_authorize">Autoriseren</string>
     <string name="profile__auth_approval_authorizing">Autoriseren…</string>
     <string name="profile__auth_approval_before_continue">Voordat u verdergaat</string>
-    <string name="profile__auth_approval_details">Details</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Deze service beheert uw privé Paykit-gegevens en verstuurt Paykit-berichten namens u. Uw pubky-geheim en walletsleutels blijven privé.</string>
     <string name="profile__auth_approval_permissions">Gevraagde toestemmingen</string>
     <string name="profile__auth_approval_service">Een service vraagt toestemming om uw &lt;accent&gt;%1$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om uw &lt;accent&gt;%2$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>

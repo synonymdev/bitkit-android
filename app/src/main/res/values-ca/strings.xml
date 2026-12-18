@@ -557,7 +557,6 @@
     <string name="profile__add_link_label_placeholder">Per exemple \'Website\'</string>
     <string name="profile__add_link_note">Nota: Qualsevol enllaç que afegiu serà visible públicament.</string>
     <string name="profile__add_tag">Afegeix etiqueta</string>
-    <string name="profile__auth_approval_details">Detalls</string>
     <string name="profile__auth_approval_relay">Relé</string>
     <string name="profile__auth_error_other_pubky">Aquesta sol·licitud és per a %1$s, no per al pubky d\'aquesta cartera.</string>
     <string name="profile__create_nav_title">Crear perfil</string>
@@ -1474,7 +1473,6 @@
     <string name="profile__auth_approval_authorizing">Autoritzant…</string>
     <string name="profile__auth_approval_before_continue">Abans de continuar</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Aquest servei gestionarà les teves dades privades de Paykit i enviarà missatges de Paykit en nom teu. El secret del teu pubky i les claus de la cartera es mantenen privats.</string>
     <string name="profile__auth_approval_permissions">Permisos sol·licitats</string>
     <string name="profile__auth_approval_service">Un servei sol·licita permís per accedir a les teves dades de &lt;accent&gt;%1$s&lt;/accent&gt; i editar-les.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; sol·licita permís per accedir a les teves dades de &lt;accent&gt;%2$s&lt;/accent&gt; i editar-les.</string>

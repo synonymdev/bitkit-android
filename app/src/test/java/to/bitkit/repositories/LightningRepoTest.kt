@@ -6488,6 +6488,42 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted v0_1 request send from before the upgrade finishes on node start and stops blocking sends`() =
+        test {
+            val txid = "ab".repeat(32)
+            var attempt = pendingSendAttempt().copy(
+                requestId = PaykitPaymentRequestId("request", "payee"),
+                payerIdentity = "payer",
+                evidence = OnchainSendEvidence.Accepted,
+                txid = txid,
+            )
+            val activityService = mock<ActivityService>()
+            whenever(coreService.activity).thenReturn(activityService)
+            whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+            whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
+            whenever(onchainSendAttemptStore.current()).doSuspendableAnswer { attempt }
+            whenever(onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex))
+                .doSuspendableAnswer { attempt = attempt.copy(localFollowupComplete = true) }
+            assertTrue(attempt.blocksNextSend)
+
+            startNodeAndCaptureEvents()
+            testScheduler.advanceTimeBy(1_001)
+            runCurrent()
+
+            verify(activityService).createSentOnchainActivityFromSendResult(
+                eq(txid),
+                any(),
+                any(),
+                any(),
+                any(),
+                any(),
+                anyOrNull(),
+                any(),
+            )
+            assertFalse(attempt.blocksNextSend)
+        }
+
+    @Test
     fun `restartWithElectrumServer should setup with new server`() = test {
         startNodeForTesting()
         val customServerUrl = "ssl://test.example.com:50002"

@@ -595,16 +595,11 @@ private fun ColumnScope.ApprovalDetails(
                     BodyM(text = stringResource(R.string.profile__auth_approval_usdt_disabled), color = Colors.White64)
                     VerticalSpacer(24.dp)
                 }
-                val showsPaykitAccess = uiState.bitkitClaim?.includesPaykitAccess == true
                 if (uiState.permissions.isNotEmpty()) {
                     PermissionsSection(permissions = uiState.permissions)
-                    if (uiState.relayUrl != null || showsPaykitAccess) SectionDivider()
+                    if (uiState.relayUrl != null) SectionDivider()
                 }
-                uiState.relayUrl?.let {
-                    RelaySection(relayUrl = it)
-                    if (showsPaykitAccess) SectionDivider()
-                }
-                if (showsPaykitAccess) PaykitAccessSection()
+                uiState.relayUrl?.let { RelaySection(relayUrl = it) }
             }
 
             Column {
@@ -627,16 +622,6 @@ private fun ColumnScope.ApprovalDetails(
                 VerticalSpacer(24.dp)
             }
         }
-    }
-}
-
-@Composable
-private fun PaykitAccessSection() {
-    Section(
-        title = stringResource(R.string.profile__auth_approval_details),
-        modifier = Modifier.testTag("PubkyAuthPaykitAccess")
-    ) {
-        BodyS(text = stringResource(R.string.profile__auth_approval_paykit_access_description), letterSpacing = 0.sp)
     }
 }
 
@@ -927,7 +912,7 @@ private fun ChooseAccountPreview() {
                 uiState = PubkyAuthApprovalUiState(
                     state = ApprovalState.ChooseAccount,
                     serviceName = "paykit",
-                    bitkitClaim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
                     existingAccounts = persistentListOf(
                         previewAccount(id = "1", accountIndex = 1, name = "paykit server"),
                         previewAccount(id = "2", accountIndex = 2, name = "shop server"),
@@ -972,7 +957,7 @@ private fun AuthorizePreview() {
                         PubkyAuthPermission(path = "/pub/paykit/", accessLevel = "rw"),
                     ),
                     relayUrl = "https://httprelay.pubky.app/inbox/",
-                    bitkitClaim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
                     profile = PubkyProfile(
                         publicKey = "pk8e3qm5f4kgczagxhertyuiop1gxag",
                         name = "Satoshi Nakamoto",

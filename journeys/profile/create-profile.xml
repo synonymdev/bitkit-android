@@ -4,7 +4,7 @@
     PIN off, an English device and a reachable configured signup service.
     This checks name-only profile creation, and that contact payments need no setup: Settings
     has no private or public payment toggles. Record the build, network and time from tapping
-    Save to Pay Contacts appearing.
+    Save to the Profile screen appearing.
     After relaunch, Android may show the cached name while the public profile loads;
     persistence is verified only once the full profile name appears.
   </description>
@@ -14,10 +14,9 @@
     <action>On the Pubky choice screen, tap "PubkyChoiceCreate"</action>
     <action>Wait for "CreateProfileUsername", enter "Profile Save Test" and dismiss the keyboard</action>
     <action>Tap "CreateProfileSave" and record the time</action>
-    <action>Wait for "PayContactsContinue" and record the elapsed saving time</action>
-    <action>Take a screenshot and verify no profile error is shown</action>
-    <action>Return Home without pressing "PayContactsContinue", then open Profile using "ProfileButton"</action>
-    <action>Verify "ProfileViewName" shows "Profile Save Test"</action>
+    <action>Wait for "ProfileViewName" and record the elapsed saving time</action>
+    <action>Take a screenshot and verify no profile error is shown and "ProfileViewName" shows "Profile Save Test"</action>
+    <action>Return Home</action>
     <action>Open the menu and tap Settings (id "DrawerSettings"), then open the General tab (id "Tab-general")</action>
     <action>Scroll to the Payments section</action>
     <action>Verify there is no Private contact payments toggle (identifier "PrivateContactPaymentsToggle") and no Public payments toggle (identifier "PublicPaymentsToggle")</action>

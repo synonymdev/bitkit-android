@@ -1474,9 +1474,7 @@
     <string name="profile__add_tag_placeholder">Zum Beispiel: „Entwickler“</string>
     <string name="profile__auth_approval_authorizing">Autorisiere…</string>
     <string name="profile__auth_approval_before_continue">Bevor du fortfährst</string>
-    <string name="profile__auth_approval_details">Details</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Dieser Dienst verwaltet deine privaten Paykit-Daten und sendet Paykit-Nachrichten für dich. Dein pubky-Geheimnis und deine Wallet-Schlüssel bleiben privat.</string>
     <string name="profile__auth_approval_permissions">Angeforderte Berechtigungen</string>
     <string name="profile__auth_approval_service">Ein Dienst bittet um die Berechtigung, auf deine &lt;accent&gt;%1$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; bittet um die Berechtigung, auf deine &lt;accent&gt;%2$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>

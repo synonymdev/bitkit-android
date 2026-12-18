@@ -524,7 +524,6 @@
     <string name="other__update_nav_title">Atualização disponível</string>
     <string name="other__update_title">Atualizar\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
     <string name="profile__add_tag">Adicionar Tag</string>
-    <string name="profile__auth_approval_details">Detalhes</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_error_other_pubky">Este pedido destina-se a %1$s, não ao pubky desta carteira.</string>
     <string name="profile__create_nav_title">Criar Perfil</string>
@@ -1458,7 +1457,6 @@
     <string name="profile__auth_approval_authorizing">A autorizar…</string>
     <string name="profile__auth_approval_before_continue">Antes de continuar</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Este serviço vai gerir os seus dados privados do Paykit e enviar mensagens Paykit por si. O segredo do seu pubky e as chaves da carteira continuam privados.</string>
     <string name="profile__auth_approval_permissions">Permissões pedidas</string>
     <string name="profile__auth_approval_service">Um serviço está a pedir permissão para aceder e editar os seus dados de &lt;accent&gt;%1$s&lt;/accent&gt;.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; está a pedir permissão para aceder e editar os seus dados de &lt;accent&gt;%2$s&lt;/accent&gt;.</string>

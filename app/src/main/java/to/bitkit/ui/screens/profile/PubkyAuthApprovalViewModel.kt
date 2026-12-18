@@ -618,4 +618,4 @@ private fun Throwable.isPostDeliveryAuthorizationFailure(): Boolean {
 }
 
 private val PubkyAuthClaim.requiresUsdtAddress: Boolean
-    get() = sharesUsdt && !sharesBitcoin && !includesPaykitAccess
+    get() = sharesUsdt && !sharesBitcoin
