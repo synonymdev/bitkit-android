@@ -587,19 +587,32 @@ class PubkyRepo @Inject constructor(
         removeLegacyPaymentEndpointsIfPending()
     }
 
-    // Once after the update from Paykit v0.1, for a wallet that shared public endpoints and is never signed out.
+    // Once per identity after the update from Paykit v0.1, for a wallet that is never signed out or wiped.
     private suspend fun removeLegacyPaymentEndpointsIfPending() {
-        if (!settingsStore.data.first().publicPaykitCleanupPending) return
-        removeLegacyPaymentEndpoints().onSuccess {
-            settingsStore.update { it.copy(publicPaykitCleanupPending = false) }
+        val publicKey = _publicKey.value ?: return
+        if (pubkyStore.data.first().legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
+            return
+        }
+        if (deleteLegacyPaymentEndpoints().getOrDefault(false)) {
+            pubkyStore.update { it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey) }
         }
     }
 
-    /** Deletes the signed-in identity's Paykit v0.1 payment endpoints; done when no identity is signed in. */
-    suspend fun removeLegacyPaymentEndpoints(): Result<Unit> = withContext(ioDispatcher) {
+    /**
+     * Deletes the signed-in identity's Paykit v0.1 payment endpoints. True once they are gone, false when no identity
+     * is signed in, so nothing ran.
+     */
+    suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
+        awaitInitialization()
+        return deleteLegacyPaymentEndpoints()
+    }
+
+    // Not waiting for initialization, which runs it after restoring the session.
+    private suspend fun deleteLegacyPaymentEndpoints(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            _publicKey.value?.let { pubkyService.removeLegacyPaymentEndpoints(it) }
-            Unit
+            val publicKey = _publicKey.value ?: return@runSuspendCatching false
+            pubkyService.removeLegacyPaymentEndpoints(publicKey)
+            true
         }.onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
     }
 
@@ -2797,6 +2810,12 @@ class PubkyRepo @Inject constructor(
                 // Before the session it writes through is revoked.
                 runSuspendCatching { paykitWalletService.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
+                // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
+                // back adoption or creation never does, as the identity may still be live on another device.
+                publicKey?.let { key ->
+                    runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
+                        .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
+                }
                 val revoked = runSuspendCatching {
                     pubkyService.signOut()
                 }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
