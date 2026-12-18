@@ -69,6 +69,7 @@ class PaykitSpendingOnchainTest {
         whenever(holds.lightningSpendableSats()).thenReturn(SATS * 2uL)
         whenever(holds.paymentHash(HOLD)).thenReturn(HOLD_HASH)
         whenever(holds.invoiceMsats(HOLD)).thenReturn((SATS + 100uL) * 1000uL)
+        whenever { swaps.isHoldPaymentFailed(any()) }.thenReturn(false)
     }
 
     private fun spending() = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends())
@@ -315,6 +316,28 @@ class PaykitSpendingOnchainTest {
 
         assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
         assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a swap ends once its hold payment failed, and waits for the claim while the hold is in flight or paid`() =
+        runTest {
+            stubSwap()
+            assertFailsWith<PaykitRailInDoubt> { send() }
+            whenever(swaps.claimTxid(SWAP_ID)).thenReturn(Result.success(null))
+            whenever(swaps.isHoldPaymentFailed(HOLD_HASH)).thenReturn(false, true)
+
+            assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+            assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+        }
+
+    @Test
+    fun `a swap whose claim can't be read stays pending even with its hold payment failed`() = runTest {
+        stubSwap()
+        assertFailsWith<PaykitRailInDoubt> { send() }
+        whenever(swaps.claimTxid(SWAP_ID)).thenReturn(Result.failure(IllegalStateException("offline")))
+        whenever(swaps.isHoldPaymentFailed(HOLD_HASH)).thenReturn(true)
+
+        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
     }
 
     @Test
