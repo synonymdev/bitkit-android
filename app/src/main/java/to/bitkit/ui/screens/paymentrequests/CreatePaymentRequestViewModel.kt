@@ -19,9 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import to.bitkit.R
-import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Defaults
 import to.bitkit.ext.nowMillis
@@ -31,6 +29,7 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -56,7 +55,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val walletRepo: WalletRepo,
     private val settingsStore: SettingsStore,
     private val usdtPreferences: UsdtPreferencesRepo,
-    private val cacheStore: CacheStore,
+    private val activityRepo: ActivityRepo,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -152,7 +151,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
                     rails = state.selectedRails,
                     invoice = { amount, description, expiry ->
                         lightningRepo.createInvoice(amount, description, expiry).getOrThrow().also {
-                            if (description.isEmpty() && note.isNotEmpty()) keepNote(it, note)
+                            // A note too long for the description is kept for the payment, so its activity shows it.
+                            if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
                         }
                     },
                     address = { walletRepo.getOnchainAddress().ifEmpty { walletRepo.newAddress().getOrThrow() } },
@@ -169,14 +169,6 @@ class CreatePaymentRequestViewModel @Inject constructor(
                 ToastEventBus.send(it)
                 _uiState.update { it.copy(isSending = false) }
             }
-        }
-    }
-
-    // A note too long for the invoice's description is kept for the payment, so its activity still shows it.
-    private suspend fun keepNote(invoice: String, note: String) {
-        val hash = runCatching { Bolt11Invoice.fromStr(invoice).paymentHash() }.getOrNull() ?: return
-        runSuspendCatching { cacheStore.addPaykitRequestNote(hash, note) }.onFailure {
-            Logger.warn("Failed to keep the note of a payment request", it, context = TAG)
         }
     }
 
