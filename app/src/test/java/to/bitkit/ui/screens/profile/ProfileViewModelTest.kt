@@ -333,6 +333,7 @@ class ProfileViewModelTest : BaseUnitTest() {
         }
 
         verifyBlocking(pubkyRepo, times(2)) { signOut(shown, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
         verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any()) }
     }
 

@@ -3527,6 +3527,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion deletes no contacts once its identity ended while the wallet opened`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        val start = Job()
+        walletStart = { start }
+        val deletion = async { sut.deleteProfile() }
+        runCurrent()
+
+        sut.signOut()
+        walletOpen.value = true
+        start.complete()
+
+        assertTrue(deletion.await().isFailure)
+        verify(paykitWalletService, never()).deleteAllContacts()
+    }
+
+    @Test
     fun `a profile deletion fails when the wallet that can open never does`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)

@@ -1396,8 +1396,9 @@ class PubkyRepo @Inject constructor(
                 requireCurrentAfterFailure(signIn)
                 throw PaykitWalletClosedError()
             }
+            requireCurrent(signIn)
         }
-        runSuspendCatching { paykitWalletService.deleteAllContacts() }.getOrElse {
+        runSuspendCatching { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             if (signIn != null) requireCurrentAfterFailure(signIn)
@@ -1852,7 +1853,7 @@ class PubkyRepo @Inject constructor(
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
-        val owner = _publicKey.value ?: return false
+        val owner = _signIn.value ?: return false
         if (paykitWalletService.isOpen.value) return true
         if (isRingAdoptedIdentity()) return false
         // Read after the suspension above, so a takeover question a start raised meanwhile starts nothing.
@@ -1860,7 +1861,7 @@ class PubkyRepo @Inject constructor(
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
-        return paykitWalletService.isOpen.value && _publicKey.value == owner
+        return paykitWalletService.isOpen.value && _signIn.value == owner
     }
 
     suspend fun refreshContacts(): Boolean {
