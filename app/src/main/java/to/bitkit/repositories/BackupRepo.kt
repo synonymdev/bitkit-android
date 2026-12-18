@@ -1813,6 +1813,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     quickPayLedger = quickPayLedger?.copy(records = emptyList()),
     pendingLightningMessages = emptyMap(),
     paykitSwapHolds = emptyMap(),
+    paykitRequestNotes = emptyMap(),
     pendingSparkWithdrawal = null,
     pendingUsdtSpendingSend = null,
     heldUsdtSends = emptyMap(),

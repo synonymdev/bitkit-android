@@ -167,6 +167,11 @@ class CacheStore internal constructor(
         store.updateData { it.copy(paykitSwapHolds = it.paykitSwapHolds + (paymentHash.lowercase() to hold)) }
     }
 
+    /** Keeps the note of a payment request whose invoice carries no description, for the payment that pays it. */
+    suspend fun addPaykitRequestNote(paymentHash: String, note: String) {
+        store.updateData { it.copy(paykitRequestNotes = it.paykitRequestNotes + (paymentHash.lowercase() to note)) }
+    }
+
     suspend fun removePendingLightningMessage(paymentHash: String) {
         if (paymentHash !in store.data.first().pendingLightningMessages) return
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages - paymentHash) }
@@ -443,6 +448,8 @@ data class AppCacheData(
     val pendingLightningMessages: Map<String, String> = mapOf(),
     /** Pubky Swap hold payments a Paykit payment made, by lowercase payment hash. */
     val paykitSwapHolds: Map<String, PaykitSwapHold> = mapOf(),
+    /** Notes of sent payment requests whose invoice has no description, by lowercase payment hash. */
+    val paykitRequestNotes: Map<String, String> = mapOf(),
     /**
      * When a Spark leaf optimization last ran or was cut short, in epoch milliseconds; cleared once it completed or
      * an exit quote waited out the counter-swap grace. Kept across processes, since a swap the app's close cut short
