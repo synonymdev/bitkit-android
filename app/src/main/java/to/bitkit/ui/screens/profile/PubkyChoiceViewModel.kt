@@ -57,11 +57,21 @@ class PubkyChoiceViewModel @Inject constructor(
         viewModelScope.launch {
             pubkyRepo.adoptRingIdentity(pubky) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
+                    if (hasProfile) {
+                        pubkyRepo.prepareImport().onFailure {
+                            Logger.error("Failed to prepare contact import", it, context = TAG)
+                            ToastEventBus.send(
+                                type = Toast.ToastType.ERROR,
+                                title = context.getString(R.string.common__error),
+                                description = it.message,
+                            )
+                        }
+                    }
                     _uiState.update { it.copy(adoptingPubky = null) }
-                    val effect = if (hasProfile) {
-                        PubkyChoiceEffect.NavigateToProfile
-                    } else {
-                        PubkyChoiceEffect.NavigateToCreateProfile
+                    val effect = when {
+                        !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile
+                        pubkyRepo.pendingImportContacts.value.isEmpty() -> PubkyChoiceEffect.NavigateToProfile
+                        else -> PubkyChoiceEffect.NavigateToContactImportOverview
                     }
                     _effects.emit(effect)
                 }
@@ -135,5 +145,6 @@ data class RingIdentity(
 
 sealed interface PubkyChoiceEffect {
     data object NavigateToCreateProfile : PubkyChoiceEffect
+    data object NavigateToContactImportOverview : PubkyChoiceEffect
     data object NavigateToProfile : PubkyChoiceEffect
 }

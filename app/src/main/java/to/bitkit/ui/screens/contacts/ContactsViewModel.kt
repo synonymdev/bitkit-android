@@ -1,29 +1,45 @@
 package to.bitkit.ui.screens.contacts
 
+import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
 import javax.inject.Inject
+
+private const val TAG = "ContactsViewModel"
 
 @HiltViewModel
 class ContactsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val paykitWalletService: PaykitWalletService,
 ) : ViewModel() {
+
+    private val _effects = MutableSharedFlow<ContactsEffect>(extraBufferCapacity = 1)
+    val effects = _effects.asSharedFlow()
+
+    private val isPreparingImport = MutableStateFlow(false)
 
     private val _searchText = MutableStateFlow("")
 
@@ -72,10 +88,12 @@ class ContactsViewModel @Inject constructor(
             searchText = search,
             showSignerTakeover = isSignerTakeoverNeeded,
         )
-    }.combine(isRingAdopted) { state, isRing ->
+    }.combine(combine(isRingAdopted, isPreparingImport, ::Pair)) { state, (isRing, isPreparing) ->
         state.copy(
             isIdentityChecked = isRing != null,
             showSignerTakeover = state.showSignerTakeover && isRing != true,
+            canImportFromPubky = isRing == true,
+            isPreparingImport = isPreparing,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
@@ -98,6 +116,41 @@ class ContactsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Looks up the Ring identity's follows and opens the import with them; with none, a toast says so. A Ring identity
+     * signed in before this version kept its contacts on its homeserver, which Paykit v0.2 doesn't read.
+     */
+    fun importFromPubky() {
+        if (!isPreparingImport.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch {
+            try {
+                pubkyRepo.prepareImport()
+                    .onSuccess {
+                        if (pubkyRepo.pendingImportContacts.value.isNotEmpty()) {
+                            _effects.emit(ContactsEffect.OpenImport)
+                            return@onSuccess
+                        }
+                        val noFriends = context.resources.getQuantityString(R.plurals.contacts__import_friends_count, 0, 0)
+                        ToastEventBus.send(
+                            type = Toast.ToastType.INFO,
+                            title = context.getString(R.string.contacts__import_title),
+                            description = noFriends,
+                        )
+                    }
+                    .onFailure {
+                        Logger.error("Failed to prepare contact import", it, context = TAG)
+                        ToastEventBus.send(
+                            type = Toast.ToastType.ERROR,
+                            title = context.getString(R.string.common__error),
+                            description = it.message,
+                        )
+                    }
+            } finally {
+                isPreparingImport.update { false }
+            }
+        }
+    }
+
     /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
     fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 }
@@ -112,6 +165,9 @@ data class ContactsUiState(
     val showSignerTakeover: Boolean = false,
     /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
+    /** A Pubky Ring identity can import its follows from the empty list. */
+    val canImportFromPubky: Boolean = false,
+    val isPreparingImport: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
 
@@ -120,4 +176,8 @@ data class ContactsUiState(
 
     /** Whether a contact can be added now: not while the signer takeover is asked or the loading state shows. */
     val canAddContact: Boolean get() = !isLoadingScreen && !showSignerTakeover
+}
+
+sealed interface ContactsEffect {
+    data object OpenImport : ContactsEffect
 }

@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
@@ -100,11 +101,16 @@ import to.bitkit.ui.screens.contacts.ContactActivityScreen
 import to.bitkit.ui.screens.contacts.ContactActivityViewModel
 import to.bitkit.ui.screens.contacts.ContactDetailScreen
 import to.bitkit.ui.screens.contacts.ContactDetailViewModel
+import to.bitkit.ui.screens.contacts.ContactImportOverviewScreen
+import to.bitkit.ui.screens.contacts.ContactImportOverviewViewModel
+import to.bitkit.ui.screens.contacts.ContactImportSelectScreen
+import to.bitkit.ui.screens.contacts.ContactImportSelectViewModel
 import to.bitkit.ui.screens.contacts.ContactsIntroScreen
 import to.bitkit.ui.screens.contacts.ContactsScreen
 import to.bitkit.ui.screens.contacts.ContactsViewModel
 import to.bitkit.ui.screens.contacts.EditContactScreen
 import to.bitkit.ui.screens.contacts.EditContactViewModel
+import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -381,6 +387,15 @@ fun ContentView(
         // Inside the connections graph, so the exit screens find their shared view model and Done goes back to Spark.
         navController.navigateTo(Routes.SparkDetail)
         if (showsResult) navController.navigateTo(Routes.SparkExitProgress)
+    }
+    DisposableEffect(navController) {
+        var previous: NavDestination? = null
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            if (shouldDiscardPendingImport(previous, destination)) appViewModel.discardPendingPubkyImport()
+            previous = destination
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
 
     LaunchedEffect(appViewModel) {
@@ -1504,6 +1519,7 @@ private fun NavGraphBuilder.contacts(
                         navController.navigateTo(Routes.AddContact(PubkyContactLink.publicKeyOrInput(scannedData)))
                     }
                 },
+                onOpenImport = { navController.navigateTo(Routes.ContactImportOverview) },
                 openAddContactSheet = route.showAddContactSheet,
             )
         }
@@ -1585,6 +1601,31 @@ private fun NavGraphBuilder.contacts(
             )
         }
     }
+    deepLinkableComposable<Routes.ContactImportOverview> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: ContactImportOverviewViewModel = hiltViewModel()
+            ContactImportOverviewScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onNavigateToSelect = { navController.navigateTo(Routes.ContactImportSelect) },
+                onImportComplete = {
+                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactImportSelect> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: ContactImportSelectViewModel = hiltViewModel()
+            ContactImportSelectScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onImportComplete = {
+                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
 }
 
 private fun NavGraphBuilder.profile(
@@ -1628,6 +1669,7 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
+                onNavigateToContactImportOverview = { navController.navigateTo(Routes.ContactImportOverview) },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -2587,6 +2629,12 @@ sealed interface Routes {
 
     @Serializable
     data class EditContact(val publicKey: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object ContactImportOverview : Routes.DeepLinkable
+
+    @Serializable
+    data object ContactImportSelect : Routes.DeepLinkable
 
     @Serializable
     data object ShopIntro : Routes.DeepLinkable

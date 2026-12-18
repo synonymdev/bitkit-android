@@ -94,6 +94,17 @@
     <string name="contacts__edit_contact_title">Contact Bewerken</string>
     <string name="contacts__edit_public_note">Let op: contactgegevens worden opgeslagen in openbare bestanden. Wijzigingen die u in Bitkit aan een contact maakt, werken hun profiel niet bij.</string>
     <string name="contacts__edit_save_error">Contact opslaan mislukt</string>
+    <string name="contacts__import_all">Alles importeren</string>
+    <string name="contacts__import_from_pubky">Importeren uit Pubky</string>
+    <string name="contacts__import_overview_headline">Gevonden:\n&lt;accent&gt;profiel &amp; contacten&lt;/accent&gt;</string>
+    <string name="contacts__import_overview_subtitle">Bitkit heeft profiel- en contactgegevens gevonden die gekoppeld zijn aan pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
+    <string name="contacts__import_select">Selecteren</string>
+    <string name="contacts__import_select_all">Alles selecteren</string>
+    <string name="contacts__import_select_headline">Selecteer\n&lt;accent&gt;contacten&lt;/accent&gt;</string>
+    <string name="contacts__import_select_none">Niets selecteren</string>
+    <string name="contacts__import_select_subtitle">Selecteer welke vrienden u wilt importeren.</string>
+    <string name="contacts__import_selected_count">%1$d geselecteerd</string>
+    <string name="contacts__import_title">Importeren</string>
     <string name="contacts__intro_add_contact">Contact toevoegen</string>
     <string name="contacts__intro_description">Betaal uw contacten met één tik. Verstuur betalingen direct, naar iedereen, overal.</string>
     <string name="contacts__intro_title">Dynamische\n&lt;accent&gt;contacten&lt;/accent&gt;</string>
