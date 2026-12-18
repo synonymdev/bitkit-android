@@ -75,7 +75,7 @@ internal fun SendContactSelectContent(
 
         when {
             uiState.isUnavailable -> BodyM(
-                text = stringResource(R.string.contacts__ring_unavailable),
+                text = stringResource(R.string.contacts__ring_pay_unavailable),
                 color = Colors.White64,
                 modifier = Modifier
                     .padding(16.dp)

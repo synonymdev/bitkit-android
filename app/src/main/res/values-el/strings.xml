@@ -112,7 +112,7 @@
     <string name="contacts__nav_title">Επαφές</string>
     <string name="contacts__not_saved">Αυτή η επαφή δεν είναι πλέον αποθηκευμένη</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_unavailable">Οι επαφές δεν είναι ακόμη διαθέσιμες για προφίλ συνδεδεμένο από το Pubky Ring, το οποίο δεν μπορεί ακόμη να εγκρίνει πληρωμές Bitkit.</string>
+    <string name="contacts__ring_pay_unavailable">Η πληρωμή επαφών δεν είναι ακόμη διαθέσιμη για προφίλ συνδεδεμένο από το Pubky Ring, το οποίο δεν μπορεί ακόμη να εγκρίνει πληρωμές Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Χρήση αυτής της συσκευής</string>
     <string name="contacts__signer_takeover_text">Το προφίλ σας έχει ρυθμιστεί για πληρωμές σε άλλη συσκευή ή σε προηγούμενη εγκατάσταση. Να χρησιμοποιηθεί σε αυτή τη συσκευή; Η άλλη θα σταματήσει να πληρώνει και να λαμβάνει.</string>
     <string name="contacts__signer_takeover_title">Χρήση αυτής της συσκευής;</string>
