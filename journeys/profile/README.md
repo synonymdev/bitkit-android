@@ -1,16 +1,15 @@
 # Profile
 
 Contact payments have no setting: Settings shows no private or public payment toggles, which
-`create-profile.xml` checks. On Paykit v0.2 creating a profile turns public sharing on, and the open
-Paykit wallet publishes the public endpoints (an amountless 24 h Lightning invoice with route hints,
-the reserved public Bitcoin address that ordinary Receive never offers, and USDT when it is on) with
-`setPublicEndpoints`; the v0.1 endpoint files are deleted before the first v0.2 publish. Checking what
-is published needs remote storage access beyond the UI journey.
+`create-profile.xml` checks. This build publishes no public payment endpoints. The Paykit v0.1
+endpoint files are removed once per identity after the update from v0.1, and again by each sign-out
+the user asks for, profile deletion included; a failed removal is logged and doesn't stop the
+sign-out. Checking the remote files needs remote storage access beyond the UI journey.
 
-Profile deletion withdraws the public endpoints (bounded by a timeout), deletes every contact (each
-ends blocked), deletes the pubky.app profile (not for a Ring identity), deletes the Bitkit profile
-copy, then signs out and stops sharing. A deleted profile is never published again. Sign-out, wallet
-wipe and an identity switch also withdraw the public endpoints.
+Profile deletion deletes every contact (each ends blocked), deletes the pubky.app profile (not for a
+Ring identity) and the Bitkit profile copy, then signs out. On a phone that isn't the Paykit signer
+yet it stops before deleting anything and its failure dialog asks to open Contacts, confirm the
+takeover and delete again.
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
 
@@ -22,7 +21,7 @@ For the reported background-resume case, verify returning directly to Profile wi
 
 Also check the Contacts entry points during delayed or failed session restoration. They must keep a saved identity on the recovery screen, including when identity lookup is still pending. A wallet without a saved identity must still reach onboarding.
 
-With an imported grant that cannot be restored and Ring unavailable, Disconnect must forget the local identity and return to onboarding without requiring server access. The remote profile is not deleted by Disconnect. Repeat with a live session and failed endpoint cleanup or revocation: it must report failure and retain the identity. These checks require session/network fault injection beyond the journey runner capabilities.
+With an imported grant that cannot be restored and Ring unavailable, Disconnect must forget the local identity and return to onboarding without requiring server access. The remote profile is not deleted by Disconnect. Repeat with a live session and failed revocation: it must report failure and retain the identity; a failed v0.1 endpoint removal alone doesn't stop the sign-out. These checks require session/network fault injection beyond the journey runner capabilities.
 
 `create-profile.xml` records the name-only saving interval and checks the saved name after reopening and relaunching. Use a fresh unfunded identity per run and record the exact app/SDK revisions and network. With controlled network fault injection, block direct UDP while keeping the configured HTTP relays and homeserver reachable; saving should still complete. Reject the required profile write separately and verify saving reports failure instead of opening Profile. Fault injection is a manual check beyond journey-runner capabilities.
 

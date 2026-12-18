@@ -6,8 +6,8 @@
     Start with zero contacts and record the deletion time without a fixed latency target.
     Repeat with a few contacts added one by one. Measure confirmation to onboarding.
     During deletion, check the indicator on Delete Profile. Save stays disabled with its label visible.
-    Deletion withdraws the public endpoints, deletes every contact and the pubky.app profile; see the
-    suite README. No fixed duration is expected.
+    Deletion deletes every contact, the pubky.app profile and the Bitkit profile copy, then signs out;
+    see the suite README. No fixed duration is expected.
   </description>
   <actions>
     <action>Open the existing profile from the Home header</action>

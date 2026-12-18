@@ -16,10 +16,10 @@ matching `seller` and positive `completedAt` fields. The seller must publish
 `recordType: "shop"` and matching `ownerPubky`. Any app with the buyer's pubky.app
 write capability can create a marker; a storefront is not proof that Shop wrote it.
 
-On Paykit v0.2 Bitkit processes one page of up to ten markers each time the Paykit
-wallet opens. An empty page restarts discovery; a short page does not end it. Large
-histories and failed reads can take several wallet opens. This is not a fixed
-checkout-latency guarantee. Only missing, unblocked contacts are imported: an import
+On Paykit v0.2 Bitkit imports each time the Paykit wallet opens, reading the markers
+ten at a time until they run out or a page can't finish; one import runs at a time.
+An empty page restarts discovery; a short page does not end it. Failed reads can take
+several wallet opens. This is not a fixed checkout-latency guarantee. Only missing, unblocked contacts are imported: an import
 keeps the peer and allows it to connect in the open wallet. Existing labels and
 records remain unchanged, and a deleted contact stays blocked in the wallet, so it is
 not added again. Importing never authorizes payment.
@@ -33,10 +33,10 @@ and started linking; on v0.2 read "poll" as "wallet open" and drop the linking c
    marker and storefront, then cold-open Bitkit with contact payments enabled.
    Verify the seller appears without opening Contacts and linking begins. Repeat
    with Bitkit already open, then with a background/resume transition.
-2. Keep Bitkit on the buyer's payment screen. Publish a new marker and an actual
-   seller Payment Request. Verify a later existing poll imports and links the
-   seller, then the exact request becomes available. Stop at payment review: no
-   approval, funding, mining or broadcast is part of this test.
+2. With Bitkit open and the Paykit wallet already open, publish a new marker and
+   storefront. Verify the seller is not imported until the wallet opens again;
+   background and resume (or relaunch) Bitkit and verify the seller then appears in
+   Contacts without opening Contacts first.
 3. Seed more than 100 distinct markers and storefronts, including a short
    intermediate page. Allow successive polls until the final seller is imported.
    Add a marker sorting before the current cursor; verify it appears after the
@@ -55,16 +55,12 @@ and started linking; on v0.2 read "poll" as "wallet open" and drop the linking c
    old read. Verify a second fresh read displays the imported contact. Background
    or change identity while discovery/save is waiting; verify no cross-identity
    writes or stale UI results. An admitted SDK write retains normal recovery rules.
-8. Start payment submission while import is queued. Verify the background import
-   waits and does not alter the payment's approval, request, winner or recovery
-   state. Repeat with a plain send, a contact payment and a Payment Request. Hold
-   the payment operation before broadcast and dismiss its sheet; imports must stay
-   paused until the operation finishes or is actually cancelled, not merely until
-   the sheet closes. Cancel the importer by backgrounding or disabling contact
-   payments during that wait, then release payment activity; the cancelled import
-   must not start a write. Resume or re-enable to permit a fresh import. Change
-   identity during the wait and verify no old-identity import starts. A write that
-   was already admitted before cancellation must still finish safely.
+8. Hold marker discovery while an import runs, then close and reopen the Paykit
+   wallet (background and resume) so a second import starts. Verify the second one
+   does not run beside the first and no seller is written twice. Sign out or change
+   identity while discovery waits; verify no old-identity import writes, and that
+   the next identity's import starts from its first page. A write that was already
+   admitted before cancellation must still finish safely.
 9. Hold a foreground contact refresh, then open a contact deep link that joins the
    same read. Cancel only the foreground refresh with a connectivity change and
    release the read. Verify the contact link opens using the fresh contacts without
