@@ -1,5 +1,6 @@
 package to.bitkit.usecases
 
+import android.content.Context
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -43,7 +44,9 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import java.io.File
 import javax.inject.Provider
+import kotlin.io.path.createTempDirectory
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -73,6 +76,11 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val watchLinkRepo = mock<WatchLinkRepo>()
     private val paykitWalletService = mock<PaykitWalletService>()
+    private val filesDir = createTempDirectory("wipe").toFile()
+    private val context = mock<Context>().also {
+        whenever(it.applicationContext).thenReturn(it)
+        whenever(it.filesDir).thenReturn(filesDir)
+    }
     private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
 
     private lateinit var sut: WipeWalletUseCase
@@ -97,6 +105,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         onSetWalletExistsStateCalled = false
 
         sut = WipeWalletUseCase(
+            context = context,
             backupRepo = backupRepo,
             keychain = keychain,
             coreService = coreService,
@@ -188,6 +197,20 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onSetWalletExistsStateCalled)
         inOrder.verify(lightningRepo).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a wipe deletes the paykit v0_1 files nothing reads any more`() = runTest {
+        val files = WipeWalletUseCase.PAYKIT_LEGACY_FILES.map {
+            File(filesDir, "datastore/$it").apply {
+                parentFile?.mkdirs()
+                writeText("{}")
+            }
+        }
+
+        sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        files.forEach { assertFalse(it.exists()) }
     }
 
     @Test
