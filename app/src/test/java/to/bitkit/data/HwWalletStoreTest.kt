@@ -92,4 +92,140 @@ class HwWalletStoreTest : BaseUnitTest() {
         assertEquals(setOf("jade:two"), sut.loadDroppedJadeWalletIds())
         assertEquals(setOf("jade:two"), sut.loadBackedUpDroppedJadeWalletIds())
     }
+
+    @Test
+    fun `a rename is dated and a newer rename from another device names the paired wallet`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+        val mine = sut.backupRenames().getValue("jade:paired")
+        assertEquals("Mine", mine.name)
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", mine.updatedAt + 1)))
+
+        assertEquals("Theirs", sut.loadKnownDevices().single().customLabel)
+        assertEquals(mapOf("jade:paired" to HwWalletRename("Theirs", mine.updatedAt + 1)), sut.backupRenames())
+    }
+
+    @Test
+    fun `an older or replayed rename changes nothing`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+        val mine = sut.backupRenames().getValue("jade:paired")
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Older", mine.updatedAt - 1)))
+        sut.applyRenames(mapOf("jade:paired" to mine.copy(name = "Same time")))
+
+        assertEquals("Mine", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a rename of a wallet not paired here waits as its pending name`() = test {
+        sut.applyRenames(mapOf("jade:other" to HwWalletRename("Savings", 5)))
+
+        assertEquals(mapOf("jade:other" to "Savings"), sut.loadPendingNames())
+        assertEquals(mapOf("jade:other" to HwWalletRename("Savings", 5)), sut.backupRenames())
+    }
+
+    @Test
+    fun `a second rename is dated after the first even when the clock went back`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", Long.MAX_VALUE - 1)))
+
+        rename("Mine")
+
+        assertEquals(HwWalletRename("Mine", Long.MAX_VALUE), sut.backupRenames().getValue("jade:paired"))
+    }
+
+    @Test
+    fun `a merged rename of a paired wallet leaves no pending name behind`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.restoreNames(mapOf("jade:paired" to "Theirs"))
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", 5)))
+        rename(null)
+
+        assertTrue(sut.loadPendingNames().isEmpty())
+        assertTrue(sut.backupSnapshot().isEmpty())
+        assertTrue(sut.backupRenames().isEmpty())
+    }
+
+    @Test
+    fun `an edit whose name the wallet no longer carries is not backed up`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+
+        sut.saveKnownDevices(listOf(jade.copy(customLabel = "Adopted")), vendor = HwWalletVendor.BLOCKSTREAM)
+
+        assertTrue(sut.backupRenames().isEmpty())
+    }
+
+    @Test
+    fun `an unchanged name dates nothing, so the other device's newer rename still applies`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", 5)))
+
+        rename("Theirs")
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Newer", 6)))
+
+        assertEquals("Newer", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a cleared name keeps its date, so an older name from a merge stays out`() = test {
+        sut.saveKnownDevices(listOf(jade.copy(customLabel = "Old")), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+        val mine = sut.backupRenames().getValue("jade:paired")
+
+        rename(null)
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Older", mine.updatedAt)))
+
+        assertEquals(null, sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a first name here yields to the other device's dated rename`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Jade")
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Cold", 1)))
+
+        assertEquals("Cold", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a merged name never brings back one cleared here`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+        rename(null)
+
+        sut.restoreNames(mapOf("jade:paired" to "Older"))
+
+        assertTrue(sut.backupSnapshot().isEmpty())
+    }
+
+    @Test
+    fun `a name held without a date yields only to a dated rename`() = test {
+        sut.saveKnownDevices(listOf(jade.copy(customLabel = "Legacy")), vendor = HwWalletVendor.BLOCKSTREAM)
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Jade", 0)))
+        assertEquals("Legacy", sut.loadKnownDevices().single().customLabel)
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Cold", 1)))
+        assertEquals("Cold", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a first name the other device dated earliest still names a wallet unnamed here`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Jade", 0)))
+        sut.restoreNames(mapOf("jade:paired" to "Jade"))
+
+        assertEquals("Jade", sut.loadKnownDevices().single().customLabel)
+        assertTrue(sut.loadPendingNames().isEmpty())
+    }
+
+    private suspend fun rename(name: String?) = sut.saveRename("jade:paired", name) { devices ->
+        devices.map { it.copy(customLabel = name) }
+    }
 }

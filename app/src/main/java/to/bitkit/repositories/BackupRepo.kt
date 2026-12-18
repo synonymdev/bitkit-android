@@ -53,6 +53,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PaykitOutboundDeliveryStore
 import to.bitkit.data.SettingsStore
@@ -75,6 +76,7 @@ import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.ext.channelId
 import to.bitkit.ext.formatPlural
 import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMillis
@@ -931,14 +933,28 @@ class BackupRepo @Inject constructor(
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
         val local = localForMerge { walletMergeFields() }
         val merged = mergeByRules(BackupCategory.WALLET, json.encodeToJsonElement(local), dataBytes)
-        val localTransferIds = local.transfers.mapTo(mutableSetOf()) { it.id }
-        merged.read<List<JsonElement>>("transfers").orEmpty()
+        val localTransfers = local.transfers.associateBy { it.id }
+        val (held, added) = merged.read<List<JsonElement>>("transfers").orEmpty()
             .mapNotNull { it.readAs<TransferEntity>() }
-            .filter { it.id !in localTransferIds }
+            .partition { it.id in localTransfers }
+        added
             // An exit still running on the other device has no record here to settle it, so it would stay counted.
             .filterNot { it.type == TransferType.SPARK_EXIT && !it.isSettled }
             .takeIf { it.isNotEmpty() }
             ?.let { db.transferDao().upsert(it) }
+        // A transfer settled on the other device settles this device's pending row in place, which keeps its own
+        // details. A Spark exit settles only by its own record here: another device settles one it has no record for.
+        // A channel this node still holds a balance for stays pending too: the other device's node may not hold it.
+        // While this node's balances are unknown (not started, or restarting), no channel row settles from the merge.
+        val claimed = lightningService.balances?.let { balances ->
+            balances.lightningBalances.map { it.channelId() } +
+                balances.pendingBalancesFromChannelClosures.mapNotNull { it.channelId() }
+        }?.toSet()
+        held.filter { theirs ->
+            val mine = localTransfers.getValue(theirs.id)
+            val heldHere = mine.channelId != null && (claimed == null || mine.channelId in claimed)
+            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT && !heldHere
+        }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
         mergeStoredReservations(
             local = local,
             ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
@@ -1370,6 +1386,7 @@ class BackupRepo @Inject constructor(
                     sparkExitNextFundingIndexes = cache.sparkExitNextFundingIndexes,
                 ),
                 hwWalletNames = hwWalletStore.backupSnapshot(),
+                hwWalletRenames = hwWalletStore.backupRenames(),
             )
         }
         val merged = mergeByRules(BackupCategory.METADATA, json.encodeToJsonElement(local), dataBytes)
@@ -1398,6 +1415,10 @@ class BackupRepo @Inject constructor(
                 )
             }
         }
+        // A newer rename from the other device names a wallet this device already holds too. Applied before the names
+        // below, which would otherwise count as names held here and hold back a rename dated earliest.
+        val renames = merged.read<Map<String, HwWalletRename>>("hwWalletRenames").orEmpty()
+        if (renames != local.hwWalletRenames) hwWalletStore.applyRenames(renames)
         val names = merged.read<Map<String, String>>("hwWalletNames").orEmpty() - local.hwWalletNames.orEmpty().keys
         if (names.isNotEmpty()) hwWalletStore.restoreNames(names)
     }
@@ -1439,6 +1460,7 @@ class BackupRepo @Inject constructor(
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
+        val hwWalletRenames = hwWalletStore.backupRenames().takeIf { it.isNotEmpty() }
         val droppedJadeWalletIds = hwWalletStore.loadBackedUpDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
@@ -1451,6 +1473,7 @@ class BackupRepo @Inject constructor(
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
+            hwWalletRenames = hwWalletRenames,
             sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
             droppedJadeWalletIds = droppedJadeWalletIds,
         )
@@ -1835,8 +1858,10 @@ class BackupRepo @Inject constructor(
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
-        runSuspendCatching { hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty()) }
-            .onFailure { Logger.warn("Failed to restore hardware wallet names", it, context = TAG) }
+        runSuspendCatching {
+            hwWalletStore.applyRenames(parsed.hwWalletRenames.orEmpty())
+            hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty())
+        }.onFailure { Logger.warn("Failed to restore hardware wallet names", it, context = TAG) }
         // Unlike a name, a lost mark lets a wired pairing bring back data the user dropped: the copy stays due until
         // its marks are stored.
         val marksRestored = runSuspendCatching {
@@ -2260,6 +2285,7 @@ private data class PaykitMergeFields(
 private data class MetadataMergeFields(
     val cache: CacheMergeFields = CacheMergeFields(),
     val hwWalletNames: Map<String, String>? = null,
+    val hwWalletRenames: Map<String, HwWalletRename> = emptyMap(),
 )
 
 @Serializable
