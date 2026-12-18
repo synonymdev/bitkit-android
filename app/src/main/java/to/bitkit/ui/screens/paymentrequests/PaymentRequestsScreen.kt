@@ -100,8 +100,8 @@ internal fun PaymentRequestsContent(
     val (activeIncoming, pastIncoming) = uiState.incoming.partition {
         PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
     }
-    val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it.status) }
-    val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it.status) }
+    val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it) }
+    val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -187,10 +187,10 @@ private fun LazyListScope.sentCards(
             contact = contacts.contactFor(request.payer),
             amount = request.paykitAmount,
             note = request.note,
-            status = stringResource(PaymentRequestDisplay.statusRes(request.status)),
+            status = stringResource(PaymentRequestDisplay.statusRes(request)),
             testTagId = request.id,
             isBusy = request.id in uiState.busyKeys,
-            onCancel = { onCancel(request) }.takeIf { PaymentRequestDisplay.isActive(request.status) },
+            onCancel = { onCancel(request) }.takeIf { PaymentRequestDisplay.isActive(request) },
         )
     }
 }
