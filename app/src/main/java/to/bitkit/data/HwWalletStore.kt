@@ -76,20 +76,26 @@ class HwWalletStore @Inject constructor(
     }
 
     /**
-     * Stores [devices] with the rename of [walletId] to [name] in one write, dated after any edit of that wallet seen
-     * before, so another device's merge can tell the newest name. A null [name] drops the wallet's edit.
+     * Renames [walletId] to [name] in one write: [relabel] gets the stored devices and returns them renamed. A changed
+     * name is dated after any edit of that wallet seen before, so another device's merge can tell the newest name; a
+     * cleared one keeps that date as an empty name, so an older name from a merge stays out. An unchanged name, such
+     * as a pairing's prefill, dates nothing and keeps the other device's newer rename able to apply.
      */
-    suspend fun saveRename(devices: List<KnownDevice>, walletId: String, name: String?) = withContext(ioDispatcher) {
+    suspend fun saveRename(
+        walletId: String,
+        name: String?,
+        relabel: (List<KnownDevice>) -> List<KnownDevice>,
+    ) = withContext(ioDispatcher) {
         store.updateData { data ->
-            val edits = when (name) {
-                null -> data.nameEdits - walletId
-                else -> {
-                    val last = data.nameEdits[walletId]?.updatedAt
-                    val after = last?.let { if (it == Long.MAX_VALUE) it else it + 1 } ?: 0L
-                    data.nameEdits + (walletId to HwWalletRename(name, maxOf(nowMillis(), after)))
-                }
-            }
-            data.copy(knownDevices = devices, nameEdits = edits)
+            val renamed = data.copy(
+                knownDevices = relabel(data.knownDevices),
+                pendingNames = data.pendingNames - walletId,
+            )
+            if (renamed.hwWalletNames()[walletId] == data.hwWalletNames()[walletId]) return@updateData renamed
+            val last = data.nameEdits[walletId]?.updatedAt
+            val after = last?.let { if (it == Long.MAX_VALUE) it else it + 1 } ?: 0L
+            val edit = HwWalletRename(name.orEmpty(), maxOf(nowMillis(), after))
+            renamed.copy(nameEdits = renamed.nameEdits + (walletId to edit))
         }
         Unit
     }
