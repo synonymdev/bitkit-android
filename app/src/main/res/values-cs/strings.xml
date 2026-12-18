@@ -787,6 +787,7 @@
     <string name="settings__bg__notifications_header">Oznámení</string>
     <string name="settings__bg__off">Vypnuto</string>
     <string name="settings__bg__on">Zapnuto</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit vás teď nemůže upozornit na nové žádosti o platbu. Uvidíte je po otevření aplikace.</string>
     <string name="settings__bg__switch_title">Povolit oznámení</string>
     <string name="settings__bg__title">Oznámení</string>
     <string name="settings__cs__bnb_desc">Najde přesné shody částek pro minimalizaci zbytku</string>
@@ -1239,6 +1240,8 @@
     <string name="wallet__payment_request_held_after_restore">Tento požadavek byl při obnově peněženky pozdržen a kontakt ho možná zrušil. Přesto zaplatit?</string>
     <string name="wallet__payment_request_may_be_paid">Dřívější platba tohoto požadavku už možná proběhla. Opětovná platba by ho mohla zaplatit dvakrát.</string>
     <string name="wallet__payment_request_needs_check">Tato platba už možná byla zaplacena. Než zaplatíte znovu, ověřte ji.</string>
+    <string name="wallet__payment_request_notification_text">{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
+    <string name="wallet__payment_request_notification_title">Nová žádost o platbu</string>
     <string name="wallet__payment_request_on_its_way">Vaše platba je na cestě.</string>
     <string name="wallet__payment_request_other_wallet_failed">Jiná z vašich peněženek oznámila, že její platba tohoto požadavku selhala. Pokud nakonec proběhla, platba zde by ho zaplatila dvakrát.</string>
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>

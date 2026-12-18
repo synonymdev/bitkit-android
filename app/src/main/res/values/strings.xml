@@ -1086,6 +1086,7 @@
     <string name="settings__bg__notifications_header">Notifications</string>
     <string name="settings__bg__off">Off</string>
     <string name="settings__bg__on">On</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit can\'t alert you to new payment requests right now. You\'ll see them when you open the app.</string>
     <string name="settings__bg__switch_title">Allow notifications</string>
     <string name="settings__bg__title">Notifications</string>
     <string name="settings__cs__bnb_desc">Finds exact amount matches to minimize change</string>
@@ -1557,6 +1558,8 @@
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
+    <string name="wallet__payment_request_notification_text">{name} requests a payment. Open Bitkit to pay it.</string>
+    <string name="wallet__payment_request_notification_title">New Payment Request</string>
     <string name="wallet__payment_restored_invoice">Bitkit can\'t confirm this invoice wasn\'t paid before you restored your wallet. Please request a new invoice.</string>
     <string name="wallet__payment_failed_description">Your instant payment failed. Please try again.</string>
     <string name="wallet__payment_fee_quote_failed">The network fee could not be checked, so nothing was paid. Please try again.</string>

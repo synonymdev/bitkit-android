@@ -788,6 +788,7 @@
     <string name="settings__bg__notifications_header">Notificações</string>
     <string name="settings__bg__off">Desligado</string>
     <string name="settings__bg__on">Ligado</string>
+    <string name="settings__bg__payment_requests_paused">O Bitkit não pode avisar você sobre novas solicitações de pagamento agora. Você as verá ao abrir o app.</string>
     <string name="settings__bg__switch_title">Permitir notificações</string>
     <string name="settings__bg__title">Notificações</string>
     <string name="settings__cs__bnb_desc">Encontra correspondências exatas para minimizar troco</string>
@@ -1240,6 +1241,8 @@
     <string name="wallet__payment_request_held_after_restore">Esta solicitação ficou retida quando sua carteira foi restaurada, e o contato pode tê-la cancelado. Pagar mesmo assim?</string>
     <string name="wallet__payment_request_may_be_paid">Um pagamento anterior desta solicitação pode já ter sido concluído. Pagar de novo pode pagá-la duas vezes.</string>
     <string name="wallet__payment_request_needs_check">Este pagamento pode já ter sido feito. Verifique antes de pagar de novo.</string>
+    <string name="wallet__payment_request_notification_text">{name} solicita um pagamento. Abra o Bitkit para pagá-lo.</string>
+    <string name="wallet__payment_request_notification_title">Nova solicitação de pagamento</string>
     <string name="wallet__payment_request_on_its_way">Seu pagamento está a caminho.</string>
     <string name="wallet__payment_request_other_wallet_failed">Outra das suas carteiras informou que o pagamento desta solicitação falhou. Se ele foi concluído afinal, pagar aqui a pagaria duas vezes.</string>
     <string name="wallet__payment_request_paid">Seu pagamento foi concluído.</string>

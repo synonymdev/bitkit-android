@@ -720,6 +720,7 @@
     <string name="security__wiped_title">Données du wallet supprimées</string>
     <string name="security__wiped_message">Bitkit a été réinitialisé et toutes les données du walet ont été supprimées.</string>
     <string name="security__pin_enable_button">Activer le PIN</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit ne peut pas vous alerter des nouvelles demandes de paiement pour le moment. Vous les verrez en ouvrant l\'app.</string>
     <string name="settings__nearby__subtitle">Autorisez les téléphones à proximité à lire votre demande Recevoir via Bluetooth</string>
     <string name="settings__nearby__title">Paiements à proximité</string>
     <string name="settings__nfc__intro__continue">Génial !</string>
@@ -1132,6 +1133,8 @@
     <string name="wallet__payment_request_held_after_restore">Cette demande a été retenue lors de la restauration de votre portefeuille, et le contact l\'a peut-être annulée. La payer quand même ?</string>
     <string name="wallet__payment_request_may_be_paid">Un paiement précédent de cette demande a peut-être déjà abouti. Payer à nouveau pourrait la payer deux fois.</string>
     <string name="wallet__payment_request_needs_check">Ce paiement a peut-être déjà été effectué. Vérifiez-le avant de payer à nouveau.</string>
+    <string name="wallet__payment_request_notification_text">{name} demande un paiement. Ouvrez Bitkit pour le payer.</string>
+    <string name="wallet__payment_request_notification_title">Nouvelle demande de paiement</string>
     <string name="wallet__payment_request_on_its_way">Votre paiement est en route.</string>
     <string name="wallet__payment_request_other_wallet_failed">Un autre de vos portefeuilles a signalé l\'échec de son paiement de cette demande. S\'il a finalement abouti, payer ici la paierait deux fois.</string>
     <string name="wallet__payment_request_paid">Votre paiement a abouti.</string>

@@ -772,6 +772,7 @@
     <string name="settings__bg__notifications_header">الإشعارات</string>
     <string name="settings__bg__off">إيقاف</string>
     <string name="settings__bg__on">تشغيل</string>
+    <string name="settings__bg__payment_requests_paused">لا يستطيع Bitkit تنبيهك بطلبات الدفع الجديدة الآن. ستراها عند فتح التطبيق.</string>
     <string name="settings__bg__switch_title">السماح بالإشعارات</string>
     <string name="settings__bg__title">الإشعارات</string>
     <string name="settings__cs__bnb_desc">يجد تطابقات دقيقة للمبلغ لتقليل الصرف</string>
@@ -1219,6 +1220,8 @@
     <string name="wallet__payment_request_held_after_restore">تم تعليق هذا الطلب عند استعادة محفظتك، وربما ألغته جهة الاتصال. هل تريد دفعه على أي حال؟</string>
     <string name="wallet__payment_request_may_be_paid">ربما اكتملت دفعة سابقة لهذا الطلب بالفعل. قد يؤدي الدفع مرة أخرى إلى دفعه مرتين.</string>
     <string name="wallet__payment_request_needs_check">ربما تم دفع هذه الدفعة بالفعل. تحقق منها قبل الدفع مرة أخرى.</string>
+    <string name="wallet__payment_request_notification_text">{name} يطلب دفعة. افتح Bitkit لدفعها.</string>
+    <string name="wallet__payment_request_notification_title">طلب دفع جديد</string>
     <string name="wallet__payment_request_on_its_way">دفعتك في الطريق.</string>
     <string name="wallet__payment_request_other_wallet_failed">أبلغت إحدى محافظك الأخرى بأن دفعتها لهذا الطلب فشلت. إذا اكتملت في النهاية، فسيؤدي الدفع هنا إلى دفعه مرتين.</string>
     <string name="wallet__payment_request_paid">اكتملت دفعتك.</string>

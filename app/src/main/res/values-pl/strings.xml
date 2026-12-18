@@ -721,6 +721,7 @@
     <string name="security__wiped_title">Usunięto dane portfela</string>
     <string name="security__wiped_message">Bitkit został zresetowany, a wszystkie dane portfela zostały usunięte.</string>
     <string name="security__pin_enable_button">Włącz PIN</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit nie może teraz powiadamiać Cię o nowych prośbach o płatność. Zobaczysz je po otwarciu aplikacji.</string>
     <string name="settings__nearby__subtitle">Pozwól pobliskim telefonom odczytać Twoje żądanie Otrzymaj przez Bluetooth</string>
     <string name="settings__nearby__title">Płatności w pobliżu</string>
     <string name="settings__nfc__intro__continue">Świetnie!</string>
@@ -1133,6 +1134,8 @@
     <string name="wallet__payment_request_held_after_restore">To żądanie zostało wstrzymane podczas przywracania portfela, a kontakt mógł je anulować. Mimo to zapłacić?</string>
     <string name="wallet__payment_request_may_be_paid">Wcześniejsza płatność tego żądania mogła już zostać zrealizowana. Ponowna płatność może opłacić je dwa razy.</string>
     <string name="wallet__payment_request_needs_check">Ta płatność mogła już zostać zrealizowana. Sprawdź ją przed ponowną płatnością.</string>
+    <string name="wallet__payment_request_notification_text">{name} prosi o płatność. Otwórz Bitkit, aby zapłacić.</string>
+    <string name="wallet__payment_request_notification_title">Nowa prośba o płatność</string>
     <string name="wallet__payment_request_on_its_way">Twoja płatność jest w drodze.</string>
     <string name="wallet__payment_request_other_wallet_failed">Inny z Twoich portfeli zgłosił, że jego płatność tego żądania nie powiodła się. Jeśli jednak doszła, płatność tutaj opłaci je dwa razy.</string>
     <string name="wallet__payment_request_paid">Twoja płatność doszła.</string>

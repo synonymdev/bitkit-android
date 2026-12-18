@@ -136,6 +136,9 @@ internal object Env {
     val paykitDispatchOrigin: String?
         get() = if (network == Network.BITCOIN) null else "https://dispatch.staging.pubky.app"
 
+    /** The Paykit push relay whose wakes reach this device, or null while none is deployed: push stays off then. */
+    val paykitPushRelayOrigin: String? = null
+
     private val backupTestEndpoints get() = BackupTestEndpoints.resolve(
         enabled = isDebug && isE2eTest,
         vss = BuildConfig.E2E_VSS_SERVER_URL,

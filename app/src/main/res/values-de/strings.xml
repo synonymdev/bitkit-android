@@ -720,6 +720,7 @@
     <string name="security__wiped_title">Wallet</string>
     <string name="security__wiped_message">Bitkit wurde zurückgesetzt und alle Wallet-Daten wurden gelöscht.</string>
     <string name="security__pin_enable_button">PIN aktivieren</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit kann dich gerade nicht über neue Zahlungsanforderungen benachrichtigen. Du siehst sie, wenn du die App öffnest.</string>
     <string name="settings__nearby__subtitle">Lass Telefone in der Nähe deine Empfangen-Anfrage über Bluetooth lesen</string>
     <string name="settings__nearby__title">Zahlungen in der Nähe</string>
     <string name="settings__nfc__intro__continue">Fantastisch!</string>
@@ -1132,6 +1133,8 @@
     <string name="wallet__payment_request_held_after_restore">Diese Anfrage wurde bei der Wiederherstellung deiner Wallet zurückgehalten, und der Kontakt hat sie möglicherweise storniert. Trotzdem bezahlen?</string>
     <string name="wallet__payment_request_may_be_paid">Eine frühere Zahlung dieser Anfrage ist möglicherweise bereits durchgegangen. Erneutes Bezahlen könnte sie doppelt bezahlen.</string>
     <string name="wallet__payment_request_needs_check">Diese Zahlung wurde möglicherweise bereits bezahlt. Prüfe sie, bevor du erneut zahlst.</string>
+    <string name="wallet__payment_request_notification_text">{name} fordert eine Zahlung an. Öffne Bitkit, um sie zu bezahlen.</string>
+    <string name="wallet__payment_request_notification_title">Neue Zahlungsanforderung</string>
     <string name="wallet__payment_request_on_its_way">Deine Zahlung ist unterwegs.</string>
     <string name="wallet__payment_request_other_wallet_failed">Eine andere deiner Wallets hat gemeldet, dass ihre Zahlung dieser Anfrage fehlgeschlagen ist. Falls sie doch durchging, würdest du hier doppelt bezahlen.</string>
     <string name="wallet__payment_request_paid">Deine Zahlung ist durchgegangen.</string>
