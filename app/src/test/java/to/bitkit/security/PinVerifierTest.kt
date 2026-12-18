@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.yield
 import org.junit.Before
@@ -58,6 +59,47 @@ class PinVerifierTest : BaseUnitTest() {
         store.pin = PIN
         coordinator = WipeCoordinator(context, testDispatcher, keychain, Provider { walletRepo }, Clock.System)
         sut = PinVerifier(testDispatcher, keychain, coordinator)
+    }
+
+    @Test
+    fun `correct PIN never displays the temporary decrement even while the reset is suspended`() = test {
+        val counts = mutableListOf<Int>()
+        backgroundScope.launch { sut.storedAttempts.collect { counts += it } }
+        val resetting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        store.beforeWrite = {
+            if (it == ATTEMPTS_KEY && store.attempts == "7") {
+                resetting.complete(Unit)
+                resume.await()
+            }
+        }
+
+        val result = async { sut.verify(PIN) }
+        resetting.await()
+        val newCollector = async { sut.storedAttempts.first() }
+        testScheduler.runCurrent()
+        assertEquals("7", store.attempts)
+        resume.complete(Unit)
+        assertEquals(PinResult.Correct, result.await())
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(Env.PIN_ATTEMPTS), counts)
+        assertEquals(Env.PIN_ATTEMPTS, newCollector.await())
+    }
+
+    @Test
+    fun `display shows failed attempts and skips the last attempt warning on a match`() = test {
+        store.attempts = "3"
+        val counts = mutableListOf<Int>()
+        backgroundScope.launch { sut.storedAttempts.collect { counts += it } }
+        testScheduler.runCurrent()
+
+        assertEquals(PinResult.Incorrect(2), sut.verify(WRONG_PIN))
+        testScheduler.runCurrent()
+        assertEquals(PinResult.Correct, sut.verify(PIN))
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(3, 2, Env.PIN_ATTEMPTS), counts)
     }
 
     @Test

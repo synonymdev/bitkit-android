@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -43,10 +44,17 @@ class PinVerifier @Inject constructor(
 
     private val counter = wipeCoordinator.pinAttempts
 
-    val storedAttempts: Flow<Int> = flow {
+    val storedAttempts: Flow<Int> = observeAttempts(forDisplay = true).distinctUntilChanged()
+
+    private fun observeAttempts(forDisplay: Boolean): Flow<Int> = flow {
         var isReadFailing = false
-        val attempts = keychain.pinAttemptsRemaining()
-            .map { it ?: Env.PIN_ATTEMPTS }
+        val changes = keychain.pinAttemptsRemaining()
+        val attempts = changes
+            .map { observed ->
+                // A queued decrement can outlive a successful check. Read the settled count under the same lock.
+                val current = if (forDisplay) counter.mutex.withLock { changes.first() } else observed
+                current ?: Env.PIN_ATTEMPTS
+            }
             .onEach { isReadFailing = false }
             .retryWhen { error, _ ->
                 if (!isReadFailing) Logger.error("Failed to read PIN attempts", error, context = TAG)
@@ -59,9 +67,10 @@ class PinVerifier @Inject constructor(
     }.flowOn(ioDispatcher)
 
     /** False while a wipe is pending or unverifiable, or once the PIN attempts are used up or cannot be read. */
-    val canUseBiometrics: Flow<Boolean> = combine(wipeCoordinator.state, storedAttempts) { wipeState, attempts ->
-        !wipeState.isGateUp && attempts > 0
-    }.distinctUntilChanged()
+    val canUseBiometrics: Flow<Boolean> =
+        combine(wipeCoordinator.state, observeAttempts(forDisplay = false)) { wipeState, attempts ->
+            !wipeState.isGateUp && attempts > 0
+        }.distinctUntilChanged()
 
     /** Runs to completion once started, so an attempt that was compared is always recorded. */
     suspend fun verify(pin: String): PinResult = withContext(ioDispatcher + NonCancellable) {
