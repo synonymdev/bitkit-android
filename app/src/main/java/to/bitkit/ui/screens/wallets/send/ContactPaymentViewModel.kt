@@ -37,6 +37,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPublicEndpoint
+import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheetViewModel
@@ -106,6 +107,7 @@ class ContactPaymentViewModel @Inject constructor(
                 option = option,
                 publicEndpoint = null,
                 spendingOnchainFeeSats = null,
+                savingsFeeSats = null,
                 step = ContactPaymentStep.REVIEW,
             )
         }
@@ -159,11 +161,14 @@ class ContactPaymentViewModel @Inject constructor(
         val state = _uiState.value
         if (state.isPaying || state.step != ContactPaymentStep.REVIEW || state.publicKey == null) return
         if (state.plan == null) return
-        reviewed = state
         confirmed.clear()
         // Busy from the tap, so neither a second tap nor Back runs beside the payment check.
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
+            reviewed = withSavingsFee(state) ?: run {
+                _uiState.update { it.copy(isPaying = false) }
+                return@launch
+            }
             val settings = settingsStore.data.first()
             if (settings.requiresPaymentAuth) {
                 _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
@@ -171,6 +176,26 @@ class ContactPaymentViewModel @Inject constructor(
                 payWithConfirmed()
             }
         }
+    }
+
+    /**
+     * Quotes a savings payment from the inputs coin selection picks, and holds it to that fee. A fee above the one
+     * shown is shown instead, and nothing is paid.
+     */
+    private suspend fun withSavingsFee(state: ContactPaymentUiState): ContactPaymentUiState? {
+        val plan = state.plan ?: return null
+        if (plan.rail != PaykitMethodAttempt.Rail.ONCHAIN || plan.viaSpending) return state
+        val rate = state.satsPerVbyte ?: return null
+        val shown = state.estimatedFeeSats ?: return null
+        val fee = PaykitSavingsFee.quote(lightningRepo, state.sats, rate.toULong())
+        if (fee != null && fee <= shown) return state.copy(savingsFeeSats = fee)
+        _uiState.update { if (it.sats == state.sats) it.copy(savingsFeeSats = fee) else it }
+        ToastEventBus.send(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
+            description = context.getString(R.string.wallet__send_fee_changed_not_sent),
+        )
+        return null
     }
 
     fun onAuthorized() {
@@ -297,6 +322,8 @@ data class ContactPaymentUiState(
     val option: PaymentRequestPayOption? = null,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val satsPerVbyte: UInt? = null,
+    /** The savings fee quoted from the inputs coin selection picks, once Pay quoted it. */
+    val savingsFeeSats: ULong? = null,
     /** The most paying an on-chain endpoint from spending costs, as shown for review. */
     val spendingOnchainFeeSats: ULong? = null,
     val publicEndpoint: PaykitPublicEndpoint? = null,
@@ -317,16 +344,25 @@ data class ContactPaymentUiState(
             return when (option) {
                 PaymentRequestPayOption.SPENDING -> PaykitPaymentPlan.spending(sats, spendingOnchainFeeSats)
                 PaymentRequestPayOption.SAVINGS -> satsPerVbyte?.let {
-                    PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it)
+                    PaykitPaymentPlan(
+                        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                        amountSats = sats,
+                        satsPerVbyte = it,
+                        savingsFeeCapSats = savingsFeeSats,
+                    )
                 }
 
                 PaymentRequestPayOption.USDT, null -> null
             }
         }
 
-    /** The on-chain fee shown for review: the rate times [PaymentRequestSheetViewModel.ESTIMATED_VBYTES]. */
+    /**
+     * The on-chain fee shown for review: the one Pay quoted, else the rate times
+     * [PaymentRequestSheetViewModel.ESTIMATED_VBYTES].
+     */
     val estimatedFeeSats: ULong?
-        get() = satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
+        get() = savingsFeeSats
+            ?: satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
 }
 
 sealed interface ContactPaymentEffect {
