@@ -942,13 +942,15 @@ class BackupRepo @Inject constructor(
         // A transfer settled on the other device settles this device's pending row in place, which keeps its own
         // details. A Spark exit settles only by its own record here: another device settles one it has no record for.
         // A channel this node still holds a balance for stays pending too: the other device's node may not hold it.
+        // While this node's balances are unknown (not started, or restarting), no channel row settles from the merge.
         val claimed = lightningService.balances?.let { balances ->
             balances.lightningBalances.map { it.channelId() } +
                 balances.pendingBalancesFromChannelClosures.mapNotNull { it.channelId() }
-        }.orEmpty().toSet()
+        }?.toSet()
         held.filter { theirs ->
             val mine = localTransfers.getValue(theirs.id)
-            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT && mine.channelId !in claimed
+            val heldHere = mine.channelId != null && (claimed == null || mine.channelId in claimed)
+            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT && !heldHere
         }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
         mergeStoredReservations(
             local = local,

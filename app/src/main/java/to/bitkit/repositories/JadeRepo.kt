@@ -965,8 +965,11 @@ class JadeRepo @Inject constructor(
 
     private suspend fun refreshKnownDevice(entry: KnownDevice, device: JadeDeviceInfo): KnownDevice =
         knownDevicesMutex.withLock {
-            val refreshed = entry.copy(path = device.path, lastConnectedAt = clock.nowMs())
-            val updated = knownDevices().map {
+            // Stored entries first: a name a backup merge applied while the device answered is only there.
+            val devices = (loadKnownDevices() + _state.value.knownDevices).distinctBy { it.id to it.walletKey }
+            val current = devices.firstOrNull { it.id == entry.id && it.walletKey == entry.walletKey } ?: entry
+            val refreshed = current.copy(path = device.path, lastConnectedAt = clock.nowMs())
+            val updated = devices.map {
                 if (it.id == entry.id && it.walletKey == entry.walletKey) refreshed else it
             }
             saveKnownDevices(updated)

@@ -1100,6 +1100,8 @@ class BackupRepoTest : BaseUnitTest() {
         val settledHere = pending.copy(id = "t2", isSettled = true)
         val exit = pending.copy(id = "exit", type = TransferType.SPARK_EXIT)
         whenever(transferDao.getAll()).thenReturn(listOf(pending, settledHere, exit))
+        // This node's balances are known and hold no balance for the channel.
+        whenever(lightningService.balances).thenReturn(balances())
         // What the client's rules return: the settled copy of each transfer wins over a pending one.
         val theirs = pending.copy(channelId = null, isSettled = true, settledAt = 9)
         val merged = walletCopy(transfers = listOf(theirs, settledHere, exit.copy(isSettled = true)))
@@ -1128,16 +1130,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever(transferDao.getAll()).thenReturn(listOf(mine))
         // This node still claims the channel's output: the sweep has not confirmed.
         whenever(lightningService.balances).thenReturn(
-            BalanceDetails(
-                totalOnchainBalanceSats = 0u,
-                spendableOnchainBalanceSats = 0u,
-                totalAnchorChannelsReserveSats = 0u,
-                totalLightningBalanceSats = 0u,
-                lightningBalances = emptyList(),
-                pendingBalancesFromChannelClosures = listOf(
-                    PendingSweepBalance.PendingBroadcast(channelId = "chan-x", amountSatoshis = 75_000u),
-                ),
-            )
+            balances(PendingSweepBalance.PendingBroadcast(channelId = "chan-x", amountSatoshis = 75_000u))
         )
         // The other phone's node has no balance for chan-x, so its sync settled the imported row.
         val theirs = mine.copy(isSettled = true, settledAt = 9)
@@ -1149,6 +1142,36 @@ class BackupRepoTest : BaseUnitTest() {
 
         verifyBlocking(transferDao, never()) { markSettled(eq("fc"), any()) }
     }
+
+    @Test
+    fun `wallet merge keeps a channel transfer pending while this node's balances are unknown`() = test {
+        val mine = TransferEntity(
+            id = "cc",
+            type = TransferType.COOP_CLOSE,
+            amountSats = 50_000,
+            channelId = "chan-y",
+            createdAt = 1,
+        )
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        whenever(lightningService.balances).thenReturn(null)
+        val theirs = mine.copy(isSettled = true, settledAt = 9)
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(walletCopy(transfers = listOf(theirs)))
+        storeWalletCopy(walletCopy(transfers = listOf(theirs)))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao, never()) { markSettled(eq("cc"), any()) }
+    }
+
+    private fun balances(vararg sweeps: PendingSweepBalance) = BalanceDetails(
+        totalOnchainBalanceSats = 0u,
+        spendableOnchainBalanceSats = 0u,
+        totalAnchorChannelsReserveSats = 0u,
+        totalLightningBalanceSats = 0u,
+        lightningBalances = emptyList(),
+        pendingBalancesFromChannelClosures = sweeps.toList(),
+    )
 
     @Test
     fun `wallet merge never applies the other device's Paykit state, USDT export or payment guards`() = test {
