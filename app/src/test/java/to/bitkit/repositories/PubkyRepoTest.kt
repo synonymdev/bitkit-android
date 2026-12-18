@@ -1843,6 +1843,35 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal that outlives its sign-in is not remembered`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        val removing = CompletableDeferred<Unit>()
+        val finishRemoval = CompletableDeferred<Unit>()
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+            if (!removing.isCompleted) {
+                removing.complete(Unit)
+                finishRemoval.await()
+            }
+        }
+        sut = createSut()
+
+        val restore = async { sut.initialize() }
+        removing.await()
+        sut.signOut()
+        finishRemoval.complete(Unit)
+        restore.await()
+
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    @Test
     fun `saved profile load waits for initial restoration without a duplicate public read`() = test {
         sut.awaitInitialization()
         val restore = stubSavedSessionRestore()
