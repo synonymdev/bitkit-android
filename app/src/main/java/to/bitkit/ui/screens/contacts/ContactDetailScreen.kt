@@ -130,6 +130,7 @@ private fun Content(
                 profile = currentProfile,
                 tags = uiState.tags,
                 showDeleteAction = showDeleteAction,
+                canPayOrRequest = uiState.canPayOrRequest,
                 onClickEdit = onClickEdit,
                 onClickDelete = onClickDelete,
                 onClickCopy = onClickCopy,
@@ -168,6 +169,7 @@ private fun ContactBody(
     profile: PubkyProfile,
     tags: ImmutableList<String>,
     showDeleteAction: Boolean,
+    canPayOrRequest: Boolean,
     onClickEdit: () -> Unit,
     onClickDelete: () -> Unit,
     onClickCopy: () -> Unit,
@@ -209,21 +211,23 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest) {
+            if (canPayOrRequest && PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_sent,
                     modifier = Modifier.testTag("ContactPay")
                 )
             }
-            val requestDescription = stringResource(R.string.wallet__payment_request_request)
-            ActionButton(
-                onClick = onClickRequest,
-                iconRes = R.drawable.ic_coins,
-                modifier = Modifier
-                    .semantics { contentDescription = requestDescription }
-                    .testTag("ContactRequest")
-            )
+            if (canPayOrRequest) {
+                val requestDescription = stringResource(R.string.wallet__payment_request_request)
+                ActionButton(
+                    onClick = onClickRequest,
+                    iconRes = R.drawable.ic_coins,
+                    modifier = Modifier
+                        .semantics { contentDescription = requestDescription }
+                        .testTag("ContactRequest")
+                )
+            }
             ActionButton(
                 onClick = onClickActivity,
                 iconRes = R.drawable.ic_activity,
@@ -355,6 +359,7 @@ private fun Preview() {
                     status = null,
                 ),
                 tags = persistentListOf("CEO", "Bitcoin"),
+                canPayOrRequest = true,
             ),
             onBackClick = {},
             onClickEdit = {},
