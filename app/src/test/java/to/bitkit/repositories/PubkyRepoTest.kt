@@ -6374,6 +6374,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleteProfileWithSessionRetry on a phone asked to take signing over neither refreshes nor retries`() = test {
+        val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        signerTakeoverNeeded.value = true
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verify(paykitWalletService, never()).deleteAllContacts()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
     fun `deleteProfileWithSessionRetry should return failure when session cannot refresh`() = test {
         val expiredSession = "expired_session"
         authenticateForTesting(publicKey = VALID_SELF_KEY, secret = expiredSession)

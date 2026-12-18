@@ -1362,6 +1362,8 @@ class PubkyRepo @Inject constructor(
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
+        // Signing must move to this phone first: a fresh session changes nothing, so the error is the result.
+        if (initialResult.exceptionOrNull() is PaykitSignerTakeoverNeededError) return@withContext initialResult
 
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (!isStillOn(signIn)) return@withContext Result.failure(PubkyContactError.SignInChanged)
