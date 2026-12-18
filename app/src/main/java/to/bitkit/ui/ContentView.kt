@@ -338,8 +338,10 @@ fun ContentView(
 
                     appViewModel.consumePaymentReceivedInBackground()
 
-                    appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
-                    appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    appWidgetRefreshScheduler.runInBackground {
+                        ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
+                        requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    }
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
                     appViewModel.refreshPrivatePaykitEndpoints()
