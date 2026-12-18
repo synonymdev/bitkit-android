@@ -3717,9 +3717,11 @@ class BackupRepoTest : BaseUnitTest() {
             assertEquals(mapOf("k1" to 5, "k2" to 3), cacheData.value.sparkExitNextFundingIndexes)
             assertEquals(setOf("k1", "k2"), cacheData.value.sparkExitFundingRecoveryPending)
             assertEquals(emptyList(), cacheData.value.sparkSendHashes)
-            verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
-            // A newer rename of a wallet this device holds is applied too, by its time.
-            verifyBlocking(hwWalletStore) { applyRenames(mapOf("w1" to HwWalletRename("Theirs", 9))) }
+            // A newer rename of a wallet this device holds is applied too, by its time, before the added names.
+            inOrder(hwWalletStore) {
+                verifyBlocking(hwWalletStore) { applyRenames(mapOf("w1" to HwWalletRename("Theirs", 9))) }
+                verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+            }
         } finally {
             sut.stopObservingBackups()
         }
@@ -4261,7 +4263,10 @@ class BackupRepoTest : BaseUnitTest() {
 
         sut.performFullRestoreFromLatestBackup()
 
-        verifyBlocking(hwWalletStore) { applyRenames(renames) }
+        inOrder(hwWalletStore) {
+            verifyBlocking(hwWalletStore) { applyRenames(renames) }
+            verifyBlocking(hwWalletStore) { restoreNames(any()) }
+        }
     }
 
     @Test

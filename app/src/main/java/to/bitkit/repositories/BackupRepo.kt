@@ -943,7 +943,7 @@ class BackupRepo @Inject constructor(
         held.filter { theirs ->
             val mine = localTransfers.getValue(theirs.id)
             theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT
-        }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: currentTimeMillis()) }
+        }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
         mergeStoredReservations(
             local = local,
             ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
