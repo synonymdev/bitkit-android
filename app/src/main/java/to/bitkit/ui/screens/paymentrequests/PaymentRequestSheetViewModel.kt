@@ -60,12 +60,6 @@ class PaymentRequestSheetViewModel @Inject constructor(
         private const val TAG = "PaymentRequestSheetViewModel"
 
         /**
-         * A one-input, two-output native SegWit spend: the size a contact payment's review prices, as its amount is
-         * still being typed.
-         */
-        const val ESTIMATED_VBYTES = 141uL
-
-        /**
          * The fee is quoted to this fixed empty address: bitkit-core refuses a quote to the wallet's own address, and
          * a recipient holding no USDT costs the most, so the cap covers any payee.
          */
