@@ -74,6 +74,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     private suspend fun reviewing(sats: ULong = 25_000uL): ContactPaymentViewModel {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(800uL)
         val sut = createSut()
         sut.load(PUBLIC_KEY)
         sut.setAmount(sats)
@@ -198,10 +199,32 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
         verify(requests).payContact(
             PUBLIC_KEY,
-            PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 200_000uL, satsPerVbyte = 7u),
+            PaykitPaymentPlan(
+                PaykitMethodAttempt.Rail.ONCHAIN,
+                amountSats = 200_000uL,
+                satsPerVbyte = 7u,
+                // 800 sats for the picked inputs, and 12 vB at 7 sat/vB for a P2TR or P2WSH payee output.
+                savingsFeeCapSats = 884uL,
+            ),
             null,
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a savings fee above the one shown pays nothing and shows the new fee`() = test {
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+        // Shown before Pay: 7 sat/vB times the 141 vB estimate.
+        assertEquals(987uL, sut.uiState.value.estimatedFeeSats)
+
+        stubSavingsFee(1_000uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertEquals(1_084uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test
@@ -237,7 +260,12 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
         verify(requests).payContact(
             PUBLIC_KEY,
-            PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 25_000uL, satsPerVbyte = 7u),
+            PaykitPaymentPlan(
+                PaykitMethodAttempt.Rail.ONCHAIN,
+                amountSats = 25_000uL,
+                satsPerVbyte = 7u,
+                savingsFeeCapSats = 884uL,
+            ),
             ONCHAIN,
             emptyList(),
         )
@@ -292,5 +320,11 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         assertTrue(ContactPaymentRefusal.offersPublicEndpoints(ContactPaymentRefusal.CLOCK_BEHIND))
         assertTrue(ContactPaymentRefusal.offersPublicEndpoints("no_destination"))
         assertFalse(ContactPaymentRefusal.offersPublicEndpoints("cancelled"))
+    }
+
+    private suspend fun stubSavingsFee(feeSats: ULong) {
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(feeSats))
     }
 }
