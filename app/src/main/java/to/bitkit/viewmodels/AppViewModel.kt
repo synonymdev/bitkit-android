@@ -2395,7 +2395,8 @@ class AppViewModel @Inject constructor(
         pubkyRepo.backupStateVersion,
         pubkyRepo.identityRefreshVersion,
     ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        // Kept current while Home is away, so it never comes back to a stale answer.
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private fun observePaymentRequests() {
         // Every change presents a new payable request when nothing else is on screen, as master does after each
