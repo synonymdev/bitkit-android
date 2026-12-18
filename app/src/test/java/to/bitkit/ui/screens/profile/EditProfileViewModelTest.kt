@@ -563,7 +563,9 @@ class EditProfileViewModelTest : BaseUnitTest() {
         } else {
             whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
         }
-        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(TEST_PUBLIC_KEY))
+        // A deferred restore clears the published key with the sign-in; the stored identity's key stays readable.
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(signIn?.publicKey))
+        whenever { pubkyRepo.storedIdentityPublicKey() }.thenReturn(TEST_PUBLIC_KEY)
         whenever(pubkyRepo.signIn).thenReturn(this.signIn)
 
         return EditProfileViewModel(
