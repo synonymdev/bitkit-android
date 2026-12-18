@@ -4,6 +4,8 @@ import com.synonym.bitkitcore.UsdtException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 import java.io.IOException
 import kotlin.test.assertContentEquals
@@ -108,6 +110,18 @@ class UsdtRecoveryBackupStoreTest {
         assertEquals(2, restored.size)
         val wallet = """{"identity":"42161:0x1111111111111111111111111111111111111111","transfers":[]}"""
         assertEquals(setOf(wallet), restored.map { it.usdtWallet }.toSet())
+    }
+
+    @Test
+    fun `a record still carries an empty paykit state, which 3_2_0 requires`() = runTest {
+        val remote = mutableMapOf<String, ByteArray>()
+        store(remote).persist("signed")
+
+        val record = Json.parseToJsonElement(remote.values.single().decodeToString()).jsonObject
+        assertEquals(
+            Json.parseToJsonElement("""{"attempts":[],"receipts":[]}"""),
+            record["paykitUsdtState"],
+        )
     }
 
     private fun store(remote: MutableMap<String, ByteArray>) = UsdtRecoveryBackupStore(
