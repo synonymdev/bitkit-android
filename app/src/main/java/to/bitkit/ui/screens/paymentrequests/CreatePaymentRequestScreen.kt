@@ -790,7 +790,7 @@ internal fun PaymentRequestSentContent(
                     contact = contact,
                     amount = sent.paykitAmount,
                     subtitle = sent.note,
-                    status = stringResource(PaymentRequestDisplay.statusRes(sent.status)),
+                    status = stringResource(PaymentRequestDisplay.statusRes(sent)),
                     modifier = Modifier.testTag("PaymentRequestSentCard"),
                 )
                 VerticalSpacer(16.dp)
