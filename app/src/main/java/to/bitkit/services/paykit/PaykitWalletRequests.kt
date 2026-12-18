@@ -340,8 +340,7 @@ class PaykitWalletRequests internal constructor(
             // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
             // the order to its record.
             if (isNeverSent(error)) {
-                runCatching { mutateOrders(wallet) { orders -> orders.filterNot { it.id == order.id } } }
-                    .onSuccess { isDropped -> if (isDropped) notifyChanged() }
+                runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
             }
             throw error
         }
@@ -514,6 +513,16 @@ class PaykitWalletRequests internal constructor(
         val changed = change(current)
         // Only while [wallet] is still the open one, checked under the lock the store's deletion takes.
         (changed != current).also { if (it) orders.save(changed) { wallet() === wallet } }
+    }
+
+    // A shutdown clears the open wallet before it closes the one sending, so the unsent order is dropped while its file
+    // still holds it, whether or not that wallet is still open: only the file it was saved to holds its random ID.
+    private fun dropUnsent(order: PaykitSentRequest): Boolean = synchronized(ordersLock) {
+        val current = orders.load()
+        val changed = current.filterNot { it.id == order.id }
+        (changed != current).also { isDropped ->
+            if (isDropped) orders.save(changed) { orders.load().any { it.id == order.id } }
+        }
     }
 
     private fun isNeverSent(error: Throwable): Boolean = when (error) {
