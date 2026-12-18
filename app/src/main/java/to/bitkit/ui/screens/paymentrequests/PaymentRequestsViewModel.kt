@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
@@ -65,8 +66,14 @@ class PaymentRequestsViewModel @Inject constructor(
         viewModelScope.launch {
             // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
             pubkyRepo.awaitInitialization()
-            val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
+            // Checked again on every sign-in change and after each teardown, as Home's bell is.
+            combine(
+                pubkyRepo.signIn,
+                pubkyRepo.backupStateVersion,
+                pubkyRepo.identityRefreshVersion,
+            ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }.collect { isRing ->
+                _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
+            }
         }
     }
 
