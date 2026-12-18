@@ -52,7 +52,7 @@ fun RecoveryModeScreen(
     ) {
         Content(
             uiState = uiState,
-            isChannelMigrationPending = uiState.showWipeConfirmation && appViewModel.isChannelMigrationPending(),
+            isChannelMigrationPending = appViewModel::isChannelMigrationPending,
             onExportLogs = recoveryViewModel::onExportLogs,
             onShowSeed = {
                 if (uiState.isPinEnabled) {
@@ -104,7 +104,7 @@ fun RecoveryModeScreen(
 @Composable
 private fun Content(
     uiState: RecoveryUiState,
-    isChannelMigrationPending: Boolean,
+    isChannelMigrationPending: suspend () -> Boolean,
     onExportLogs: () -> Unit,
     onShowSeed: () -> Unit,
     onContactSupport: () -> Unit,
@@ -196,7 +196,7 @@ private fun Preview() {
     AppThemeSurface {
         Content(
             uiState = RecoveryUiState(),
-            isChannelMigrationPending = false,
+            isChannelMigrationPending = { false },
             onExportLogs = {},
             onShowSeed = {},
             onContactSupport = {},

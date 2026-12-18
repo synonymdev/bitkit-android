@@ -40,7 +40,7 @@ import to.bitkit.ui.theme.Colors
 
 @Composable
 fun WipeGateScreen(
-    isChannelMigrationPending: () -> Boolean,
+    isChannelMigrationPending: suspend () -> Boolean,
     modifier: Modifier = Modifier,
     viewModel: WipeGateViewModel = hiltViewModel(),
 ) {
@@ -64,7 +64,7 @@ internal fun WipeGateContent(
     onConfirmReset: () -> Unit,
     onClickExportLogs: () -> Unit,
     modifier: Modifier = Modifier,
-    isChannelMigrationPending: () -> Boolean = { false },
+    isChannelMigrationPending: suspend () -> Boolean = { false },
 ) {
     // The launch check is quick, so the gate stays blank rather than flash a message
     if (uiState.mode == WipeGateMode.CHECKING) {
@@ -76,7 +76,7 @@ internal fun WipeGateContent(
         return
     }
 
-    var pendingChannelsAtReset by remember { mutableStateOf<Boolean?>(null) }
+    var showResetDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -158,7 +158,7 @@ internal fun WipeGateContent(
             VerticalSpacer(16.dp)
             SecondaryButton(
                 text = stringResource(R.string.security__reset_button_reset),
-                onClick = { pendingChannelsAtReset = isChannelMigrationPending() },
+                onClick = { showResetDialog = true },
                 testTag = "WipeGateReset",
             )
         }
@@ -174,14 +174,14 @@ internal fun WipeGateContent(
         VerticalSpacer(16.dp)
     }
 
-    pendingChannelsAtReset?.let { pending ->
+    if (showResetDialog) {
         ResetWalletDialog(
-            isChannelMigrationPending = pending,
+            isChannelMigrationPending = isChannelMigrationPending,
             onConfirm = {
-                pendingChannelsAtReset = null
+                showResetDialog = false
                 onConfirmReset()
             },
-            onDismiss = { pendingChannelsAtReset = null },
+            onDismiss = { showResetDialog = false },
         )
     }
 }

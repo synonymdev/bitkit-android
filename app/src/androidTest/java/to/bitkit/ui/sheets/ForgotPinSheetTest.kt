@@ -4,11 +4,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Rule
 import org.junit.Test
 import to.bitkit.R
@@ -38,13 +41,14 @@ class ForgotPinSheetTest {
         val reset = context.getString(R.string.security__pin_forgot_reset)
         val overlay = BottomSheetOverlayState()
         val visible = mutableStateOf(true)
+        val channelCheck = CompletableDeferred<Boolean>()
         var resets = 0
         compose.setContent {
             AppThemeSurface {
                 CompositionLocalProvider(LocalBottomSheetOverlayState provides overlay) {
                     if (visible.value) {
                         ForgotPinSheet(
-                            isChannelMigrationPending = pending,
+                            isChannelMigrationPending = { channelCheck.await() },
                             onDismiss = { visible.value = false },
                             onResetClick = { resets++ },
                         )
@@ -54,6 +58,9 @@ class ForgotPinSheetTest {
             }
         }
 
+        compose.onNodeWithText(reset).assertIsNotEnabled()
+        channelCheck.complete(pending)
+        compose.onNodeWithText(reset).assertIsEnabled()
         compose.onNodeWithText(if (pending) "$description\n\n$warning" else description).assertIsDisplayed()
         compose.onNodeWithText(reset).assertIsDisplayed()
         if (pending) {

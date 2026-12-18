@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -74,6 +75,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @Serializable
 internal data class RNMigrationRetrySchedule(val attemptedAtMillis: Long, val delayMillis: Long) {
@@ -121,6 +123,9 @@ class MigrationService internal constructor(
 
         /** Set once a node start took the channels of the RN app's channel files, then no longer their only copy. */
         private const val RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY = "rnLocalChannelDataConsumed"
+
+        /** Show the warning if the migration store cannot confirm the handoff in time. */
+        private val CHANNEL_CHECK_TIMEOUT = 3.seconds
 
         private const val OPENING_CURLY_BRACE = "{"
         private const val MMKV_ROOT = "persist:root"
@@ -195,6 +200,12 @@ class MigrationService internal constructor(
         runSuspendCatching {
             rnMigrationStore.edit { it[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] = "true" }
         }.onFailure { Logger.warn("Failed to record that the node took the RN channel files", it, context = TAG) }
+    }
+
+    suspend fun shouldWarnAboutChannelsOnReset(): Boolean {
+        if (peekPendingChannelMigration() != null) return true
+        if (!hasRNLdkData()) return false
+        return withTimeoutOrNull(CHANNEL_CHECK_TIMEOUT) { !hasTakenLocalChannels() } ?: true
     }
 
     fun peekPendingChannelMigration(): PendingChannelMigration? = pendingChannelMigration
@@ -1357,16 +1368,17 @@ class MigrationService internal constructor(
         return secretsRemoved
     }
 
+    private suspend fun hasTakenLocalChannels(): Boolean = runSuspendCatching {
+        val preferences = rnMigrationStore.data.first()
+        preferences[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] == "true" &&
+            preferences[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] == "true" &&
+            peekPendingChannelMigration() == null
+    }.getOrDefault(false)
+
     private suspend fun removeTakenLegacyChannelFiles() {
         // A store that cannot be read holds no evidence, so it keeps the files too
-        val isLocalChannelDataConsumed = runSuspendCatching {
-            val preferences = rnMigrationStore.data.first()
-            preferences[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] == "true" &&
-                preferences[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] == "true" &&
-                peekPendingChannelMigration() == null
-        }.getOrDefault(false)
         val rnLdkDir = File(context.filesDir, "ldk")
-        if (!isLocalChannelDataConsumed) {
+        if (!hasTakenLocalChannels()) {
             if (rnLdkDir.exists()) Logger.warn("Kept the RN channel files, which no node start took", context = TAG)
             return
         }

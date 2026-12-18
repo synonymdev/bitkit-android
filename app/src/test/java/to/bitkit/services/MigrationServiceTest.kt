@@ -12,8 +12,11 @@ import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -27,6 +30,7 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import kotlin.test.assertEquals
@@ -37,6 +41,50 @@ import kotlin.test.assertTrue
 class MigrationServiceTest : BaseUnitTest() {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `reset still warns after restart until a node takes the local channels`() = test {
+        withLegacyAppData { service, store, keyStore ->
+            service.migrateLdkData().getOrThrow()
+            store.edit {
+                it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
+                it[stringPreferencesKey(MigrationService.RN_MIGRATION_CHECKED_KEY)] = "true"
+            }
+            assertTrue(service.shouldWarnAboutChannelsOnReset())
+
+            val restarted = legacyService(store, keyStore)
+            assertTrue(restarted.isMigrationChecked())
+            assertNull(restarted.peekPendingChannelMigration())
+            assertTrue(restarted.shouldWarnAboutChannelsOnReset())
+            assertNull(restarted.peekPendingChannelMigration())
+
+            restarted.migrateLdkData().getOrThrow()
+            restarted.consumePendingChannelMigration()
+            assertTrue(restarted.hasRNLdkData())
+            val afterStart = legacyService(store, keyStore)
+            assertFalse(withContext(Dispatchers.IO) { afterStart.shouldWarnAboutChannelsOnReset() })
+        }
+    }
+
+    @Test
+    fun `reset warns if evidence of a channel handoff is unreadable or stalls`() = test {
+        withLegacyAppData { _, _, keyStore ->
+            val store = mock<DataStore<Preferences>>()
+            val service = legacyService(store, keyStore)
+            whenever(store.data).thenReturn(flow { throw IOException() })
+            assertTrue(service.shouldWarnAboutChannelsOnReset())
+            whenever(store.data).thenReturn(flow { awaitCancellation() })
+            assertTrue(service.shouldWarnAboutChannelsOnReset())
+        }
+    }
+
+    @Test
+    fun `reset does not warn on a fresh install without legacy channels`() = test {
+        withLegacyAppData { service, _, _ ->
+            assertTrue(rnLdkDir.deleteRecursively())
+            assertFalse(service.shouldWarnAboutChannelsOnReset())
+        }
+    }
 
     @Test
     fun `wipe removes the legacy seed, app state and the channel files a node start took`() = test {
@@ -208,23 +256,26 @@ class MigrationServiceTest : BaseUnitTest() {
         File(rnMmkvDir, "mmkv.default").apply { parentFile?.mkdirs() }.writeText("state")
         File(rnLdkDir, "wallet0bitcoinRegtestldkaccountv3/channel_manager.bin").apply { parentFile?.mkdirs() }
             .writeText("manager")
-        val context = mock<Context>()
-        whenever(context.applicationContext).thenReturn(context)
-        whenever(context.filesDir).thenReturn(temporaryFolder.root)
         val keyStore = mock<KeyStore>()
         whenever(keyStore.containsAlias(any())).thenReturn(true)
         val storeFile = File(temporaryFolder.root, "rn_migration.preferences_pb")
         val job = SupervisorJob()
         val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { storeFile }
-        val service = MigrationService(
+        try {
+            block(legacyService(store, keyStore), store, keyStore)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    private fun legacyService(store: DataStore<Preferences>, keyStore: KeyStore): MigrationService {
+        val context = mock<Context>()
+        whenever(context.applicationContext).thenReturn(context)
+        whenever(context.filesDir).thenReturn(temporaryFolder.root)
+        return MigrationService(
             context, mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(),
             rnMigrationStore = store,
             androidKeyStore = { keyStore },
         )
-        try {
-            block(service, store, keyStore)
-        } finally {
-            job.cancelAndJoin()
-        }
     }
 }

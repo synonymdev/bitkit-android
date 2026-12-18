@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -29,13 +31,14 @@ import to.bitkit.ui.theme.AppThemeSurface
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForgotPinSheet(
-    isChannelMigrationPending: Boolean,
+    isChannelMigrationPending: suspend () -> Boolean,
     onDismiss: () -> Unit,
     onResetClick: () -> Unit,
 ) {
+    val pending by produceState<Boolean?>(null) { value = isChannelMigrationPending() }
     BottomSheet(onDismissRequest = onDismiss) {
         Content(
-            isChannelMigrationPending = isChannelMigrationPending,
+            isChannelMigrationPending = pending,
             onBackClick = onDismiss,
             onResetClick = {
                 onDismiss()
@@ -47,7 +50,7 @@ fun ForgotPinSheet(
 
 @Composable
 private fun Content(
-    isChannelMigrationPending: Boolean,
+    isChannelMigrationPending: Boolean?,
     modifier: Modifier = Modifier,
     onBackClick: (() -> Unit)? = null,
     onResetClick: () -> Unit,
@@ -73,7 +76,7 @@ private fun Content(
         ) {
             ResetWalletDescription(
                 description = stringResource(R.string.security__pin_forgot_text),
-                isChannelMigrationPending = isChannelMigrationPending,
+                isChannelMigrationPending = isChannelMigrationPending == true,
                 modifier = Modifier.testTag("ForgotPIN")
             )
 
@@ -88,6 +91,7 @@ private fun Content(
 
         PrimaryButton(
             text = stringResource(R.string.security__pin_forgot_reset),
+            enabled = isChannelMigrationPending != null,
             onClick = onResetClick,
         )
 

@@ -99,6 +99,7 @@ class PinAndResetTest {
         val recovery: RecoveryViewModel = mock()
         val state = MutableStateFlow(RecoveryUiState())
         whenever(recovery.uiState).thenReturn(state)
+        whenever { app.isChannelMigrationPending() }.thenReturn(false, true)
         compose.setContent {
             AppThemeSurface {
                 RecoveryModeScreen(appViewModel = app, settingsViewModel = settings, recoveryViewModel = recovery)
@@ -112,7 +113,6 @@ class PinAndResetTest {
         state.update { it.copy(showWipeConfirmation = false) }
         compose.onNodeWithTag("DialogCancel").assertDoesNotExist()
 
-        whenever(app.isChannelMigrationPending()).thenReturn(true)
         state.update { it.copy(showWipeConfirmation = true) }
         compose.onNodeWithText("$description\n\n$warning").assertExists()
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())

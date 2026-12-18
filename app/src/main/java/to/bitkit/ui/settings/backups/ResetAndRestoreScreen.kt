@@ -48,18 +48,14 @@ fun ResetAndRestoreScreen(
     val app = appViewModel ?: return
     val wallet = walletViewModel ?: return
     var showDialog by remember { mutableStateOf(false) }
-    var isChannelMigrationPending by remember { mutableStateOf(false) }
     val isWiping by wallet.isWiping.collectAsStateWithLifecycle()
 
     Content(
         showConfirmDialog = showDialog,
-        isChannelMigrationPending = isChannelMigrationPending,
+        isChannelMigrationPending = app::isChannelMigrationPending,
         isWiping = isWiping,
         onClickBackup = { app.showSheet(Sheet.Backup()) },
-        onClickReset = {
-            isChannelMigrationPending = app.isChannelMigrationPending()
-            showDialog = true
-        },
+        onClickReset = { showDialog = true },
         onResetConfirm = {
             showDialog = false
             wallet.wipeWallet(WipeReason.USER_RESET)
@@ -72,7 +68,7 @@ fun ResetAndRestoreScreen(
 @Composable
 private fun Content(
     showConfirmDialog: Boolean,
-    isChannelMigrationPending: Boolean,
+    isChannelMigrationPending: suspend () -> Boolean,
     isWiping: Boolean,
     onClickBackup: () -> Unit,
     onClickReset: () -> Unit,
@@ -160,7 +156,7 @@ private fun Preview() {
     AppThemeSurface {
         Content(
             showConfirmDialog = false,
-            isChannelMigrationPending = false,
+            isChannelMigrationPending = { false },
             isWiping = false,
             onClickBackup = {},
             onClickReset = {},
@@ -177,7 +173,7 @@ private fun PreviewDialog() {
     AppThemeSurface {
         Content(
             showConfirmDialog = true,
-            isChannelMigrationPending = false,
+            isChannelMigrationPending = { false },
             isWiping = false,
             onClickBackup = {},
             onClickReset = {},
