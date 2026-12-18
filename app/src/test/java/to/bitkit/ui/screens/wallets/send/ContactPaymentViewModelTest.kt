@@ -271,6 +271,75 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings fee unquoted when the review opened leaves pay on and quoting failing again pays nothing`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node starting")))
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.savingsFeeSats)
+        assertTrue(sut.uiState.value.canPay)
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertNull(sut.uiState.value.savingsFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+        assertTrue(sut.uiState.value.canPay)
+    }
+
+    @Test
+    fun `pay after a failed fee rate and quote fetches the rate and shows the fee without paying`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("offline")), Result.success(7uL))
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.plan)
+        assertTrue(sut.uiState.value.canPay)
+
+        stubSavingsFee(1_071uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertEquals(7u, sut.uiState.value.satsPerVbyte)
+        assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+    }
+
+    @Test
+    fun `a second pay after the fee was quoted on pay is sent held to it`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node starting")))
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+        stubSavingsFee(1_071uL)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            eq(PUBLIC_KEY),
+            argThat { savingsFeeCapSats == 1_071uL },
+            anyOrNull(),
+            any(),
+        )
+    }
+
+    @Test
     fun `a savings fee that rose while the PIN was open pays nothing and shows the new fee`() = test {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))

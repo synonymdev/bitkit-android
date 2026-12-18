@@ -173,6 +173,9 @@ class ContactPaymentViewModel @Inject constructor(
     fun pay() {
         val state = _uiState.value
         if (state.isPaying || state.step != ContactPaymentStep.REVIEW || state.publicKey == null) return
+        if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
+            return quoteUnquotedSavingsFee(state)
+        }
         if (state.plan == null) return
         confirmed.clear()
         // Busy from the tap, so neither a second tap nor Back runs beside the payment check.
@@ -192,6 +195,41 @@ class ContactPaymentViewModel @Inject constructor(
         }
     }
 
+    // A savings fee that couldn't be quoted when the review opened, as while the node started, is quoted now (with the
+    // fee rate, if that failed too) and shown for review; the next Pay pays it.
+    private fun quoteUnquotedSavingsFee(state: ContactPaymentUiState) {
+        savingsQuoteJob?.cancel()
+        _uiState.update { it.copy(isPaying = true) }
+        viewModelScope.launch {
+            val fee = state.satsPerVbyte?.toULong()?.let { PaykitSavingsFee.quote(lightningRepo, state.sats, it) }
+                ?: quoteWithFreshRate(state)
+            if (fee == null) showFeeQuoteFailed()
+            _uiState.update {
+                if (it.sats == state.sats && fee != null) {
+                    it.copy(savingsFeeSats = fee, isPaying = false)
+                } else {
+                    it.copy(isPaying = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun quoteWithFreshRate(state: ContactPaymentUiState): ULong? {
+        if (state.satsPerVbyte != null) return null
+        val speed = settingsStore.data.first().defaultTransactionSpeed
+        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
+        _uiState.update {
+            if (it.publicKey == state.publicKey) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
+        }
+        return PaykitSavingsFee.quote(lightningRepo, state.sats, rate)
+    }
+
+    private suspend fun showFeeQuoteFailed() = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = context.getString(R.string.wallet__payment_fee_quote_failed),
+    )
+
     /**
      * Quotes a savings payment from the inputs coin selection picks, and holds it to that fee. A fee above the one
      * shown is shown instead, and nothing is paid.
@@ -204,11 +242,7 @@ class ContactPaymentViewModel @Inject constructor(
         val fee = PaykitSavingsFee.quote(lightningRepo, state.sats, rate.toULong())
         if (fee == null) {
             // Unquoted now, as while the node restarts: the fee shown stays, and Pay can be tried again.
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.common__error),
-                description = context.getString(R.string.wallet__payment_fee_quote_failed),
-            )
+            showFeeQuoteFailed()
             return null
         }
         if (fee <= shown) return state.copy(savingsFeeSats = fee)
@@ -352,7 +386,7 @@ data class ContactPaymentUiState(
     val option: PaymentRequestPayOption? = null,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val satsPerVbyte: UInt? = null,
-    /** The savings fee quoted from the inputs coin selection picks, once Pay quoted it. */
+    /** The savings fee quoted from the inputs coin selection picks, once the review or Pay quoted it. */
     val savingsFeeSats: ULong? = null,
     /** The most paying an on-chain endpoint from spending costs, as shown for review. */
     val spendingOnchainFeeSats: ULong? = null,
@@ -366,6 +400,9 @@ data class ContactPaymentUiState(
 ) {
     /** While a pay or payment check runs, so the sheet can't be dismissed under it. */
     val isLocked: Boolean get() = isPaying || authorization != null
+
+    /** Whether Pay can be tapped: a savings payment whose fee or rate isn't quoted yet quotes them on Pay. */
+    val canPay: Boolean get() = plan != null || (sats != 0uL && option == PaymentRequestPayOption.SAVINGS)
 
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?
