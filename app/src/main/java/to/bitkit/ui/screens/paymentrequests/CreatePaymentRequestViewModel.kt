@@ -56,7 +56,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val usdtPreferences: UsdtPreferencesRepo,
     private val activityRepo: ActivityRepo,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreatePaymentRequestViewModel"
@@ -67,12 +67,16 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
 
-    /** Whether Receive offers a request to a contact: Paykit payments on and someone to ask. */
+    /**
+     * Whether Receive offers a request to a contact: Paykit payments on, someone to ask, and an identity that isn't
+     * Pubky Ring's, which has no Paykit wallet to send from.
+     */
     val canRequestFromContacts: StateFlow<Boolean> = combine(
         settingsStore.isPaykitEnabled,
         contacts,
     ) { enabled, list ->
-        PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(enabled) && list.isNotEmpty()
+        PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(enabled) && list.isNotEmpty() &&
+            !pubkyRepo.isRingAdoptedIdentity()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIPTION_TIMEOUT_MS), false)
 
     private val _uiState = MutableStateFlow(CreatePaymentRequestUiState())
