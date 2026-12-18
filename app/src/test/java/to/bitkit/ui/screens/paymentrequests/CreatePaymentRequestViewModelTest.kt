@@ -24,6 +24,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -53,6 +54,8 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn flowOf(false) }
 
+    private val activityRepo = mock<ActivityRepo>()
+
     private fun createSut() = CreatePaymentRequestViewModel(
         context = context,
         requests = requests,
@@ -60,7 +63,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         walletRepo = walletRepo,
         settingsStore = settingsStore,
         usdtPreferences = usdtPreferences,
-        cacheStore = mock(),
+        activityRepo = activityRepo,
         pubkyRepo = pubkyRepo,
     )
 
@@ -83,6 +86,27 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
         verify(walletRepo, never()).newAddress()
         assertEquals(sent, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a note too long for the invoice description is kept for the payment that pays it`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
+            PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
+        )
+        // 220 three-byte characters: within the note's length, past the invoice description's 639 bytes.
+        val note = "支".repeat(220)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.setNote(note)
+        sut.toggleRail(PaymentRequestRail.Savings)
+
+        sut.send()
+        advanceUntilIdle()
+
+        verify(lightningRepo).createInvoice(anyOrNull(), eq(""), any(), any())
+        verify(activityRepo).keepRequestNote(INVOICE, note)
     }
 
     @Test
