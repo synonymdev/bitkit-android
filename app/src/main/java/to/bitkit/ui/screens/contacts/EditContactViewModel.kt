@@ -10,6 +10,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -57,32 +59,38 @@ class EditContactViewModel @Inject constructor(
 
     private var hasEdits = false
 
+    // The sign-in whose contact the screen shows: a save or delete belongs to it, never to one made since.
+    private var contactSignIn: PubkySignIn? = null
+
+    // The sign-in the last load ran under, so a contact that arrives after it is missing belongs to it too.
+    private var loadSignIn: PubkySignIn? = null
+    private var contactLoad: Job? = null
+
     init {
         observeContactUpdates()
         retryLoadContact()
     }
 
     fun retryLoadContact() {
-        viewModelScope.launch {
+        contactLoad?.cancel()
+        contactLoad = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
                     isMissing = false,
                 )
             }
-
-            val cachedContact = pubkyRepo.contacts.value.matchingContact()
-            if (cachedContact != null) {
-                applyResolvedContact(cachedContact)
-                return@launch
-            }
-
+            // A relaunch onto this screen restores the session first; the sign-in is known only after it.
+            pubkyRepo.awaitInitialization()
+            // The load belongs to this sign-in: one that ends during it leaves nothing of its contact on screen.
+            val signIn = pubkyRepo.currentSignIn()
+            loadSignIn = signIn
             // Opens the wallet that holds the contacts when needed, as after a relaunch onto this screen.
-            pubkyRepo.loadContacts()
+            if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
 
-            val refreshedContact = pubkyRepo.contacts.value.matchingContact()
-            if (refreshedContact != null) {
-                applyResolvedContact(refreshedContact)
+            val contact = pubkyRepo.contacts.value.matchingContact()
+            if (contact != null) {
+                applyResolvedContact(contact, signIn)
                 return@launch
             }
 
@@ -102,16 +110,29 @@ class EditContactViewModel @Inject constructor(
                 .map { contacts -> contacts.matchingContact() }
                 .filterNotNull()
                 .distinctUntilChanged()
-                .collectLatest { if (!_uiState.value.isLoading && !hasEdits) applyContact(it) }
+                .collectLatest {
+                    // Only for the sign-in the contact loaded under: a contact of one made since never shows here.
+                    val signIn = contactSignIn ?: loadSignIn ?: return@collectLatest
+                    val isStale = pubkyRepo.currentSignIn() != signIn
+                    if (_uiState.value.isLoading || hasEdits || isStale) return@collectLatest
+                    applyContact(it, signIn)
+                }
         }
     }
 
-    private suspend fun applyResolvedContact(contact: PubkyProfile) {
+    private suspend fun applyResolvedContact(contact: PubkyProfile, signIn: PubkySignIn?) {
         pubkyRepo.resolvePendingContactProfile(publicKey)
-        applyContact(pubkyRepo.contacts.value.matchingContact() ?: contact)
+        // Signed out, as during a sign-out's teardown, the contacts still listed are the leaving identity's.
+        if (signIn == null || pubkyRepo.currentSignIn() != signIn) {
+            Logger.info("Dropped a contact load after the Pubky sign-in changed", context = TAG)
+            _uiState.update { it.copy(isLoading = false, isMissing = true) }
+            return
+        }
+        applyContact(pubkyRepo.contacts.value.matchingContact() ?: contact, signIn)
     }
 
-    private fun applyContact(contact: PubkyProfile) {
+    private fun applyContact(contact: PubkyProfile, signIn: PubkySignIn?) {
+        contactSignIn = signIn
         _uiState.update {
             it.copy(
                 name = contact.name,
@@ -211,9 +232,10 @@ class EditContactViewModel @Inject constructor(
     fun save() {
         val state = _uiState.value
         if (state.isBusy) return
-        val signIn = pubkyRepo.currentSignIn() ?: return
+        val signIn = contactSignIn ?: return
+        // Before the launch, so a second tap that runs first finds the save under way.
+        _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true) }
             pubkyRepo.updateContact(
                 signIn = signIn,
                 publicKey = publicKey,
@@ -230,7 +252,8 @@ class EditContactViewModel @Inject constructor(
                 )
                 _effects.emit(EditContactEffect.SaveSuccess)
             }.onFailure {
-                if (pubkyRepo.isCurrent(signIn)) {
+                // A sign-out, or a profile deletion under way, ends the save quietly, as a delete.
+                if (it != PubkyContactError.SignInChanged && pubkyRepo.isCurrent(signIn)) {
                     Logger.error("Failed to save contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
@@ -251,9 +274,11 @@ class EditContactViewModel @Inject constructor(
 
     fun deleteContact() {
         if (_uiState.value.isBusy) return
+        val signIn = contactSignIn ?: return
+        // Before the launch, so a second tap that runs first finds the delete under way.
+        _uiState.update { it.copy(showDeleteDialog = false, isDeleting = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(showDeleteDialog = false, isDeleting = true) }
-            pubkyRepo.removeContact(publicKey)
+            pubkyRepo.removeContact(publicKey, signIn)
                 .onSuccess {
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,

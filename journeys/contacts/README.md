@@ -34,11 +34,3 @@ contact again. Deleted contact screens must not remain in Back history.
 
 `delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
 the Contact deleted toast, then Contacts.
-
-The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
-`import-friend-count.xml`) cannot run on Paykit v0.2: no screen leads to the follows import any more
-(the Pubky choice screen goes to Profile, and Ring identities cannot use contacts). They are kept for
-when the import comes back.
-
-`import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one
-follow, "N friends" otherwise, and the locale's own forms in Russian.

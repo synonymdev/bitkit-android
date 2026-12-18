@@ -20,8 +20,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -59,7 +57,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
-import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -89,7 +87,7 @@ class WalletViewModel @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val nodeServiceFgState: NodeServiceFgState,
-    private val paykitWalletService: PaykitWalletService,
+    private val paykitWalletStarter: PaykitWalletStarter,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
@@ -364,19 +362,6 @@ class WalletViewModel @Inject constructor(
         checkAndPerformRNMigration()
         collectStates()
         observeNetworkState()
-        startPaykitWalletWhenReady()
-    }
-
-    private fun startPaykitWalletWhenReady() = viewModelScope.launch(bgDispatcher) {
-        // The wallet uses the identity's session, so it opens once both the node runs and the session is active,
-        // in either order: an offline cold start, or an identity created or restored while the node runs. Each new
-        // sign-in, of the same key too, and each node start starts it again; a start they overtake is cancelled.
-        combine(
-            lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
-            pubkyRepo.signIn,
-        ) { isRunning, signIn -> signIn.takeIf { isRunning } }
-            .distinctUntilChanged()
-            .collectLatest { if (it != null) paykitWalletService.start() }
     }
 
     private fun observeNetworkState() = viewModelScope.launch(bgDispatcher) {
@@ -767,6 +752,7 @@ class WalletViewModel @Inject constructor(
 
     fun start(walletIndex: Int = 0) {
         isStopRequested = false
+        paykitWalletStarter.onForeground()
         // Cancel before the guards: a start that short-circuits never reaches LightningRepo.start,
         // so a stop deferred by an earlier background would fire while the app is foregrounded.
         lightningRepo.cancelPendingStop()

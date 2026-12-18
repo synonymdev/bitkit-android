@@ -15,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -261,16 +262,27 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
-    fun `a spark withdrawal that closed unsent fails and stays failed`() = runTest {
+    fun `a lookup during a spark withdrawal's prepare writes nothing`() = runTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
-        stubWithdraw(Result.success("spark-payment-id"))
-        assertFailsWith<PaykitRailInDoubt> { send() }
         whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unsent)
+        var duringPrepare: PaykitRailOnchainStatus? = null
+        var savedBefore: PaykitRailOnchainSend? = null
+        whenever(
+            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            savedBefore = sends().send(ATTEMPT)
+            duringPrepare = spending().status(ATTEMPT)
+            Result.success("spark-payment-id")
+        }
 
-        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
-        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unknown)
-        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        assertEquals(PaykitRailOnchainStatus.Failed, duringPrepare)
+        assertEquals(checkNotNull(savedBefore), sends().send(ATTEMPT))
+        // Sent once Spark has its txid: the read during the prepare left no mark that ends it unpaid.
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Sent(TXID))
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), spending().status(ATTEMPT))
     }
 
     @Test

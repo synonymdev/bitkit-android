@@ -94,16 +94,6 @@
     <string name="contacts__edit_contact_title">Contact Bewerken</string>
     <string name="contacts__edit_public_note">Let op: contactgegevens worden opgeslagen in openbare bestanden. Wijzigingen die u in Bitkit aan een contact maakt, werken hun profiel niet bij.</string>
     <string name="contacts__edit_save_error">Contact opslaan mislukt</string>
-    <string name="contacts__import_all">Alles importeren</string>
-    <string name="contacts__import_overview_headline">Gevonden:\n&lt;accent&gt;profiel &amp; contacten&lt;/accent&gt;</string>
-    <string name="contacts__import_overview_subtitle">Bitkit heeft profiel- en contactgegevens gevonden die gekoppeld zijn aan pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
-    <string name="contacts__import_select">Selecteren</string>
-    <string name="contacts__import_select_all">Alles selecteren</string>
-    <string name="contacts__import_select_headline">Selecteer\n&lt;accent&gt;contacten&lt;/accent&gt;</string>
-    <string name="contacts__import_select_none">Niets selecteren</string>
-    <string name="contacts__import_select_subtitle">Selecteer welke vrienden u wilt importeren.</string>
-    <string name="contacts__import_selected_count">%1$d geselecteerd</string>
-    <string name="contacts__import_title">Importeren</string>
     <string name="contacts__intro_add_contact">Contact toevoegen</string>
     <string name="contacts__intro_description">Betaal uw contacten met één tik. Verstuur betalingen direct, naar iedereen, overal.</string>
     <string name="contacts__intro_title">Dynamische\n&lt;accent&gt;contacten&lt;/accent&gt;</string>
@@ -611,9 +601,6 @@
     <string name="profile__create_nav_title">Profiel aanmaken</string>
     <string name="profile__edit_nav_title">Profiel Bewerken</string>
     <string name="profile__nav_title">Profiel</string>
-    <string name="profile__pay_contacts_description">Gebruik Bitkit met uw contacten om direct betalingen te versturen, altijd en overal.</string>
-    <string name="profile__pay_contacts_headline">Laat uw\ncontacten\n&lt;accent&gt;u betalen&lt;/accent&gt;</string>
-    <string name="profile__pay_contacts_title">Contacten betalen</string>
     <string name="profile__retry_load">Probeer opnieuw</string>
     <string name="profile__suggestions">Suggesties</string>
     <string name="profile__suggestions_to_add">Suggesties Om Toe Te Voegen</string>
@@ -1596,9 +1583,7 @@
     <string name="profile__auth_approval_authorize">Autoriseren</string>
     <string name="profile__auth_approval_authorizing">Autoriseren…</string>
     <string name="profile__auth_approval_before_continue">Voordat u verdergaat</string>
-    <string name="profile__auth_approval_details">Details</string>
     <string name="profile__auth_approval_ok">OK</string>
-    <string name="profile__auth_approval_paykit_access_description">Deze service beheert uw privé Paykit-gegevens en verstuurt Paykit-berichten namens u. Uw pubky-geheim en walletsleutels blijven privé.</string>
     <string name="profile__auth_approval_permissions">Gevraagde toestemmingen</string>
     <string name="profile__auth_approval_service">Een service vraagt toestemming om uw &lt;accent&gt;%1$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om uw &lt;accent&gt;%2$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>

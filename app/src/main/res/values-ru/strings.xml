@@ -102,16 +102,6 @@
     <string name="contacts__edit_contact_title">Изменить Контакт</string>
     <string name="contacts__edit_public_note">Обратите внимание: данные контактов хранятся в публичных файлах. Изменения контакта в Bitkit не обновят его профиль.</string>
     <string name="contacts__edit_save_error">Не удалось сохранить контакт</string>
-    <string name="contacts__import_all">Импортировать Все</string>
-    <string name="contacts__import_overview_headline">Найдены\n&lt;accent&gt;профиль и контакты&lt;/accent&gt;</string>
-    <string name="contacts__import_overview_subtitle">Bitkit нашёл данные профиля и контактов, связанные с pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
-    <string name="contacts__import_select">Выбрать</string>
-    <string name="contacts__import_select_all">Выбрать все</string>
-    <string name="contacts__import_select_headline">Выберите\n&lt;accent&gt;контакты&lt;/accent&gt;</string>
-    <string name="contacts__import_select_none">Снять выбор</string>
-    <string name="contacts__import_select_subtitle">Выберите друзей, которых хотите импортировать.</string>
-    <string name="contacts__import_selected_count">Выбрано: %1$d</string>
-    <string name="contacts__import_title">Импорт</string>
     <string name="contacts__intro_add_contact">Добавить Контакт</string>
     <string name="contacts__intro_description">Платите своим контактам одним касанием. Отправляйте платежи напрямую кому угодно и куда угодно.</string>
     <string name="contacts__intro_title">Динамичные\n&lt;accent&gt;контакты&lt;/accent&gt;</string>
@@ -619,7 +609,6 @@
     <string name="profile__add_link_note">Примечание: Любая ссылка, которую вы добавите, будет видна всем.</string>
     <string name="profile__add_tag">Добавить Тег</string>
     <string name="profile__auth_approval_authorize">Авторизовать</string>
-    <string name="profile__auth_approval_details">Подробности</string>
     <string name="profile__auth_approval_ok">Ок</string>
     <string name="profile__auth_approval_relay">Ретранслятор</string>
     <string name="profile__auth_approval_title">Авторизовать</string>
@@ -627,9 +616,6 @@
     <string name="profile__create_nav_title">Создать Профиль</string>
     <string name="profile__edit_nav_title">Редактировать Профиль</string>
     <string name="profile__nav_title">Профиль</string>
-    <string name="profile__pay_contacts_description">Используйте Bitkit, чтобы отправлять платежи контактам напрямую — когда угодно и где угодно.</string>
-    <string name="profile__pay_contacts_headline">Пусть ваши\nконтакты\n&lt;accent&gt;платят вам&lt;/accent&gt;</string>
-    <string name="profile__pay_contacts_title">Платежи Контактам</string>
     <string name="profile__retry_load">Попробовать снова</string>
     <string name="profile__suggestions">Рекомендации</string>
     <string name="profile__suggestions_to_add">Рекомендации для добавления</string>
@@ -1616,7 +1602,6 @@
     <string name="profile__add_tag_placeholder">Например: «Разработчик»</string>
     <string name="profile__auth_approval_authorizing">Авторизация…</string>
     <string name="profile__auth_approval_before_continue">Прежде чем продолжить</string>
-    <string name="profile__auth_approval_paykit_access_description">Этот сервис будет управлять вашими приватными данными Paykit и отправлять сообщения Paykit от вашего имени. Секрет вашего pubky и ключи кошелька остаются приватными.</string>
     <string name="profile__auth_approval_permissions">Запрашиваемые разрешения</string>
     <string name="profile__auth_approval_service">Сервис запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%1$s&lt;/accent&gt; и их изменение.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%2$s&lt;/accent&gt; и их изменение.</string>

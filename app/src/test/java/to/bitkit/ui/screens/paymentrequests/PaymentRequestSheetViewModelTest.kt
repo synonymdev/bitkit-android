@@ -29,6 +29,8 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
+import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
@@ -42,6 +44,7 @@ import to.bitkit.services.paykit.PaykitUsdtQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -58,6 +61,9 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
     private val rails = mock<PaykitLivePaymentRails>()
     private val usdtRail = mock<PaykitUsdtLiveRail>()
+    private val usdtEnabled = MutableStateFlow(true)
+    private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn usdtEnabled }
+    private val usdtRepo = mock<UsdtRepo>()
 
     private val request = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
@@ -77,6 +83,8 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         settingsStore = settingsStore,
         usdtRail = usdtRail,
         rails = rails,
+        usdtPreferences = usdtPreferences,
+        usdtRepo = usdtRepo,
         pubkyRepo = pubkyRepo,
     )
 
@@ -126,6 +134,57 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         verify(usdtRail, never()).ownAddress()
         assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
         assertEquals(40_000uL, sut.uiState.value.plan?.usdtFeeCap)
+    }
+
+    @Test
+    fun `a usdt request with USDT off offers to turn it on, and reviews only after a USDT refresh completes`() = test {
+        usdtEnabled.value = false
+        whenever(usdtRail.quote(any(), any())).thenReturn(
+            PaykitUsdtQuote(
+                id = "quote",
+                units = 5_000_000uL,
+                maximumFee = 40_000uL,
+                recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+                isArbitrum = true,
+                expiresAtSeconds = 0,
+            ),
+        )
+        whenever(usdtPreferences.setEnabled(true)).thenReturn(Result.success(Unit))
+        val refresh = CompletableDeferred<Result<Unit>>()
+        whenever(usdtRepo.refresh(history = false, force = true)).doSuspendableAnswer { refresh.await() }
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+        assertEquals(false, sut.uiState.value.isUsdtEnabled)
+        verify(usdtRail, never()).quote(any(), any())
+
+        sut.enableUsdt()
+        advanceUntilIdle()
+        verify(usdtPreferences).setEnabled(true)
+        assertEquals(false, sut.uiState.value.isUsdtEnabled)
+        assertNull(sut.uiState.value.plan)
+
+        refresh.complete(Result.success(Unit))
+        advanceUntilIdle()
+        assertEquals(true, sut.uiState.value.isUsdtEnabled)
+        assertEquals(40_000uL, sut.uiState.value.plan?.usdtFeeCap)
+    }
+
+    @Test
+    fun `a usdt refresh that fails after turning USDT on leaves the request unreviewed`() = test {
+        usdtEnabled.value = false
+        whenever(usdtPreferences.setEnabled(true)).thenReturn(Result.success(Unit))
+        whenever(usdtRepo.refresh(history = false, force = true)).thenReturn(Result.failure(Exception("down")))
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+
+        sut.enableUsdt()
+        advanceUntilIdle()
+
+        assertEquals(false, sut.uiState.value.isUsdtEnabled)
+        assertEquals(false, sut.uiState.value.isEnablingUsdt)
+        verify(usdtRail, never()).quote(any(), any())
     }
 
     @Test
@@ -189,6 +248,24 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a fee quoted for an earlier request never lands on the next one`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        val fee = CompletableDeferred<ULong?>()
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val next = request.copy(id = RequestId(ByteArray(32), ByteArray(32) { 2 }), amount = Amount("btc", "0.0005"))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        sut.load(next)
+        fee.complete(300uL)
+        advanceUntilIdle()
+
+        assertEquals(next, sut.uiState.value.request)
+        assertNull(sut.uiState.value.spendingOnchainFeeSats)
     }
 
     @Test
@@ -272,6 +349,18 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             assertEquals(PaymentRequestSheetEffect.Close, awaitItem())
         }
         verify(requests).decline(request.id)
+    }
+
+    @Test
+    fun `a request for a fraction of a sat gets no savings plan`() {
+        val state = PaymentRequestSheetUiState(
+            request = request.copy(amount = Amount("btc", "0.000250001")),
+            option = PaymentRequestPayOption.SAVINGS,
+            satsPerVbyte = 5u,
+        )
+
+        assertNull(state.plan)
+        assertNotNull(state.copy(request = request).plan)
     }
 
     @Test

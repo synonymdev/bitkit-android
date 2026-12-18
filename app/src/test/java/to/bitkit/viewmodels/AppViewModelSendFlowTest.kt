@@ -27,6 +27,8 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.ValidationResult
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CancellationException
@@ -189,6 +191,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
@@ -535,7 +538,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
@@ -2185,6 +2187,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(pubkyRepo).isCurrent(any())
         verify(coreService, never()).decode(any())
         assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `contact deeplink is dropped when the sign-in changes after its wait, before it routes`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        var current = PubkySignIn(testPublicKey, generation = 1L)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
+        whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
+        // The wait's route check is the last step before the scan; the identity switches right after it.
+        whenever { pubkyRepo.storedIdentityPublicKey() }.doSuspendableAnswer {
+            current = PubkySignIn(testPublicKey, generation = 2L)
+            null
+        }
+
+        sut.mainScreenEffect.test {
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(pubkyRepo, times(1)) { storedIdentityPublicKey() }
+        verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `a scanned pubky key whose identity never initializes ends in the decoding error`() = test {
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { awaitCancellation() }
+        whenever(context.getString(R.string.other__scan_err_decoding)).thenReturn("Decoding Error")
+        whenever(context.getString(R.string.other__scan__error__generic)).thenReturn("Unable to read data")
+
+        sut.onScanResult(testPublicKey, routePubkyKeys = true)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("Decoding Error", it.title) })
+        verify(pubkyRepo, never()).contacts
     }
 
     @Test
@@ -6179,7 +6221,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
 
         sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        advanceUntilIdle()
+        // Within the wait's timeout.
+        advanceTimeBy(PubkyService.AUTHORIZATION_TIMEOUT.inWholeMilliseconds / 2)
         verifyBlocking(pubkyRepo) { awaitInitialization() }
         verify(pubkyRepo, never()).contacts
 
@@ -6196,12 +6239,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
 
         sut.onScanResult(testPublicKey, routePubkyKeys = true)
-        advanceUntilIdle()
+        advanceTimeBy(PubkyService.AUTHORIZATION_TIMEOUT.inWholeMilliseconds / 2)
         walletGeneration++
         initialized.complete(Unit)
         advanceUntilIdle()
 
         verify(pubkyRepo, never()).contacts
+    }
+
+    @Test
+    fun `a pubky key scanned in a hardware wallet send is refused, not routed`() = test {
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.mainScreenEffect.test {
+            sut.onScanResult(testPublicKey, routePubkyKeys = true)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(pubkyRepo, never()) { awaitInitialization() }
+        verify(pubkyRepo, never()).contacts
+        verify(toastManager).enqueue(any())
     }
 
     @Test
@@ -6212,6 +6273,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
 
         assertIs<Routes.AddContact>(assertIs<PubkyKeyRoute.Open>(route).route)
+    }
+
+    @Test
+    fun `the own pubky key opens the profile while the session restore waits`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.storedIdentityPublicKey()).thenReturn(testPublicKey)
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+
+        val route = sut.pubkyKeyRoute(testPublicKey, walletGeneration, isPaykitEnabled = true)
+
+        assertEquals(Routes.Profile, assertIs<PubkyKeyRoute.Open>(route).route)
     }
 
     @Test
@@ -8554,6 +8626,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onSheetVisible(sut.currentSheet.value)
         advanceUntilIdle()
         assertTrue(settingsData.value.hasSeenUsdtIntro)
+    }
+
+    @Test
+    fun `a payment request sheet visible under the lock is marked shown only once unlocked`() = test {
+        val request = PaykitIncomingRequest(
+            id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
+            payee = "pubky",
+            amount = Amount("btc", "0.0001"),
+            note = "",
+            expiresAtMs = null,
+            status = PaykitIncomingRequest.Status.PAYABLE,
+            manualOnly = false,
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.PaymentRequest(request))
+        advanceUntilIdle()
+        val sheet = sut.currentSheet.value
+        assertIs<Sheet.PaymentRequest>(sheet)
+
+        sut.setIsAuthenticated(false)
+        sut.onSheetVisible(sheet)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter, never()) { markShown(any()) }
+
+        sut.setIsAuthenticated(true)
+        sut.onSheetVisible(sheet)
+        advanceUntilIdle()
+        verifyBlocking(paymentRequestPresenter) { markShown(request) }
     }
 
     @Test

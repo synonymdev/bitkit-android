@@ -18,6 +18,7 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -152,6 +153,17 @@ class PaykitLivePaymentRailsTest {
         assertFalse(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = false))
         assertTrue(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = true))
         assertFalse(PaykitLivePaymentRails.isUnsent(pending, isFreshInvoice = true))
+    }
+
+    @Test
+    fun `a spending fee quote takes a new address while the wallet shows none`() = runTest {
+        val wallet = mock<WalletRepo> {
+            on { getOnchainAddress() } doReturn ""
+            onBlocking { newAddress() } doReturn Result.failure(IllegalStateException("node stopped"))
+        }
+
+        assertNull(rails(mock(), wallet = wallet).spendingOnchainFeeSats(25_000uL))
+        verifyBlocking(wallet) { newAddress() }
     }
 
     @Test
@@ -330,7 +342,10 @@ class PaykitLivePaymentRailsTest {
         val sendsFile = File.createTempFile("onchain-sends", ".json").apply { deleteOnExit() }
         PaykitJsonFile(sendsFile, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() }
             .save(sends.associateBy { ATTEMPT })
-        return mock { on { file(any()) } doReturn sendsFile }
+        return mock {
+            on { file(any()) } doReturn sendsFile
+            on { writeFile(any()) } doAnswer { it.getArgument<() -> Unit>(0)() }
+        }
     }
 
     private class TestError : AppError("test")
@@ -352,12 +367,13 @@ class PaykitLivePaymentRailsTest {
         service: LightningService = mock(),
         reservations: PrivatePaykitAddressReservationRepo = reservations(),
         store: PaykitWalletStore = mock(),
+        wallet: WalletRepo = mock(),
     ) =
         PaykitLivePaymentRails(
             lightningRepo = { repo },
             lightningService = { service },
             sparkRepo = { spark },
-            walletRepo = { mock<WalletRepo>() },
+            walletRepo = { wallet },
             coreService = { mock<CoreService>() },
             addressReservations = { reservations },
             swaps = { mock<PubkySwapsRouteRepo>() },

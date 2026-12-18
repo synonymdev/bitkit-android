@@ -127,6 +127,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the lists count as synced from the first feed read until the wallet closes or opens again`() = runTest {
+        val changes = mutableListOf<Unit>()
+        val collector = launch(UnconfinedTestDispatcher(testScheduler)) { sut.changes.collect { changes += it } }
+        assertFalse(sut.isSynced)
+
+        sut.onSynced()
+        sut.onSynced()
+        assertTrue(sut.isSynced)
+        assertEquals(1, changes.size)
+
+        sut.onReset()
+        assertFalse(sut.isSynced)
+        assertEquals(2, changes.size)
+        collector.cancel()
+    }
+
+    @Test
     fun `paying stages the plan while Paykit pays and handles the outcome`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
         val outcome = PaymentOutcome.Paid("attempt", "message")
@@ -143,6 +160,18 @@ class PaykitWalletRequestsTest {
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
+    fun `a pay that went through is its outcome even when recording it fails`() = runTest {
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payRequest(any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+        whenever(wallet.payments()).thenThrow(IllegalStateException("ledger unavailable"))
+
+        val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+        assertEquals(PaykitPayResult.Outcome(outcome), result)
     }
 
     @Test
@@ -187,6 +216,18 @@ class PaykitWalletRequestsTest {
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
         assertEquals(PaykitPayResult.Refused("cancelled"), result)
+    }
+
+    @Test
+    fun `a pay whose outcome is unknown, answered or thrown, is pending and never refused`() = runTest {
+        val error = WalletException.OutcomeUnknown(failure("outcome_unknown"))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        whenever(wallet.payRequest(any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
+            .thenThrow(error)
+
+        assertEquals(PaykitPayResult.Pending, sut.pay(RequestId(PAYER_BYTES, HASH), plan))
+        assertEquals(PaykitPayResult.Pending, sut.pay(RequestId(PAYER_BYTES, HASH), plan))
     }
 
     @Test
@@ -456,6 +497,14 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `outcomes of a wallet closed meanwhile are left alone`() = runTest {
+        sut.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), mock<NativeWallet>())
+
+        verify(wallet, never()).payments()
+        verify(wallet, never()).acknowledgePaymentOutcome(any())
+    }
+
+    @Test
     fun `an outcome handed over twice at once is applied once`() = runTest {
         val outcome = PaymentOutcome.Paid("attempt", "message")
         val applied = mutableListOf<PaymentOutcome>()
@@ -475,6 +524,19 @@ class PaykitWalletRequestsTest {
 
         assertEquals(listOf<PaymentOutcome>(outcome), applied)
         verify(wallet, times(2)).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
+    fun `a wallet closed meanwhile writes nothing into the orders`() = runTest {
+        val error = WalletException.OutcomeUnknown(failure("timeout"))
+        whenever(wallet.sendRequest(any(), any())).thenThrow(error)
+        assertFailsWith<WalletException.OutcomeUnknown> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        val activity = listOf(payee(PayeeStatus.REQUESTED))
+        val closed = mock<NativeWallet> { onBlocking { payeeActivity() } doReturn activity }
+
+        assertFailsWith<PaykitWalletClosedError> { sut.followOrders(closed) }
+
+        assertNull(orders.load().single().requestHash)
     }
 
     @Test

@@ -55,10 +55,13 @@ import to.bitkit.ui.utils.uiDateText
 fun PaymentRequestSheet(
     request: PaykitIncomingRequest,
     onClose: () -> Unit,
+    onLockChange: (Boolean) -> Unit = {},
     viewModel: PaymentRequestSheetViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uiState.isLocked) { onLockChange(uiState.isLocked) }
 
     LaunchedEffect(request.key) { viewModel.load(request) }
     LaunchedEffect(viewModel) {
@@ -82,6 +85,7 @@ fun PaymentRequestSheet(
             contact = contacts.contactFor(request.payee),
             onSelectOption = viewModel::selectOption,
             onPay = viewModel::pay,
+            onEnableUsdt = viewModel::enableUsdt,
             onDecline = viewModel::decline,
             modifier = Modifier.fillMaxSize()
         )
@@ -108,6 +112,7 @@ private fun Content(
     contact: PubkyProfile,
     onSelectOption: (PaymentRequestPayOption) -> Unit,
     onPay: () -> Unit,
+    onEnableUsdt: () -> Unit,
     onDecline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -165,15 +170,29 @@ private fun Content(
                 testTag = "PaymentRequestDecline",
                 modifier = Modifier.weight(1f)
             )
-            PrimaryButton(
-                text = stringResource(R.string.wallet__payment_request_pay),
-                onClick = onPay,
-                enabled = uiState.plan != null && !uiState.isDeclining,
-                isLoading = uiState.isPaying,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("PaymentRequestConfirmPay")
-            )
+            when {
+                // A build without USDT only dismisses a USDT request.
+                request.isUsdt && !uiState.isUsdtAvailable -> Unit
+                request.isUsdt && !uiState.isUsdtEnabled -> PrimaryButton(
+                    text = stringResource(R.string.usdt__enable),
+                    onClick = onEnableUsdt,
+                    enabled = !uiState.isDeclining,
+                    isLoading = uiState.isEnablingUsdt,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("PaymentRequestEnableUsdt")
+                )
+
+                else -> PrimaryButton(
+                    text = stringResource(R.string.wallet__payment_request_pay),
+                    onClick = onPay,
+                    enabled = uiState.plan != null && !uiState.isDeclining,
+                    isLoading = uiState.isPaying,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("PaymentRequestConfirmPay")
+                )
+            }
         }
         VerticalSpacer(16.dp)
     }
@@ -266,6 +285,7 @@ private fun Preview() {
                 contact = PubkyProfile.placeholder(request.payee),
                 onSelectOption = {},
                 onPay = {},
+                onEnableUsdt = {},
                 onDecline = {},
                 modifier = Modifier.sheetHeight()
             )

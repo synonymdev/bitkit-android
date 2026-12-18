@@ -34,6 +34,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -77,6 +78,13 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.load(PUBLIC_KEY)
         sut.setAmount(sats)
         return sut
+    }
+
+    @Test
+    fun `the same public endpoint from two of the payee's apps has two keys`() {
+        val other = PaykitPublicEndpoint(ByteArray(4) { 2 }, LIGHTNING.identifier, LIGHTNING.payload)
+
+        assertNotEquals(LIGHTNING.key, other.key)
     }
 
     @Test
@@ -151,6 +159,21 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             null,
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a public Lightning endpoint shows no on-chain fee, even from a quote that lands after it`() = test {
+        val fee = CompletableDeferred<ULong?>()
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.selectPublicEndpoint(LIGHTNING)
+        fee.complete(300uL)
+        advanceUntilIdle()
+
+        assertEquals(PaymentRequestPayOption.SPENDING, sut.uiState.value.option)
+        assertNull(sut.uiState.value.spendingOnchainFeeSats)
     }
 
     @Test

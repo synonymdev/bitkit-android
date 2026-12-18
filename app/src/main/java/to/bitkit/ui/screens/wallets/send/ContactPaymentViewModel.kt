@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,14 +77,22 @@ class ContactPaymentViewModel @Inject constructor(
     /** What the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
     private var reviewed: ContactPaymentUiState? = null
 
+    // The latest load and fee quote only: an earlier one that lands later never shows over it.
+    private var loadJob: Job? = null
+    private var quoteJob: Job? = null
+
     fun load(publicKey: String) {
         if (_uiState.value.publicKey == publicKey) return
         reviewed = null
         _uiState.update { ContactPaymentUiState(publicKey = publicKey) }
-        viewModelScope.launch {
+        loadJob?.cancel()
+        quoteJob?.cancel()
+        loadJob = viewModelScope.launch {
             val speed = settingsStore.data.first().defaultTransactionSpeed
             lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
-                _uiState.update { it.copy(speed = speed, satsPerVbyte = rate.toUInt()) }
+                _uiState.update {
+                    if (it.publicKey == publicKey) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
+                }
             }
         }
     }
@@ -100,13 +109,17 @@ class ContactPaymentViewModel @Inject constructor(
                 step = ContactPaymentStep.REVIEW,
             )
         }
-        viewModelScope.launch { loadSpendingOnchainFee(sats) }
+        quoteJob?.cancel()
+        quoteJob = viewModelScope.launch { loadSpendingOnchainFee(sats) }
     }
 
     /** What paying an on-chain endpoint from spending costs now: a Spark withdrawal, else a Pubky Swap. */
     private suspend fun loadSpendingOnchainFee(sats: ULong) {
         val fee = rails.spendingOnchainFeeSats(sats) ?: return
-        _uiState.update { if (it.sats == sats) it.copy(spendingOnchainFeeSats = fee) else it }
+        // A public Lightning endpoint chosen meanwhile is paid from spending with no on-chain fee.
+        _uiState.update {
+            if (it.sats == sats && it.publicEndpoint == null) it.copy(spendingOnchainFeeSats = fee) else it
+        }
     }
 
     /** Kept while a payment runs, so the balance shown is the one the reviewed plan pays from. */
@@ -117,7 +130,15 @@ class ContactPaymentViewModel @Inject constructor(
     /** The rail follows the endpoint; the user reviews it, and the fee for an on-chain one, before paying. */
     fun selectPublicEndpoint(endpoint: PaykitPublicEndpoint) {
         val option = ContactPaymentRefusal.option(endpoint) ?: return
-        _uiState.update { it.copy(publicEndpoint = endpoint, option = option, step = ContactPaymentStep.REVIEW) }
+        quoteJob?.cancel()
+        _uiState.update {
+            it.copy(
+                publicEndpoint = endpoint,
+                option = option,
+                spendingOnchainFeeSats = null,
+                step = ContactPaymentStep.REVIEW,
+            )
+        }
     }
 
     /** Goes one step back, false on the first step. */
@@ -211,6 +232,16 @@ class ContactPaymentViewModel @Inject constructor(
 
         is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
 
+        is PaykitPayResult.Pending -> {
+            confirmed.clear()
+            ToastEventBus.send(
+                type = Toast.ToastType.INFO,
+                title = contacts.value.contactFor(publicKey).name,
+                description = context.getString(R.string.wallet__payment_request_on_its_way),
+            )
+            _effects.emit(ContactPaymentEffect.Close)
+        }
+
         is PaykitPayResult.Refused -> {
             confirmed.clear()
             if (!isPublic && ContactPaymentRefusal.offersPublicEndpoints(result.code)) {
@@ -276,6 +307,9 @@ data class ContactPaymentUiState(
     /** While the payment check is open: whether it offers biometrics. */
     val authorization: Boolean? = null,
 ) {
+    /** While a pay or payment check runs, so the sheet can't be dismissed under it. */
+    val isLocked: Boolean get() = isPaying || authorization != null
+
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?
         get() {

@@ -8,8 +8,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -25,6 +27,8 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
@@ -39,6 +43,9 @@ class PaykitAppOutcomeEffects internal constructor(
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
+
+        /** How long a paid payment's contact waits for its activity row, which Spark can record after the outcome. */
+        val ACTIVITY_WAIT = 10.seconds
 
         /** The activity an attempt made, once its rail gave one. */
         fun activity(attempt: PaykitMethodAttempt): Activity? = when (attempt.rail) {
@@ -67,7 +74,7 @@ class PaykitAppOutcomeEffects internal constructor(
         checks = checks,
         linkContact = { publicKey, activity ->
             when (activity) {
-                is Activity.Wallet -> activityRepo.setContact(publicKey, forPaymentId = activity.id).getOrThrow()
+                is Activity.Wallet -> activityRepo.setContactOnceRecorded(publicKey, activity.id)
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
@@ -169,6 +176,21 @@ data class PaykitPaymentCheck(
     fun isFor(id: String): Boolean = activityId.equals(id, ignoreCase = true) || usdtTransferId == id
 }
 
+/**
+ * Links [paymentId]'s activity to [publicKey]. A Spark payment's row can be recorded only after Paykit reports the
+ * payment, so a link that finds no row waits up to [wait] for it and links it then.
+ */
+internal suspend fun ActivityRepo.setContactOnceRecorded(
+    publicKey: String,
+    paymentId: String,
+    wait: Duration = PaykitAppOutcomeEffects.ACTIVITY_WAIT,
+) {
+    setContact(publicKey, forPaymentId = paymentId).getOrThrow()
+    if (getActivity(paymentId).getOrThrow() != null) return
+    withTimeoutOrNull(wait) { activitiesChanged.first { getActivity(paymentId).getOrNull() != null } } ?: return
+    setContact(publicKey, forPaymentId = paymentId, syncLdkPayments = false).getOrThrow()
+}
+
 /** The payments to check, in a file next to the Paykit store so it goes with the store. */
 @Singleton
 class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<List<PaykitPaymentCheck>>) {
@@ -178,7 +200,9 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
 
     @Inject
     constructor(store: PaykitWalletStore) : this(
-        PaykitJsonFile(store.file(FILE), ListSerializer(PaykitPaymentCheck.serializer())) { emptyList() },
+        PaykitJsonFile(store.file(FILE), ListSerializer(PaykitPaymentCheck.serializer()), store = store) {
+            emptyList()
+        },
     )
 
     private val lock = Any()
@@ -217,7 +241,9 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
 
     @Inject
     constructor(store: PaykitWalletStore) : this(
-        PaykitJsonFile(store.file(FILE), MapSerializer(String.serializer(), String.serializer())) { emptyMap() },
+        PaykitJsonFile(store.file(FILE), MapSerializer(String.serializer(), String.serializer()), store = store) {
+            emptyMap()
+        },
     )
 
     private val lock = Any()

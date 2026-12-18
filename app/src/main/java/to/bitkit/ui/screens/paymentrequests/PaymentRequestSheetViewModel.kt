@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
+import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
@@ -24,6 +26,8 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
+import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
@@ -48,6 +52,8 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val usdtRail: PaykitUsdtLiveRail,
     private val rails: PaykitLivePaymentRails,
+    private val usdtPreferences: UsdtPreferencesRepo,
+    private val usdtRepo: UsdtRepo,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -86,14 +92,20 @@ class PaymentRequestSheetViewModel @Inject constructor(
     /** The plan the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
     private var reviewed: PaykitPaymentPlan? = null
 
+    private var loadJob: Job? = null
+
     fun load(request: PaykitIncomingRequest) {
         if (_uiState.value.request?.key == request.key) return
         val option = defaultOption(request, walletRepo.balanceState.value.maxSendLightningSats)
         reviewed = null
         _uiState.update { PaymentRequestSheetUiState(request = request, option = option) }
-        viewModelScope.launch {
+        // A load for another request ends this one, so none of its quotes lands on the next request.
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             if (request.isUsdt) {
-                loadUsdtFee(request)
+                val isEnabled = usdtPreferences.enabled.first()
+                _uiState.update { it.copy(isUsdtEnabled = isEnabled) }
+                if (isEnabled) loadUsdtFee(request)
             } else {
                 loadFeeRate()
                 loadSpendingOnchainFee(request)
@@ -108,7 +120,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
         val sats = request.payableSats ?: return
         val fee = rails.spendingOnchainFeeSats(sats) ?: return
-        _uiState.update { it.copy(spendingOnchainFeeSats = fee) }
+        _uiState.update { if (it.request?.key == request.key) it.copy(spendingOnchainFeeSats = fee) else it }
     }
 
     private suspend fun loadFeeRate() {
@@ -122,8 +134,36 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val units = request.usdtUnits ?: return
         // The request names no endpoint before Paykit picks one, so the fee is quoted to a stand-in address.
         runSuspendCatching { usdtRail.quote(USDT_FEE_QUOTE_ADDRESS, units) }
-            .onSuccess { quote -> _uiState.update { it.copy(usdtFeeCap = quote.maximumFee) } }
+            .onSuccess { quote ->
+                _uiState.update { if (it.request?.key == request.key) it.copy(usdtFeeCap = quote.maximumFee) else it }
+            }
             .onFailure { Logger.warn("Failed to quote a USDT payment request", it, context = TAG) }
+    }
+
+    /**
+     * Turns USDT on from a USDT request, and shows the review only once a USDT refresh has completed, so the balance
+     * and fee it shows are read with USDT on.
+     */
+    fun enableUsdt() {
+        val state = _uiState.value
+        val request = state.request?.takeIf { it.isUsdt } ?: return
+        if (state.isEnablingUsdt || state.isUsdtEnabled) return
+        _uiState.update { it.copy(isEnablingUsdt = true) }
+        viewModelScope.launch {
+            runSuspendCatching {
+                usdtPreferences.setEnabled(true).getOrThrow()
+                usdtRepo.refresh(history = false, force = true).getOrThrow()
+            }.onSuccess {
+                if (_uiState.value.request?.key == request.key) {
+                    _uiState.update { it.copy(isUsdtEnabled = true) }
+                    loadUsdtFee(request)
+                }
+            }.onFailure {
+                Logger.error("Failed to enable USDT for a payment request", it, context = TAG)
+                ToastEventBus.send(it)
+            }
+            _uiState.update { it.copy(isEnablingUsdt = false) }
+        }
     }
 
     /** Kept while a payment or decline runs, so the balance shown is the one the reviewed plan pays from. */
@@ -201,6 +241,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
         is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
 
+        is PaykitPayResult.Pending -> {
+            confirmed.clear()
+            toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
+            _effects.emit(PaymentRequestSheetEffect.Close)
+        }
+
         is PaykitPayResult.Refused -> {
             confirmed.clear()
             toast(Toast.ToastType.ERROR, R.string.wallet__payment_request_refused)
@@ -246,7 +292,15 @@ data class PaymentRequestSheetUiState(
     val confirmation: PaykitPaymentConfirmation? = null,
     /** While the payment check is open: whether it offers biometrics. */
     val authorization: Boolean? = null,
+    /** The user's USDT setting, read for a USDT request; with it off the sheet offers to turn it on. */
+    val isUsdtEnabled: Boolean = true,
+    val isEnablingUsdt: Boolean = false,
+    /** Whether this build pays USDT at all; without it a USDT request can only be dismissed. */
+    val isUsdtAvailable: Boolean = Env.isUsdtEnabled,
 ) {
+    /** While a pay, decline or payment check runs, so the sheet can't be dismissed under it. */
+    val isLocked: Boolean get() = isPaying || isDeclining || authorization != null
+
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?
         get() {
@@ -256,7 +310,8 @@ data class PaymentRequestSheetUiState(
                     PaykitPaymentPlan.spending(sats = it, onchainFeeCapSats = spendingOnchainFeeSats)
                 }
 
-                PaymentRequestPayOption.SAVINGS -> request.payableSats?.let { sats ->
+                // On-chain pays whole sats only, so a request for a fraction of one gets no savings plan.
+                PaymentRequestPayOption.SAVINGS -> request.sats?.let { sats ->
                     satsPerVbyte?.let { PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it) }
                 }
 
