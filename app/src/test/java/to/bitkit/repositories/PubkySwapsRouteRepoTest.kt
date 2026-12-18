@@ -481,6 +481,57 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a restored swap's claim wait stops once a later lookup finds its hold failed`() = test {
+        // A restore tracks the swap with no hold payment on record.
+        cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+        // Spark has not synced at the first lookup, and the node's history fails to load at the second.
+        whenever(lightningRepo.getPayments())
+            .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+            .thenReturn(Result.failure(AppError("history unavailable")))
+            .thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH))
+            .thenReturn(SparkLightningSend.Unavailable)
+            .thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
+
+            val claim = sut.awaitClaim(SWAP_ID)
+            val cache = cacheData.value
+            sut.resetForWipe()
+
+            // Each advance after the hash is recorded checks the hold again, and the third lookup finds it failed.
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(2))
+            assertIs<PubkySwapHoldFailedException>(claim.exceptionOrNull())
+            assertEquals(emptyList(), cache.unfinishedPubkySwaps)
+            assertEquals(emptyMap(), cache.pubkySwapHoldHashes)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `the send flow's claim wait leaves its hold payment to the send flow`() = test {
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsCommitRoute(any(), any(), any(), anyOrNull()) } }
+                .thenReturn(swapPayment())
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID), HOLD_HASH))
+            sut.commit("quote")
+            sut.watchHold(SWAP_ID, HOLD_HASH)
+
+            // The send flow watches its own hold payment, so the history the lookup reads never ends this wait.
+            val claim = sut.awaitClaim(SWAP_ID, holdFailure = CompletableDeferred<Unit>())
+            sut.resetForWipe()
+
+            assertEquals(Result.success(CLAIM_TXID), claim)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `an advance keeps the hold payment the app recorded`() = test {
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.PENDING))))
         mockStatic(CORE).use { core ->

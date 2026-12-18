@@ -447,9 +447,13 @@ class PubkySwapsRouteRepo @Inject constructor(
         untilConfirmed: Boolean,
         onPending: (Throwable) -> Unit,
     ): Result<String> {
+        // The send flow watches the hold of a swap it committed, so its claim wait leaves the hold to it. Every other
+        // wait checks the hold before each advance: an earlier lookup may have failed, or found it pending or Spark
+        // not yet synced.
+        val checksHold = untilConfirmed || swapId !in committed
         while (true) {
             // A swap whose hold failed, also while the app was closed or over Spark, is never funded.
-            if (swapId in dropped || untilConfirmed && isHoldFailed(swapId)) {
+            if (swapId in dropped || checksHold && isHoldFailed(swapId)) {
                 return Result.failure(PubkySwapHoldFailedException(swapId))
             }
             val wallet = wipes.value
@@ -475,9 +479,11 @@ class PubkySwapsRouteRepo @Inject constructor(
                     onPending(AppError("Swap '$swapId' not claimed yet: '$state'"))
                 }
             }
-            // The node's failure event matched no swap while this hold was not on record, so it is checked now, also
-            // in a claim wait, which otherwise never checks it.
-            if (isNewHold && isHoldFailed(swapId)) return Result.failure(PubkySwapHoldFailedException(swapId))
+            // The node's failure event matched no swap while this hold was not on record, so it is checked now rather
+            // than after the pause.
+            if (isNewHold && checksHold && isHoldFailed(swapId)) {
+                return Result.failure(PubkySwapHoldFailedException(swapId))
+            }
             delay(interval)
         }
     }
