@@ -96,7 +96,7 @@ def fragment_entry(path: Path) -> tuple[str, str]:
 
 
 def unreleased_bounds(changelog: str) -> tuple[int, int]:
-    header = re.search(r"^## \[Unreleased\]\n", changelog, flags=re.MULTILINE)
+    header = re.search(r"^## \[Unreleased\]\r?\n", changelog, flags=re.MULTILINE)
     if not header:
         fail("could not find '## [Unreleased]' in CHANGELOG.md")
 
@@ -152,9 +152,10 @@ for fragment in fragments:
     category, entry = fragment_entry(fragment)
     entries_by_category[category].append(entry)
 
-changelog = CHANGELOG.read_text()
+with CHANGELOG.open(newline="") as file:
+    changelog = file.read()
 start, end = unreleased_bounds(changelog)
-body = changelog[start:end]
+body = changelog[start:end].replace("\r\n", "\n")
 existing_entries = set(body.splitlines())
 
 inserted = 0
@@ -169,7 +170,10 @@ for category in CATEGORY_ORDER:
 
 if inserted:
     body = body.rstrip() + "\n\n"
-    CHANGELOG.write_text(changelog[:start] + body + changelog[end:])
+    if changelog[start - 2 : start] == "\r\n":
+        body = body.replace("\n", "\r\n")
+    with CHANGELOG.open("w", newline="") as file:
+        file.write(changelog[:start] + body + changelog[end:])
 
 for fragment in fragments:
     fragment.unlink()
