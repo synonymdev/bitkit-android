@@ -94,6 +94,17 @@
     <string name="contacts__edit_contact_title">تعديل جهة الاتصال</string>
     <string name="contacts__edit_public_note">يرجى ملاحظة أن معلومات جهات الاتصال مخزنة في ملفات عامة. التغييرات التي تجريها على جهة اتصال في Bitkit لن تحدّث ملفها الشخصي.</string>
     <string name="contacts__edit_save_error">فشل حفظ جهة الاتصال</string>
+    <string name="contacts__import_all">استيراد الكل</string>
+    <string name="contacts__import_from_pubky">استيراد من Pubky</string>
+    <string name="contacts__import_overview_headline">تم العثور على\n&lt;accent&gt;ملف شخصي وجهات اتصال&lt;/accent&gt;</string>
+    <string name="contacts__import_overview_subtitle">عثر Bitkit على بيانات ملف شخصي وجهات اتصال مرتبطة بـ pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
+    <string name="contacts__import_select">تحديد</string>
+    <string name="contacts__import_select_all">تحديد الكل</string>
+    <string name="contacts__import_select_headline">تحديد\n&lt;accent&gt;جهات الاتصال&lt;/accent&gt;</string>
+    <string name="contacts__import_select_none">إلغاء تحديد الكل</string>
+    <string name="contacts__import_select_subtitle">يرجى تحديد الأصدقاء الذين تريد استيرادهم.</string>
+    <string name="contacts__import_selected_count">%1$d محدد</string>
+    <string name="contacts__import_title">استيراد</string>
     <string name="contacts__intro_add_contact">إضافة جهة اتصال</string>
     <string name="contacts__intro_description">ادفع لجهات اتصالك بنقرة واحدة. أرسل المدفوعات مباشرةً، لأي شخص، في أي مكان.</string>
     <string name="contacts__intro_title">جهات اتصال\n&lt;accent&gt;ديناميكية&lt;/accent&gt;</string>
@@ -1617,6 +1628,7 @@
     <string name="profile__delete_confirm_description">يؤدي حذف ملفك الشخصي إلى إزالته من Pubky. قد تحتفظ جهات الاتصال بمعلومات الملف الشخصي والدفع التي شاركتها معهم سابقًا.</string>
     <string name="profile__delete_confirm_title">حذف الملف الشخصي؟</string>
     <string name="profile__delete_error_description">تعذر علينا حذف بيانات ملفك الشخصي. أعد المحاولة، أو افصل هذا الـ pubky عن Bitkit.</string>
+    <string name="profile__delete_error_signer_takeover">هذا الهاتف ليس بعد الهاتف الذي يدفع من جهات اتصالك. افتح جهات الاتصال وأكّد أن يتولى الدفع، ثم احذف الملف الشخصي مرة أخرى.</string>
     <string name="profile__delete_error_title">تعذر حذف الملف الشخصي</string>
     <string name="profile__delete_profile">حذف الملف الشخصي</string>
     <string name="profile__delete_success">تم حذف الملف الشخصي</string>

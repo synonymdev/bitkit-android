@@ -45,6 +45,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -260,9 +261,9 @@ class PaykitWalletService @Inject constructor(
 
     private val takeoverLock = Any()
 
-    // Per generation the user's yes was given in, the yeses whose start still runs: one holds only for the start it
-    // triggers, a second yes, as from a double tap, doesn't void the first, and a stop voids them all.
-    private val takeoverYeses = mutableMapOf<Long, Int>()
+    // The yeses whose start still runs: each holds only for the start it launched, a second yes, as from a double tap,
+    // doesn't void the first, and a stop voids them all.
+    private val takeoverConsents = mutableSetOf<TakeoverConsent>()
 
     // Moved on by every answer, so a start that began before the user answered never asks again.
     @VisibleForTesting
@@ -279,10 +280,12 @@ class PaykitWalletService @Inject constructor(
     val isOpen: StateFlow<Boolean> = _isOpen.asStateFlow()
 
     /** Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. */
-    suspend fun start() = withContext(ioDispatcher) {
+    suspend fun start(): Unit = start(takeoverConsent = null)
+
+    private suspend fun start(takeoverConsent: TakeoverConsent?): Unit = withContext(ioDispatcher) {
         if (!PaykitFeatureFlags.arePaymentsAvailable) return@withContext
         val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withContext
-        start(dispatchOrigin)
+        start(dispatchOrigin, takeoverConsent)
     }
 
     /** Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key. */
@@ -302,16 +305,17 @@ class PaykitWalletService @Inject constructor(
     val startsInProgress: StateFlow<Int> = startsUnderway.asStateFlow()
 
     @VisibleForTesting
-    internal suspend fun start(dispatchOrigin: String) = withContext(ioDispatcher) {
-        startsUnderway.update { it + 1 }
-        try {
-            startLocked(dispatchOrigin)
-        } finally {
-            startsUnderway.update { it - 1 }
+    internal suspend fun start(dispatchOrigin: String, takeoverConsent: TakeoverConsent? = null): Unit =
+        withContext(ioDispatcher) {
+            startsUnderway.update { it + 1 }
+            try {
+                startLocked(dispatchOrigin, takeoverConsent)
+            } finally {
+                startsUnderway.update { it - 1 }
+            }
         }
-    }
 
-    private suspend fun startLocked(dispatchOrigin: String) {
+    private suspend fun startLocked(dispatchOrigin: String, takeoverConsent: TakeoverConsent?) {
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
         // While the takeover question is open only its answer starts the wallet, so a joined start can't open past it.
@@ -332,7 +336,7 @@ class PaykitWalletService @Inject constructor(
             if (!isCurrent() || nativeWallet != null || isAsking || ownSecretKeyHex() != secretKeyHex) {
                 return@withLock
             }
-            val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin, answersAtStart) }
+            val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin, answersAtStart, takeoverConsent) }
                 .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }
                 .getOrNull() ?: return@withLock
             // A reset that began during the open finds the wallet closed, never running.
@@ -372,43 +376,40 @@ class PaykitWalletService @Inject constructor(
 
     /** The user's answer to [signerTakeoverNeeded]: a yes lets only the start it triggers restore the signer here. */
     fun answerSignerTakeover(takeOver: Boolean) {
-        // Read now, so a stop before the launch runs voids this yes.
-        val yes = generation.get()
-        // Held before the question closes, so a start in between finds the yes instead of asking again.
-        if (takeOver) holdYes(yes)
+        // Read now, so a stop before the launch runs voids this yes. Held before the question closes, so a start in
+        // between finds a yes under way instead of asking again.
+        val consent = if (takeOver) holdConsent() else null
         // Underway before the question closes, so the screen that asked goes from it to loading, never to empty.
         if (takeOver) startsUnderway.update { it + 1 }
         // Counted once and at once: a start that begins after the answer must still be able to ask.
         recordSignerTakeoverAnswer()
-        if (!takeOver) return
+        if (consent == null) return
         // On the service's scope: leaving the screen that asked must not stop the takeover.
-        scope.launch { takeOverSigner(yes) { start() } }
+        scope.launch { takeOverSigner(consent) { start(it) } }
             .invokeOnCompletion { startsUnderway.update { it - 1 } }
     }
 
     @VisibleForTesting
-    internal suspend fun answerSignerTakeover(takeOver: Boolean, start: suspend () -> Unit) {
-        val yes = generation.get()
-        if (takeOver) holdYes(yes)
+    internal suspend fun answerSignerTakeover(takeOver: Boolean, start: suspend (TakeoverConsent) -> Unit) {
+        val consent = if (takeOver) holdConsent() else null
         recordSignerTakeoverAnswer()
-        if (takeOver) takeOverSigner(yes, start)
+        if (consent != null) takeOverSigner(consent, start)
     }
 
-    private fun holdYes(yes: Long) = synchronized(takeoverLock) { takeoverYeses[yes] = (takeoverYeses[yes] ?: 0) + 1 }
+    private fun holdConsent() = TakeoverConsent(generation.get()).also {
+        synchronized(takeoverLock) { takeoverConsents += it }
+    }
 
     private fun recordSignerTakeoverAnswer() {
         _signerTakeoverNeeded.update { false }
         takeoverAnswers.incrementAndGet()
     }
 
-    private suspend fun takeOverSigner(yes: Long, start: suspend () -> Unit) {
+    private suspend fun takeOverSigner(consent: TakeoverConsent, start: suspend (TakeoverConsent) -> Unit) {
         try {
-            start()
+            start(consent)
         } finally {
-            synchronized(takeoverLock) {
-                val left = (takeoverYeses[yes] ?: 0) - 1
-                if (left > 0) takeoverYeses[yes] = left else takeoverYeses.remove(yes)
-            }
+            synchronized(takeoverLock) { takeoverConsents -= consent }
         }
     }
 
@@ -432,14 +433,20 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. */
+    /**
+     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer
+     * kept without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
+     */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val list = wallet.allowList()
-        val known = (list.peers.filter { it.kept }.map { it.pubky } + list.deny).map { it.toList() }.toSet()
-        distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
+        val denied = list.deny.map { it.toList() }.toSet()
+        val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
+        distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
+            val held = kept[peer.toList()]
+            if (held?.reply != null) return@mapNotNull null
             requireStillOpen(wallet)
-            wallet.keepPeer(peer)
+            if (held == null) wallet.keepPeer(peer)
             wallet.allowConnect(peer)
             PubkyPublicKeyFormat.fromBytes(peer)
         }
@@ -492,7 +499,7 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun forgetIdentity() = stop {
         shutdownLocked()
-        synchronized(takeoverLock) { takeoverYeses.clear() }
+        synchronized(takeoverLock) { takeoverConsents.clear() }
         _signerTakeoverNeeded.update { false }
         keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         deleteStore()
@@ -501,7 +508,7 @@ class PaykitWalletService @Inject constructor(
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         shutdownLocked()
-        synchronized(takeoverLock) { takeoverYeses.clear() }
+        synchronized(takeoverLock) { takeoverConsents.clear() }
         _signerTakeoverNeeded.update { false }
         deleteStore()
     }
@@ -582,7 +589,12 @@ class PaykitWalletService @Inject constructor(
         return state
     }
 
-    private suspend fun open(secretKeyHex: String, dispatchOrigin: String, answersAtStart: Long): NativeWallet {
+    private suspend fun open(
+        secretKeyHex: String,
+        dispatchOrigin: String,
+        answersAtStart: Long,
+        takeoverConsent: TakeoverConsent?,
+    ): NativeWallet {
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = resumableEnrollment(stateStore, identity)
@@ -611,18 +623,31 @@ class PaykitWalletService @Inject constructor(
                 clientId = PubkyService.clientId,
             )
             // Taking over signing from another device needs the user's yes, which the contacts flow asks for.
-            return flow.enroll(identity, identitySecret, dispatchOrigin) { confirmSignerTakeover(answersAtStart) }
+            return flow.enroll(identity, identitySecret, dispatchOrigin) {
+                confirmSignerTakeover(answersAtStart, takeoverConsent)
+            }
         } finally {
             identitySecret.fill(0)
         }
     }
 
-    // Never waits for the user under the lock: a no stops this start, and the user's yes starts again. A start that
-    // began before an answer doesn't ask again, so a dismissed question stays dismissed.
+    // Never waits for the user under the lock: a no stops this start, and the user's yes starts again. Only the start
+    // a yes launched takes over, once; another start meanwhile neither takes over nor asks again. A start that began
+    // before an answer doesn't ask again, so a dismissed question stays dismissed.
     @VisibleForTesting
-    internal fun confirmSignerTakeover(answersAtStart: Long = takeoverAnswers.get()): Boolean {
-        val confirmed = synchronized(takeoverLock) { generation.get() in takeoverYeses }
-        if (!confirmed && takeoverAnswers.get() == answersAtStart) _signerTakeoverNeeded.update { true }
+    internal fun confirmSignerTakeover(
+        answersAtStart: Long = takeoverAnswers.get(),
+        takeoverConsent: TakeoverConsent? = null,
+    ): Boolean {
+        val (confirmed, isYesUnderway) = synchronized(takeoverLock) {
+            val current = takeoverConsents.filter { it.generation == generation.get() }
+            val consent = takeoverConsent?.takeIf { it in current }
+            val confirmed = consent?.isUsed?.compareAndSet(false, true) == true
+            confirmed to current.isNotEmpty()
+        }
+        if (!confirmed && !isYesUnderway && takeoverAnswers.get() == answersAtStart) {
+            _signerTakeoverNeeded.update { true }
+        }
         return confirmed
     }
 
@@ -679,3 +704,11 @@ class PaykitWalletService @Inject constructor(
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")
+
+/** The wallet opens only once the user lets this device take signing over, which the contacts list asks. */
+class PaykitSignerTakeoverNeededError : AppError("Paykit signing must move to this device first")
+
+/** The user's yes to taking signing over, good once and only for the start it launched in [generation]. */
+internal class TakeoverConsent(val generation: Long) {
+    val isUsed = AtomicBoolean(false)
+}
