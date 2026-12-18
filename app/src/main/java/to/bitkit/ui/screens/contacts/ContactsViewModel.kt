@@ -130,7 +130,11 @@ class ContactsViewModel @Inject constructor(
                             _effects.emit(ContactsEffect.OpenImport)
                             return@onSuccess
                         }
-                        val noFriends = context.resources.getQuantityString(R.plurals.contacts__import_friends_count, 0, 0)
+                        val noFriends = context.resources.getQuantityString(
+                            R.plurals.contacts__import_friends_count,
+                            0,
+                            0,
+                        )
                         ToastEventBus.send(
                             type = Toast.ToastType.INFO,
                             title = context.getString(R.string.contacts__import_title),
