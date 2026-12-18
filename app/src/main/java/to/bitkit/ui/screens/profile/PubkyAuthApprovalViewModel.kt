@@ -34,6 +34,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.utils.Logger
@@ -412,9 +413,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     // The server holds the reused account now, so a retry must share the same one.
                     isReused && approvalError.isPostDeliveryAuthorizationFailure() ->
                         pinDeliveredAccount(authUrl, claim.account.id)
+                    // A timed-out approval may have delivered the account, so its tracking stays on.
                     !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
-                        preserveAuthorizingState,
+                        preserveAuthorizingState || approvalError is PubkyRingAuthTimeoutError,
                     )
                 }
             }
