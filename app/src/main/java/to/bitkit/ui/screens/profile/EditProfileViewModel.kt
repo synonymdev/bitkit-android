@@ -85,7 +85,8 @@ class EditProfileViewModel @Inject constructor(
             if (needsLoad) pubkyRepo.loadProfile()
             editBase = if (needsLoad) pubkyRepo.profileEditBase() else base
             val profile = editBase.profile
-            val publicKey = pubkyRepo.publicKey.value.orEmpty()
+            // A deferred restore clears the published key too, so the stored identity's key is the one it restores.
+            val publicKey = (pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey()).orEmpty()
             // Loaded while the session restore waits: Save, Delete and Sign Out act on the sign-in it brings.
             if (editBase.signIn == null && publicKey.isNotEmpty()) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
