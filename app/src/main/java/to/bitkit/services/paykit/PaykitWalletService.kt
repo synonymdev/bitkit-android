@@ -540,6 +540,11 @@ class PaykitWalletService @Inject constructor(
         // No marker for this identity on this device: the store was copied or restored, or another identity's sign-out
         // could not drop its marker, so it never goes live; enroll anew.
         if (state == null && store.exists) store.delete()
+        // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
+        if (state?.appId != null && !store.exists) {
+            stateStore.delete()
+            return null
+        }
         return state
     }
 

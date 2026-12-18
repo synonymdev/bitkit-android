@@ -389,9 +389,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
+        val stateStore = MemoryStateStore(
+            PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE),
+        )
+        whenever(store.exists).thenReturn(false)
+
+        assertNull(sut.resumableEnrollment(stateStore, ALICE))
+
+        assertNull(stateStore.load())
+    }
+
+    @Test
     fun `an enrollment for bitkit's scopes resumes and keeps its store`() = test {
         val state =
             PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE)
+        whenever(store.exists).thenReturn(true)
 
         assertEquals(state, sut.resumableEnrollment(MemoryStateStore(state), ALICE))
 
