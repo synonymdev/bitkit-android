@@ -245,7 +245,8 @@ class ContactPaymentViewModel @Inject constructor(
             showFeeQuoteFailed()
             return null
         }
-        if (fee <= shown) return state.copy(savingsFeeSats = fee)
+        // Held to the fee shown, never a lower quote, so a re-check after the PIN still allows up to what was shown.
+        if (fee <= shown) return state
         _uiState.update { if (it.sats == state.sats) it.copy(savingsFeeSats = fee) else it }
         ToastEventBus.send(
             type = Toast.ToastType.WARNING,

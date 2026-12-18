@@ -377,6 +377,31 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a lower fee quoted before the PIN still pays a fee up to the one shown after it`() = test {
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
+        )
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+        stubSavingsFee(900uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        stubSavingsFee(1_000uL)
+        sut.onAuthorized()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            eq(PUBLIC_KEY),
+            argThat { savingsFeeCapSats == 1_071uL },
+            anyOrNull(),
+            any(),
+        )
+    }
+
+    @Test
     fun `a contact waiting for its list offers its payable public endpoints, lightning first`() = test {
         whenever(requests.payContact(any(), any(), anyOrNull(), any()))
             .thenReturn(PaykitPayResult.Refused("waiting_for_list"))
