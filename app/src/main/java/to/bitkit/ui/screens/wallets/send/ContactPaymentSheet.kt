@@ -200,7 +200,7 @@ private fun ReviewContent(
         PrimaryButton(
             text = stringResource(R.string.wallet__payment_request_pay),
             onClick = onPay,
-            enabled = uiState.plan != null,
+            enabled = uiState.canPay,
             isLoading = uiState.isPaying,
             modifier = Modifier.testTag("ContactPaymentPay")
         )
