@@ -141,7 +141,6 @@ class ContactsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.isIdentityChecked)
-        assertFalse(sut.uiState.value.isUnavailable)
     }
 
     @Test
@@ -158,11 +157,11 @@ class ContactsViewModelTest : BaseUnitTest() {
         initialized.complete(Unit)
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.isUnavailable)
+        assertTrue(sut.uiState.value.isIdentityChecked)
     }
 
     @Test
-    fun `a pubky ring identity shows contacts as unavailable and starts nothing`() = test {
+    fun `a pubky ring identity loads the contacts bitkit keeps and asks no signer takeover`() = test {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
         signerTakeoverNeeded.value = true
         val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
@@ -171,11 +170,10 @@ class ContactsViewModelTest : BaseUnitTest() {
         sut.refresh()
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.isUnavailable)
         assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.canAddContact)
         assertFalse(sut.uiState.value.showSignerTakeover)
-        verify(paykitWalletService, never()).launchStart()
-        verify(pubkyRepo, never()).loadContacts()
+        verify(pubkyRepo).loadContacts()
     }
 
     @Test
@@ -186,6 +184,5 @@ class ContactsViewModelTest : BaseUnitTest() {
         assertFalse(ContactsUiState().canAddContact)
         assertFalse(ready.copy(isLoading = true).canAddContact)
         assertFalse(ready.copy(showSignerTakeover = true).canAddContact)
-        assertFalse(ready.copy(isUnavailable = true).canAddContact)
     }
 }

@@ -74,7 +74,6 @@ class ContactsViewModel @Inject constructor(
         )
     }.combine(isRingAdopted) { state, isRing ->
         state.copy(
-            isUnavailable = isRing == true,
             isIdentityChecked = isRing != null,
             showSignerTakeover = state.showSignerTakeover && isRing != true,
         )
@@ -86,7 +85,7 @@ class ContactsViewModel @Inject constructor(
 
     /**
      * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. A Pubky Ring
-     * identity has no key here, so Paykit can't enroll it and its contacts stay unavailable. While the takeover
+     * identity has no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead. While the takeover
      * question is open, the user's answer starts the wallet, so no start runs before it.
      */
     fun refresh() {
@@ -95,7 +94,6 @@ class ContactsViewModel @Inject constructor(
             pubkyRepo.awaitInitialization()
             val isRing = pubkyRepo.isRingAdoptedIdentity()
             isRingAdopted.update { isRing }
-            if (isRing) return@launch
             pubkyRepo.loadContacts()
         }
     }
@@ -112,8 +110,7 @@ data class ContactsUiState(
     val isLoading: Boolean = false,
     val searchText: String = "",
     val showSignerTakeover: Boolean = false,
-    val isUnavailable: Boolean = false,
-    /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */
+    /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
@@ -121,9 +118,6 @@ data class ContactsUiState(
     /** Whether the screen shows only its loading state: before the identity check, or while the contacts first load. */
     val isLoadingScreen: Boolean get() = !isIdentityChecked || isLoading && contacts.isEmpty()
 
-    /**
-     * Whether a contact can be added now: a Pubky Ring identity can't add one here, and none is added while the signer
-     * takeover is asked or the loading state shows.
-     */
-    val canAddContact: Boolean get() = !isLoadingScreen && !isUnavailable && !showSignerTakeover
+    /** Whether a contact can be added now: not while the signer takeover is asked or the loading state shows. */
+    val canAddContact: Boolean get() = !isLoadingScreen && !showSignerTakeover
 }

@@ -47,16 +47,15 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pubky ring identity shows contacts as unavailable and loads none`() = test {
+    fun `a pubky ring identity loads the contacts bitkit keeps and asks no signer takeover`() = test {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
         signerTakeoverNeeded.value = true
         val sut = createSut()
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.isUnavailable)
         assertTrue(sut.uiState.value.isIdentityChecked)
         assertFalse(sut.uiState.value.showSignerTakeover)
-        verify(pubkyRepo, never()).loadContacts()
+        verify(pubkyRepo).loadContacts()
     }
 
     @Test

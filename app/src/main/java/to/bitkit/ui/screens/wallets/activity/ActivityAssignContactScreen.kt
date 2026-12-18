@@ -103,7 +103,7 @@ class ActivityAssignContactViewModel @Inject constructor(
         }
         viewModelScope.launch {
             paykitWalletService.signerTakeoverNeeded.collect { isNeeded ->
-                _uiState.update { it.copy(showSignerTakeover = isNeeded && !it.isUnavailable) }
+                _uiState.update { it.copy(showSignerTakeover = isNeeded && !it.isRing) }
             }
         }
         refresh()
@@ -111,7 +111,7 @@ class ActivityAssignContactViewModel @Inject constructor(
 
     /**
      * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. As on the
-     * contacts list, a Pubky Ring identity's contacts stay unavailable and start nothing.
+     * contacts list, a Pubky Ring identity shows the contacts Bitkit keeps for it.
      */
     fun refresh() {
         viewModelScope.launch {
@@ -120,12 +120,11 @@ class ActivityAssignContactViewModel @Inject constructor(
             val isRing = pubkyRepo.isRingAdoptedIdentity()
             _uiState.update {
                 it.copy(
-                    isUnavailable = isRing,
+                    isRing = isRing,
                     isIdentityChecked = true,
                     showSignerTakeover = it.showSignerTakeover && !isRing,
                 )
             }
-            if (isRing) return@launch
             pubkyRepo.loadContacts()
         }
     }
@@ -168,8 +167,9 @@ data class ActivityAssignContactUiState(
     val isLoading: Boolean = false,
     val selectedContactKey: String? = null,
     val showSignerTakeover: Boolean = false,
-    val isUnavailable: Boolean = false,
-    /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */
+    /** A Pubky Ring identity's wallet never asks for the signer takeover. */
+    val isRing: Boolean = false,
+    /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
 )
 
@@ -224,14 +224,6 @@ private fun ActivityAssignContactContent(
         )
 
         when {
-            uiState.isUnavailable -> BodyM(
-                text = stringResource(R.string.contacts__ring_unavailable),
-                color = Colors.White64,
-                modifier = Modifier
-                    .padding(16.dp)
-                    .testTag("AssignContactUnavailable"),
-            )
-
             !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,
