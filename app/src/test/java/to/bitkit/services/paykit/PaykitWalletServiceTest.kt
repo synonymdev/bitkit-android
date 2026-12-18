@@ -569,7 +569,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(sut.confirmSignerTakeover())
 
         var confirmedInStart = false
-        sut.answerSignerTakeover(true) { confirmedInStart = sut.confirmSignerTakeover() }
+        sut.answerSignerTakeover(true) { confirmedInStart = sut.confirmSignerTakeover(takeoverConsent = it) }
         assertTrue(confirmedInStart)
         assertFalse(sut.confirmSignerTakeover())
     }
@@ -598,15 +598,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `a start right after a yes finds the yes instead of asking again`() = test {
+    fun `a start right after a yes neither takes over nor asks again`() = test {
         // The start the yes launches waits on this dispatcher, so the other start checks before it runs.
         val service = createSut(StandardTestDispatcher(testScheduler))
         service.confirmSignerTakeover()
 
         service.answerSignerTakeover(true)
 
-        assertTrue(service.confirmSignerTakeover())
+        assertFalse(service.confirmSignerTakeover())
         assertFalse(service.signerTakeoverNeeded.value)
+    }
+
+    @Test
+    fun `only the start a yes launched takes over with it, and only once`() = test {
+        sut.confirmSignerTakeover()
+        var confirmedInOther = true
+        var confirmedInYesStart = false
+        var confirmedAgain = true
+
+        sut.answerSignerTakeover(true) { consent ->
+            // A reconnect or foreground start that reaches the takeover first.
+            confirmedInOther = sut.confirmSignerTakeover()
+            confirmedInYesStart = sut.confirmSignerTakeover(takeoverConsent = consent)
+            confirmedAgain = sut.confirmSignerTakeover(takeoverConsent = consent)
+        }
+
+        assertFalse(confirmedInOther)
+        assertTrue(confirmedInYesStart)
+        assertFalse(confirmedAgain)
     }
 
     @Test
@@ -618,7 +637,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             sut.answerSignerTakeover(true) {
                 firstStarted.complete(Unit)
                 finishFirst.await()
-                confirmedInFirst = sut.confirmSignerTakeover()
+                confirmedInFirst = sut.confirmSignerTakeover(takeoverConsent = it)
             }
         }
         firstStarted.await()
@@ -701,7 +720,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var confirmedAfterStop = true
         sut.answerSignerTakeover(true) {
             sut.shutdown()
-            confirmedAfterStop = sut.confirmSignerTakeover()
+            confirmedAfterStop = sut.confirmSignerTakeover(takeoverConsent = it)
         }
         assertFalse(confirmedAfterStop)
     }
