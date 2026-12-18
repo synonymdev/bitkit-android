@@ -59,6 +59,8 @@ internal class ShopContactImporter(
                 val before = cursor
                 importPageLocked(signIn, refreshContacts, isStillCurrent)
             } while (pageFull && cursor != before && isStillCurrent())
+            // A short page ends the pass, so the next starts over and reads markers sorting earlier or failed before.
+            if (!pageFull) cursor = null
         } finally {
             mutex.unlock()
         }
