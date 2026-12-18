@@ -53,6 +53,8 @@ internal class ShopContactImporter(
     ) {
         if (!mutex.tryLock()) return
         try {
+            // Reset first, so a new sign-in's first page compares against its own start, not the last one's cursor.
+            resetIfNewSignIn(signIn)
             do {
                 val before = cursor
                 importPageLocked(signIn, refreshContacts, isStillCurrent)
@@ -81,13 +83,7 @@ internal class ShopContactImporter(
         isStillCurrent: () -> Boolean,
     ): Boolean {
         requireCurrent(isStillCurrent)
-        if (owner?.publicKey != signIn.publicKey || owner?.generation != signIn.generation) {
-            owner = signIn
-            cursor = null
-            pageFull = false
-            handled.clear()
-            refreshPending = false
-        }
+        resetIfNewSignIn(signIn)
         if (refreshPending) {
             if (!refreshContacts()) return false
             requireCurrent(isStillCurrent)
@@ -113,6 +109,15 @@ internal class ShopContactImporter(
             cursor = page.lastOrNull()
         }
         return saved.isNotEmpty()
+    }
+
+    private fun resetIfNewSignIn(signIn: PubkySignIn) {
+        if (owner?.publicKey == signIn.publicKey && owner?.generation == signIn.generation) return
+        owner = signIn
+        cursor = null
+        pageFull = false
+        handled.clear()
+        refreshPending = false
     }
 
     private suspend fun verifiedSeller(
