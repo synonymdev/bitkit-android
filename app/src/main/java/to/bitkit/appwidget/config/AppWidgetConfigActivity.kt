@@ -71,8 +71,10 @@ class AppWidgetConfigActivity : ComponentActivity() {
                             AppWidgetType.FACTS -> Unit
                             AppWidgetType.WEATHER -> WeatherGlanceWidget().updateAll(this@AppWidgetConfigActivity)
                         }
-                        appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.WIDGET_CONFIG_CONFIRM)
-                        appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.WIDGET_CONFIG_CONFIRM)
+                        appWidgetRefreshScheduler.runInBackground {
+                            ensureScheduled(AppWidgetRefreshReason.WIDGET_CONFIG_CONFIRM)
+                            requestCatchUp(AppWidgetRefreshReason.WIDGET_CONFIG_CONFIRM)
+                        }
                         val result = Intent().putExtra(
                             AppWidgetManager.EXTRA_APPWIDGET_ID,
                             appWidgetId,
