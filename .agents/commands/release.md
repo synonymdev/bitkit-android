@@ -225,7 +225,9 @@ Save the reviewed local copy to `.ai/release-notes-{newVersionName}.md`. Use thi
 
 Map each locale to reviewed wording in the local file and synchronize the labels and copy to the shared Google Doc in step 6b. Use the shared Doc as the review and copy source when available. Put each paste-ready paragraph directly below its locale-labelled heading. Group locales only where the reviewed wording is identical, and give distinct regional wording its own heading. Verify each locale occurs exactly once, with no extras or missing translations. Recheck wording and length per field. After any authorized save, reopen every field, compare it with its approved text and record the result per locale. Repeat after edits or resubmission. Missing access, missing copy or mismatches leave verification pending and block submission.
 
-After the language checks, read the latest unpublished GitHub draft for this RC. Insert or update the English summary once. Use this layout with standard Markdown spacing:
+#### Synchronize the English GitHub summary
+
+Read the latest unpublished GitHub draft for the intended version. Use the approved English summary for the approved candidate. Insert or update the summary once. Use this layout with standard Markdown spacing:
 
 ```markdown
 ## Store Release Notes
@@ -237,7 +239,7 @@ After the language checks, read the latest unpublished GitHub draft for this RC.
 {version section body starting with its first ### category}
 ```
 
-Preserve unrelated authored sections and internal changelog formatting. If an older draft has a generated PR list, replace that list with the tagged changelog. Reconcile conflicting human edits before writing. Save the complete UTF-8 body with one final newline and use `gh release edit {rcTag} --draft --notes-file .ai/github-draft.md`. Read back the live body, draft status, tag and current URL. Verify the layout, a single copy of each section and exact agreement with the tagged changelog before using the URL.
+Preserve unrelated authored sections and internal changelog formatting. If an older draft has a generated PR list, replace that list with the tagged changelog. Reconcile conflicting human edits before writing. Save the complete UTF-8 body with one final newline and use `gh release edit {currentDraftTag} --draft --notes-file .ai/github-draft.md` using the draft's current RC or final tag. Read back the live body, draft status, tag and current URL. Verify the layout, a single copy of each section and exact agreement with the tagged changelog before using the URL.
 
 Record generation/language/synchronization results in `.ai/store-notes-check-{newVersionName}.md`. Store-console verification remains `pending` until the actual saved fields have been read back. Print both local note/check-record paths for review.
 
@@ -392,7 +394,9 @@ Before drafting a reply, recheck step 8a if candidate availability or the intend
 
 When mainnet QA approves the signed APK, record its tag, commit, version code and APK checksum. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft.
 
-Before publishing or changing the draft's tag, compare its changelog with the approved RC using step 5's extraction rules. If the draft is missing, complete step 5 for the approved RC. If it points to another RC, refresh the changelog and reconcile the store copy against the approved RC before proceeding. If resuming an already promoted draft, verify it against the approved RC and reconcile its contents in place. Keep promotion pending if the approved changelog or copy is unavailable.
+Before publishing or changing the draft's tag, compare its changelog with the approved RC using step 5's extraction rules. If the draft is missing, complete step 5 for the approved RC. If it points to another RC, refresh the changelog and reconcile the store copy against the approved RC before proceeding. If resuming an already promoted draft, verify it against the approved RC and reconcile its contents in place.
+
+Before retagging or publishing, recover the approved English summary for this candidate from the reviewed local copy or review Doc if the draft is missing it. Use step 6's [GitHub summary procedure](#synchronize-the-english-github-summary) to update the draft in place when the summary is missing or differs from the approved copy. Reuse approved wording during recovery. Keep promotion pending if the approved changelog or English copy is unavailable or conflicting, or if the live draft cannot be verified.
 
 ```bash
 git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
@@ -400,7 +404,7 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
   git push origin refs/tags/v{newVersionName}
 ```
 
-Confirm the remote final tag resolves to the approved RC commit. Edit the existing draft to select `v{newVersionName}`, keep its approved notes and release assets, clear **Set as a pre-release** if selected, and save it as a draft. Read back the tag, changelog, draft status and current URL.
+Confirm the remote final tag resolves to the approved RC commit. Edit the existing draft to select `v{newVersionName}`, keep its approved notes and release assets, clear **Set as a pre-release** if selected, and save it as a draft. Read back the tag, changelog, draft status and current URL. Before publication, confirm the live draft still has the approved changelog and exactly one `## Store Release Notes` section with the approved English text.
 
 Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols, mapping and matching manifest if any are missing or differ. Remove superseded candidate assets and verify the restored checksums. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
 
