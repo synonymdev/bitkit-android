@@ -4241,6 +4241,34 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `metadata restore applies the backed up dated renames`() = test {
+        val renames = mapOf(HARDWARE_WALLET_ID to HwWalletRename("Cold Storage", 7))
+        stubMetadataRestore(
+            envelope = metadataEnvelope(metadata = listOf(preActivityMetadata()), hwWalletRenames = renames),
+        )
+
+        sut.performFullRestoreFromLatestBackup()
+
+        verifyBlocking(hwWalletStore) { applyRenames(renames) }
+    }
+
+    @Test
+    fun `metadata backup carries the dated renames`() = test {
+        stubMetadataBackupReads()
+        val renames = mapOf(HARDWARE_WALLET_ID to HwWalletRename("Cold Storage", 7))
+        whenever { hwWalletStore.backupRenames() }.thenReturn(renames)
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(renames, payload.hwWalletRenames)
+    }
+
+    @Test
     fun `metadata restore keeps the stored names when the envelope carries none`() = test {
         stubMetadataRestore(envelope = metadataEnvelope(metadata = listOf(preActivityMetadata())))
 
@@ -4985,12 +5013,14 @@ class BackupRepoTest : BaseUnitTest() {
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
         droppedJadeWalletIds: List<String>? = null,
+        hwWalletRenames: Map<String, HwWalletRename>? = null,
     ) = json.encodeToString(
         MetadataBackupV1(
             createdAt = 123,
             tagMetadata = metadata,
             cache = cache,
             hwWalletNames = hwWalletNames,
+            hwWalletRenames = hwWalletRenames,
             droppedJadeWalletIds = droppedJadeWalletIds,
         )
     )

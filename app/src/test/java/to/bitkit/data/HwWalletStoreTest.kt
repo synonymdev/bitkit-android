@@ -135,4 +135,27 @@ class HwWalletStoreTest : BaseUnitTest() {
 
         assertEquals(HwWalletRename("Mine", Long.MAX_VALUE), sut.backupRenames().getValue("jade:paired"))
     }
+
+    @Test
+    fun `a merged rename of a paired wallet leaves no pending name behind`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.restoreNames(mapOf("jade:paired" to "Theirs"))
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", 5)))
+        sut.saveRename(listOf(jade), "jade:paired", null)
+
+        assertTrue(sut.loadPendingNames().isEmpty())
+        assertTrue(sut.backupSnapshot().isEmpty())
+        assertTrue(sut.backupRenames().isEmpty())
+    }
+
+    @Test
+    fun `an edit whose name the wallet no longer carries is not backed up`() = test {
+        sut.saveKnownDevices(listOf(jade.copy(customLabel = "Mine")), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.saveRename(listOf(jade.copy(customLabel = "Mine")), "jade:paired", "Mine")
+
+        sut.saveKnownDevices(listOf(jade.copy(customLabel = "Adopted")), vendor = HwWalletVendor.BLOCKSTREAM)
+
+        assertTrue(sut.backupRenames().isEmpty())
+    }
 }

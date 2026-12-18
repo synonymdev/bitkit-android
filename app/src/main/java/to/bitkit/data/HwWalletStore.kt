@@ -84,7 +84,8 @@ class HwWalletStore @Inject constructor(
             val edits = when (name) {
                 null -> data.nameEdits - walletId
                 else -> {
-                    val after = data.nameEdits[walletId]?.updatedAt?.plus(1) ?: 0L
+                    val last = data.nameEdits[walletId]?.updatedAt
+                    val after = last?.let { if (it == Long.MAX_VALUE) it else it + 1 } ?: 0L
                     data.nameEdits + (walletId to HwWalletRename(name, maxOf(nowMillis(), after)))
                 }
             }
@@ -110,11 +111,14 @@ class HwWalletStore @Inject constructor(
             }
             if (newer.isEmpty()) return@updateData data
             val paired = data.knownDevices.map { it.walletId }.toSet()
+            val (named, pending) = newer.keys.partition { it in paired }
             data.copy(
                 knownDevices = data.knownDevices.map { device ->
                     newer[device.walletId]?.let { device.copy(customLabel = it.name) } ?: device
                 },
-                pendingNames = data.pendingNames + newer.filterKeys { it !in paired }.mapValues { it.value.name },
+                // A paired wallet's name moves to its entry: a pending one left behind would come back once the label
+                // is cleared.
+                pendingNames = data.pendingNames - named.toSet() + pending.associateWith { newer.getValue(it).name },
                 nameEdits = data.nameEdits + newer,
             )
         }
