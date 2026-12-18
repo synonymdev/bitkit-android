@@ -24,6 +24,9 @@ interface PaykitHoldPayer {
 
     fun paymentHash(bolt11: String): String?
 
+    /** The amount a BOLT11 invoice asks, in millisats, read locally; null for none or a malformed invoice. */
+    fun invoiceMsats(bolt11: String): ULong?
+
     /** Keeps what a swap's hold payment paid, so its row shows the payment rather than the provider's invoice. */
     suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold)
 
@@ -51,6 +54,7 @@ class PaykitSpendingOnchain(
         private const val TXID_LENGTH = 64
         private const val HOLD_ROUTING_FEE_DIVISOR = 100uL
         private const val HOLD_ROUTING_FEE_BASE_SATS = 50uL
+        private const val MSATS_PER_SAT = 1000uL
 
         /** The most a swap's hold payment may pay in routing fees: 1% of what it debits, plus 50 sats. */
         internal fun holdRoutingAllowanceSats(debitSats: ULong): ULong =
@@ -231,6 +235,14 @@ class PaykitSpendingOnchain(
         val payment = swaps.commit(quote.quoteId).getOrElse {
             Logger.warn("Failed to commit Pubky Swaps route for a Paykit payment", it, context = TAG)
             throw PaykitRailNotSent("no swap route")
+        }
+        // The swap and its hold invoice debit at most what was quoted, so the payment stays within the reviewed fee.
+        val invoiceMsats = holds.invoiceMsats(payment.invoice)
+        val isQuotedDebit = payment.debitSat <= quote.debitSat &&
+            invoiceMsats == payment.debitSat.safe() * MSATS_PER_SAT.safe()
+        if (!isQuotedDebit) {
+            swaps.dropFailedSwap(payment.swapId)
+            throw PaykitRailNotSent("swap debits more than quoted")
         }
         return payment to quote.debitSat.safe() - sats.safe()
     }

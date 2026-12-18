@@ -20,6 +20,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PaykitSwapHold
@@ -67,6 +68,7 @@ class PaykitSpendingOnchainTest {
         sut = spending()
         whenever(holds.lightningSpendableSats()).thenReturn(SATS * 2uL)
         whenever(holds.paymentHash(HOLD)).thenReturn(HOLD_HASH)
+        whenever(holds.invoiceMsats(HOLD)).thenReturn((SATS + 100uL) * 1000uL)
     }
 
     private fun spending() = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends())
@@ -205,6 +207,22 @@ class PaykitSpendingOnchainTest {
         assertFailsWith<PaykitRailNotSent> { send() }
 
         verify(swaps, never()).commit(any())
+    }
+
+    @Test
+    fun `a swap or hold invoice debiting more than quoted is dropped and pays nothing`() = runTest {
+        stubSwap()
+        whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment(debitSat = SATS + 101uL)))
+        whenever(holds.invoiceMsats(HOLD)).thenReturn((SATS + 101uL) * 1000uL)
+
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment()))
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        verify(swaps, times(2)).dropFailedSwap(SWAP_ID)
+        verify(holds, never()).payHold(any(), anyOrNull())
+        assertNull(sends().send(ATTEMPT))
     }
 
     @Test
@@ -411,10 +429,10 @@ class PaykitSpendingOnchainTest {
         ),
     )
 
-    private fun swapPayment() = PubkySwapRoutePayment(
+    private fun swapPayment(debitSat: ULong = SATS + 100uL) = PubkySwapRoutePayment(
         swapId = SWAP_ID,
         invoice = HOLD,
-        debitSat = SATS + 100uL,
+        debitSat = debitSat,
         deliveredSat = SATS,
         destinationAddress = ADDRESS,
         htlcAddress = "htlc",
