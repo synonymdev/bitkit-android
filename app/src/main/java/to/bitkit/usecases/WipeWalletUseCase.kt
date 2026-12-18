@@ -1,6 +1,9 @@
 package to.bitkit.usecases
 
+import android.content.Context
+import androidx.datastore.dataStoreFile
 import com.google.firebase.messaging.FirebaseMessaging
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
@@ -31,6 +34,7 @@ import javax.inject.Singleton
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val backupRepo: BackupRepo,
     private val keychain: Keychain,
     private val coreService: CoreService,
@@ -104,6 +108,7 @@ class WipeWalletUseCase @Inject constructor(
         step("clear migration data") { migrationService.cleanupAfterMigration() }
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         step("wipe Paykit wallet") { paykitWalletService.wipe() }
+        step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
@@ -131,6 +136,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** Paykit v0.1 stores nothing reads any more, kept for the history until a wipe, as master's wipe cleared. */
+        internal val PAYKIT_LEGACY_FILES = listOf("private_paykit_cache.json", "paykit_outbound_delivery.json")
     }
 }
 
