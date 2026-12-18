@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.paymentrequests
 import androidx.annotation.StringRes
 import com.synonym.paykit.Amount
 import to.bitkit.R
+import to.bitkit.ext.nowMillis
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
@@ -61,15 +62,15 @@ internal object PaymentRequestDisplay {
      * A sent request the payer never accepted shows as expired once past its expiry. It is shown only, never stored,
      * and an accepted request never expires.
      */
-    fun isExpired(request: PaykitSentRequest, nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isExpired(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
         (request.status == PaykitSentRequest.Status.SENDING || request.status == PaykitSentRequest.Status.REQUESTED) &&
             request.expiresAtMs?.let { it <= nowMs } == true
 
     @StringRes
-    fun statusRes(request: PaykitSentRequest, nowMs: Long = System.currentTimeMillis()): Int =
+    fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int =
         if (isExpired(request, nowMs)) R.string.wallet__payment_request_status_expired else statusRes(request.status)
 
-    fun isActive(request: PaykitSentRequest, nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isActive(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
         !isExpired(request, nowMs) && isActive(request.status)
 
     /** Whether a request still waits on someone: the user to pay an incoming one, the payer to pay a sent one. */
