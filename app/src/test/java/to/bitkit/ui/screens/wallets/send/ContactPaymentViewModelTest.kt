@@ -216,7 +216,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     fun `a savings fee above the one shown pays nothing and shows the new fee`() = test {
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
-        // Shown once the amount is confirmed: the quote from the inputs coin selection picks, above the 141 vB guess.
+        // Shown once the amount is confirmed: the quote from the inputs coin selection picks.
         assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
 
         stubSavingsFee(1_271uL)
@@ -280,6 +280,9 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.setAmount(200_000uL)
         advanceUntilIdle()
         assertNull(sut.uiState.value.savingsFeeSats)
+        // With the rate known but no quote, no fee is shown and no plan is staged until Pay quotes one.
+        assertNull(sut.uiState.value.estimatedFeeSats)
+        assertNull(sut.uiState.value.plan)
         assertTrue(sut.uiState.value.canPay)
 
         sut.pay()
