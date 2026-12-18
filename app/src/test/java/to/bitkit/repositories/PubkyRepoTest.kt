@@ -2065,6 +2065,36 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal whose sign-in ends while it is recorded is not remembered`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        var armed = false
+        val recording = CompletableDeferred<Unit>()
+        val finishRecording = CompletableDeferred<Unit>()
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            if (armed) {
+                armed = false
+                recording.complete(Unit)
+                finishRecording.await()
+            }
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { armed = true }
+        sut = createSut()
+
+        val restore = async { sut.initialize() }
+        recording.await()
+        sut.signOut()
+        finishRecording.complete(Unit)
+        restore.await()
+
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    @Test
     fun `removing paykit v0_1 endpoints restores a deferred session first`() = test {
         val restore = stubSavedSessionRestore()
         sut.initialize()
@@ -2072,7 +2102,55 @@ class PubkyRepoTest : BaseUnitTest() {
         restore.answer = { VALID_SELF_KEY }
 
         assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
-        verifyBlocking(pubkyService, atLeastOnce()) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        advanceUntilIdle()
+
+        // A wipe calls this, so the restore starts no profile load and no second removal.
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(any()) }
+    }
+
+    @Test
+    fun `removing paykit v0_1 endpoints during a Ring adoption leaves them`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val loading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            loading.complete(Unit)
+            release.await()
+            throw TestAppError("Profile load failed")
+        }
+        val adoption = async { sut.adoptRingIdentity(identity) }
+        loading.await()
+
+        // The adopted identity shows, but its adoption may still roll back.
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
+        release.complete(Unit)
+        adoption.await()
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
+    fun `a Ring adoption whose rollback throws still ends the adoption`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        var cacheFails = false
+        whenever(imageLoader.memoryCache).thenAnswer {
+            if (cacheFails) throw TestAppError("Memory cache failed")
+            null
+        }
+
+        val adoption = sut.adoptRingIdentity(identity) {
+            cacheFails = true
+            throw TestAppError("Profile handoff failed")
+        }
+        cacheFails = false
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertTrue(adoption.isFailure)
+        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
     }
 
     @Test
