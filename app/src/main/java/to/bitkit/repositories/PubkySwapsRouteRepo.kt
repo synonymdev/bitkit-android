@@ -88,6 +88,9 @@ class PubkySwapsRouteRepo @Inject constructor(
 
         /** How long a restore waits before asking again the providers it read only in part. */
         private val RESTORE_RETRY_INTERVAL = 1.minutes
+
+        /** How many intervals a restore waits for Spark to list its sends before it gives up on this contact list. */
+        private const val SPARK_WAITS = 60
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -151,14 +154,26 @@ class PubkySwapsRouteRepo @Inject constructor(
             // A running restore finishes before the next contact list starts one, so none is cut short.
             val contactKeys = pubkyRepo.contacts.map { contacts -> contacts.map { it.publicKey }.toSet() }
             contactKeys.distinctUntilChanged().conflate().collect {
-                repeat(RESTORE_ATTEMPTS) { attempt ->
-                    if (attempt > 0) delay(RESTORE_RETRY_INTERVAL)
+                var attempts = 0
+                var sparkWaits = 0
+                while (attempts < RESTORE_ATTEMPTS && sparkWaits < SPARK_WAITS) {
                     val swaps = restoreSwaps(run).getOrElse {
-                        Logger.warn("Failed to restore Pubky Swaps routes", it, context = TAG)
-                        return@repeat
+                        // Spark not listing its sends yet uses no attempt: the restore waits for it.
+                        if (it is SparkSendsUnlistedError) {
+                            Logger.info("Waiting for Spark before restoring Pubky Swaps routes", context = TAG)
+                            sparkWaits++
+                        } else {
+                            Logger.warn("Failed to restore Pubky Swaps routes", it, context = TAG)
+                            attempts++
+                        }
+                        null
                     }
-                    if (swaps.restored.isNotEmpty() || swaps.known.isNotEmpty()) send(swaps)
-                    if (swaps.incompleteProviders.isEmpty()) return@collect
+                    if (swaps != null) {
+                        if (swaps.restored.isNotEmpty() || swaps.known.isNotEmpty()) send(swaps)
+                        if (swaps.incompleteProviders.isEmpty()) return@collect
+                        attempts++
+                    }
+                    if (attempts < RESTORE_ATTEMPTS && sparkWaits < SPARK_WAITS) delay(RESTORE_RETRY_INTERVAL)
                 }
             }
         }
@@ -200,16 +215,24 @@ class PubkySwapsRouteRepo @Inject constructor(
         val readInFull = mutableListOf<String>()
         // bitkit-core asks at most MAX_RESTORE_PROVIDERS providers at once, so a contact past them gets its own call.
         providers.chunked(MAX_RESTORE_PROVIDERS).forEach { chunk ->
-            val report = pubkySwapsRestore(
-                providers = chunk,
-                sentPayments = sentPayments,
-                electrumUrl = Env.electrumServerUrl,
-                payoutAddress = payoutAddress,
-                feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
-                network = Env.network.toCoreNetwork(),
-                mnemonic = mnemonic,
-                bip39Passphrase = passphrase,
-            )
+            val report = runSuspendCatching {
+                pubkySwapsRestore(
+                    providers = chunk,
+                    sentPayments = sentPayments,
+                    electrumUrl = Env.electrumServerUrl,
+                    payoutAddress = payoutAddress,
+                    feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
+                    network = Env.network.toCoreNetwork(),
+                    mnemonic = mnemonic,
+                    bip39Passphrase = passphrase,
+                )
+            }.getOrElse {
+                // Its providers are asked again, while the swaps earlier calls restored are tracked and reported now:
+                // bitkit-core keeps them, so a later restore would only call them known.
+                Logger.warn("Failed to restore Pubky Swaps routes from '${chunk.size}' providers", it, context = TAG)
+                incomplete += chunk
+                return@forEach
+            }
             restored += report.restored
             known += report.known
             incomplete += report.incompleteProviders
@@ -218,7 +241,10 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
         // Only a restore that returned its swaps marks their providers read, so a failed one asks them again.
         run.restoredProviders += readInFull
-        if (incomplete.isNotEmpty()) Logger.warn("Swap lists incomplete from '$incomplete'", context = TAG)
+        if (incomplete.isNotEmpty()) {
+            val providers = incomplete.map(PubkyPublicKeyFormat::redacted)
+            Logger.warn("Swap lists incomplete from '$providers'", context = TAG)
+        }
         // A swap committed or dropped this session is the send flow's, so a later restore pass never takes it up again.
         known.removeAll { it in committed || it in dropped }
         track(restored + known)
@@ -298,7 +324,8 @@ class PubkySwapsRouteRepo @Inject constructor(
         scope.launch {
             lightningRepo.nodeEvents.collect { event ->
                 val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
-                cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
+                val holds = cacheStore.data.first().pubkySwapHoldHashes
+                holds.filterValues { it.equals(hash, ignoreCase = true) }.keys.forEach {
                     Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
                     dropFailedSwap(it)
                 }

@@ -2734,6 +2734,39 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet backup captures again when a reservation changes during the snapshot`() = test {
+        val version = MutableStateFlow(0L)
+        whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(version)
+        var captures = 0
+        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
+            captures++
+            if (captures == 1) version.update { current -> current + 1 }
+            it.getArgument<suspend () -> Unit>(1)()
+            null
+        }
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        assertEquals(2, captures)
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
+    }
+
+    @Test
+    fun `a wipe during the Paykit v0 1 fetch keeps the old wallet's fields out of the keychain`() = test {
+        stubWalletBackup()
+        val walletBackup = vssBackupClient.getObject(BackupCategory.WALLET.name)
+        whenever(paykitLegacyBackupStore.load()).thenReturn(null)
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).doSuspendableAnswer {
+            sut.setWiping(true)
+            walletBackup
+        }
+
+        sut.triggerBackup(BackupCategory.WALLET)
+
+        verifyBlocking(paykitLegacyBackupStore, never()) { save(any()) }
+    }
+
+    @Test
     fun `wallet backup writes the stored Paykit v0 1 fields back unchanged`() = test {
         val legacyState = PaykitPaymentStateBackup(
             subscriptions = mapOf("sub" to JsonPrimitive("kept")),

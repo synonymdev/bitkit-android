@@ -111,7 +111,7 @@ object PaykitBitcoin {
                 val type = fields["type"]?.jsonPrimitive?.contentOrNull ?: return null
                 val data = fields["data"]?.jsonPrimitive?.contentOrNull ?: return null
                 val isHex = data.length == HEX_HASH_LENGTH &&
-                    data.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+                    data.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
                 Proof(type, data).takeIf { isHex && type in listOf(LIGHTNING_TYPE, ONCHAIN_TYPE) }
             }.getOrNull()
         }

@@ -159,6 +159,15 @@ class PaykitBitcoinTest {
     }
 
     @Test
+    fun `hex checks take ASCII digits only and txids in either case`() {
+        val arabicIndicDigits = "\u0660".repeat(64)
+        val json = "{\"data\":\"$arabicIndicDigits\",\"type\":\"bitcoin-onchain-txid\"}"
+        assertNull(PaykitBitcoin.Proof.parse(json.toByteArray()))
+        assertTrue(PaykitSpendingOnchain.isTxid("0F".repeat(32)))
+        assertFalse(PaykitSpendingOnchain.isTxid("\u0660".repeat(64)))
+    }
+
+    @Test
     fun `proof json round trips with lowercase hex`() {
         val preimage = "AB".repeat(32)
         val lightning = PaykitBitcoin.Proof.lightning(preimage)

@@ -1,9 +1,17 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -11,14 +19,27 @@ import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import to.bitkit.ext.create
+import to.bitkit.models.WalletScope
+import to.bitkit.repositories.ActivityRepo
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitPaymentOutcomesTest {
+    companion object {
+        private const val WALLET = "wallet"
+        private const val PAYEE = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+    }
+
     @get:Rule
     val folder = TemporaryFolder()
 
@@ -42,6 +63,37 @@ class PaykitPaymentOutcomesTest {
             },
             acknowledge = { acknowledged += it },
         )
+    }
+
+    @Test
+    fun `a paid payment whose activity is recorded later is still linked to its contact`() = runTest {
+        WalletScope.pushTestOverride(WALLET).use {
+            val changes = MutableStateFlow(0L)
+            var recorded: Activity? = null
+            val activityRepo = mock<ActivityRepo> {
+                on { activitiesChanged } doReturn changes
+                onBlocking { setContact(any(), any(), any(), any()) } doReturn Result.success(Unit)
+                onBlocking { getActivity(any(), any()) } doSuspendableAnswer { Result.success(recorded) }
+            }
+
+            val linking = launch { activityRepo.setContactOnceRecorded(PAYEE, "hash") }
+            runCurrent()
+            verify(activityRepo, never()).setContact(PAYEE, "hash", syncLdkPayments = false)
+            recorded = Activity.Lightning(
+                LightningActivity.create(
+                    id = "hash",
+                    txType = PaymentType.SENT,
+                    status = PaymentState.SUCCEEDED,
+                    value = 1uL,
+                    invoice = "",
+                    timestamp = 0uL,
+                )
+            )
+            changes.value = 1L
+            linking.join()
+
+            verify(activityRepo).setContact(PAYEE, "hash", syncLdkPayments = false)
+        }
     }
 
     @Test

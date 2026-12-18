@@ -306,6 +306,33 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restoredSwaps waits for spark to list its sends, without using up its attempts`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val asked = mutableListOf<List<String>>()
+        val swaps = restoring(asked, report(restored = listOf("swap-a"))) {
+            whenever(lightningRepo.sparkLightningSends()).thenReturn(null, null, null, null, emptyList())
+            sut.restoredSwaps().first()
+        }
+
+        assertEquals(listOf("swap-a"), swaps.restored)
+        assertEquals(listOf(listOf("provider-a")), asked)
+    }
+
+    @Test
+    fun `restoredSwaps reports the swaps a call restored when a later call fails, and asks its providers again`() =
+        test {
+            val keys = (1..31).map { "provider-$it" }
+            contacts.value = keys.map(PubkyProfile::placeholder)
+            val asked = mutableListOf<List<String>>()
+            val swaps = restoring(asked, report(restored = listOf("swap-a")), failingCalls = setOf(1)) {
+                sut.restoredSwaps().first()
+            }
+
+            assertEquals(listOf("swap-a"), swaps.restored)
+            assertEquals(asked.last(), swaps.incompleteProviders)
+        }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `restoredSwaps asks the providers past bitkit-core's limit in another call`() = test {
         val keys = (1..31).map { "provider-$it" }
@@ -650,6 +677,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         vararg reports: PubkySwapRestoreReport,
         sparkSends: List<SparkSentLightning>? = emptyList(),
         sentPayments: MutableList<PubkySwapSentPayment> = mutableListOf(),
+        failingCalls: Set<Int> = emptySet(),
         block: suspend () -> T,
     ): T {
         whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qpayout"))
@@ -666,6 +694,10 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
                 asked += it.arguments[0] as List<String>
                 @Suppress("UNCHECKED_CAST")
                 sentPayments += it.arguments[1] as List<PubkySwapSentPayment>
+                if (call in failingCalls) {
+                    call++
+                    error("restore failed")
+                }
                 reports[minOf(call++, reports.lastIndex)]
             }
             block()

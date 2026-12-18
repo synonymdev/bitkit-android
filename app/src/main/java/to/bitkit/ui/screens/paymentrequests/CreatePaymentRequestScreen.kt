@@ -256,7 +256,8 @@ internal fun PaymentRequestAmountContent(
                                     onConvert = {
                                         asset = it.asset
                                         if (it.asset == PaykitAsset.BTC) {
-                                            amountInputViewModel.setSats(it.atomic.toLong(), currencies)
+                                            val sats = it.atomic.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                                            amountInputViewModel.setSats(sats, currencies)
                                         } else {
                                             dollars = if (it.atomic == 0uL) "" else it.inputValue
                                         }
@@ -431,7 +432,7 @@ internal fun PaymentRequestDetailsContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
-                    .clickableAlpha(onClick = onEditAmount)
+                    .clickableAlpha(enabled = !uiState.isSending, onClick = onEditAmount)
                     .testTag("PaymentRequestEditAmount")
             ) {
                 PaykitAmountDisplay(
@@ -459,6 +460,7 @@ internal fun PaymentRequestDetailsContent(
                 onValueChange = onNoteChange,
                 placeholder = stringResource(R.string.wallet__receive_note_placeholder),
                 maxLines = 2,
+                enabled = !uiState.isSending,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("PaymentRequestNote"),
@@ -477,7 +479,7 @@ internal fun PaymentRequestDetailsContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clickableAlpha { onExpirationChange(option) }
+                            .clickableAlpha(enabled = !uiState.isSending) { onExpirationChange(option) }
                             .semantics { selected = isSelected }
                             .testTag("PaymentRequestExpiry${option.name}"),
                     ) {
@@ -501,6 +503,7 @@ internal fun PaymentRequestDetailsContent(
                     rails = uiState.availableRails.toImmutableList(),
                     selected = uiState.selectedRails.toImmutableList(),
                     onToggle = onToggleRail,
+                    enabled = !uiState.isSending,
                 )
             }
             VerticalSpacer(32.dp)
@@ -529,6 +532,7 @@ private fun AcceptedRails(
     rails: ImmutableList<PaymentRequestRail>,
     selected: ImmutableList<PaymentRequestRail>,
     onToggle: (PaymentRequestRail) -> Unit,
+    enabled: Boolean = true,
 ) {
     Caption13Up(text = stringResource(R.string.wallet__payment_request_accepted_methods), color = Colors.White64)
     VerticalSpacer(8.dp)
@@ -551,6 +555,7 @@ private fun AcceptedRails(
                 textStyle = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
                 trailingIcon = if (isSelected) R.drawable.ic_x else R.drawable.ic_plus_small,
                 onClick = { onToggle(rail) },
+                enabled = enabled,
                 modifier = Modifier
                     .alpha(if (isSelected) 1f else 0.5f)
                     .semantics { this.selected = isSelected }

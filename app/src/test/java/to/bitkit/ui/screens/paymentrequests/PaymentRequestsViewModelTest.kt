@@ -12,11 +12,14 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
@@ -53,5 +56,59 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(2, reads)
         assertEquals(listOf(SENT), sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a load after a cancel shows what it read, never the load still under way`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val firstRead = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(requests.sentRequests()).doSuspendableAnswer {
+            if (++reads == 1) {
+                firstRead.await()
+                listOf(SENT)
+            } else {
+                emptyList()
+            }
+        }
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        runCurrent()
+
+        sut.cancel(SENT)
+        runCurrent()
+        firstRead.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, reads)
+        assertTrue(sut.uiState.value.sent.isEmpty())
+    }
+
+    @Test
+    fun `a wallet closed by a sign-out or switch clears the requests and checks shown`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(listOf(PaykitPaymentCheck(attemptId = "a", requestHash = "ab")))
+        var isClosed = false
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT))
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            if (isClosed) throw PaykitWalletClosedError()
+            emptyList()
+        }
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertEquals(listOf(SENT), sut.uiState.value.sent)
+        assertEquals(setOf("ab"), sut.uiState.value.checkedHashes)
+
+        isClosed = true
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.incoming.isEmpty())
+        assertTrue(sut.uiState.value.sent.isEmpty())
+        assertTrue(sut.uiState.value.checkedHashes.isEmpty())
     }
 }

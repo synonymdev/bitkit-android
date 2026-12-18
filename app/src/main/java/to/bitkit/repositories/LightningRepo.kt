@@ -3100,10 +3100,6 @@ class LightningRepo @Inject constructor(
         removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
     ): Boolean = onchainSendAttemptStore.abandonUnbroadcast(expected, removeOriginalProof)
 
-    /**
-     * Releases [attempt] once the order or Spark exit it pays has ended and none of its transactions reached the
-     * network: it sends its coins back to the wallet, after [approveRelease] approves the release receipt.
-     */
     /** Whether [attempt] pays a Spark exit's funding address, current or earlier, or the exit cannot be read. */
     suspend fun isSparkExitFunding(attempt: OnchainSendAttempt): Boolean = withContext(bgDispatcher) {
         SparkExitFundingRelease.isFundingOfStoredExit(attempt)
@@ -3114,6 +3110,10 @@ class LightningRepo @Inject constructor(
         SparkExitFundingRelease.hasEnded(attempt)
     }
 
+    /**
+     * Releases [attempt] once the order or Spark exit it pays has ended and none of its transactions reached the
+     * network: it sends its coins back to the wallet, after [approveRelease] approves the release receipt.
+     */
     suspend fun releaseEndedOnchainSend(
         attempt: OnchainSendAttempt,
         approveRelease: suspend (OnchainPreparedReceipt) -> Unit,

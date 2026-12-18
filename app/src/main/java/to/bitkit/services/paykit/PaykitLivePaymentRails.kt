@@ -118,6 +118,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 PaykitJsonFile(
                     store.file(ONCHAIN_SENDS_FILE),
                     MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer()),
+                    store = store,
                 ) { emptyMap() },
             ),
         )
@@ -128,8 +129,11 @@ class PaykitLivePaymentRails @Inject constructor(
 
     /** The fee paying [sats] on-chain from spending costs now, shown for review and then the payment's cap. */
     suspend fun spendingOnchainFeeSats(sats: ULong): ULong? {
-        val address = walletRepo.get().getOnchainAddress()
-        if (sats == 0uL || address.isBlank()) return null
+        if (sats == 0uL) return null
+        // A wallet with no receive address yet gets one, as for a request it creates.
+        val wallet = walletRepo.get()
+        val address = wallet.getOnchainAddress().ifBlank { wallet.newAddress().getOrNull().orEmpty() }
+        if (address.isBlank()) return null
         return spending.quoteFee(address, sats)
     }
 

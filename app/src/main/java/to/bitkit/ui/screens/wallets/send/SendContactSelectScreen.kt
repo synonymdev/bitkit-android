@@ -24,6 +24,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PubkyContactRow
+import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
@@ -42,6 +43,16 @@ fun SendContactSelectScreen(
         onBack = onBack,
         onContactClick = onContactClick,
     )
+
+    if (uiState.showSignerTakeover) {
+        AppAlertDialog(
+            title = stringResource(R.string.contacts__signer_takeover_title),
+            text = stringResource(R.string.contacts__signer_takeover_text),
+            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
+            onConfirm = { viewModel.answerSignerTakeover(true) },
+            onDismiss = { viewModel.answerSignerTakeover(false) },
+        )
+    }
 }
 
 @Composable
@@ -63,7 +74,15 @@ internal fun SendContactSelectContent(
         )
 
         when {
-            uiState.isLoading && uiState.contacts.isEmpty() -> {
+            uiState.isUnavailable -> BodyM(
+                text = stringResource(R.string.contacts__ring_unavailable),
+                color = Colors.White64,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("SendContactUnavailable"),
+            )
+
+            !uiState.isIdentityChecked || uiState.isLoading && uiState.contacts.isEmpty() -> {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize()
@@ -122,6 +141,7 @@ private fun Preview() {
         SendContactSelectContent(
             uiState = SendContactSelectUiState(
                 contacts = persistentListOf(PubkyProfile.placeholder("pubky1")),
+                isIdentityChecked = true,
             ),
         )
     }

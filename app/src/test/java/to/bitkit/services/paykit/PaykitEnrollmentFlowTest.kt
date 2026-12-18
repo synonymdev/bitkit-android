@@ -23,6 +23,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         private const val CLIENT_ID = "staging.bitkit.to"
         private const val ORIGIN = "https://dispatch.example"
         private val APP_ID = ByteArray(16) { 7 }
+        private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        private const val OTHER_IDENTITY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
         private val IDENTITY_SECRET = ByteArray(32) { 9 }
     }
 
@@ -38,12 +40,12 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     fun `a kill after approval resumes with the saved reference and auth values`() = test {
         steps.failAccept = true
 
-        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false } }
         val saved = checkNotNull(stateStore.state)
         assertNull(saved.appId)
 
         steps.failAccept = false
-        assertEquals("wallet", sut.enroll(IDENTITY_SECRET, ORIGIN) { false })
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
 
         assertEquals(3, randomCalls)
         assertEquals(setOf(saved.reference), steps.references.toSet())
@@ -55,13 +57,35 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an enrollment left by another identity, or naming none, is dropped and never resumed`() = test {
+        val left = listOf(
+            PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex(), identity = OTHER_IDENTITY),
+            PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex()),
+        )
+        for (state in left) {
+            stateStore.state = state
+
+            assertNull(stateStore.loadFor(IDENTITY))
+            assertNull(stateStore.state)
+        }
+        stateStore.state = left.first()
+
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+        assertTrue("aa" !in steps.references)
+        assertEquals(IDENTITY, stateStore.state?.identity)
+        assertEquals(stateStore.state, stateStore.loadFor(IDENTITY))
+    }
+
+    @Test
     fun `signer takeover runs only after the user agrees`() = test {
         steps.signerRestoreRequired = true
 
-        assertFailsWith<WalletException.SignerRestoreRequired> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+        assertFailsWith<WalletException.SignerRestoreRequired> {
+            sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false }
+        }
         assertEquals(0, steps.signerRestores)
 
-        assertEquals("wallet", sut.enroll(IDENTITY_SECRET, ORIGIN) { true })
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true })
         assertEquals(1, steps.signerRestores)
         assertTrue(steps.approvals >= 2)
     }
@@ -70,7 +94,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     fun `a wallet whose enrollment can't be saved is closed, not left open`() = test {
         stateStore.failInstalled = true
 
-        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false } }
 
         assertEquals(listOf("wallet"), steps.closed)
     }
@@ -81,7 +105,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         var thrown: Throwable? = null
         val enrolling = launch {
-            thrown = runCatching { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }.exceptionOrNull()
+            thrown = runCatching { sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false } }.exceptionOrNull()
         }
         stateStore.savingInstalled.await()
         enrolling.cancelAndJoin()
@@ -107,6 +131,10 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         var state: PaykitEnrollmentState? = null
 
         override fun load() = state
+
+        override suspend fun delete() {
+            state = null
+        }
 
         var failInstalled = false
         var holdInstalled: CompletableDeferred<Unit>? = null

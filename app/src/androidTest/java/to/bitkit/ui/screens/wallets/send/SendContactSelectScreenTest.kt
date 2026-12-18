@@ -31,6 +31,7 @@ class SendContactSelectScreenTest {
                                 PubkyProfile.placeholder("alice"),
                                 PubkyProfile.placeholder("bob"),
                             ),
+                            isIdentityChecked = true,
                         ),
                         onContactClick = { selected = it },
                     )

@@ -1113,11 +1113,26 @@ class BackupRepo @Inject constructor(
     private suspend fun captureStoredPaykitLegacyBackup() {
         if (paykitLegacyBackupStore.load() != null) return
         val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
+        // A wipe or restore that began during the fetch keeps the old wallet's fields out of the keychain.
+        if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         val parsed = stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
         paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
     }
 
+    // A reservation that changes while the snapshot is taken makes it take another, as master did.
     private suspend fun getWalletBackupDataBytes(): ByteArray {
+        var attemptsRemaining = WALLET_SNAPSHOT_ATTEMPTS
+        while (true) {
+            val snapshot = runSuspendCatching { captureWalletBackupDataBytes() }
+            attemptsRemaining--
+            if (snapshot.exceptionOrNull() !is WalletBackupSnapshotChanged || attemptsRemaining == 0) {
+                return snapshot.getOrThrow()
+            }
+            yield()
+        }
+    }
+
+    private suspend fun captureWalletBackupDataBytes(): ByteArray {
         check(!keychain.hasPendingWalletRestore()) {
             "Wallet backup restore is incomplete"
         }

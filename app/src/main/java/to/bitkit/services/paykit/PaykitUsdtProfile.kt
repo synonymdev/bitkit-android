@@ -43,7 +43,7 @@ object PaykitUsdtProfile {
         val value = payload.trim()
         if (value.startsWith("{")) return PaykitUsdt.address(value)?.lowercase()
         val isAddress = value.length == ADDRESS_LENGTH && value.startsWith("0x") &&
-            value.drop(2).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+            value.drop(2).all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
         return value.lowercase().takeIf { isAddress }
     }
 
@@ -70,14 +70,14 @@ object PaykitUsdtProfile {
                 )
                 val hash = proof.transactionHash
                 val isHash = hash.length == HASH_LENGTH && hash.startsWith("0x") &&
-                    hash.drop(2).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+                    hash.drop(2).all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
                 proof.takeIf {
                     it.chainId == PaykitUsdt.CHAIN_ID && isHash && it.logIndex != null && it.signature.isNotEmpty()
                 }
             }.getOrNull()
         }
 
-        private val logIndex: ULong? get() = receiptLogIndex.takeIf { s -> s.all { it.isDigit() } }?.toULongOrNull()
+        private val logIndex: ULong? get() = receiptLogIndex.takeIf { s -> s.all { it in '0'..'9' } }?.toULongOrNull()
 
         val json: ByteArray
             get() = JsonObject(

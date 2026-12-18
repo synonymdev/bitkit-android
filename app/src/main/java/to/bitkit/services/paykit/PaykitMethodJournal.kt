@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import to.bitkit.data.paykit.PaykitWalletStore
 import java.io.File
 
 /**
@@ -56,12 +57,24 @@ class PaykitJsonFile<T>(
     private val file: File,
     private val serializer: KSerializer<T>,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    /** The store the file sits next to: a write takes its lock and lands only while it is there. */
+    private val store: PaykitWalletStore? = null,
+    /** Whether a write may land, as while the wallet that started it is still the open one. */
+    private val canWrite: () -> Boolean = { true },
     private val empty: () -> T,
 ) {
     fun load(): T = if (file.exists()) json.decodeFromString(serializer, file.readText()) else empty()
 
     /** Writes to a temporary file first, so a crash leaves the old content or the new one, never half of it. */
-    fun save(value: T) {
+    fun save(value: T, canWrite: () -> Boolean = this.canWrite) {
+        val guarded = {
+            if (!canWrite()) throw PaykitWalletClosedError()
+            write(value)
+        }
+        store?.writeFile(guarded) ?: guarded()
+    }
+
+    private fun write(value: T) {
         file.parentFile?.mkdirs()
         val temporary = File(file.parentFile, "${file.name}.tmp")
         temporary.outputStream().use {

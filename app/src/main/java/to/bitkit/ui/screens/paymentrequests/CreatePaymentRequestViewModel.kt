@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
-import to.bitkit.data.isUsdtEnabled
 import to.bitkit.env.Defaults
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -32,6 +31,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -53,6 +53,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val walletRepo: WalletRepo,
     private val settingsStore: SettingsStore,
+    private val usdtPreferences: UsdtPreferencesRepo,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -77,7 +78,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val isUsdtEnabled = settingsStore.data.first().isUsdtEnabled
+            // As paying reads it: a wallet holding USDT or a USDT transfer has USDT on.
+            val isUsdtEnabled = usdtPreferences.enabled.first()
             _uiState.update { it.copy(isUsdtEnabled = isUsdtEnabled) }
         }
         viewModelScope.launch {
@@ -92,8 +94,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
     }
 
     /** Starts a request from the invoice being edited: its amount and note, so only the recipient is left to pick. */
+    /** Starts a request from an invoice being edited, with nothing kept from a request started before. */
     fun prefill(sats: ULong, note: String) = _uiState.update {
-        it.copy(
+        CreatePaymentRequestUiState(isUsdtEnabled = it.isUsdtEnabled).copy(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
             note = note.take(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
             canReceiveLightning = lightningRepo.canReceive(),
@@ -106,15 +109,21 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     fun selectRecipient(publicKey: String) = _uiState.update { it.copy(payer = publicKey) }
 
+    // A request being sent keeps the details it is sent with.
     fun setAmount(amount: PaykitAmount) = _uiState.update {
-        it.copy(amount = amount, canReceiveLightning = lightningRepo.canReceive())
+        if (it.isSending) it else it.copy(amount = amount, canReceiveLightning = lightningRepo.canReceive())
     }
 
-    fun setNote(note: String) = _uiState.update { it.copy(note = note.take(PaymentRequestEndpoints.MAX_NOTE_LENGTH)) }
+    fun setNote(note: String) = _uiState.update {
+        if (it.isSending) it else it.copy(note = note.take(PaymentRequestEndpoints.MAX_NOTE_LENGTH))
+    }
 
-    fun setExpiration(expiration: PaymentRequestExpiration) = _uiState.update { it.copy(expiration = expiration) }
+    fun setExpiration(expiration: PaymentRequestExpiration) = _uiState.update {
+        if (it.isSending) it else it.copy(expiration = expiration)
+    }
 
     fun toggleRail(rail: PaymentRequestRail) = _uiState.update {
+        if (it.isSending) return@update it
         val excluded = if (rail in it.excludedRails) it.excludedRails - rail else it.excludedRails + rail
         it.copy(excludedRails = excluded.toImmutableSet())
     }

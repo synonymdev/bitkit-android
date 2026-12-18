@@ -65,10 +65,13 @@ import to.bitkit.viewmodels.AmountInputViewModel
 fun ContactPaymentSheet(
     publicKey: String,
     onClose: () -> Unit,
+    onLockChange: (Boolean) -> Unit = {},
     viewModel: ContactPaymentViewModel = hiltViewModel(),
     amountInputViewModel: AmountInputViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uiState.isLocked) { onLockChange(uiState.isLocked) }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val contact = contacts.contactFor(publicKey)
 
@@ -268,7 +271,7 @@ private fun PublicEndpointsContent(
         }
         VerticalSpacer(24.dp)
         LazyColumn(modifier = Modifier.weight(1f)) {
-            items(uiState.publicEndpoints, key = { it.identifier + it.payload }) { endpoint ->
+            items(uiState.publicEndpoints, key = { it.key }) { endpoint ->
                 val option = ContactPaymentRefusal.option(endpoint) ?: return@items
                 Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp),

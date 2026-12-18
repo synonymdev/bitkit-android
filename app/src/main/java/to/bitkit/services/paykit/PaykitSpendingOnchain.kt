@@ -47,7 +47,8 @@ class PaykitSpendingOnchain(
         private const val TAG = "PaykitSpendingOnchain"
         private const val TXID_LENGTH = 64
 
-        fun isTxid(value: String): Boolean = value.length == TXID_LENGTH && value.all { it.isDigit() || it in 'a'..'f' }
+        fun isTxid(value: String): Boolean =
+            value.length == TXID_LENGTH && value.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
 
         private fun isWithdrawalUnsent(error: Throwable): Boolean = when (error) {
             is SparkError.WithdrawalNotSent, is SparkError.SendRefused, is SparkError.WithdrawalPending,
@@ -129,9 +130,10 @@ class PaykitSpendingOnchain(
         }
         // Spark returns its payment id while it gives no txid yet; a later look-up finds the txid.
         if (!isTxid(sent)) throw PaykitRailInDoubt()
-        sends.update(attemptId) { it.copy(txid = sent) }
-        onTxid(sent)
-        return sent
+        val txid = sent.lowercase()
+        sends.update(attemptId) { it.copy(txid = txid) }
+        onTxid(txid)
+        return txid
     }
 
     @Suppress("LongParameterList")
@@ -216,9 +218,10 @@ class PaykitSpendingOnchain(
 
     /**
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail
-     * refused it before anything went out, failed once it ended unpaid (Spark sent nothing, the swap failed), else
-     * pending. A missing or unreadable record is pending too: a restore onto a fresh store loses records of sends
-     * that went out, and only a positive mark proves one never did. [savings] reads a send from savings.
+     * refused it before anything went out, failed while the rail reads it as ended unpaid (Spark sent nothing, the
+     * swap failed), else pending. A missing or unreadable record is pending too: a restore onto a fresh store loses
+     * records of sends that went out, and only a positive mark proves one never did. [savings] reads a send from
+     * savings. It saves only a txid it found: only the send itself marks a send never sent.
      */
     suspend fun status(
         attemptId: String,
@@ -229,7 +232,6 @@ class PaykitSpendingOnchain(
             .getOrNull() ?: return PaykitRailOnchainStatus.Pending
         send.txid?.let { return PaykitRailOnchainStatus.Sent(it) }
         if (send.notSent) return PaykitRailOnchainStatus.NeverSent
-        if (send.failed) return PaykitRailOnchainStatus.Failed
         val status = when (send.route) {
             PaykitRailOnchainSend.Route.SPARK -> {
                 when (val outcome = sparkRepo.withdrawalOutcome(send.address, send.sats, send.earlierTxids)) {
@@ -242,11 +244,7 @@ class PaykitSpendingOnchain(
             PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.Pending
             PaykitRailOnchainSend.Route.SAVINGS -> savings(send)
         }
-        when (status) {
-            is PaykitRailOnchainStatus.Sent -> sends.update(attemptId) { it.copy(txid = status.txid) }
-            PaykitRailOnchainStatus.Failed -> sends.update(attemptId) { it.copy(failed = true) }
-            PaykitRailOnchainStatus.Pending, PaykitRailOnchainStatus.NeverSent -> Unit
-        }
+        if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
         return status
     }
 
@@ -324,8 +322,6 @@ data class PaykitRailOnchainSend(
     val txid: String? = null,
     /** A savings transaction once broadcast, or whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
-    /** Ended without paying the payee. */
-    val failed: Boolean = false,
     /** Refused by the rail before anything went out: the one proof that the send never happened. */
     val notSent: Boolean = false,
 ) {
