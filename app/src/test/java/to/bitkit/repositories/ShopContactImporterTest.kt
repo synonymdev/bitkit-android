@@ -245,6 +245,53 @@ class ShopContactImporterTest {
     }
 
     @Test
+    fun `a concurrent full import returns at once and the first runs alone`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val gate = CompletableDeferred<Unit>()
+        val uri = "$root$seller.json"
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).doSuspendableAnswer {
+            gate.await()
+            listOf(uri)
+        }
+        stubSeller(service, seller)
+        imports.answer = { it }
+        val importer = ShopContactImporter(service, imports::invoke)
+
+        val first = async { importer.importAll(signIn) { true } }
+        runCurrent()
+        importer.importAll(signIn) { true }
+        gate.complete(Unit)
+        first.await()
+
+        verify(service, times(1)).listPublicDirectoryPage(root, null, 10u)
+        assertEquals(listOf(listOf("pubky$seller")), imports.calls)
+    }
+
+    @Test
+    fun `a full import under a new generation restarts at the first page`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val sellers = "bndrfg8ejkm".map { it.toString().repeat(51) + "y" }
+        val uris = sellers.map { "$root$it.json" }
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).thenReturn(uris.take(10))
+        whenever(service.listPublicDirectoryPage(root, uris[9], 10u)).thenReturn(uris.drop(10))
+        whenever(service.listPublicDirectoryPage(root, uris.last(), 10u)).thenReturn(emptyList())
+        for (key in sellers) stubSeller(service, key)
+        imports.answer = { it }
+        val importer = ShopContactImporter(service, imports::invoke)
+        val next = PubkySignIn(signIn.publicKey, signIn.generation + 1)
+
+        importer.importAll(signIn) { true }
+        importer.importAll(next) { true }
+
+        verify(service, times(2)).listPublicDirectoryPage(root, null, 10u)
+        val nextKeys = imports.calls.filterIndexed { i, _ -> imports.signIns[i] == next }.flatten()
+        assertEquals(sellers.map { "pubky$it" }.toSet(), nextKeys.toSet())
+        verify(service, times(2)).fetchFile(uris.first(), ShopContactImporter.MARKER_MAX_BYTES)
+    }
+
+    @Test
     fun `a page with no seller imports nothing`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()

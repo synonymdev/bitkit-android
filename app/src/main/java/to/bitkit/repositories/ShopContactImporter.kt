@@ -42,16 +42,24 @@ internal class ShopContactImporter(
     private var refreshPending = false
     private var pageFull = false
 
-    /** Imports page after page until the markers run out, a page can't finish, or the sign-in ends. */
+    /**
+     * Imports page after page until the markers run out, a page can't finish, or the sign-in ends; the whole run holds
+     * the lock, so a concurrent call returns at once.
+     */
     suspend fun importAll(
         signIn: PubkySignIn,
         refreshContacts: suspend () -> Boolean = { true },
         isStillCurrent: () -> Boolean,
     ) {
-        do {
-            val before = cursor
-            importPage(signIn, refreshContacts, isStillCurrent)
-        } while (pageFull && cursor != before && isStillCurrent())
+        if (!mutex.tryLock()) return
+        try {
+            do {
+                val before = cursor
+                importPageLocked(signIn, refreshContacts, isStillCurrent)
+            } while (pageFull && cursor != before && isStillCurrent())
+        } finally {
+            mutex.unlock()
+        }
     }
 
     suspend fun importPage(
@@ -60,43 +68,51 @@ internal class ShopContactImporter(
         isStillCurrent: () -> Boolean,
     ): Boolean {
         if (!mutex.tryLock()) return false
-        try {
-            requireCurrent(isStillCurrent)
-            if (owner?.publicKey != signIn.publicKey || owner?.generation != signIn.generation) {
-                owner = signIn
-                cursor = null
-                pageFull = false
-                handled.clear()
-                refreshPending = false
-            }
-            if (refreshPending) {
-                if (!refreshContacts()) return false
-                requireCurrent(isStillCurrent)
-                refreshPending = false
-            }
-            val buyer = requireNotNull(PubkyPublicKeyFormat.normalized(signIn.publicKey)).removePrefix("pubky")
-            val root = "pubky://$buyer$MARKER_PATH"
-            val page = service.listPublicDirectoryPage(root, cursor, PAGE_SIZE)
-            pageFull = page.size >= PAGE_SIZE.toInt()
-            requireCurrent(isStillCurrent)
-            val sellers = page.mapNotNull { verifiedSeller(it, root, buyer, isStillCurrent) }.toSet()
-            requireCurrent(isStillCurrent)
-            // A cancelled write may have committed; refresh before further discovery on retry.
-            refreshPending = sellers.isNotEmpty()
-            val saved = if (sellers.isEmpty()) emptyList() else importContacts(signIn, sellers.map { "pubky$it" })
-            requireCurrent(isStillCurrent)
-            if (refreshPending && refreshContacts()) {
-                requireCurrent(isStillCurrent)
-                refreshPending = false
-            }
-            if (!refreshPending) {
-                handled.addAll(sellers)
-                cursor = page.lastOrNull()
-            }
-            return saved.isNotEmpty()
+        return try {
+            importPageLocked(signIn, refreshContacts, isStillCurrent)
         } finally {
             mutex.unlock()
         }
+    }
+
+    private suspend fun importPageLocked(
+        signIn: PubkySignIn,
+        refreshContacts: suspend () -> Boolean,
+        isStillCurrent: () -> Boolean,
+    ): Boolean {
+        requireCurrent(isStillCurrent)
+        if (owner?.publicKey != signIn.publicKey || owner?.generation != signIn.generation) {
+            owner = signIn
+            cursor = null
+            pageFull = false
+            handled.clear()
+            refreshPending = false
+        }
+        if (refreshPending) {
+            if (!refreshContacts()) return false
+            requireCurrent(isStillCurrent)
+            refreshPending = false
+        }
+        val buyer = requireNotNull(PubkyPublicKeyFormat.normalized(signIn.publicKey)).removePrefix("pubky")
+        val root = "pubky://$buyer$MARKER_PATH"
+        val page = service.listPublicDirectoryPage(root, cursor, PAGE_SIZE)
+        pageFull = page.size >= PAGE_SIZE.toInt()
+        requireCurrent(isStillCurrent)
+        val sellers = page.mapNotNull { verifiedSeller(it, root, buyer, isStillCurrent) }.toSet()
+        requireCurrent(isStillCurrent)
+        // A cancelled write may have committed; refresh before further discovery on retry.
+        refreshPending = sellers.isNotEmpty()
+        val saved = if (sellers.isEmpty()) emptyList() else importContacts(signIn, sellers.map { "pubky$it" })
+        requireCurrent(isStillCurrent)
+        if (refreshPending && refreshContacts()) {
+            requireCurrent(isStillCurrent)
+            refreshPending = false
+        }
+        if (!refreshPending) {
+            handled.addAll(sellers)
+            cursor = page.lastOrNull()
+        }
+        return saved.isNotEmpty()
     }
 
     private suspend fun verifiedSeller(
