@@ -417,8 +417,10 @@ class PubkyRepo @Inject constructor(
         // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.
         if (!canRemoveLegacyEndpointsFor(signIn)) return
         val removed = deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
-        if (removed && canRemoveLegacyEndpointsFor(signIn)) {
-            pubkyStore.update { it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey) }
+        if (!removed) return
+        pubkyStore.update {
+            if (!canRemoveLegacyEndpointsFor(signIn)) return@update it
+            it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey)
         }
     }
 
@@ -714,8 +716,11 @@ class PubkyRepo @Inject constructor(
             completed = true
             return hasProfile
         } finally {
-            if (!completed) abandonAdoption()
-            isAdoptingRingIdentity = false
+            try {
+                if (!completed) abandonAdoption()
+            } finally {
+                isAdoptingRingIdentity = false
+            }
         }
     }
 

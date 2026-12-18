@@ -1872,6 +1872,36 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal whose sign-in ends while it is recorded is not remembered`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        var armed = false
+        val recording = CompletableDeferred<Unit>()
+        val finishRecording = CompletableDeferred<Unit>()
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            if (armed) {
+                armed = false
+                recording.complete(Unit)
+                finishRecording.await()
+            }
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { armed = true }
+        sut = createSut()
+
+        val restore = async { sut.initialize() }
+        recording.await()
+        sut.signOut()
+        finishRecording.complete(Unit)
+        restore.await()
+
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    @Test
     fun `removing paykit v0_1 endpoints restores a deferred session first`() = test {
         val restore = stubSavedSessionRestore()
         sut.initialize()
@@ -1907,6 +1937,27 @@ class PubkyRepoTest : BaseUnitTest() {
         adoption.await()
 
         verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+    }
+
+    @Test
+    fun `a Ring adoption whose rollback throws still ends the adoption`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        var cacheFails = false
+        whenever(imageLoader.memoryCache).thenAnswer {
+            if (cacheFails) throw TestAppError("Memory cache failed")
+            null
+        }
+
+        val adoption = sut.adoptRingIdentity(identity) {
+            cacheFails = true
+            throw TestAppError("Profile handoff failed")
+        }
+        cacheFails = false
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertTrue(adoption.isFailure)
+        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
     }
 
     @Test
