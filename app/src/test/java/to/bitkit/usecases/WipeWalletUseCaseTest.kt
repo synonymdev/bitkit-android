@@ -191,7 +191,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     @Test
     fun `a wipe deletes the paykit v0_1 files nothing reads any more`() = runTest {
         val files = WipeWalletUseCase.PAYKIT_LEGACY_FILES.map {
-            File(filesDir, "datastore/$it").apply { parentFile?.mkdirs(); writeText("{}") }
+            File(filesDir, "datastore/$it").apply {
+                parentFile?.mkdirs()
+                writeText("{}")
+            }
         }
 
         sut.invoke(resetWalletState = {}, onSuccess = {})
