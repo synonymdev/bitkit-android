@@ -255,9 +255,9 @@ class PaykitWalletPaymentMethod(
         }
         val feeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT }
             ?: return "not the rail chosen"
-        val needed = units + feeCap
+        val needed = units.safe() + feeCap.safe()
         val balance = usdt.spendableUnits()
-        return if (needed >= units && balance != null && balance >= needed) null else "balance too low"
+        return if (needed < ULong.MAX_VALUE && balance != null && balance >= needed) null else "balance too low"
     }
 
     override fun transfer(endpoint: String, payload: String, amount: Amount): MethodTransfer {

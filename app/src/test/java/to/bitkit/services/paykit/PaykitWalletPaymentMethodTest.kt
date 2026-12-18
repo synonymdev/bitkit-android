@@ -578,6 +578,9 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(listOf(0u), sut.selectEndpoints(candidates, amount).payable)
         rails.plan = usdtPlan(feeCap = 100_001uL)
         assertTrue(sut.selectEndpoints(candidates, amount).payable.isEmpty())
+        // A fee cap the amount can't be added to is refused, never wrapped round to a small sum.
+        rails.plan = usdtPlan(feeCap = ULong.MAX_VALUE)
+        assertTrue(method(FakeUsdt(spendable = ULong.MAX_VALUE)).selectEndpoints(candidates, amount).payable.isEmpty())
     }
 
     @Test
