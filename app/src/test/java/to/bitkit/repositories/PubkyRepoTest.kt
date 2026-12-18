@@ -3535,7 +3535,9 @@ class PubkyRepoTest : BaseUnitTest() {
         val deletion = async { sut.deleteProfile() }
         runCurrent()
 
+        // The same key signs in again: a new sign-in, whose contacts this deletion never touches.
         sut.signOut()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         walletOpen.value = true
         start.complete()
 

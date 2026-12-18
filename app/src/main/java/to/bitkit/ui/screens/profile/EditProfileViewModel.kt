@@ -292,9 +292,12 @@ class EditProfileViewModel @Inject constructor(
             try {
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
-                        if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            val signIn = loadedIdentitySignIn()
-                            pubkyRepo.signOut(signIn, whileSignedOut = signIn == null).getOrThrow()
+                        when {
+                            // Only the identity the screen loaded signs out: one ended since fails with SignInChanged.
+                            editBase.signIn != null -> pubkyRepo.signOut(loadedIdentitySignIn()).getOrThrow()
+                            // Loaded while not restored yet, so the saved identity is the one to forget.
+                            !pubkyRepo.forgetUnrestoredIdentity().getOrThrow() ->
+                                pubkyRepo.signOut(null, whileSignedOut = true).getOrThrow()
                         }
                     }
                 }
