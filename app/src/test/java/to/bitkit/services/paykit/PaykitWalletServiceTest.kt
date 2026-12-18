@@ -52,6 +52,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     companion object {
         private const val DISPATCH_ORIGIN = "https://dispatch.example"
         private const val SECRET_KEY = "aa"
+        private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
     }
 
     private val store = mock<PaykitWalletStore>()
@@ -106,8 +107,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
-        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn("pubkyself")
-        val installed = PaykitEnrollmentState("00", "00", "00", appId = "00", identity = "pubkyself")
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(IDENTITY)
+        val installed = PaykitEnrollmentState("00", "00", "00", appId = "00", identity = IDENTITY)
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(installed))
         whenever(store.exists).thenReturn(false)
 
