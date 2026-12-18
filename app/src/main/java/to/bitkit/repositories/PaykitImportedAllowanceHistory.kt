@@ -60,7 +60,9 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
             }
             val ownsTotals = mine.hasTotals()
             if (!ownsTotals && (theirs as? JsonObject).hasTotals()) {
-                TOTALS.forEach { field -> (theirs as JsonObject)[field]?.let { entry[field] = it } ?: entry.remove(field) }
+                TOTALS.forEach { field ->
+                    (theirs as JsonObject)[field]?.let { entry[field] = it } ?: entry.remove(field)
+                }
             }
             val reconciled = if (ownsTotals) entry - TOTALS.toSet() else entry.withJournalTotals()
             if (reconciled.isNotEmpty()) updated[identity] = JsonObject(reconciled)
@@ -85,7 +87,9 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
             val entry = ((allowances[identity] as? JsonObject) ?: NEW_ENTRY).toMutableMap()
             val saved = (history as? JsonObject).orEmpty()
             LISTS.filter { mine?.get(it).isEmpty() }.forEach { field -> saved[field]?.let { entry[field] = it } }
-            if (!mine.hasTotals() && saved.hasTotals()) TOTALS.forEach { field -> saved[field]?.let { entry[field] = it } }
+            if (!mine.hasTotals() && saved.hasTotals()) {
+                TOTALS.forEach { field -> saved[field]?.let { entry[field] = it } }
+            }
             allowances[identity] = JsonObject(entry)
         }
         val filled = JsonObject(payments + ("allowances" to JsonObject(allowances)))
