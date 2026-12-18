@@ -1161,6 +1161,11 @@ class BackupRepo @Inject constructor(
                 vssStoreIdProvider.getBackupWalletBinding(walletIndex),
             )
         }
+        // A 3.2.0 restore rejects a request payment's guard without its proof, so the snapshot waits, as for the
+        // signed receipt above, until the payment resolves; the guard alone is never dropped.
+        check(active?.hasMatchingLegacyProof(legacy.paymentState?.pendingProofs.orEmpty(), json) != false) {
+            "Waiting for the Paykit proof of an unresolved payment before wallet backup"
+        }
         val payload = WalletBackupV1(
             createdAt = currentTimeMillis(),
             transfers = transfers,

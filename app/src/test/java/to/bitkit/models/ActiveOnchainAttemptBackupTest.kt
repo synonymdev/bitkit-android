@@ -3,6 +3,7 @@ package to.bitkit.models
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.test.BaseUnitTest
@@ -194,6 +195,23 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
             assertEquals(4uL, restored.copy(txid = successor).winningFeeRateSatsPerVByte)
             assertEquals(5uL, restored.copy(txid = later).winningFeeRateSatsPerVByte)
         }
+    }
+
+    @Test
+    fun `a request payment's guard is backed up only beside the proof a 3_2_0 restore checks it against`() {
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/active-onchain-attempt-golden.json")).readBytes()
+        val state = requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        val proof = state.pendingProofs.single() as kotlinx.serialization.json.JsonObject
+        fun with(key: String, value: kotlinx.serialization.json.JsonElement) =
+            listOf(kotlinx.serialization.json.JsonObject(proof + (key to value)))
+
+        assertTrue(wire.hasMatchingLegacyProof(state.pendingProofs, json))
+        assertTrue(wire.copy(requestId = null).hasMatchingLegacyProof(emptyList(), json))
+        assertFalse(wire.hasMatchingLegacyProof(emptyList(), json))
+        assertFalse(wire.hasMatchingLegacyProof(state.pendingProofs + state.pendingProofs, json))
+        assertFalse(wire.hasMatchingLegacyProof(with("paymentStarted", JsonPrimitive(false)), json))
+        assertFalse(wire.hasMatchingLegacyProof(with("onchainAmountSats", JsonPrimitive(1)), json))
     }
 
     @Test
