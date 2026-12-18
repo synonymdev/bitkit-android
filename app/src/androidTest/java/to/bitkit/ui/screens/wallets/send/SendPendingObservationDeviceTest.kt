@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -22,6 +23,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.VssStoreIdProvider
@@ -118,6 +121,7 @@ class SendPendingObservationDeviceTest {
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
+                mock { on { needsAttention } doReturn MutableStateFlow(false) },
             )
             var recovered by mutableStateOf<Pair<String, Long>?>(null)
             composeTestRule.setContent {

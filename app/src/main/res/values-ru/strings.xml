@@ -799,6 +799,7 @@
     <string name="settings__bg__notifications_header">Уведомления</string>
     <string name="settings__bg__off">Выкл</string>
     <string name="settings__bg__on">Вкл</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit сейчас не может уведомлять вас о новых запросах на оплату. Вы увидите их, открыв приложение.</string>
     <string name="settings__bg__switch_title">Разрешить уведомления</string>
     <string name="settings__bg__title">Уведомления</string>
     <string name="settings__cs__bnb_desc">Находит точные совпадения сумм для минимизации сдачи</string>
@@ -1252,6 +1253,8 @@
     <string name="wallet__payment_request_held_after_restore">Этот запрос был задержан при восстановлении кошелька, и контакт мог его отменить. Всё равно оплатить?</string>
     <string name="wallet__payment_request_may_be_paid">Предыдущий платёж по этому запросу, возможно, уже прошёл. Повторная оплата может оплатить его дважды.</string>
     <string name="wallet__payment_request_needs_check">Возможно, этот платёж уже оплачен. Проверьте его, прежде чем платить снова.</string>
+    <string name="wallet__payment_request_notification_text">{name} запрашивает оплату. Откройте Bitkit, чтобы оплатить.</string>
+    <string name="wallet__payment_request_notification_title">Новый запрос на оплату</string>
     <string name="wallet__payment_request_on_its_way">Ваш платёж в пути.</string>
     <string name="wallet__payment_request_other_wallet_failed">Другой ваш кошелёк сообщил, что его платёж по этому запросу не прошёл. Если он всё же прошёл, оплата здесь оплатит запрос дважды.</string>
     <string name="wallet__payment_request_paid">Ваш платёж прошёл.</string>

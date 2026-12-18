@@ -783,6 +783,7 @@
     <string name="settings__bg__notifications_header">Notificacions</string>
     <string name="settings__bg__off">Desactivat</string>
     <string name="settings__bg__on">Activat</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit no et pot avisar de noves sol·licituds de pagament ara mateix. Les veuràs quan obris l\'app.</string>
     <string name="settings__bg__switch_title">Permet les notificacions</string>
     <string name="settings__bg__title">Notificacions</string>
     <string name="settings__cs__bnb_desc">Troba coincidències d\'import exactes per minimitzar el canvi</string>
@@ -1235,6 +1236,8 @@
     <string name="wallet__payment_request_held_after_restore">Aquesta sol·licitud es va retenir en restaurar el teu moneder, i pot ser que el contacte l\'hagi cancel·lada. Vols pagar-la igualment?</string>
     <string name="wallet__payment_request_may_be_paid">Pot ser que un pagament anterior d\'aquesta sol·licitud ja s\'hagi completat. Pagar de nou podria pagar-la dues vegades.</string>
     <string name="wallet__payment_request_needs_check">Pot ser que aquest pagament ja s\'hagi fet. Comprova\'l abans de tornar a pagar.</string>
+    <string name="wallet__payment_request_notification_text">{name} sol·licita un pagament. Obre Bitkit per pagar-lo.</string>
+    <string name="wallet__payment_request_notification_title">Nova sol·licitud de pagament</string>
     <string name="wallet__payment_request_on_its_way">El teu pagament és en camí.</string>
     <string name="wallet__payment_request_other_wallet_failed">Un altre dels teus moneders ha informat que el seu pagament d\'aquesta sol·licitud ha fallat. Si al final s\'ha completat, pagar aquí la pagaria dues vegades.</string>
     <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>

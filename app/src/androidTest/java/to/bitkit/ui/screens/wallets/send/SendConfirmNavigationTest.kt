@@ -24,9 +24,12 @@ import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
@@ -95,7 +98,8 @@ class SendConfirmNavigationTest {
                     pubkyRepo,
                     widgetsStore,
                     widgetsRepo,
-                    usdtPreferences
+                    usdtPreferences,
+                    mock { on { needsAttention } doReturn MutableStateFlow(false) },
                 )
             }
             AppThemeSurface {

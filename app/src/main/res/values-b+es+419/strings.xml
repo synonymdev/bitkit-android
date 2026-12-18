@@ -788,6 +788,7 @@
     <string name="settings__bg__notifications_header">Notificaciones</string>
     <string name="settings__bg__off">Apagado</string>
     <string name="settings__bg__on">Encendido</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit no puede avisarte de nuevas solicitudes de pago ahora. Las verás al abrir la app.</string>
     <string name="settings__bg__switch_title">Permitir notificaciones</string>
     <string name="settings__bg__title">Notificaciones</string>
     <string name="settings__cs__bnb_desc">Encuentra coincidencias exactas de monto para minimizar el cambio</string>
@@ -1240,6 +1241,8 @@
     <string name="wallet__payment_request_held_after_restore">Esta solicitud quedó retenida al restaurar tu billetera, y es posible que el contacto la haya cancelado. ¿Pagarla de todos modos?</string>
     <string name="wallet__payment_request_may_be_paid">Es posible que un pago anterior de esta solicitud ya se haya completado. Pagar de nuevo podría pagarla dos veces.</string>
     <string name="wallet__payment_request_needs_check">Es posible que este pago ya se haya realizado. Revísalo antes de volver a pagar.</string>
+    <string name="wallet__payment_request_notification_text">{name} solicita un pago. Abre Bitkit para pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nueva solicitud de pago</string>
     <string name="wallet__payment_request_on_its_way">Tu pago está en camino.</string>
     <string name="wallet__payment_request_other_wallet_failed">Otra de tus billeteras informó que su pago de esta solicitud falló. Si al final se completó, pagar aquí la pagaría dos veces.</string>
     <string name="wallet__payment_request_paid">Tu pago se completó.</string>

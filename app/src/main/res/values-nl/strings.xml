@@ -784,6 +784,7 @@
     <string name="settings__bg__notifications_header">Notificaties</string>
     <string name="settings__bg__off">Uit</string>
     <string name="settings__bg__on">Aan</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit kan je nu niet waarschuwen voor nieuwe betaalverzoeken. Je ziet ze wanneer je de app opent.</string>
     <string name="settings__bg__switch_title">Meldingen toestaan</string>
     <string name="settings__bg__title">Meldingen</string>
     <string name="settings__cs__bnb_desc">Vindt exacte bedragovereenkomsten om wisselgeld te minimaliseren</string>
@@ -1236,6 +1237,8 @@
     <string name="wallet__payment_request_held_after_restore">Dit verzoek werd vastgehouden toen je wallet werd hersteld, en het contact heeft het mogelijk geannuleerd. Toch betalen?</string>
     <string name="wallet__payment_request_may_be_paid">Een eerdere betaling van dit verzoek is mogelijk al gelukt. Opnieuw betalen kan het twee keer betalen.</string>
     <string name="wallet__payment_request_needs_check">Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.</string>
+    <string name="wallet__payment_request_notification_text">{name} vraagt om een betaling. Open Bitkit om te betalen.</string>
+    <string name="wallet__payment_request_notification_title">Nieuw betaalverzoek</string>
     <string name="wallet__payment_request_on_its_way">Je betaling is onderweg.</string>
     <string name="wallet__payment_request_other_wallet_failed">Een andere wallet van je meldde dat zijn betaling van dit verzoek mislukt is. Als die toch gelukt is, betaal je het hier twee keer.</string>
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>

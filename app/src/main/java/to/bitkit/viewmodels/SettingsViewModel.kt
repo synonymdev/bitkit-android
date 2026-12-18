@@ -30,6 +30,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtDisableError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -42,6 +43,7 @@ class SettingsViewModel @Inject constructor(
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
+    paykitPushRegistration: PaykitPushRegistration,
 ) : ViewModel() {
     private companion object {
         const val TAG = "SettingsViewModel"
@@ -100,6 +102,9 @@ class SettingsViewModel @Inject constructor(
             settingsStore.update { it.copy(notificationsGranted = granted) }
         }
     }
+
+    /** Paykit push setup needs attention, so new payment requests reach the user only once the app is open. */
+    val arePaymentRequestAlertsPaused = paykitPushRegistration.needsAttention
 
     val keepBitkitActiveInBackground = settingsStore.data.map { it.keepBitkitActiveInBackground }
         .asStateFlow(initialValue = false)
