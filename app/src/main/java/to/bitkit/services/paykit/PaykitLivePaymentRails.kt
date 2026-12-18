@@ -16,6 +16,7 @@ import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -174,12 +175,29 @@ class PaykitLivePaymentRails @Inject constructor(
     override suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold) =
         cacheStore.addPaykitSwapHold(paymentHash, hold)
 
-    override suspend fun payHold(bolt11: String) =
-        submit(bolt11, sats = null, reason = "swap hold invoice refused", isFreshInvoice = true)
+    override suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?) = submit(
+        bolt11 = bolt11,
+        sats = null,
+        reason = "swap hold invoice refused",
+        isFreshInvoice = true,
+        maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
+    )
 
-    private suspend fun submit(bolt11: String, sats: ULong?, reason: String, isFreshInvoice: Boolean = false) {
+    private suspend fun submit(
+        bolt11: String,
+        sats: ULong?,
+        reason: String,
+        isFreshInvoice: Boolean = false,
+        maxRoutingFeeMsat: ULong? = null,
+    ) {
         val hash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
-        lightningRepo.get().payInvoice(bolt11, sats).onFailure { error ->
+        val repo = lightningRepo.get()
+        val result = if (maxRoutingFeeMsat == null) {
+            repo.payInvoice(bolt11, sats)
+        } else {
+            repo.payInvoice(bolt11, sats, null, maxRoutingFeeMsat, onBeforeSend = { true })
+        }
+        result.onFailure { error ->
             // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
             val known = runSuspendCatching { lightningPayment(hash) }.getOrElse { throw error }
             if (isUnsent(known, isFreshInvoice) && lightningRepo.get().canListSparkPayments()) {
