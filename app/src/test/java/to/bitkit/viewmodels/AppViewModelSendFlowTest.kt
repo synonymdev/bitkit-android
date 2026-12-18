@@ -284,6 +284,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>()
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
+    private val pubkyBackupStateVersion = MutableStateFlow(0L)
     private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
         on { changes } doReturn MutableSharedFlow()
         on { payableCount } doReturn MutableStateFlow(0)
@@ -541,6 +542,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
+        whenever(pubkyRepo.backupStateVersion).thenReturn(pubkyBackupStateVersion)
+        whenever(pubkyRepo.identityRefreshVersion).thenReturn(MutableStateFlow(0L))
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { pubkyPublicKey.value?.let { PubkySignIn(it, 0L) } }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
@@ -2355,6 +2359,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             verify(paymentRequestPresenter, times(2)).reset()
         }
+
+    @Test
+    fun `ring identity is checked again once a sign-out teardown ends`() = test {
+        var isRing = true
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenAnswer { isRing }
+        assertNull(sut.isRingIdentity.value)
+        backgroundScope.launch { sut.isRingIdentity.collect {} }
+        pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
+        advanceUntilIdle()
+        assertEquals(true, sut.isRingIdentity.value)
+
+        // The sign-in ends before the Ring keys go, so that check still sees them.
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        assertEquals(true, sut.isRingIdentity.value)
+
+        isRing = false
+        pubkyBackupStateVersion.value = 1L
+        advanceUntilIdle()
+        assertEquals(false, sut.isRingIdentity.value)
+    }
 
     @Test
     fun `cold pubky auth deeplink stops when Paykit is disabled during initialization`() = test {
