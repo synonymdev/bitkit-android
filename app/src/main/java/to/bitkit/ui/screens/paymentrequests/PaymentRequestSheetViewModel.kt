@@ -208,17 +208,20 @@ class PaymentRequestSheetViewModel @Inject constructor(
         if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
             return quoteUnquotedSavingsFee(state)
         }
-        reviewed = state.plan ?: return
+        val plan = state.plan ?: return
+        reviewed = plan
         confirmed.clear()
         // Busy from the tap, so neither a second tap nor Decline runs beside the payment check.
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
-            if (settings.requiresPaymentAuth) {
-                _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
-            } else {
-                payWithConfirmed()
+            if (!settings.requiresPaymentAuth) return@launch payWithConfirmed()
+            // Checked before the PIN too, so a fee that rose is shown before the user authorizes it.
+            if (!isSavingsFeeKept(state.request, plan)) {
+                _uiState.update { it.copy(isPaying = false) }
+                return@launch
             }
+            _uiState.update { it.copy(authorization = settings.isBiometricEnabled) }
         }
     }
 

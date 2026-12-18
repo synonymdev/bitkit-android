@@ -337,6 +337,27 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `with the PIN on, a savings fee that rose is shown before the PIN opens`() = test {
+        whenever(settingsStore.data)
+            .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(1_484uL)
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        stubSavingsFee(2_884uL)
+        sut.pay()
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.authorization)
+        assertFalse(sut.uiState.value.isPaying)
+        assertEquals(2_884uL, sut.uiState.value.estimatedFeeSats)
+        verify(requests, never()).pay(any(), any(), any())
+    }
+
+    @Test
     fun `a savings fee that can't be quoted now pays nothing and keeps the reviewed fee for a retry`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
         stubSavingsFee(1_484uL)
