@@ -245,6 +245,26 @@ class ShopContactImporterTest {
     }
 
     @Test
+    fun `the next full import starts over after a short page`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val later = "$root$seller.json"
+        val earlier = "$root$other.json"
+        whenever(service.listPublicDirectoryPage(root, null, 10u))
+            .thenReturn(listOf(later))
+            .thenReturn(listOf(earlier, later))
+        for (key in listOf(seller, other)) stubSeller(service, key)
+        imports.answer = { it }
+        val importer = ShopContactImporter(service, imports::invoke)
+
+        importer.importAll(signIn) { true }
+        importer.importAll(signIn) { true }
+
+        assertEquals(listOf(listOf("pubky$seller"), listOf("pubky$other")), imports.calls)
+        verify(service, never()).listPublicDirectoryPage(root, later, 10u)
+    }
+
+    @Test
     fun `a concurrent full import returns at once and the first runs alone`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()
