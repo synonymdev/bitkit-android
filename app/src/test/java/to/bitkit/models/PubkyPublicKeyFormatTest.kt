@@ -40,6 +40,15 @@ class PubkyPublicKeyFormatTest {
     }
 
     @Test
+    fun `a key followed by more text is no key`() {
+        val key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        assertNull(PubkyPublicKeyFormat.normalized("${key}x"))
+        assertNull(PubkyPublicKeyFormat.canonicalized("${key}x"))
+        assertEquals(key, PubkyPublicKeyFormat.normalized("  $key  "))
+    }
+
+    @Test
     fun `canonicalized clears final padding bits`() {
         val nonCanonicalKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val canonicalKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"

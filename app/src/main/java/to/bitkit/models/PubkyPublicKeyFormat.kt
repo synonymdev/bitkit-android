@@ -30,6 +30,8 @@ object PubkyPublicKeyFormat {
     }
 
     fun normalized(input: String): String? {
+        // Longer input is no key, never a key with extra text cut off.
+        if (input.trim().length > maximumInputLength) return null
         val trimmed = bounded(input)
         val rawKey = if (trimmed.length == maximumInputLength) trimmed.removePrefix(pubkyPrefix) else trimmed
         if (rawKey.length != rawKeyLength || rawKey.any { it !in zBase32Alphabet }) return null
