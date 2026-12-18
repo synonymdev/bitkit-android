@@ -338,8 +338,11 @@ class PubkySwapsRouteRepo @Inject constructor(
         val hash = cacheStore.data.first().pubkySwapHoldHashes[swapId] ?: return false
         // A node that can't list its payments can't tell, so the hold is not called failed on Spark's word alone.
         val payments = lightningRepo.getPayments().getOrNull() ?: return false
-        val node = payments.firstOrNull { (it.kind as? PaymentKind.Bolt11)?.hash.equals(hash, ignoreCase = true) }
-            ?.status
+        // The latest outbound attempt, so a retry after an earlier failed one decides.
+        val node = payments.lastOrNull {
+            it.direction == PaymentDirection.OUTBOUND &&
+                (it.kind as? PaymentKind.Bolt11)?.hash.equals(hash, ignoreCase = true)
+        }?.status
         if (node != null && node != PaymentStatus.FAILED) return false
         return when (val spark = runSuspendCatching { lightningRepo.sparkLightningSend(hash) }.getOrNull()) {
             is SparkLightningSend.Found -> spark.status == SparkPaymentStatus.FAILED
