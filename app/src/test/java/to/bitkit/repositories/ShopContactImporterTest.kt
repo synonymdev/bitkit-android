@@ -51,6 +51,8 @@ class ShopContactImporterTest {
         verify(service, times(2)).listPublicDirectoryPage(root, null, 10u)
         assertTrue(listOf("pubky$seller") in imports.calls)
         assertTrue(listOf("pubky$other") in imports.calls)
+        // Each write is for the sign-in the page was read under.
+        assertTrue(imports.signIns.all { it == signIn })
     }
 
     @Test
@@ -240,9 +242,11 @@ class ShopContactImporterTest {
 
     private class FakeImports {
         val calls = mutableListOf<List<String>>()
+        val signIns = mutableListOf<PubkySignIn>()
         var answer: suspend (List<String>) -> List<String> = { emptyList() }
 
-        suspend fun invoke(publicKeys: List<String>): List<String> {
+        suspend fun invoke(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
+            signIns += signIn
             calls += publicKeys
             return answer(publicKeys)
         }

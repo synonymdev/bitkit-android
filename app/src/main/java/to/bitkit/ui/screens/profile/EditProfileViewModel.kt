@@ -43,6 +43,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -76,8 +77,9 @@ class EditProfileViewModel @Inject constructor(
             // initialization doesn't wait for.
             pubkyRepo.awaitInitialization()
             val base = pubkyRepo.profileEditBase()
-            if (base.signIn != null && base.revision == null) pubkyRepo.loadProfile()
-            editBase = pubkyRepo.profileEditBase()
+            val needsLoad = base.signIn != null && base.revision == null
+            if (needsLoad) pubkyRepo.loadProfile()
+            editBase = if (needsLoad) pubkyRepo.profileEditBase() else base
             val profile = editBase.profile
             val publicKey = pubkyRepo.publicKey.value.orEmpty()
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
@@ -272,13 +274,17 @@ class EditProfileViewModel @Inject constructor(
 
     fun deleteProfile() {
         viewModelScope.launch {
-            attemptDeleteProfile()
+            // The profile the screen loaded: a sign-in made since is another identity's, which this never deletes.
+            attemptDeleteProfile(editBase.signIn)
         }
     }
 
     fun retryDeleteProfile() {
         viewModelScope.launch {
-            attemptDeleteProfile()
+            // A sign-out that failed to revoke and kept the identity signed it in again: the retry runs on that
+            // sign-in of the same key, never on another identity's.
+            val loaded = editBase.signIn
+            attemptDeleteProfile(pubkyRepo.currentSignIn()?.takeIf { it.publicKey == loaded?.publicKey } ?: loaded)
         }
     }
 
@@ -313,7 +319,7 @@ class EditProfileViewModel @Inject constructor(
         }
     }
 
-    private suspend fun attemptDeleteProfile() {
+    private suspend fun attemptDeleteProfile(signIn: PubkySignIn?) {
         if (_uiState.value.isBusy) return
         _uiState.update {
             it.copy(
@@ -323,7 +329,7 @@ class EditProfileViewModel @Inject constructor(
             )
         }
         try {
-            val result = pubkyRepo.deleteProfileWithSessionRetry()
+            val result = pubkyRepo.deleteProfileWithSessionRetry(signIn)
             if (result.isSuccess) {
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,

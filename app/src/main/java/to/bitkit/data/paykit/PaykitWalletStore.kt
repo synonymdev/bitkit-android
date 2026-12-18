@@ -2,6 +2,8 @@ package to.bitkit.data.paykit
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteFullException
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.StoreEntry
 import com.synonym.paykit.StoreWrite
@@ -13,6 +15,9 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.security.MessageDigest
+import java.util.Locale
+import javax.crypto.AEADBadTagException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -34,8 +39,11 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 
-    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept.
-    override fun forget() = keyStore.resetEncryptionKey()
+    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept. Without a key
+    // there is nothing to forget, and none is made.
+    override fun forget() {
+        if (AndroidKeyStore.containsAlias(ALIAS)) keyStore.resetEncryptionKey()
+    }
 }
 
 /**
@@ -60,7 +68,7 @@ class PaykitWalletStore internal constructor(
 
     @Inject
     constructor(@ApplicationContext context: Context) : this(
-        directory = File(context.noBackupFilesDir, "paykit/${Env.network.name.lowercase()}"),
+        directory = File(context.noBackupFilesDir, "paykit/${Env.network.name.lowercase(Locale.ROOT)}"),
         cipher = KeystorePaykitStoreCipher(),
     )
 
@@ -78,7 +86,7 @@ class PaykitWalletStore internal constructor(
         database().rawQuery(
             "SELECT value FROM $ENTRIES WHERE namespace = ? AND key = ${key.toBlobLiteral()}",
             arrayOf(namespace),
-        ).use { if (it.moveToFirst()) unseal(key, it.getBlob(0)) else null }
+        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getBlob(0)) else null }
     }
 
     @Synchronized
@@ -96,7 +104,7 @@ class PaykitWalletStore internal constructor(
                 buildList {
                     while (cursor.moveToNext()) {
                         val key = cursor.getBlob(0)
-                        add(StoreEntry(key, unseal(key, cursor.getBlob(1))))
+                        add(StoreEntry(key, unseal(namespace, key, cursor.getBlob(1))))
                     }
                 }
             }
@@ -107,7 +115,9 @@ class PaykitWalletStore internal constructor(
         writers[namespace]?.let { return it.owner.contentEquals(owner) }
         val lock = storageCall {
             directory.mkdirs()
-            val channel = RandomAccessFile(File(directory, "${namespace.encodeToByteArray().toHexKey()}.lock"), "rw")
+            // Hashed, so a long namespace still names a file the system accepts.
+            val lockName = MessageDigest.getInstance("SHA-256").digest(namespace.encodeToByteArray()).toHexKey()
+            val channel = RandomAccessFile(File(directory, "$lockName.lock"), "rw")
                 .channel
             val lock = runCatching { channel.tryLock() }.getOrElse {
                 if (it !is OverlappingFileLockException) {
@@ -126,8 +136,9 @@ class PaykitWalletStore internal constructor(
     @Synchronized
     override fun release(namespace: String, owner: ByteArray) {
         val writer = writers[namespace]?.takeIf { it.owner.contentEquals(owner) } ?: return
-        storageCall { writer.lock.channel().close() }
+        // Removed first: a close that fails leaves no writer behind that would refuse the next acquire.
         writers.remove(namespace)
+        storageCall { writer.lock.channel().close() }
     }
 
     @Synchronized
@@ -141,6 +152,8 @@ class PaykitWalletStore internal constructor(
         }.onFailure {
             // The transaction rolls back, so nothing applied.
             runCatching { db.endTransaction() }
+            if (it is SQLiteFullException) throw StorageException.Full()
+            if (it is SQLiteDatabaseCorruptException) throw StorageException.Corrupt()
             throw StorageException.Unavailable()
         }
         runCatching { db.endTransaction() }.onFailure { throw StorageException.Unknown() }
@@ -161,19 +174,24 @@ class PaykitWalletStore internal constructor(
     @Synchronized
     private fun database(): SQLiteDatabase = openDatabase ?: run {
         directory.mkdirs()
-        SQLiteDatabase.openOrCreateDatabase(File(directory, DATABASE), null).apply {
+        val db = SQLiteDatabase.openOrCreateDatabase(File(directory, DATABASE), null)
+        runCatching {
             // Every namespace and process shares this file. A PRAGMA that returns a row runs as a query.
-            rawQuery("PRAGMA busy_timeout = $BUSY_TIMEOUT_MS", null).use { it.moveToFirst() }
-            execSQL(SCHEMA)
-            execSQL("PRAGMA synchronous = FULL")
-        }.also { openDatabase = it }
+            db.rawQuery("PRAGMA busy_timeout = $BUSY_TIMEOUT_MS", null).use { it.moveToFirst() }
+            db.execSQL(SCHEMA)
+            db.execSQL("PRAGMA synchronous = FULL")
+        }.onFailure {
+            db.close()
+            throw it
+        }
+        db.also { openDatabase = it }
     }
 
     private fun apply(db: SQLiteDatabase, namespace: String, write: StoreWrite) {
         when (write) {
             is StoreWrite.Put -> db.execSQL(
                 "INSERT OR REPLACE INTO $ENTRIES (namespace, key, value) VALUES (?, ?, ?)",
-                arrayOf(namespace, write.key, cipher.seal(write.key.size.toBytes() + write.key + write.value)),
+                arrayOf(namespace, write.key, cipher.seal(header(namespace, write.key) + write.value)),
             )
 
             is StoreWrite.Delete -> db.execSQL(
@@ -188,19 +206,29 @@ class PaykitWalletStore internal constructor(
         }
     }
 
-    private fun unseal(key: ByteArray, sealed: ByteArray): ByteArray {
-        val opened = runCatching { cipher.open(sealed) }.getOrElse { throw StorageException.Corrupt() }
-        if (opened.size < Int.SIZE_BYTES) throw StorageException.Corrupt()
-        val keySize = opened.copyOfRange(0, Int.SIZE_BYTES).toInt()
-        if (keySize != key.size || opened.size < Int.SIZE_BYTES + keySize) throw StorageException.Corrupt()
-        if (!opened.copyOfRange(Int.SIZE_BYTES, Int.SIZE_BYTES + keySize).contentEquals(key)) {
+    // Each sealed value names its namespace and key, so a row moved to another namespace or key reads as corrupt.
+    private fun header(namespace: String, key: ByteArray): ByteArray {
+        val name = namespace.encodeToByteArray()
+        return name.size.toBytes() + name + key.size.toBytes() + key
+    }
+
+    private fun unseal(namespace: String, key: ByteArray, sealed: ByteArray): ByteArray {
+        val opened = runCatching { cipher.open(sealed) }.getOrElse {
+            // Only a value that fails authentication, or is too short to hold one, is corrupt; a Keystore that
+            // fails now may work later.
+            if (it is AEADBadTagException || it is IndexOutOfBoundsException) throw StorageException.Corrupt()
+            throw StorageException.Unavailable()
+        }
+        val header = header(namespace, key)
+        if (opened.size < header.size || !opened.copyOfRange(0, header.size).contentEquals(header)) {
             throw StorageException.Corrupt()
         }
-        return opened.copyOfRange(Int.SIZE_BYTES + keySize, opened.size)
+        return opened.copyOfRange(header.size, opened.size)
     }
 
     private inline fun <T> storageCall(block: () -> T): T = runCatching(block).getOrElse {
         if (it is StorageException) throw it
+        if (it is SQLiteDatabaseCorruptException) throw StorageException.Corrupt()
         throw StorageException.Unavailable()
     }
 }
@@ -210,5 +238,3 @@ private fun ByteArray.toHexKey(): String = joinToString("") { "%02X".format(it) 
 private fun ByteArray.toBlobLiteral(): String = "X'${toHexKey()}'"
 
 private fun Int.toBytes(): ByteArray = ByteArray(Int.SIZE_BYTES) { (this shr (8 * (Int.SIZE_BYTES - 1 - it))).toByte() }
-
-private fun ByteArray.toInt(): Int = fold(0) { acc, byte -> (acc shl 8) or (byte.toInt() and 0xFF) }

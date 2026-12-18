@@ -9,10 +9,13 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.PubkyService
 
-/** Adds the Shop sellers a buyer bought from as contacts; [importContacts] keeps the new ones and returns them. */
+/**
+ * Adds the Shop sellers a buyer bought from as contacts; [importContacts] keeps the new ones for the sign-in the page
+ * was read under and returns them.
+ */
 internal class ShopContactImporter(
     private val service: PubkyService,
-    private val importContacts: suspend (List<String>) -> List<String>,
+    private val importContacts: suspend (PubkySignIn, List<String>) -> List<String>,
 ) {
     companion object {
         /** Shop's permanent per-seller interaction markers on the buyer's homeserver. */
@@ -65,7 +68,7 @@ internal class ShopContactImporter(
             requireCurrent(isStillCurrent)
             // A cancelled write may have committed; refresh before further discovery on retry.
             refreshPending = sellers.isNotEmpty()
-            val saved = if (sellers.isEmpty()) emptyList() else importContacts(sellers.map { "pubky$it" })
+            val saved = if (sellers.isEmpty()) emptyList() else importContacts(signIn, sellers.map { "pubky$it" })
             requireCurrent(isStillCurrent)
             if (refreshPending && refreshContacts()) {
                 requireCurrent(isStillCurrent)
