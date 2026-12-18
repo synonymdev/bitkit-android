@@ -1102,12 +1102,14 @@ class HwWalletRepo @Inject constructor(
                 "Unknown hardware wallet '$walletId'"
             }
             val customLabel = label.trim().take(DEVICE_LABEL_MAX_LENGTH).ifEmpty { null }
-            val updated = devices.map {
-                // A Jade added by QR code and over a link shares the wallet id, not the key set.
-                val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
-                if (sameWallet) it.copy(customLabel = customLabel) else it
+            // Renamed on the stored list in the same write, so a merge landing meanwhile keeps its names.
+            hwWalletStore.saveRename(walletId, customLabel) { stored ->
+                stored.map {
+                    // A Jade added by QR code and over a link shares the wallet id, not the key set.
+                    val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
+                    if (sameWallet) it.copy(customLabel = customLabel) else it
+                }
             }
-            hwWalletStore.saveKnownDevices(updated)
         }
     }
 

@@ -11,8 +11,10 @@ abstract class RefreshingGlanceReceiver(
 ) : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        context.appWidgetRefreshScheduler.ensureScheduled(enabledReason)
-        context.appWidgetRefreshScheduler.requestCatchUp(enabledReason)
+        context.appWidgetRefreshScheduler.runInBackground {
+            ensureScheduled(enabledReason)
+            requestCatchUp(enabledReason)
+        }
     }
 
     override fun onUpdate(
@@ -21,12 +23,14 @@ abstract class RefreshingGlanceReceiver(
         appWidgetIds: IntArray,
     ) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        context.appWidgetRefreshScheduler.ensureScheduled(updateReason)
-        context.appWidgetRefreshScheduler.requestCatchUp(updateReason)
+        context.appWidgetRefreshScheduler.runInBackground {
+            ensureScheduled(updateReason)
+            requestCatchUp(updateReason)
+        }
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        context.appWidgetRefreshScheduler.ensureScheduled(disabledReason)
+        context.appWidgetRefreshScheduler.runInBackground { ensureScheduled(disabledReason) }
     }
 }

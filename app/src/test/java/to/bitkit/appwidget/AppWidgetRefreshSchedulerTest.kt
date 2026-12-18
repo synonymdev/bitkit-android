@@ -11,6 +11,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,12 +29,14 @@ class AppWidgetRefreshSchedulerTest {
     private val workClient = FakeWorkClient()
     private val alarmClient = FakeAlarmClient()
     private val elapsedRealtimeProvider = FakeElapsedRealtimeProvider()
+    private val ioDispatcher = StandardTestDispatcher()
     private val scheduler = AppWidgetRefreshScheduler(
         context = context,
         activeWidgets = activeWidgets,
         workClient = workClient,
         alarmClient = alarmClient,
         elapsedRealtimeProvider = elapsedRealtimeProvider,
+        ioDispatcher = ioDispatcher,
     )
 
     @After
@@ -64,6 +67,26 @@ class AppWidgetRefreshSchedulerTest {
             elapsedRealtimeProvider.nowMs + AppWidgetRefreshScheduler.REFRESH_INTERVAL.inWholeMilliseconds,
             alarmClient.lastTriggerAtMs,
         )
+    }
+
+    @Test
+    fun `run in background checks widgets off the caller thread`() {
+        activeWidgets.activeTypes = setOf(AppWidgetType.PRICE)
+
+        scheduler.runInBackground {
+            ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
+            requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+        }
+
+        assertEquals(0, activeWidgets.queryCount)
+        assertEquals(emptyList(), workClient.periodicNames)
+
+        ioDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf(AppWidgetRefreshScheduler.PERIODIC_WORK_NAME), workClient.periodicNames)
+        assertEquals(listOf(AppWidgetRefreshScheduler.CATCH_UP_WORK_NAME), workClient.oneTimeNames)
+        assertEquals(listOf(ExistingWorkPolicy.REPLACE), workClient.oneTimePolicies)
+        assertEquals(1, alarmClient.setCount)
     }
 
     @Test
@@ -217,10 +240,17 @@ class AppWidgetRefreshSchedulerTest {
 
 private class FakeActiveWidgets : AppWidgetActiveWidgets {
     var activeTypes = emptySet<AppWidgetType>()
+    var queryCount = 0
 
-    override fun hasActiveWidgets(): Boolean = activeTypes.isNotEmpty()
+    override fun hasActiveWidgets(): Boolean {
+        queryCount += 1
+        return activeTypes.isNotEmpty()
+    }
 
-    override fun hasActiveWidgets(type: AppWidgetType): Boolean = type in activeTypes
+    override fun hasActiveWidgets(type: AppWidgetType): Boolean {
+        queryCount += 1
+        return type in activeTypes
+    }
 }
 
 private class FakeWorkClient : AppWidgetWorkClient {

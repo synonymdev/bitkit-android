@@ -34,8 +34,10 @@ class FactsGlanceWidget : GlanceAppWidget() {
             if (current.cachedFacts.isEmpty()) {
                 repo.fetchFacts().onSuccess { store.cacheFacts(it) }
             }
-            appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.FACTS_WIDGET_REGISTERED)
-            appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.FACTS_WIDGET_REGISTERED)
+            appWidgetRefreshScheduler.runInBackground {
+                ensureScheduled(AppWidgetRefreshReason.FACTS_WIDGET_REGISTERED)
+                requestCatchUp(AppWidgetRefreshReason.FACTS_WIDGET_REGISTERED)
+            }
         }
 
         provideContent {

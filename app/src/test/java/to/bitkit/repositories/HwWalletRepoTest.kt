@@ -35,6 +35,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -3244,7 +3245,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "  My Cold Wallet  ")
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "My Cold Wallet")))
+        verifyRenamed(
+            given = listOf(device),
+            name = "My Cold Wallet",
+            expected = listOf(device.copy(customLabel = "My Cold Wallet")),
+        )
     }
 
     @Test
@@ -3255,7 +3260,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "a".repeat(51))
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "a".repeat(50))))
+        verifyRenamed(
+            given = listOf(device),
+            name = "a".repeat(50),
+            expected = listOf(device.copy(customLabel = "a".repeat(50))),
+        )
     }
 
     @Test
@@ -3266,7 +3275,11 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "   ")
 
-        verify(hwWalletStore).saveKnownDevices(listOf(labelled.copy(customLabel = null)))
+        verifyRenamed(
+            given = listOf(labelled),
+            name = null,
+            expected = listOf(labelled.copy(customLabel = null)),
+        )
     }
 
     @Test
@@ -3279,8 +3292,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Shared")
 
-        verify(hwWalletStore).saveKnownDevices(
-            listOf(ble.copy(customLabel = "Shared"), usb.copy(customLabel = "Shared")),
+        verifyRenamed(
+            given = listOf(ble, usb),
+            name = "Shared",
+            expected = listOf(ble.copy(customLabel = "Shared"), usb.copy(customLabel = "Shared")),
         )
     }
 
@@ -3298,8 +3313,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Trezor only")
 
-        verify(hwWalletStore).saveKnownDevices(
-            listOf(device.copy(customLabel = "Trezor only"), jade),
+        verifyRenamed(
+            given = listOf(device, jade),
+            name = "Trezor only",
+            expected = listOf(device.copy(customLabel = "Trezor only"), jade),
         )
     }
 
@@ -3343,5 +3360,11 @@ class HwWalletRepoTest : BaseUnitTest() {
 
     private suspend fun verifyNoStartWatcher(watcherId: String) {
         verify(trezorRepo, never()).startWatcher(eq(watcherId), any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    private suspend fun verifyRenamed(given: List<KnownDevice>, name: String?, expected: List<KnownDevice>) {
+        val relabel = argumentCaptor<(List<KnownDevice>) -> List<KnownDevice>>()
+        verify(hwWalletStore).saveRename(eq(HARDWARE_WALLET_ID), eq(name), relabel.capture())
+        assertEquals(expected, relabel.firstValue(given))
     }
 }

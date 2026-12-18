@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.HwWalletDataSerializer
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.nowMillis
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.jadeFundingWalletId
@@ -69,6 +70,69 @@ class HwWalletStore @Inject constructor(
                 knownDevices = kept + devices,
                 pendingNames = (pendingName?.applyTo(data.pendingNames) ?: data.pendingNames) - droppedNameIds,
                 droppedJadeWalletIds = data.droppedJadeWalletIds + dropped,
+            )
+        }
+        Unit
+    }
+
+    /**
+     * Renames [walletId] to [name] in one write: [relabel] gets the stored devices and returns them renamed. A changed
+     * name is dated after any edit of that wallet seen before, so another device's merge can tell the newest name; a
+     * cleared one keeps that date as an empty name, so an older name from a merge stays out. An unchanged name, such
+     * as a pairing's prefill, dates nothing and keeps the other device's newer rename able to apply; a wallet's first
+     * name here is dated earliest.
+     */
+    suspend fun saveRename(
+        walletId: String,
+        name: String?,
+        relabel: (List<KnownDevice>) -> List<KnownDevice>,
+    ) = withContext(ioDispatcher) {
+        store.updateData { data ->
+            val renamed = data.copy(
+                knownDevices = relabel(data.knownDevices),
+                pendingNames = data.pendingNames - walletId,
+            )
+            val previous = data.hwWalletNames()[walletId]
+            if (renamed.hwWalletNames()[walletId] == previous) return@updateData renamed
+            val last = data.nameEdits[walletId]?.updatedAt
+            val after = last?.let { if (it == Long.MAX_VALUE) it else it + 1 } ?: 0L
+            // A wallet's first name here, often the pairing's default, yields to any rename the other device dated.
+            val updatedAt = if (previous == null && last == null) 0L else maxOf(nowMillis(), after)
+            val edit = HwWalletRename(name.orEmpty(), updatedAt)
+            renamed.copy(nameEdits = renamed.nameEdits + (walletId to edit))
+        }
+        Unit
+    }
+
+    /** The dated edits of the names a backup carries: only those still naming their wallet. */
+    suspend fun backupRenames(): Map<String, HwWalletRename> = withContext(ioDispatcher) {
+        store.data.first().backedUpRenames()
+    }
+
+    /**
+     * Applies each edit newer than this device's edit of that wallet: the paired wallet takes the name, an unpaired one
+     * keeps it as pending. Edits from a merge or a restore, so a rename made on another device replaces an older one.
+     */
+    suspend fun applyRenames(edits: Map<String, HwWalletRename>) = withContext(ioDispatcher) {
+        if (edits.isEmpty()) return@withContext
+        store.updateData { data ->
+            val names = data.hwWalletNames()
+            val newer = edits.filter { (id, edit) ->
+                // A name held here with no date, set before renames were dated, yields only to a dated rename.
+                val floor = data.nameEdits[id]?.updatedAt ?: if (id in names) 0L else -1L
+                id.isNotBlank() && edit.name.isNotBlank() && edit.updatedAt > floor
+            }
+            if (newer.isEmpty()) return@updateData data
+            val paired = data.knownDevices.map { it.walletId }.toSet()
+            val (named, pending) = newer.keys.partition { it in paired }
+            data.copy(
+                knownDevices = data.knownDevices.map { device ->
+                    newer[device.walletId]?.let { device.copy(customLabel = it.name) } ?: device
+                },
+                // A paired wallet's name moves to its entry: a pending one left behind would come back once the label
+                // is cleared.
+                pendingNames = data.pendingNames - named.toSet() + pending.associateWith { newer.getValue(it).name },
+                nameEdits = data.nameEdits + newer,
             )
         }
         Unit
@@ -144,7 +208,8 @@ class HwWalletStore @Inject constructor(
      */
     suspend fun restoreNames(names: Map<String, String>) = withContext(ioDispatcher) {
         if (names.isEmpty()) return@withContext
-        store.updateData { it.copy(pendingNames = names + it.pendingNames) }
+        // A wallet with an edit here takes its name from the dated renames instead: a name cleared here stays cleared.
+        store.updateData { it.copy(pendingNames = names - it.nameEdits.keys + it.pendingNames) }
         Unit
     }
 
@@ -187,7 +252,25 @@ data class HwWalletData(
      * pairing still holds the wallet's data.
      */
     val pairedDroppedJadeWalletIds: Set<String> = emptySet(),
+    /** The latest rename of each wallet with its time, keyed by wallet id, so merges keep the newest name. */
+    val nameEdits: Map<String, HwWalletRename> = emptyMap(),
 )
+
+/** A hardware wallet name with the time it was set, as the backup's `hwWalletRenames` carries it. */
+@Serializable
+data class HwWalletRename(
+    val name: String,
+    val updatedAt: Long,
+)
+
+/**
+ * The edits whose name is still the wallet's: an edit a later change overtook (a removal, a name adopted at pairing)
+ * would otherwise bring its older name back on another device's merge.
+ */
+internal fun HwWalletData.backedUpRenames(): Map<String, HwWalletRename> {
+    val names = hwWalletNames()
+    return nameEdits.filter { (id, edit) -> names[id] == edit.name }
+}
 
 /** Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here. */
 fun HwWalletData.backedUpDroppedJadeWalletIds(): Set<String> = droppedJadeWalletIds + pairedDroppedJadeWalletIds

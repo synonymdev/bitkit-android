@@ -1257,6 +1257,32 @@ class TrezorRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `connect keeps a name a backup merge applied while the device answered`() = test {
+        var storedLabel = "Old Name"
+        val features = mockFeatures()
+        whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR))
+            .thenAnswer { listOf(mockKnownDevice(customLabel = storedLabel)) }
+        whenever(trezorService.connect(eq(DEVICE_ID), any())).thenReturn(features)
+        whenever(trezorService.scan()).thenReturn(listOf(mockDeviceInfo()))
+        whenever(
+            trezorService.getPublicKey(path = any(), coin = anyOrNull(), showOnTrezor = eq(false))
+        ).thenAnswer {
+            // The merge renames the wallet while the device is reading its keys.
+            storedLabel = "Renamed"
+            mockPublicKeyResponse(storedKey = "xpub-${it.getArgument<String>(0)}", path = it.getArgument(0))
+        }
+        sut = createSut()
+
+        sut.scan()
+        val result = sut.connect(DEVICE_ID)
+
+        assertTrue(result.isSuccess)
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.TREZOR))
+        assertEquals("Renamed", captor.lastValue.single().customLabel)
+    }
+
+    @Test
     fun `connect should retry once for retryable THP errors`() = test {
         val features = mockFeatures()
         val device = mockDeviceInfo()

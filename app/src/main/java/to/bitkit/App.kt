@@ -85,7 +85,7 @@ internal open class App : Application(), Configuration.Provider {
         wipeCoordinator.resumeAtLaunch()
         SingletonImageLoader.setSafe { imageLoader }
         currentActivity = CurrentActivity(wipeCoordinator::retry).also { registerActivityLifecycleCallbacks(it) }
-        appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_START)
+        appWidgetRefreshScheduler.runInBackground { ensureScheduled(AppWidgetRefreshReason.APP_START) }
         sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
         BluetoothInit.ensureInitialized()
