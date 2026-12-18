@@ -227,6 +227,24 @@ class ShopContactImporterTest {
     }
 
     @Test
+    fun `an import reads every page of markers, not only the first`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val sellers = "bndrfg8ejkm".map { it.toString().repeat(51) + "y" }
+        val uris = sellers.map { "$root$it.json" }
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).thenReturn(uris.take(10))
+        whenever(service.listPublicDirectoryPage(root, uris[9], 10u)).thenReturn(uris.drop(10))
+        for (key in sellers) stubSeller(service, key)
+        imports.answer = { it }
+        val importer = ShopContactImporter(service, imports::invoke)
+
+        importer.importAll(signIn) { true }
+
+        assertEquals(sellers.map { "pubky$it" }.toSet(), imports.calls.flatten().toSet())
+        verify(service, times(1)).listPublicDirectoryPage(root, null, 10u)
+    }
+
+    @Test
     fun `a page with no seller imports nothing`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()

@@ -40,6 +40,19 @@ internal class ShopContactImporter(
     private var cursor: String? = null
     private val handled = mutableSetOf<String>()
     private var refreshPending = false
+    private var pageFull = false
+
+    /** Imports page after page until the markers run out, a page can't finish, or the sign-in ends. */
+    suspend fun importAll(
+        signIn: PubkySignIn,
+        refreshContacts: suspend () -> Boolean = { true },
+        isStillCurrent: () -> Boolean,
+    ) {
+        do {
+            val before = cursor
+            importPage(signIn, refreshContacts, isStillCurrent)
+        } while (pageFull && cursor != before && isStillCurrent())
+    }
 
     suspend fun importPage(
         signIn: PubkySignIn,
@@ -52,6 +65,7 @@ internal class ShopContactImporter(
             if (owner?.publicKey != signIn.publicKey || owner?.generation != signIn.generation) {
                 owner = signIn
                 cursor = null
+                pageFull = false
                 handled.clear()
                 refreshPending = false
             }
@@ -63,6 +77,7 @@ internal class ShopContactImporter(
             val buyer = requireNotNull(PubkyPublicKeyFormat.normalized(signIn.publicKey)).removePrefix("pubky")
             val root = "pubky://$buyer$MARKER_PATH"
             val page = service.listPublicDirectoryPage(root, cursor, PAGE_SIZE)
+            pageFull = page.size >= PAGE_SIZE.toInt()
             requireCurrent(isStillCurrent)
             val sellers = page.mapNotNull { verifiedSeller(it, root, buyer, isStillCurrent) }.toSet()
             requireCurrent(isStillCurrent)
