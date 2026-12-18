@@ -167,7 +167,9 @@ for category in CATEGORY_ORDER:
     existing_entries.update(entries)
     inserted += len(entries)
 
-CHANGELOG.write_text(changelog[:start] + body + changelog[end:])
+if inserted:
+    body = body.rstrip() + "\n\n"
+    CHANGELOG.write_text(changelog[:start] + body + changelog[end:])
 
 for fragment in fragments:
     fragment.unlink()
