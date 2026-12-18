@@ -142,6 +142,22 @@ journey PR, which is what made this file conflict on every merge.
 | A phone and a watch that reach each other, for pairing and, on the local `./spark` stack only, the shared guards | a phone emulator (`Bitkit_Phone_API36`) and a watch emulator with debug builds of both apps, joined by the debug socket carrier over `adb forward` and `adb reverse`; the Wear Data Layer itself, the watch's hardware Keystore and its attestation, and so a release-build seed transfer and the install prompt's Play listing, are not covered — [wear](wear/README.md#phone-and-watch-over-the-debug-socket) |
 | Typing on the watch keyboard | `adb shell input text` after closing the Wear OS keyboard with Back, which otherwise swallows the input — [wear](wear/README.md#typing) |
 
+## Not ported to Paykit v0.2 yet
+
+The Paykit v0.2 foundation (synonymdev/bitkit-android#2374) drops the Paykit v0.1 screens and routes, so the journeys
+that drive them are removed here and come back with the PR that brings their flow back on v0.2:
+
+| Journeys | Back with |
+| --- | --- |
+| `contacts/README.md`, `contacts/delete-contact-from-edit.xml`, `contacts/delete-newly-saved-contact.xml`, `contacts/link-contact-after-resume.xml`, `deeplinks/pubky-contact.xml`, `pubky-profile/contacts-list-loading.xml`, `pubky-marketplace/shop-contact-import.md` | synonymdev/bitkit-android#2376 |
+| `contacts/import-all-contacts.xml`, `contacts/import-friend-count.xml`, `contacts/import-selected-contacts.xml`, `pubky-profile/contact-import-after-leaving.xml` | synonymdev/bitkit-android#2376, with the Pubky Ring contact import |
+| `contacts/contact-pay-font-scale-recreation.xml`, `contacts/contact-pay-private-link-pending.xml`, `contacts/save-during-endpoint-discovery.xml`, `payment-requests/` (`README.md`, `automatic-presentation`, `confirmation-controls`, `contact-request-or-pay`, `contact-request-or-pay-compact`, `delete-and-readd-contact`, `minimum-onchain-amount`, `public-node-lightning-endpoint`, `request-note-too-long`, `request-summary`, `review-refresh`, `success-dismissal`), `paykit-amount-layout.xml`, `paykit-spark-route.xml`, `paykit-swap-route.xml`, `paykit-swap-restore.xml` | synonymdev/bitkit-android#2385 |
+| `allowances/`, `subscriptions/`, `payment-requests/delete-contact-with-active-subscription.xml` | the allowances and subscriptions PR |
+| `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
+| `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
+| `payment-requests/paid-request-receipt.xml`, `hardware-wallet/shop-onchain-proof.xml` | the receipts, proofs and push PR |
+| `payment-requests/` (`absolute-payment-deadline`, `accepted-device-ownership`, `definite-pre-broadcast-retry`, `expiry-toast`, `fixed-price-bitcoin`, `fixed-quoted-confirmation`, `issuer-interoperability`, `payment-deadline-history`, `requested-resolution-failure`, `unpayable-endpoint`), `paykit-clock-changes.md`, `paykit-quoted-usdt.xml`, `send/onchain-single-activity.xml`, `wallet/ordinary-during-paykit-outage.xml` | not assigned yet: each comes back with the v0.2 PR that restores its behaviour, or is retired if v0.2 drops it |
+
 ## Cross-platform
 
 These journeys are also carried by [`bitkit-ios/journeys`](https://github.com/synonymdev/bitkit-ios/tree/main/journeys),
