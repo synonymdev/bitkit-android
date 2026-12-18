@@ -63,6 +63,15 @@ class ContentViewTest {
     }
 
     @Test
+    fun `only the contact import routes open without paykit payments`() {
+        assertTrue(Routes.ContactImportOverview.opensWithoutPaykitPayments())
+        assertTrue(Routes.ContactImportSelect.opensWithoutPaykitPayments())
+        assertFalse(Routes.Contacts().opensWithoutPaykitPayments())
+        assertFalse(Routes.ContactDetail("pubky-key").opensWithoutPaykitPayments())
+        assertFalse(Routes.Profile.opensWithoutPaykitPayments())
+    }
+
+    @Test
     fun `profile navigation waits for identity lookup and preserves disconnected identities`() = runTest {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
             navigatorProvider.addNavigator(ComposeNavigator())
