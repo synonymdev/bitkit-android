@@ -486,21 +486,25 @@ class PaykitWalletService @Inject constructor(
 
     /** The identities this one keeps as contacts on its Dispatch allow list. */
     suspend fun contacts(): List<String> = withContext(ioDispatcher) {
-        val list = openWallet().allowList()
-        list.peers
-            .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
-            .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
+        whileOpen {
+            val list = openWallet().allowList()
+            list.peers
+                .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
+                .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
+        }
     }
 
     /** Adds contacts as 3.2.0 did: a peer an earlier delete blocked is unblocked, then kept and let connect first. */
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
-        val wallet = openWallet()
-        val denied = wallet.allowList().deny
-        distinctPeers(publicKeys).forEach { peer ->
-            requireStillOpen(wallet)
-            if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
-            wallet.keepPeer(peer)
-            wallet.allowConnect(peer)
+        whileOpen {
+            val wallet = openWallet()
+            val denied = wallet.allowList().deny
+            distinctPeers(publicKeys).forEach { peer ->
+                requireStillOpen(wallet)
+                if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
+                wallet.keepPeer(peer)
+                wallet.allowConnect(peer)
+            }
         }
     }
 
@@ -509,17 +513,19 @@ class PaykitWalletService @Inject constructor(
      * kept without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
      */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
-        val wallet = openWallet()
-        val list = wallet.allowList()
-        val denied = list.deny.map { it.toList() }.toSet()
-        val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
-        distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
-            val held = kept[peer.toList()]
-            if (held?.reply != null) return@mapNotNull null
-            requireStillOpen(wallet)
-            if (held == null) wallet.keepPeer(peer)
-            wallet.allowConnect(peer)
-            PubkyPublicKeyFormat.fromBytes(peer)
+        whileOpen {
+            val wallet = openWallet()
+            val list = wallet.allowList()
+            val denied = list.deny.map { it.toList() }.toSet()
+            val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
+            distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
+                val held = kept[peer.toList()]
+                if (held?.reply != null) return@mapNotNull null
+                requireStillOpen(wallet)
+                if (held == null) wallet.keepPeer(peer)
+                wallet.allowConnect(peer)
+                PubkyPublicKeyFormat.fromBytes(peer)
+            }
         }
     }
 
@@ -529,13 +535,17 @@ class PaykitWalletService @Inject constructor(
 
     /** Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
-        removePeer(openWallet(), peer(publicKey))
+        whileOpen {
+            removePeer(openWallet(), peer(publicKey))
+        }
     }
 
     /** Deletes every contact, as deleting the profile does; each is blocked like a single delete. */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
-        val wallet = openWallet()
-        wallet.allowList().peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+        whileOpen {
+            val wallet = openWallet()
+            wallet.allowList().peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+        }
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
@@ -557,6 +567,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     private fun openWallet(): NativeWallet = nativeWallet ?: throw PaykitWalletClosedError()
+
+    // A wallet shut down during a call fails it as closed, like one shut down before it.
+    private inline fun <T> whileOpen(block: () -> T): T = try {
+        block()
+    } catch (_: WalletException.Closed) {
+        throw PaykitWalletClosedError()
+    }
 
     private fun peer(publicKey: String): ByteArray =
         requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
