@@ -61,6 +61,7 @@ import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
 import to.bitkit.data.HwWalletData
+import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PaykitOutboundDeliveryStore
 import to.bitkit.data.PrivatePaykitReservationData
@@ -232,6 +233,8 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.backupSnapshot() }.thenReturn(emptyMap())
         whenever { hwWalletStore.loadBackedUpDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
+        whenever { hwWalletStore.backupRenames() }.thenReturn(emptyMap())
+        whenever { hwWalletStore.applyRenames(any()) }.thenReturn(Unit)
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -1081,6 +1084,22 @@ class BackupRepoTest : BaseUnitTest() {
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         assertEquals(json.parseToJsonElement(String(merged)), json.parseToJsonElement(String(data.firstValue)))
+    }
+
+    @Test
+    fun `wallet merge settles a transfer this device holds as pending and keeps one it settled`() = test {
+        val pending = TransferEntity(id = "t1", type = TransferType.TO_SPENDING, amountSats = 1000, createdAt = 1)
+        val settledHere = pending.copy(id = "t2", isSettled = true)
+        whenever(transferDao.getAll()).thenReturn(listOf(pending, settledHere))
+        // What the client's rules return: the settled copy of each transfer wins over a pending one.
+        val merged = walletCopy(transfers = listOf(pending.copy(isSettled = true), settledHere))
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        val stored = listOf(pending.copy(isSettled = true), settledHere.copy(isSettled = false))
+        storeWalletCopy(walletCopy(transfers = stored))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao) { upsert(listOf(pending.copy(isSettled = true))) }
     }
 
     @Test
@@ -3671,7 +3690,8 @@ class BackupRepoTest : BaseUnitTest() {
         // copy's other cache fields, which only the other device holds.
         val merged = """{"cache": {"deletedActivities": ["a", "b"], "addressSearchLastUsedReceiveIndexes": {"w": 7},
             "sparkExitNextFundingIndexes": {"k1": 5, "k2": 3, "k3": -1},
-            "sparkSendHashes": ["their-hold"]}, "hwWalletNames": {"w1": "Mine", "w2": "Other"}}"""
+            "sparkSendHashes": ["their-hold"]}, "hwWalletNames": {"w1": "Mine", "w2": "Other"},
+            "hwWalletRenames": {"w1": {"name": "Theirs", "updatedAt": 9}}}"""
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.METADATA.name), any(), any()))
             .thenReturn(merged.toByteArray())
 
@@ -3686,6 +3706,8 @@ class BackupRepoTest : BaseUnitTest() {
             assertEquals(setOf("k1", "k2"), cacheData.value.sparkExitFundingRecoveryPending)
             assertEquals(emptyList(), cacheData.value.sparkSendHashes)
             verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+            // A newer rename of a wallet this device holds is applied too, by its time.
+            verifyBlocking(hwWalletStore) { applyRenames(mapOf("w1" to HwWalletRename("Theirs", 9))) }
         } finally {
             sut.stopObservingBackups()
         }

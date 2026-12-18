@@ -92,4 +92,47 @@ class HwWalletStoreTest : BaseUnitTest() {
         assertEquals(setOf("jade:two"), sut.loadDroppedJadeWalletIds())
         assertEquals(setOf("jade:two"), sut.loadBackedUpDroppedJadeWalletIds())
     }
+
+    @Test
+    fun `a rename is dated and a newer rename from another device names the paired wallet`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.saveRename(listOf(jade.copy(customLabel = "Mine")), "jade:paired", "Mine")
+        val mine = sut.backupRenames().getValue("jade:paired")
+        assertEquals("Mine", mine.name)
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", mine.updatedAt + 1)))
+
+        assertEquals("Theirs", sut.loadKnownDevices().single().customLabel)
+        assertEquals(mapOf("jade:paired" to HwWalletRename("Theirs", mine.updatedAt + 1)), sut.backupRenames())
+    }
+
+    @Test
+    fun `an older or replayed rename changes nothing`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.saveRename(listOf(jade.copy(customLabel = "Mine")), "jade:paired", "Mine")
+        val mine = sut.backupRenames().getValue("jade:paired")
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Older", mine.updatedAt - 1)))
+        sut.applyRenames(mapOf("jade:paired" to mine.copy(name = "Same time")))
+
+        assertEquals("Mine", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a rename of a wallet not paired here waits as its pending name`() = test {
+        sut.applyRenames(mapOf("jade:other" to HwWalletRename("Savings", 5)))
+
+        assertEquals(mapOf("jade:other" to "Savings"), sut.loadPendingNames())
+        assertEquals(mapOf("jade:other" to HwWalletRename("Savings", 5)), sut.backupRenames())
+    }
+
+    @Test
+    fun `a second rename is dated after the first even when the clock went back`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Theirs", Long.MAX_VALUE - 1)))
+
+        sut.saveRename(listOf(jade.copy(customLabel = "Mine")), "jade:paired", "Mine")
+
+        assertEquals(HwWalletRename("Mine", Long.MAX_VALUE), sut.backupRenames().getValue("jade:paired"))
+    }
 }

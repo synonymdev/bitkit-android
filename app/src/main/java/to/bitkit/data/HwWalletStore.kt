@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.HwWalletDataSerializer
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.nowMillis
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.jadeFundingWalletId
@@ -69,6 +70,52 @@ class HwWalletStore @Inject constructor(
                 knownDevices = kept + devices,
                 pendingNames = (pendingName?.applyTo(data.pendingNames) ?: data.pendingNames) - droppedNameIds,
                 droppedJadeWalletIds = data.droppedJadeWalletIds + dropped,
+            )
+        }
+        Unit
+    }
+
+    /**
+     * Stores [devices] with the rename of [walletId] to [name] in one write, dated after any edit of that wallet seen
+     * before, so another device's merge can tell the newest name. A null [name] drops the wallet's edit.
+     */
+    suspend fun saveRename(devices: List<KnownDevice>, walletId: String, name: String?) = withContext(ioDispatcher) {
+        store.updateData { data ->
+            val edits = when (name) {
+                null -> data.nameEdits - walletId
+                else -> {
+                    val after = data.nameEdits[walletId]?.updatedAt?.plus(1) ?: 0L
+                    data.nameEdits + (walletId to HwWalletRename(name, maxOf(nowMillis(), after)))
+                }
+            }
+            data.copy(knownDevices = devices, nameEdits = edits)
+        }
+        Unit
+    }
+
+    /** The dated edits of the names a backup carries: only those still naming their wallet. */
+    suspend fun backupRenames(): Map<String, HwWalletRename> = withContext(ioDispatcher) {
+        store.data.first().backedUpRenames()
+    }
+
+    /**
+     * Applies each edit newer than this device's edit of that wallet: the paired wallet takes the name, an unpaired one
+     * keeps it as pending. Edits from a merge or a restore, so a rename made on another device replaces an older one.
+     */
+    suspend fun applyRenames(edits: Map<String, HwWalletRename>) = withContext(ioDispatcher) {
+        if (edits.isEmpty()) return@withContext
+        store.updateData { data ->
+            val newer = edits.filter { (id, edit) ->
+                id.isNotBlank() && edit.name.isNotBlank() && edit.updatedAt > (data.nameEdits[id]?.updatedAt ?: -1)
+            }
+            if (newer.isEmpty()) return@updateData data
+            val paired = data.knownDevices.map { it.walletId }.toSet()
+            data.copy(
+                knownDevices = data.knownDevices.map { device ->
+                    newer[device.walletId]?.let { device.copy(customLabel = it.name) } ?: device
+                },
+                pendingNames = data.pendingNames + newer.filterKeys { it !in paired }.mapValues { it.value.name },
+                nameEdits = data.nameEdits + newer,
             )
         }
         Unit
@@ -187,7 +234,25 @@ data class HwWalletData(
      * pairing still holds the wallet's data.
      */
     val pairedDroppedJadeWalletIds: Set<String> = emptySet(),
+    /** The latest rename of each wallet with its time, keyed by wallet id, so merges keep the newest name. */
+    val nameEdits: Map<String, HwWalletRename> = emptyMap(),
 )
+
+/** A hardware wallet name with the time it was set, as the backup's `hwWalletRenames` carries it. */
+@Serializable
+data class HwWalletRename(
+    val name: String,
+    val updatedAt: Long,
+)
+
+/**
+ * The edits whose name is still the wallet's: an edit a later change overtook (a removal, a name adopted at pairing)
+ * would otherwise bring its older name back on another device's merge.
+ */
+internal fun HwWalletData.backedUpRenames(): Map<String, HwWalletRename> {
+    val names = hwWalletNames()
+    return nameEdits.filter { (id, edit) -> names[id] == edit.name }
+}
 
 /** Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here. */
 fun HwWalletData.backedUpDroppedJadeWalletIds(): Set<String> = droppedJadeWalletIds + pairedDroppedJadeWalletIds

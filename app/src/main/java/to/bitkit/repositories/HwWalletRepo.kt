@@ -1102,7 +1102,7 @@ class HwWalletRepo @Inject constructor(
                 val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
                 if (sameWallet) it.copy(customLabel = customLabel) else it
             }
-            hwWalletStore.saveKnownDevices(updated)
+            hwWalletStore.saveRename(updated, walletId, customLabel)
         }
     }
 

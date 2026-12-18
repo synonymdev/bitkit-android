@@ -3224,7 +3224,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "  My Cold Wallet  ")
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "My Cold Wallet")))
+        verify(hwWalletStore).saveRename(
+            listOf(device.copy(customLabel = "My Cold Wallet")),
+            HARDWARE_WALLET_ID,
+            "My Cold Wallet",
+        )
     }
 
     @Test
@@ -3235,7 +3239,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "a".repeat(51))
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "a".repeat(50))))
+        verify(hwWalletStore).saveRename(
+            listOf(device.copy(customLabel = "a".repeat(50))),
+            HARDWARE_WALLET_ID,
+            "a".repeat(50),
+        )
     }
 
     @Test
@@ -3246,7 +3254,11 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "   ")
 
-        verify(hwWalletStore).saveKnownDevices(listOf(labelled.copy(customLabel = null)))
+        verify(hwWalletStore).saveRename(
+            listOf(labelled.copy(customLabel = null)),
+            HARDWARE_WALLET_ID,
+            null,
+        )
     }
 
     @Test
@@ -3259,8 +3271,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Shared")
 
-        verify(hwWalletStore).saveKnownDevices(
+        verify(hwWalletStore).saveRename(
             listOf(ble.copy(customLabel = "Shared"), usb.copy(customLabel = "Shared")),
+            HARDWARE_WALLET_ID,
+            "Shared",
         )
     }
 
@@ -3278,8 +3292,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Trezor only")
 
-        verify(hwWalletStore).saveKnownDevices(
+        verify(hwWalletStore).saveRename(
             listOf(device.copy(customLabel = "Trezor only"), jade),
+            HARDWARE_WALLET_ID,
+            "Trezor only",
         )
     }
 

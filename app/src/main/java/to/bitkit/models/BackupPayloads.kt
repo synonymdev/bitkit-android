@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.data.AppCacheData
+import to.bitkit.data.HwWalletRename
 import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WidgetsData
@@ -39,6 +40,11 @@ data class MetadataBackupV1(
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
+    /**
+     * The latest rename of each named hardware wallet with its time, keyed by wallet id, so another device's merge
+     * keeps the newest name. Null in envelopes written before this field.
+     */
+    val hwWalletRenames: Map<String, HwWalletRename>? = null,
     /**
      * The earlier Spark exit addresses each wallet watches, keyed `{network}/wallet{n}` like the cache's
      * `sparkExitNextFundingIndexes`. Null in envelopes written before this field.
