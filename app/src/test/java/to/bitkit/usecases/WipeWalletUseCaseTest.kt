@@ -159,6 +159,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(lightningRepo).setWiping(true)
         inOrder.verify(backupRepo).reset()
         inOrder.verify(lightningRepo).stop()
+        inOrder.verify(pubkyRepo).removeLegacyPaymentEndpoints()
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(paykitWalletService).tearingDown<Any?>(any())

@@ -97,6 +97,79 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sign-out deletes the Paykit v0_1 payment endpoints before it revokes the session`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
+        val deleted = mutableListOf<String>()
+        val root = "pubky://${PUBLIC_KEY.removePrefix("pubky")}/pub/paykit/v0/"
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                val name = it.method.name.substringBefore('-')
+                coreCalls += name
+                when (name) {
+                    "pubkySessionList" -> listOf(
+                        "${root}onchain",
+                        "${root}app-registry.json",
+                        "${root}shared-state.bin",
+                        "${root}private/receipts/1",
+                    )
+                    "pubkySessionDelete" -> deleted.add(it.arguments[1] as String).let { _ -> Unit }
+                    else -> null
+                }
+            }.use { sut.signOut() }
+        }
+
+        assertEquals(listOf("/pub/paykit/v0/onchain"), deleted)
+        assertTrue(coreCalls.indexOf("pubkySessionDelete") < coreCalls.indexOf(REVOKE))
+    }
+
+    @Test
+    fun `a session granted with the v0_1 Paykit scope only still restores`() = test {
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
+        val held = "/pub/paykit/:rw"
+
+        val result = ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                when (it.method.name.substringBefore('-')) {
+                    "pubkyAppProfileSessionCapabilities" -> "/pub/pubky.app/:rw"
+                    "pubkyImportGrantSession" -> {
+                        val required = (it.arguments[2] as String).split(',')
+                        if (!held.split(',').containsAll(required)) {
+                            throw PubkyException.Identity("Pubky session capabilities do not cover $required")
+                        }
+                        grantSession("old-secret", held)
+                    }
+                    else -> null
+                }
+            }.use { runCatching { sut.importSession("old-secret") } }
+        }
+
+        assertTrue(result.isSuccess, "A pre-3.2.0 session failed to restore: ${result.exceptionOrNull()}")
+    }
+
+    @Test
+    fun `ensureDispatchSession revokes the session it replaces`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val extended = grantSession(secret = "extended-secret", capabilities = DISPATCH_CAPABILITIES)
+        val revoked = mutableListOf<Any?>()
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                when (it.method.name.substringBefore('-')) {
+                    "pubkyPublicKeyFromSecret" -> PUBLIC_KEY
+                    "pubkyAppProfileSessionCapabilities" -> "/pub/pubky.app/:rw"
+                    "pubkyGrantSignIn" -> extended
+                    REVOKE -> revoked.add(it.arguments[0]).let { _ -> Unit }
+                    else -> null
+                }
+            }.use { sut.ensureDispatchSession("secret") }
+        }
+
+        assertEquals("extended-secret", sut.sessionSecret(PUBLIC_KEY))
+        assertEquals(listOf<Any?>("session-secret"), revoked)
+    }
+
+    @Test
     fun `ensureDispatchSession keeps a session that already has the dispatch paths`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
 
@@ -282,6 +355,7 @@ class PubkyServiceTest : BaseUnitTest() {
                 "fetchPubkyFileBounded" -> file.also { _ -> publicReads += it.arguments[0] }
                 "pubkySessionPut" -> puts.add(it.arguments[2] as ByteArray).let { _ -> null }
                 "pubkySessionDelete" -> deleteError?.let { error -> throw error }
+                "pubkySessionList" -> emptyList<String>()
                 else -> null
             }
         }.use { block() }

@@ -96,6 +96,8 @@ class WipeWalletUseCase @Inject constructor(
     }
 
     private suspend fun cleanupRemote() {
+        // While the Pubky session can still delete them: a contact still on Paykit v0.1 would pay them after the wipe.
+        step("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
         step("unregister wake device") { wakeRepo.unregister() }
         // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
         // because the phone's wallet went.

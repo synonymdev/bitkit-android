@@ -26,6 +26,7 @@ import com.synonym.bitkitcore.pubkyRevokeGrantSession
 import com.synonym.bitkitcore.pubkySecretKeyFromMnemonic
 import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionList
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.bitkitcore.publishPubkyProfile
 import com.synonym.bitkitcore.uploadPubkyAppAvatar
@@ -94,9 +95,13 @@ class PubkyService @Inject constructor(
         /** Where Paykit v0.1 kept Bitkit's profile copy; every v0.1 session holds it. */
         private const val BITKIT_PROFILE_COPY_CAPABILITY = "/pub/paykit/:rw"
 
+        /** Where Paykit v0.1 published payment endpoints, one file per method, beside its own state files. */
+        private const val LEGACY_PAYKIT_PATH = "/pub/paykit/v0/"
+        private val LEGACY_PAYKIT_STATE_FILES = setOf("app-registry.json", "shared-state.bin")
+
         /**
-         * Capabilities Bitkit's own session needs: the pubky.app profile and Bitkit's profile copy. Paykit v0.1
-         * sessions held these and more, so they restore.
+         * Capabilities Bitkit's own session asks for: the pubky.app profile and Bitkit's profile copy. A session from
+         * before 3.2.0 holds only the copy's, so a restore asks for that alone, and a pubky.app write signs in again.
          */
         fun sessionCapabilities(): String = "${pubkyAppProfileSessionCapabilities()},$BITKIT_PROFILE_COPY_CAPABILITY"
 
@@ -137,7 +142,7 @@ class PubkyService @Inject constructor(
             clientId = clientId,
             capabilities = dispatchSessionCapabilities(),
         )
-        activate(signedIn, secretKeyHex)
+        replaceSession(signedIn, secretKeyHex)
         true
     }
 
@@ -160,7 +165,7 @@ class PubkyService @Inject constructor(
         val imported = pubkyImportGrantSession(
             sessionSecret = secret,
             clientId = clientId,
-            capabilities = sessionCapabilities(),
+            capabilities = BITKIT_PROFILE_COPY_CAPABILITY,
             secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)?.takeIf { it.isNotBlank() },
         )
         activate(imported, secretKeyHex = null)
@@ -169,10 +174,26 @@ class PubkyService @Inject constructor(
 
     fun currentPublicKey(): String? = session?.publicKey
 
-    /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
+    /**
+     * Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. The Paykit v0.1
+     * payment endpoints go first, while the session can still delete them.
+     */
     suspend fun signOut(): Unit = pubkyCall {
-        session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
+        session?.let {
+            runSuspendCatching { deleteLegacyPaymentEndpoints(it.sessionSecret) }.onFailure { error ->
+                Logger.warn("Failed to remove Paykit v0.1 payment endpoints", error, context = TAG)
+            }
+            pubkyRevokeGrantSession(it.sessionSecret, clientId)
+        }
         clearSessionAccess()
+    }
+
+    /**
+     * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
+     * keep paying them, and no Bitkit since reads or removes them.
+     */
+    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = pubkyCall {
+        deleteLegacyPaymentEndpoints(requireSessionFor(expectedIdentity))
     }
 
     suspend fun clearSessionAccess(): Unit = ServiceQueue.PUBKY.background {
@@ -243,7 +264,7 @@ class PubkyService @Inject constructor(
             clientId = clientId,
             capabilities = if (keepsDispatch) dispatchSessionCapabilities() else sessionCapabilities(),
         )
-        activate(signedIn, secretKeyHex)
+        replaceSession(signedIn, secretKeyHex)
     }
 
     private fun dispatchSessionCapabilities(): String =
@@ -418,6 +439,19 @@ class PubkyService @Inject constructor(
 
     // endregion
 
+    // A fresh sign-in of the same identity revokes the grant it replaces, so none is left live on the homeserver.
+    private suspend fun replaceSession(granted: PubkyGrantSession, secretKeyHex: String) {
+        val replaced = session?.takeIf {
+            it.sessionSecret != granted.sessionSecret && PubkyPublicKeyFormat.matches(it.publicKey, granted.publicKey)
+        }
+        activate(granted, secretKeyHex)
+        replaced?.let {
+            runSuspendCatching { pubkyRevokeGrantSession(it.sessionSecret, clientId) }.onFailure { error ->
+                Logger.warn("Failed to revoke the replaced Pubky session", error, context = TAG)
+            }
+        }
+    }
+
     private suspend fun activate(granted: PubkyGrantSession, secretKeyHex: String?) {
         keychain.upsertString(Keychain.Key.PAYKIT_SESSION.name, granted.sessionSecret)
         when {
@@ -432,6 +466,24 @@ class PubkyService @Inject constructor(
         if (previousOwner != null && !PubkyPublicKeyFormat.matches(previousOwner, granted.publicKey)) {
             pubkyStore.reset()
         }
+    }
+
+    private suspend fun deleteLegacyPaymentEndpoints(secret: String) {
+        val listed = runSuspendCatching { pubkySessionList(secret, LEGACY_PAYKIT_PATH) }.getOrElse {
+            if (it.message?.contains(" 404 ") == true) return
+            throw it
+        }
+        listed.map { "/" + it.removePrefix("pubky://").substringAfter('/') }
+            .filter {
+                val name = it.removePrefix(LEGACY_PAYKIT_PATH)
+                it.startsWith(LEGACY_PAYKIT_PATH) && name.isNotEmpty() && '/' !in name &&
+                    name !in LEGACY_PAYKIT_STATE_FILES
+            }
+            .forEach { path ->
+                runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
+                    if (!PaykitHomeserver.isMissingFile(it)) throw it
+                }
+            }
     }
 
     private fun ownSessionSecret(publicKey: String): String? =
