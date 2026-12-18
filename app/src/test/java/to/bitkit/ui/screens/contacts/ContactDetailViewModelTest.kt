@@ -66,6 +66,18 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `pay and request show only once the identity is known not to be pubky ring's`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val sut = createSut()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canPayOrRequest)
+
+        val ringSut = createSut(isRing = true)
+        advanceUntilIdle()
+        assertFalse(ringSut.uiState.value.canPayOrRequest)
+    }
+
+    @Test
     fun `a second delete tap while deleting deletes once`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
@@ -128,6 +140,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.takeIf { initialized.isCompleted } }
         whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { contacts.value = listOf(createContact()) }
         whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         val sut = ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
@@ -156,6 +169,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         }
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY))
             .thenReturn(Result.failure(ContactDetailTestError("offline")))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         val sut = ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
@@ -513,11 +527,12 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         verify(pubkyRepo, never()).fetchContactProfile(any())
     }
 
-    private fun createSut() = ContactDetailViewModel(
+    private suspend fun createSut(isRing: Boolean = false) = ContactDetailViewModel(
         context = context,
         pubkyRepo = pubkyRepo.also {
             whenever(it.currentSignIn()).thenReturn(signIn)
             whenever(it.isCurrent(signIn)).thenReturn(true)
+            whenever(it.isRingAdoptedIdentity()).thenReturn(isRing)
         },
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
     )
