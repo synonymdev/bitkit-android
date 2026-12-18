@@ -53,9 +53,10 @@ fun SendPinCheckScreen(
 
     BackHandler(onBack = onBack)
 
-    LaunchedEffect(pin) {
-        if (pin.length == Env.PIN_LENGTH) {
-            if (app.validatePin(pin)) {
+    val entry = pin
+    LaunchedEffect(entry) {
+        if (entry.length == Env.PIN_LENGTH) {
+            if (app.validatePin(entry)) {
                 onSuccess()
             }
             pin = ""

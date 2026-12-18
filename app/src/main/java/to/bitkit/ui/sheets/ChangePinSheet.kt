@@ -72,9 +72,10 @@ fun ChangePinSheet(app: AppViewModel) {
                 val attemptsRemaining by app.pinAttemptsRemaining.collectAsStateWithLifecycle()
                 var pin by remember { mutableStateOf("") }
 
-                LaunchedEffect(pin) {
-                    if (pin.length == Env.PIN_LENGTH) {
-                        if (app.validatePin(pin)) {
+                val entry = pin
+                LaunchedEffect(entry) {
+                    if (entry.length == Env.PIN_LENGTH) {
+                        if (app.validatePin(entry)) {
                             navController.navigateTo(ChangePinRoute.New)
                         } else {
                             pin = ""

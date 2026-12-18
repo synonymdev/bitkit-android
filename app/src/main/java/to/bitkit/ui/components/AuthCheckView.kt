@@ -131,9 +131,10 @@ private fun PinPad(
     var pin by remember { mutableStateOf("") }
     val isLastAttempt = attemptsRemaining == 1
 
-    LaunchedEffect(pin) {
-        if (pin.length == Env.PIN_LENGTH) {
-            if (validatePin(pin)) {
+    val entry = pin
+    LaunchedEffect(entry) {
+        if (entry.length == Env.PIN_LENGTH) {
+            if (validatePin(entry)) {
                 onSuccess?.invoke()
             }
             pin = ""

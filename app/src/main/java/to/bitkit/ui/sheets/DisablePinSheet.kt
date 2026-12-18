@@ -47,9 +47,10 @@ fun DisablePinSheet(app: AppViewModel) {
     var pin by remember { mutableStateOf("") }
     val onDismiss = app::hideSheet
 
-    LaunchedEffect(pin) {
-        if (pin.length == Env.PIN_LENGTH) {
-            if (app.validatePin(pin)) {
+    val entry = pin
+    LaunchedEffect(entry) {
+        if (entry.length == Env.PIN_LENGTH) {
+            if (app.validatePin(entry)) {
                 app.removePin()
                 onDismiss()
             } else {

@@ -2,16 +2,22 @@ package to.bitkit.ui
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -26,9 +32,12 @@ import to.bitkit.ui.screens.recovery.RecoveryModeScreen
 import to.bitkit.ui.screens.recovery.RecoveryUiState
 import to.bitkit.ui.screens.recovery.RecoveryViewModel
 import to.bitkit.ui.screens.wallets.send.SendPinCheckScreen
+import to.bitkit.ui.sheets.ChangePinSheet
+import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SettingsViewModel
+import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
@@ -40,6 +49,61 @@ class PinAndResetTest {
 
     private val app: AppViewModel = mock()
     private val settings: SettingsViewModel = mock()
+
+    @Test
+    fun `unlock submits a fast PIN once`() = assertSingleSubmission {
+        AuthCheckView(appViewModel = app, settingsViewModel = settings, isBiometrySupported = false)
+    }
+
+    @Test
+    fun `send submits a fast PIN once`() = assertSingleSubmission {
+        CompositionLocalProvider(LocalAppViewModel provides app) {
+            SendPinCheckScreen(onBack = {}, onSuccess = {})
+        }
+    }
+
+    @Test
+    fun `change PIN submits a fast PIN once`() = assertSingleSubmission { ChangePinSheet(app) }
+
+    @Test
+    fun `disable PIN submits a fast PIN once`() = assertSingleSubmission { DisablePinSheet(app) }
+
+    private fun assertSingleSubmission(content: @Composable () -> Unit) {
+        val submitted = mutableListOf<String>()
+        val validation = CompletableDeferred<Boolean>()
+        whenever { app.validatePin("0000") }.doSuspendableAnswer {
+            submitted += it.getArgument<String>(0)
+            validation.await()
+        }
+        whenever(app.pinAttemptsRemaining).thenReturn(MutableStateFlow(2))
+        whenever(app.canUseBiometrics).thenReturn(MutableStateFlow(false))
+        whenever(settings.isBiometricEnabled).thenReturn(MutableStateFlow(false))
+        val lastTap = mutableStateOf<(() -> Boolean)?>(null)
+        compose.setContent {
+            AppThemeSurface {
+                content()
+                // Deliver the fourth tap before the effect scheduled for digit three can run.
+                lastTap.value?.let { tap ->
+                    SideEffect {
+                        lastTap.value = null
+                        tap()
+                    }
+                }
+            }
+        }
+
+        val zero = compose.onNodeWithTag("N0")
+        repeat(2) { zero.performClick() }
+        val tap = checkNotNull(zero.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle {
+            tap()
+            lastTap.value = tap
+        }
+        compose.waitForIdle()
+        validation.complete(false)
+        compose.waitForIdle()
+        assertEquals(listOf("0000"), submitted)
+    }
 
     @Test
     fun `pin attempts stay hidden while loading and after a failed read`() {
