@@ -112,7 +112,7 @@ class PubkyServiceTest : BaseUnitTest() {
             "${LEGACY_ROOT}apps/bitkit/endpoints/|null" to listOf("${LEGACY_ROOT}apps/bitkit/endpoints/lightning"),
         )
 
-        ServiceQueue.PUBKY.background {
+        val result = ServiceQueue.PUBKY.background {
             mockCoreFunctions {
                 val name = it.method.name.substringBefore('-')
                 coreCalls += name
@@ -129,6 +129,7 @@ class PubkyServiceTest : BaseUnitTest() {
             }.use { runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) } }
         }
 
+        assertTrue(result.isFailure)
         assertEquals(listOf("/pub/paykit/v0/onchain", "/pub/paykit/v0/apps/bitkit/endpoints/lightning"), deleted)
     }
 
