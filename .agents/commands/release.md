@@ -420,6 +420,8 @@ The sanity-planning handoff in step 8a runs once the intended candidates are ava
 
 ### 11. Output Summary
 
+Use each uploaded line only after verifying that file on the current RC draft. For an unverified upload, replace its line with the asset name, pending reason and retained artifact location if available.
+
 ```
 Release v{newVersionName} (build {newVersionCode})
 
@@ -428,9 +430,9 @@ Release branch: release-{newVersionName}
 Candidate tag: {rcTag}
 Final tag: {final tag or pending QA approval}
 Draft release: {verified URL or pending with reason}
-Draft APK: {verified upload or pending with reason and retained artifact location}
-Draft native debug symbols: {verified upload or pending with reason and retained artifact location}
-Draft R8 mapping: {verified upload or pending with reason and retained artifact location}
+APK uploaded: bitkit-mainnet-release-{newVersionCode}-universal.apk
+Native debug symbols uploaded: native-debug-symbols-{newVersionCode}.zip
+R8 mapping uploaded: mapping-{newVersionCode}.txt
 Store release notes: {local notes path or pending with reason}
 Locale coverage: {verified or provisional mapping, or pending with reason}
 Store-note checks: {check record path if available} ({generation status}; store readback {pending | verified})
