@@ -449,11 +449,12 @@ class PaykitWalletService @Inject constructor(
         requireStillOpen(wallet)
         val list = wallet.allowList()
         val allowed = list.peers.firstOrNull { it.pubky.contentEquals(peer) }
-        if (allowed?.kept == true) wallet.removeKeptPeer(peer)
-        requireStillOpen(wallet)
         if (allowed?.reply != null) wallet.removeReply(peer)
         requireStillOpen(wallet)
         if (list.deny.none { it.contentEquals(peer) }) wallet.block(peer)
+        requireStillOpen(wallet)
+        // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
+        if (allowed?.kept == true) wallet.removeKeptPeer(peer)
     }
 
     // A stop or sign-out on the way ends a contact change: what is left belongs to no one, or to the next identity.
