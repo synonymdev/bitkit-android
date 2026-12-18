@@ -79,7 +79,8 @@ class HwWalletStore @Inject constructor(
      * Renames [walletId] to [name] in one write: [relabel] gets the stored devices and returns them renamed. A changed
      * name is dated after any edit of that wallet seen before, so another device's merge can tell the newest name; a
      * cleared one keeps that date as an empty name, so an older name from a merge stays out. An unchanged name, such
-     * as a pairing's prefill, dates nothing and keeps the other device's newer rename able to apply.
+     * as a pairing's prefill, dates nothing and keeps the other device's newer rename able to apply; a wallet's first
+     * name here is dated earliest.
      */
     suspend fun saveRename(
         walletId: String,
@@ -91,10 +92,13 @@ class HwWalletStore @Inject constructor(
                 knownDevices = relabel(data.knownDevices),
                 pendingNames = data.pendingNames - walletId,
             )
-            if (renamed.hwWalletNames()[walletId] == data.hwWalletNames()[walletId]) return@updateData renamed
+            val previous = data.hwWalletNames()[walletId]
+            if (renamed.hwWalletNames()[walletId] == previous) return@updateData renamed
             val last = data.nameEdits[walletId]?.updatedAt
             val after = last?.let { if (it == Long.MAX_VALUE) it else it + 1 } ?: 0L
-            val edit = HwWalletRename(name.orEmpty(), maxOf(nowMillis(), after))
+            // A wallet's first name here, often the pairing's default, yields to any rename the other device dated.
+            val updatedAt = if (previous == null && last == null) 0L else maxOf(nowMillis(), after)
+            val edit = HwWalletRename(name.orEmpty(), updatedAt)
             renamed.copy(nameEdits = renamed.nameEdits + (walletId to edit))
         }
         Unit
@@ -201,7 +205,8 @@ class HwWalletStore @Inject constructor(
      */
     suspend fun restoreNames(names: Map<String, String>) = withContext(ioDispatcher) {
         if (names.isEmpty()) return@withContext
-        store.updateData { it.copy(pendingNames = names + it.pendingNames) }
+        // A wallet with an edit here takes its name from the dated renames instead: a name cleared here stays cleared.
+        store.updateData { it.copy(pendingNames = names - it.nameEdits.keys + it.pendingNames) }
         Unit
     }
 

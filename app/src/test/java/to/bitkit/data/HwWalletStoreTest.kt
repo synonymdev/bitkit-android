@@ -182,6 +182,27 @@ class HwWalletStoreTest : BaseUnitTest() {
         assertEquals(null, sut.loadKnownDevices().single().customLabel)
     }
 
+    @Test
+    fun `a first name here yields to the other device's dated rename`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Jade")
+
+        sut.applyRenames(mapOf("jade:paired" to HwWalletRename("Cold", 1)))
+
+        assertEquals("Cold", sut.loadKnownDevices().single().customLabel)
+    }
+
+    @Test
+    fun `a merged name never brings back one cleared here`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        rename("Mine")
+        rename(null)
+
+        sut.restoreNames(mapOf("jade:paired" to "Older"))
+
+        assertTrue(sut.backupSnapshot().isEmpty())
+    }
+
     private suspend fun rename(name: String?) = sut.saveRename("jade:paired", name) { devices ->
         devices.map { it.copy(customLabel = name) }
     }
