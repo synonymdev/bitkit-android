@@ -18,11 +18,13 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +62,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     private var editBase = ProfileEditBase(profile = null, revision = null)
+    private var signInWait: Job? = null
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -83,6 +86,8 @@ class EditProfileViewModel @Inject constructor(
             editBase = if (needsLoad) pubkyRepo.profileEditBase() else base
             val profile = editBase.profile
             val publicKey = pubkyRepo.publicKey.value.orEmpty()
+            // Loaded while the session restore waits: Save, Delete and Sign Out act on the sign-in it brings.
+            if (editBase.signIn == null && publicKey.isNotEmpty()) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
             if (profile != null) {
                 _uiState.update {
@@ -107,6 +112,14 @@ class EditProfileViewModel @Inject constructor(
             } else {
                 _uiState.update { it.copy(isLoading = false, publicKey = publicKey, removal = removal) }
             }
+        }
+    }
+
+    private fun reloadOnSignIn(publicKey: String) {
+        signInWait?.cancel()
+        signInWait = viewModelScope.launch {
+            pubkyRepo.signIn.first { it?.publicKey == publicKey }
+            loadProfile()
         }
     }
 

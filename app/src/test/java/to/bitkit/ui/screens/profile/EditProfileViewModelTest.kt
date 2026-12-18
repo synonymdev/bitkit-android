@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -48,6 +49,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val signIn = MutableStateFlow<PubkySignIn?>(null)
 
     @Test
     fun `pending deletion blocks duplicate actions and clears progress on failure`() = test {
@@ -495,6 +497,36 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out from a screen loaded before the deferred restore signs out the identity it restored`() = test {
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        val restored = restoreWhileOpen()
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { signOut(restored, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
+    }
+
+    @Test
+    fun `a save from a screen loaded before the deferred restore saves on the sign-in it restored`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        val restored = restoreWhileOpen()
+
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == restored })
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),
@@ -532,11 +564,23 @@ class EditProfileViewModelTest : BaseUnitTest() {
             whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
         }
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(TEST_PUBLIC_KEY))
+        whenever(pubkyRepo.signIn).thenReturn(this.signIn)
 
         return EditProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
         )
+    }
+
+    // The deferred session restore signs the saved identity in while the screen is open.
+    private fun TestScope.restoreWhileOpen(): PubkySignIn {
+        val restored = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.profileEditBase())
+            .thenReturn(ProfileEditBase(createProfile(emptyList()), "revision", signIn = restored))
+        whenever(pubkyRepo.currentSignIn()).thenReturn(restored)
+        signIn.value = restored
+        advanceUntilIdle()
+        return restored
     }
 
     private fun createProfile(links: List<PubkyProfileLink>) = PubkyProfile(
