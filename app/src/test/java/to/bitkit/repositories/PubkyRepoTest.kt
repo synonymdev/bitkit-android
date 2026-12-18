@@ -1357,25 +1357,6 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an adopted identity clears the deletion record only once it is signed in`() = test {
-        val ringPubky = stubRingCredential()
-        deletedProfile.value = VALID_SELF_KEY
-        var isRelayDown = true
-        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
-            if (isRelayDown) throw TestAppError("Relay unavailable")
-        }
-        whenever(pubkyService.hasIdentityRecord(ringPubky)).thenReturn(true)
-
-        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
-        assertEquals(VALID_SELF_KEY, deletedProfile.value)
-
-        isRelayDown = false
-        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
-        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
-        assertNull(deletedProfile.value)
-    }
-
-    @Test
     fun `loadProfile should keep existing profile on failure`() = test {
         authenticateForTesting()
         val existingProfile = sut.profile.value

@@ -918,9 +918,6 @@ class PubkyRepo @Inject constructor(
             )
             storedIdentityRevision.incrementAndGet()
             signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
-            // The adopted identity never inherits a deletion of the one before; a failed sign-in keeps the identity
-            // before, and its record.
-            markDeletion(DeletionMark.TornDown)
 
             clearProfileIfIdentityChanged(publicKey)
             // Overrides a failed sign-out left are another identity's; the contacts Bitkit keeps for this one load
