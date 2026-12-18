@@ -30,8 +30,9 @@ in the foreground unless a step says otherwise.
 - When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
   it), Pay first shows a confirmation dialog (`PaymentRequestConfirmDialog`). A blocked or held request
   shows "Action required" in the list with Pay, which leads to that dialog, and Dismiss.
-- The Home bell (`PaymentRequestsBell`) shows while a request is payable, blocked or held and opens
-  the Payment Requests list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones.
+- The Home bell (`PaymentRequestsBell`) shows while Paykit payments are on and opens the Payment Requests
+  list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones; its state description
+  counts the requests that are payable, blocked or held.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
 
