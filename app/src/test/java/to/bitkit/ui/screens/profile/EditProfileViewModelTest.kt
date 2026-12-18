@@ -307,6 +307,25 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save begun without a sign-in reports its failure`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = null, storedPublicKey = null)
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == null })
+        assertFalse(sut.uiState.value.isSaving)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals(null, toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a profile deletion belongs to the sign-in the screen loaded`() = test {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(Result.success(Unit))
@@ -582,6 +601,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
         signIn: PubkySignIn? = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0),
         notLoadedFirst: Boolean = false,
+        storedPublicKey: String? = TEST_PUBLIC_KEY,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
@@ -599,7 +619,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
         // A deferred restore clears the published key with the sign-in; the stored identity's key stays readable.
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(signIn?.publicKey))
-        whenever { pubkyRepo.storedIdentityPublicKey() }.thenReturn(TEST_PUBLIC_KEY)
+        whenever { pubkyRepo.storedIdentityPublicKey() }.thenReturn(storedPublicKey)
         whenever(pubkyRepo.signIn).thenReturn(this.signIn)
 
         return EditProfileViewModel(

@@ -246,11 +246,13 @@ class EditProfileViewModel @Inject constructor(
             if (state.isBusy || state.isRestoring || state.linkErrors.isNotEmpty()) return@launch
             _uiState.update { it.copy(isSaving = true) }
             val base = editBase.copy(signIn = loadedIdentitySignIn())
+            // A save begun without a sign-in fails with an error; only a sign-out mid-save ends quietly.
+            val wasSignedIn = base.signIn != null
 
             val imageUrl = if (state.newAvatarBytes != null) {
                 pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = base.signIn).getOrElse {
                     _uiState.update { it.copy(isSaving = false) }
-                    if (it == PubkyContactError.SignInChanged) {
+                    if (it == PubkyContactError.SignInChanged && wasSignedIn) {
                         Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
                         return@launch
                     }
@@ -258,7 +260,7 @@ class EditProfileViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__edit_save_error),
-                        description = it.message,
+                        description = it.profileSaveErrorText(context),
                     )
                     return@launch
                 }
@@ -282,7 +284,7 @@ class EditProfileViewModel @Inject constructor(
                 )
                 _effects.emit(EditProfileEffect.SaveSuccess)
             }.onFailure {
-                if (it == PubkyContactError.SignInChanged) {
+                if (it == PubkyContactError.SignInChanged && wasSignedIn) {
                     Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
                     _uiState.update { state -> state.copy(isSaving = false) }
                     return@onFailure
@@ -487,5 +489,7 @@ private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLin
 internal fun Throwable.profileSaveErrorText(context: Context): String? = when (this) {
     is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
     is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
+    // Its message is internal; the error's title says enough.
+    PubkyContactError.SignInChanged -> null
     else -> message
 }
