@@ -4467,7 +4467,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nfc tag launch rewrites a bip 321 request without an address`() = test {
+    fun `nfc tag launch hands a bip 321 request without an address to the decoder`() = test {
         val bolt11 = "lnbcrt1nfctap"
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         sut.setIsAuthenticated(true)
@@ -4477,7 +4477,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         val decoded = argumentCaptor<String>()
         verify(coreService, atLeastOnce()).decode(decoded.capture())
-        assertTrue(decoded.allValues.none { it.startsWith("bitcoin:?") }, decoded.allValues.toString())
+        assertTrue(decoded.allValues.contains("bitcoin:?lightning=$bolt11"), decoded.allValues.toString())
     }
 
     @Test
