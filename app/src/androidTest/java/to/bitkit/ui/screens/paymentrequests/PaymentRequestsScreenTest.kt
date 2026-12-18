@@ -117,6 +117,18 @@ class PaymentRequestsScreenTest {
         composeTestRule.runOnIdle { assertEquals(true, requested) }
     }
 
+    @Test
+    fun pubkyRingProfileGetsNoPayOrRequestAction() {
+        val request = incoming(4, PaykitIncomingRequest.Status.PAYABLE)
+        setContent(
+            PaymentRequestsUiState(incoming = persistentListOf(request), hasLoaded = true, isUnavailable = true),
+        )
+
+        composeTestRule.onNodeWithTag("PaymentRequestsUnavailable").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestPay-${request.id.requestHash.toHex()}").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("PaymentRequestRequestPayment").assertDoesNotExist()
+    }
+
     private fun setContent(
         uiState: PaymentRequestsUiState,
         onPay: (PaykitIncomingRequest) -> Unit = {},
