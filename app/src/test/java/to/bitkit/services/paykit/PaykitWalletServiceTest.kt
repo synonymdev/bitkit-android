@@ -380,6 +380,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contacts read the wallet shuts down under fails as a closed wallet`() = test {
+        runningWallet { whenever(it.allowList()).thenAnswer { throw WalletException.Closed() } }
+
+        assertFailsWith<PaykitWalletClosedError> { sut.contacts() }
+    }
+
+    @Test
     fun `a kept peer that is also blocked is no contact`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, true, null)),

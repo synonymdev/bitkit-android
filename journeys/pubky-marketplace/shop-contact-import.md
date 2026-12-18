@@ -18,7 +18,8 @@ write capability can create a marker; a storefront is not proof that Shop wrote 
 
 On Paykit v0.2 Bitkit imports each time the Paykit wallet opens, reading the markers
 ten at a time until they run out or a page can't finish; one import runs at a time.
-An empty page restarts discovery; a short page does not end it. Failed reads can take
+A short or empty page ends the pass, and the next pass starts again at the first page,
+so markers sorting before the cursor are read then. Failed reads can take
 several wallet opens. This is not a fixed checkout-latency guarantee. Only missing, unblocked contacts are imported: an import
 keeps the peer and allows it to connect in the open wallet. Existing labels and
 records remain unchanged, and a deleted contact stays blocked in the wallet, so it is
@@ -37,10 +38,11 @@ and started linking; on v0.2 read "poll" as "wallet open" and drop the linking c
    storefront. Verify the seller is not imported until the wallet opens again;
    background and resume (or relaunch) Bitkit and verify the seller then appears in
    Contacts without opening Contacts first.
-3. Seed more than 100 distinct markers and storefronts, including a short
-   intermediate page. Allow successive polls until the final seller is imported.
-   Add a marker sorting before the current cursor; verify it appears after the
-   scan restarts. Previously handled sellers must not cause repeated contact writes.
+3. Seed more than 100 distinct markers and storefronts. Allow successive polls
+   until the final seller is imported. Add a marker sorting before the current
+   cursor; verify it appears on the next pass, which starts at the first page
+   after a short page ends the last one. Previously handled sellers must not cause
+   repeated contact writes.
 4. Edit one saved seller's label, delete another using Bitkit's normal contact
    removal, and block a third. Retain their Shop markers. Repeat polls and relaunch;
    verify the label stays edited and removed/blocked contacts stay absent or blocked.
