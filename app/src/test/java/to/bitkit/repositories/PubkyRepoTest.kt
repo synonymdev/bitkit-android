@@ -4224,6 +4224,42 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open wallet takes the contacts bitkit kept for its identity once`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        stubProfileRead(VALID_CONTACT_KEY_B, "Robert")
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+
+        walletOpen.value = true
+        advanceUntilIdle()
+
+        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        assertTrue(store().ringContacts.isEmpty())
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().contactProfileOverrides.mapValues { it.value.name })
+        assertEquals(listOf("Alice", "Robert"), sut.contacts.value.map { it.name })
+
+        walletOpen.value = false
+        advanceUntilIdle()
+        walletOpen.value = true
+        advanceUntilIdle()
+        verify(paykitWalletService, times(1)).keepContacts(any())
+    }
+
+    @Test
+    fun `contacts the wallet failed to take stay kept for its next open`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.keepContacts(any())).thenAnswer { throw TestAppError("Storage unavailable") }
+
+        walletOpen.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")), store().ringContacts[VALID_SELF_KEY])
+        assertTrue(store().contactProfileOverrides.isEmpty())
+    }
+
+    @Test
     fun `restored ring contacts merge per identity and skip those already kept`() = test {
         var stored = PubkyStoreData(
             ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Kept"))),

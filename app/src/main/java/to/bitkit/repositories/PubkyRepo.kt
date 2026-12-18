@@ -461,11 +461,13 @@ class PubkyRepo @Inject constructor(
         scope.launch { initialize() }.invokeOnCompletion {
             initializationReady.complete(Unit)
         }
-        // Contacts live on the Paykit wallet's allow list, so they load, and Shop sellers import, once it opens.
+        // Contacts live on the Paykit wallet's allow list, so they load, and Shop sellers import, once it opens. Those
+        // Bitkit kept for a Ring identity move onto it first.
         scope.launch {
             paykitWalletService.isOpen.collectLatest { isOpen ->
                 if (!isOpen) return@collectLatest
                 initializationReady.await()
+                moveRingContactsToWallet()
                 loadContactRecords()
                 importShopContacts()
             }
@@ -1887,6 +1889,46 @@ class PubkyRepo @Inject constructor(
     }.onFailure {
         Logger.warn("Failed to import Shop contacts", it, context = TAG)
     }
+
+    /**
+     * Moves the contacts Bitkit kept for the signed-in identity, while it was a Ring identity the wallet could not
+     * enroll, onto the open wallet's allow list, then drops them from the store in one write checked against the
+     * sign-in. A failure keeps them for the next open; keeping a contact again is harmless, so a retry is safe. A kept
+     * name becomes the contact's override only where the contact has neither an override nor a profile.
+     */
+    private suspend fun moveRingContactsToWallet() {
+        val signIn = currentSignIn() ?: return
+        val key = ringKey(signIn.publicKey)
+        runSuspendCatching {
+            withContext(ioDispatcher) {
+                val contacts = pubkyStore.data.first().ringContacts[key].orEmpty()
+                if (contacts.isEmpty()) return@withContext
+                val names = contacts.filter { it.name.isNotBlank() && hasNoProfile(it.publicKey) }
+                    .associate { it.publicKey to PubkyProfileData(name = it.name, bio = "") }
+                contactWriteMutex.withLock {
+                    requireContactWritable(signIn)
+                    paykitWalletService.keepContacts(contacts.map { it.publicKey })
+                    updateStoreWhile(signIn) { data ->
+                        data.copy(
+                            ringContacts = data.ringContacts - key,
+                            contactProfileOverrides = names + data.contactProfileOverrides,
+                        )
+                    }
+                    requireCurrent(signIn)
+                }
+                notifyBackupStateChanged()
+                Logger.info("Moved '${contacts.size}' Ring contacts to the Paykit wallet", context = TAG)
+            }
+        }.onFailure {
+            // A sign-out closes the wallet under the move: that is the sign-out's.
+            if (it.hasCause(PubkyContactError.SignInChanged) || !isCurrent(signIn)) return@onFailure
+            Logger.warn("Failed to move Ring contacts to the Paykit wallet", it, context = TAG)
+        }
+    }
+
+    // Only a lookup that found no profile counts: a failed one keeps the profile the contact may have.
+    private suspend fun hasNoProfile(publicKey: String): Boolean =
+        resolveContactProfile(publicKey, retry = false).getOrElse { return false } == null
 
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
