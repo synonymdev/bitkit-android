@@ -56,6 +56,25 @@ class PaykitImportedAllowanceHistoryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `totals kept without their request ids are not counted again`() = test {
+        val merged = entry(journal = listOf(paid("r1", 12uL)), totals = 12uL, ids = emptyList())
+
+        sut.refresh(own = emptyMap(), merged = merged)
+
+        assertEquals(mapOf(KEY to 12uL), savedEntry().read<Map<String, ULong>>("autoPaidSatsByAllowance"))
+    }
+
+    @Test
+    fun `a damaged saved history starts over instead of failing the merge`() = test {
+        values[Keychain.Key.PAYKIT_IMPORTED_ALLOWANCE_HISTORY.name] = "{not json"
+
+        sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL))))
+
+        val journal = savedEntry().read<List<PaykitAllowanceStateBackup.JournalEntry>>("journal")
+        assertEquals(listOf("r1"), journal?.map { it.requestId.paymentRequestId })
+    }
+
+    @Test
     fun `an empty upload from an older app keeps the saved history`() = test {
         sut.refresh(own = emptyMap(), merged = entry(journal = listOf(paid("r1", 12uL)), totals = 12uL))
         val before = values.toMap()

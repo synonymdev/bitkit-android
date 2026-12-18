@@ -11,6 +11,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitAllowanceStateBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
+import to.bitkit.utils.Logger
 
 /**
  * The allowance history another device's wallet backup carries for each identity: groups, journal and automatic payment
@@ -20,6 +21,7 @@ import to.bitkit.models.safe
  */
 class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
     companion object {
+        private const val TAG = "PaykitImportedAllowanceHistory"
         private val KEY = Keychain.Key.PAYKIT_IMPORTED_ALLOWANCE_HISTORY.name
         private val json = Json { ignoreUnknownKeys = true }
         private const val GROUPS = "groups"
@@ -86,7 +88,9 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
 
     private fun load(): Map<String, JsonElement> {
         val value = keychain.loadString(KEY) ?: return emptyMap()
-        return json.parseToJsonElement(value) as? JsonObject ?: emptyMap()
+        return runCatching { json.parseToJsonElement(value) as? JsonObject }
+            .onFailure { Logger.warn("Failed to read imported allowance history, starting over", it, context = TAG) }
+            .getOrNull() ?: emptyMap()
     }
 
     private fun JsonObject.allowances(paymentStateField: String): JsonObject? =
@@ -95,9 +99,13 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
     private fun Map<String, JsonElement>.withJournalTotals(): Map<String, JsonElement> {
         val journal = this[JOURNAL]?.decodeOrNull<List<JsonElement>>().orEmpty()
             .mapNotNull { it.decodeOrNull<PaykitAllowanceStateBackup.JournalEntry>() }
-        val counted = this[PAID_IDS]?.decodeOrNull<Set<PaykitPaymentRequestId>>().orEmpty().toMutableSet()
+        // Totals this build can't read, or kept without their request ids, stay as they are rather than counted twice.
+        val counted = this[PAID_IDS].decodeOrEmpty<Set<PaykitPaymentRequestId>>(emptySet())
+            ?.toMutableSet() ?: return this
+        val totals = this[PAID_SATS].decodeOrEmpty<Map<String, ULong>>(emptyMap())
+            ?.toMutableMap() ?: return this
+        if (counted.isEmpty() && totals.isNotEmpty()) return this
         val countedKeys = counted.mapTo(mutableSetOf()) { it.normalized() }
-        val totals = this[PAID_SATS]?.decodeOrNull<Map<String, ULong>>().orEmpty().toMutableMap()
         val uncounted = journal.filter {
             it.isAutomatic &&
                 it.stage.equals("succeeded", ignoreCase = true) &&
@@ -118,6 +126,9 @@ class PaykitImportedAllowanceHistory(private val keychain: Keychain) {
 
     private fun PaykitPaymentRequestId.normalized() =
         copy(counterparty = PubkyPublicKeyFormat.normalized(counterparty) ?: counterparty)
+
+    private inline fun <reified T> JsonElement?.decodeOrEmpty(empty: T): T? =
+        if (isEmpty()) empty else this?.decodeOrNull<T>()
 
     private inline fun <reified T> JsonElement.decodeOrNull(): T? =
         runCatching { json.decodeFromJsonElement<T>(this) }.getOrNull()
