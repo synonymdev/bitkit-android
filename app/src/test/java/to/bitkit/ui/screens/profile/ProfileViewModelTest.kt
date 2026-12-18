@@ -18,6 +18,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
@@ -26,6 +27,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -35,6 +37,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+private const val SHOWN_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModelTest : BaseUnitTest() {
@@ -300,6 +304,29 @@ class ProfileViewModelTest : BaseUnitTest() {
             assertFalse(awaitItem().showAddTagSheet)
         }
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `sign out signs out only the identity the screen shows`() = test {
+        val shown = PubkySignIn(publicKey = SHOWN_KEY, generation = 0)
+        val sut = createSut(createProfile(), publicKey = SHOWN_KEY)
+        advanceUntilIdle()
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.success(Unit))
+
+        sut.effects.test {
+            whenever(pubkyRepo.currentSignIn()).thenReturn(shown)
+            sut.signOut()
+            advanceUntilIdle()
+            assertEquals(ProfileEffect.SignedOut, awaitItem())
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+            sut.signOut()
+            advanceUntilIdle()
+            assertEquals(ProfileEffect.SignedOut, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { signOut(shown, false) }
+        verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
     }
 
     @Test
