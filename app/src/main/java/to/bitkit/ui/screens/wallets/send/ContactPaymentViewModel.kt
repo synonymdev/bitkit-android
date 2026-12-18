@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
@@ -194,8 +195,10 @@ class ContactPaymentViewModel @Inject constructor(
     }
 
     // A savings fee that couldn't be quoted when the review opened, as while the node started, is quoted now (with the
-    // fee rate, if that failed too) and shown for review; the next Pay pays it.
+    // fee rate, if that failed too) and shown for review; the next Pay pays it. The open-time rate load stops, so it
+    // never lands over what Pay quotes.
     private fun quoteUnquotedSavingsFee(state: ContactPaymentUiState) {
+        loadJob?.cancel()
         savingsQuoteJob?.cancel()
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
@@ -203,7 +206,7 @@ class ContactPaymentViewModel @Inject constructor(
                 ?: quoteWithFreshRate(state)
             if (fee == null) showFeeQuoteFailed()
             _uiState.update {
-                if (it.sats == state.sats && fee != null) {
+                if (it.sats == state.sats && it.savingsFeeSats == null && fee != null) {
                     it.copy(savingsFeeSats = fee, isPaying = false)
                 } else {
                     it.copy(isPaying = false)
@@ -215,10 +218,12 @@ class ContactPaymentViewModel @Inject constructor(
     private suspend fun quoteWithFreshRate(state: ContactPaymentUiState): ULong? {
         if (state.satsPerVbyte != null) return null
         val speed = settingsStore.data.first().defaultTransactionSpeed
-        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
-        _uiState.update {
-            if (it.publicKey == state.publicKey) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
-        }
+        val fetched = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
+        // A rate already shown is kept, and the fee quoted at it.
+        val rate = _uiState.updateAndGet {
+            val isUnrated = it.publicKey == state.publicKey && it.satsPerVbyte == null
+            if (isUnrated) it.copy(speed = speed, satsPerVbyte = fetched.toUInt()) else it
+        }.satsPerVbyte?.toULong() ?: fetched
         return PaykitSavingsFee.quote(lightningRepo, state.sats, rate)
     }
 
