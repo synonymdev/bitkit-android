@@ -295,6 +295,30 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee rate still loading when pay quotes the fee never lands over what pay quoted`() = test {
+        val openRate = CompletableDeferred<Result<ULong>>()
+        var rateCalls = 0
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).doSuspendableAnswer {
+            if (rateCalls++ == 0) openRate.await() else Result.success(7uL)
+        }
+        stubSavingsFee(1_071uL)
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+        stubSavingsFee(1_271uL)
+        openRate.complete(Result.success(5uL))
+        advanceUntilIdle()
+
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        assertEquals(7u, sut.uiState.value.satsPerVbyte)
+        assertEquals(1_071uL, sut.uiState.value.savingsFeeSats)
+    }
+
+    @Test
     fun `pay after a failed fee rate and quote fetches the rate and shows the fee without paying`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("offline")), Result.success(7uL))

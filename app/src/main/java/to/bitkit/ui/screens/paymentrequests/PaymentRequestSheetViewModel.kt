@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
@@ -87,6 +88,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private var reviewed: PaykitPaymentPlan? = null
 
     private var loadJob: Job? = null
+    private var savingsJob: Job? = null
 
     fun load(request: PaykitIncomingRequest) {
         if (_uiState.value.request?.key == request.key) return
@@ -95,13 +97,14 @@ class PaymentRequestSheetViewModel @Inject constructor(
         _uiState.update { PaymentRequestSheetUiState(request = request, option = option) }
         // A load for another request ends this one, so none of its quotes lands on the next request.
         loadJob?.cancel()
+        savingsJob?.cancel()
+        if (!request.isUsdt) savingsJob = viewModelScope.launch { loadSavingsFee(request) }
         loadJob = viewModelScope.launch {
             if (request.isUsdt) {
                 val isEnabled = usdtPreferences.enabled.first()
                 _uiState.update { it.copy(isUsdtEnabled = isEnabled) }
                 if (isEnabled) loadUsdtFee(request)
             } else {
-                loadSavingsFee(request)
                 loadSpendingOnchainFee(request)
             }
         }
@@ -125,11 +128,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     private suspend fun loadSavingsRate(request: PaykitIncomingRequest): ULong? {
         val speed = settingsStore.data.first().defaultTransactionSpeed
-        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
-        _uiState.update {
-            if (it.request?.key == request.key) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
-        }
-        return rate
+        val fetched = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
+        // A rate already shown is kept, and the fee quoted at it.
+        return _uiState.updateAndGet {
+            val isUnrated = it.request?.key == request.key && it.satsPerVbyte == null
+            if (isUnrated) it.copy(speed = speed, satsPerVbyte = fetched.toUInt()) else it
+        }.satsPerVbyte?.toULong() ?: fetched
     }
 
     // Shows the quoted savings fee for review; false, with a retryable error shown, when it can't be quoted now.
@@ -144,7 +148,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
             if (showsError) showFeeQuoteFailed()
             return false
         }
-        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
+        _uiState.update {
+            if (it.request?.key == request.key && it.savingsFeeSats == null) it.copy(savingsFeeSats = fee) else it
+        }
         return true
     }
 
@@ -220,9 +226,11 @@ class PaymentRequestSheetViewModel @Inject constructor(
     }
 
     // A savings fee the sheet couldn't quote when it opened, as while the node started, is quoted now (with the fee
-    // rate, if that failed too) and shown for review before anything is paid.
+    // rate, if that failed too) and shown for review before anything is paid. The open-time quote stops, so it never
+    // lands over what Pay quotes.
     private fun quoteUnquotedSavingsFee(state: PaymentRequestSheetUiState) {
         val request = state.request ?: return
+        savingsJob?.cancel()
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val rate = state.satsPerVbyte?.toULong() ?: loadSavingsRate(request)
