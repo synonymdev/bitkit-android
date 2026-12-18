@@ -20,6 +20,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -37,6 +38,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
         var reads = 0
@@ -63,6 +65,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `a load after a cancel shows what it read, never the load still under way`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
@@ -92,6 +95,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(listOf(PaykitPaymentCheck(attemptId = "a", requestHash = "ab")))
         var isClosed = false
         whenever(requests.sentRequests()).thenReturn(listOf(SENT))
@@ -112,6 +116,25 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.uiState.value.sent.isEmpty())
         assertTrue(sut.uiState.value.checkedHashes.isEmpty())
     }
+
+    @Test
+    fun `a profile linked from pubky ring is offered no payments or requests`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        val other = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertFalse(other.uiState.value.isUnavailable)
+
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+        val ring = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertTrue(ring.uiState.value.isUnavailable)
+    }
 }
 
 // On an immediate main dispatcher, as the app's, init's collector loads before the constructor ends.
@@ -125,6 +148,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     fun `the first load runs while the view model is still being built`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(listOf(PaykitSentRequest("id", "pubkypayer", 1uL, "", 0L)))
         whenever(requests.incomingRequests()).thenReturn(emptyList())

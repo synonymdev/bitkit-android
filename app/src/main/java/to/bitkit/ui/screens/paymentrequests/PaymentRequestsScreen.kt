@@ -136,13 +136,23 @@ internal fun PaymentRequestsContent(
                 }
             }
         }
-        PrimaryButton(
-            text = stringResource(R.string.wallet__payment_request_request_payment),
-            onClick = onRequestPayment,
-            modifier = Modifier
-                .padding(16.dp)
-                .testTag("PaymentRequestRequestPayment")
-        )
+        if (uiState.isUnavailable) {
+            BodyM(
+                text = stringResource(R.string.contacts__ring_pay_unavailable),
+                color = Colors.White64,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("PaymentRequestsUnavailable"),
+            )
+        } else {
+            PrimaryButton(
+                text = stringResource(R.string.wallet__payment_request_request_payment),
+                onClick = onRequestPayment,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("PaymentRequestRequestPayment")
+            )
+        }
     }
 }
 
@@ -170,7 +180,7 @@ private fun LazyListScope.incomingCards(
             ),
             testTagId = request.id.requestHash.toHex(),
             isBusy = request.key in uiState.busyKeys,
-            onPay = { onPay(request) }.takeIf { canAct },
+            onPay = { onPay(request) }.takeIf { canAct && !uiState.isUnavailable },
             onDecline = { onDecline(request) }.takeIf { canAct },
         )
     }
