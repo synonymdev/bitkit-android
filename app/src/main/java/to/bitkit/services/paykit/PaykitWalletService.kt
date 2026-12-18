@@ -280,6 +280,10 @@ class PaykitWalletService @Inject constructor(
         start(dispatchOrigin)
     }
 
+    /** Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key. */
+    fun canOpen(): Boolean =
+        PaykitFeatureFlags.arePaymentsAvailable && Env.paykitDispatchOrigin != null && ownSecretKeyHex() != null
+
     private val startsUnderway = MutableStateFlow(0)
 
     /** How many starts are opening the wallet; while any is, its contacts are not read yet. */

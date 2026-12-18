@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.PubkyCachedProfile
@@ -199,6 +200,9 @@ class PubkyRepo @Inject constructor(
 
         /** How long a contact profile resolved in this session is shown without being looked up again. */
         internal val CONTACT_PROFILE_FRESHNESS = 10.minutes
+
+        /** Longest a profile deletion waits for the wallet holding the identity's contacts to open. */
+        internal val CONTACTS_WALLET_OPEN_TIMEOUT = 30.seconds
 
         /** Shortest time between two contact list updates of a background profile refresh. */
         internal val CONTACT_REFRESH_BATCH_WINDOW = 300.milliseconds
@@ -1383,13 +1387,23 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun deleteWalletContacts(signIn: PubkySignIn?) {
+        // A wallet that can open for this identity holds its contacts: the deletion waits for it, and fails rather
+        // than leave them kept. One that can't (Paykit off, no Dispatch, a Ring or session-only key) holds none.
+        val canOpen = signIn != null && paykitWalletService.canOpen()
+        if (signIn != null && canOpen) {
+            val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
+            if (!isOpen) {
+                requireCurrentAfterFailure(signIn)
+                throw PaykitWalletClosedError()
+            }
+        }
         runSuspendCatching { paykitWalletService.deleteAllContacts() }.getOrElse {
-            // Only a closed wallet, with no contacts to delete, lets the profile deletion go on.
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             if (signIn != null) requireCurrentAfterFailure(signIn)
             if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
-            Logger.debug("Skipped deleting contacts of a closed Paykit wallet", context = TAG)
+            if (canOpen) throw it
+            Logger.debug("Skipped deleting contacts of a Paykit wallet that can't open", context = TAG)
         }
     }
 

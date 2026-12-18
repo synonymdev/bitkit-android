@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -432,6 +433,27 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
         verifyBlocking(pubkyRepo) { signOut(null, true) }
     }
+
+    @Test
+    fun `a save after a sign-out that kept the identity saves on its new sign-in, never another identity's`() =
+        test {
+            val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+            val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+            whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+                .thenReturn(Result.success(Unit))
+            val sut = createSut(signIn = signIn)
+            advanceUntilIdle()
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+            sut.save()
+            advanceUntilIdle()
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.save()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == kept })
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == signIn })
+        }
 
     @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {

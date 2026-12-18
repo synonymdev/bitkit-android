@@ -3485,6 +3485,62 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion skips the contacts of a wallet that can't open, as with Paykit off or a Ring key`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(false)
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitWalletClosedError() }
+
+        val result = sut.deleteProfile()
+
+        assertTrue(result.isSuccess)
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `a ring identity's profile deletion goes on past its wallet, which never opens`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        adoptedSource = VALID_SELF_KEY
+        whenever(paykitWalletService.canOpen()).thenReturn(false)
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitWalletClosedError() }
+
+        val result = sut.deleteProfile()
+
+        assertTrue(result.isSuccess)
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `a profile deletion waits for a wallet still opening and deletes its contacts`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        val start = Job()
+        walletStart = { start }
+        val deletion = async { sut.deleteProfile() }
+        runCurrent()
+        verify(paykitWalletService, never()).deleteAllContacts()
+
+        walletOpen.value = true
+        start.complete()
+
+        assertTrue(deletion.await().isSuccess)
+        verify(paykitWalletService).deleteAllContacts()
+    }
+
+    @Test
+    fun `a profile deletion fails when the wallet that can open never does`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        walletStart = { Job() }
+
+        val deletion = async { sut.deleteProfile() }
+        advanceTimeBy(PubkyRepo.CONTACTS_WALLET_OPEN_TIMEOUT + 1.seconds)
+
+        assertIs<PaykitWalletClosedError>(deletion.await().exceptionOrNull())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
     fun `a profile deletion stops when the contacts can't be deleted`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw TestAppError("offline") }
