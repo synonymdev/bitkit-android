@@ -354,10 +354,13 @@ class PaykitWalletService @Inject constructor(
     private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.loadFor(identity)
+        val loaded = stateStore.loadFor(identity)
         // No marker for this identity on this device: the store was copied or restored, or another identity's sign-out
         // could not drop its marker, so it never goes live; enroll anew.
-        if (state == null && store.exists) store.delete()
+        if (loaded == null && store.exists) store.delete()
+        // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
+        val state = loaded?.takeUnless { it.appId != null && !store.exists }
+        if (loaded != null && state == null) stateStore.delete()
 
         val host = WalletHost(
             store,

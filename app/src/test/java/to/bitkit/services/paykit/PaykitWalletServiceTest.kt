@@ -103,6 +103,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn("pubkyself")
+        val installed = PaykitEnrollmentState("00", "00", "00", appId = "00", identity = "pubkyself")
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(installed))
+        whenever(store.exists).thenReturn(false)
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
+        verify(store, never()).delete()
+    }
+
+    @Test
     fun `a wipe while the dispatch session is extended keeps the wallet closed`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
