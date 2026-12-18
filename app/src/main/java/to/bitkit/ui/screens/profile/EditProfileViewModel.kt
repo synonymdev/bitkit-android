@@ -63,6 +63,7 @@ class EditProfileViewModel @Inject constructor(
 
     private var editBase = ProfileEditBase(profile = null, revision = null)
     private var signInWait: Job? = null
+    private var hasEdits = false
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -80,10 +81,7 @@ class EditProfileViewModel @Inject constructor(
             // A relaunch onto this screen reads the identity only once it is restored, and loads its profile, which
             // initialization doesn't wait for.
             pubkyRepo.awaitInitialization()
-            val base = pubkyRepo.profileEditBase()
-            val needsLoad = base.signIn != null && base.revision == null
-            if (needsLoad) pubkyRepo.loadProfile()
-            editBase = if (needsLoad) pubkyRepo.profileEditBase() else base
+            editBase = readEditBase()
             val profile = editBase.profile
             // A deferred restore clears the published key too, so the stored identity's key is the one it restores.
             val publicKey = (pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey()).orEmpty()
@@ -91,6 +89,7 @@ class EditProfileViewModel @Inject constructor(
             if (editBase.signIn == null && publicKey.isNotEmpty()) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
             if (profile != null) {
+                hasEdits = false
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -120,8 +119,20 @@ class EditProfileViewModel @Inject constructor(
         signInWait?.cancel()
         signInWait = viewModelScope.launch {
             pubkyRepo.signIn.first { it?.publicKey == publicKey }
-            loadProfile()
+            if (hasEdits || _uiState.value.isBusy) {
+                // Typed edits and a running save, deletion or sign-out stay; later ones act on the restored sign-in.
+                editBase = readEditBase()
+            } else {
+                loadProfile()
+            }
         }
+    }
+
+    private suspend fun readEditBase(): ProfileEditBase {
+        val base = pubkyRepo.profileEditBase()
+        val needsLoad = base.signIn != null && base.revision == null
+        if (needsLoad) pubkyRepo.loadProfile()
+        return if (needsLoad) pubkyRepo.profileEditBase() else base
     }
 
     private fun reloadAfterExternalEdit() {
@@ -138,6 +149,7 @@ class EditProfileViewModel @Inject constructor(
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }.onSuccess { bytes ->
                 if (bytes != null) {
+                    hasEdits = true
                     _uiState.update { it.copy(newAvatarUri = uri, newAvatarBytes = bytes) }
                 }
             }.onFailure {
@@ -151,14 +163,17 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun onNameChange(name: String) {
+        hasEdits = true
         _uiState.update { it.copy(name = name.takeCodePoints(PROFILE_NAME_MAX_LENGTH)) }
     }
 
     fun onBioChange(bio: String) {
+        hasEdits = true
         _uiState.update { it.copy(bio = bio) }
     }
 
     fun addLink(label: String, url: String) {
+        hasEdits = true
         _uiState.update {
             it.copy(
                 links = (it.links + ProfileEditLink(label = label, url = url)).toImmutableList(),
@@ -168,6 +183,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun updateLinkUrl(index: Int, url: String) {
+        hasEdits = true
         _uiState.update {
             it.copy(
                 links = it.links.mapIndexed { i, link ->
@@ -178,12 +194,14 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun removeLink(index: Int) {
+        hasEdits = true
         _uiState.update {
             it.copy(links = it.links.filterIndexed { i, _ -> i != index }.toImmutableList())
         }
     }
 
     fun addTag(tag: String) {
+        hasEdits = true
         _uiState.update {
             it.copy(
                 tags = (it.tags + tag).toImmutableList(),
@@ -193,6 +211,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun removeTag(index: Int) {
+        hasEdits = true
         _uiState.update {
             it.copy(tags = it.tags.filterIndexed { i, _ -> i != index }.toImmutableList())
         }
