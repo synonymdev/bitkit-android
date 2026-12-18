@@ -1384,11 +1384,13 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteWalletContacts(signIn: PubkySignIn?) {
         runSuspendCatching { paykitWalletService.deleteAllContacts() }.getOrElse {
-            // Only a closed wallet, with no contacts to delete, lets the profile deletion go on.
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             if (signIn != null) requireCurrentAfterFailure(signIn)
             if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
+            // A wallet not open yet, or stopped by a node stop, still holds the contacts: the deletion fails rather
+            // than leave them kept. Without a sign-in no wallet opens, so there are none it could reach.
+            if (signIn != null) throw it
             Logger.debug("Skipped deleting contacts of a closed Paykit wallet", context = TAG)
         }
     }

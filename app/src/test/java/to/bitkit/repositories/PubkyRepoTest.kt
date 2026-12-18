@@ -3497,6 +3497,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion stops when the wallet is closed without a teardown, as before it opens`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitWalletClosedError() }
+
+        val result = sut.deleteProfile()
+
+        assertIs<PaykitWalletClosedError>(result.exceptionOrNull())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        verifyBlocking(pubkyService, never()) { signOut() }
+    }
+
+    @Test
     fun `a profile deletion stops when a sign-out closes the wallet under it`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val revocationStarted = CompletableDeferred<Unit>()
