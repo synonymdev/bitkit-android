@@ -76,6 +76,7 @@ import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.ext.channelId
 import to.bitkit.ext.formatPlural
 import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMillis
@@ -940,9 +941,14 @@ class BackupRepo @Inject constructor(
             ?.let { db.transferDao().upsert(it) }
         // A transfer settled on the other device settles this device's pending row in place, which keeps its own
         // details. A Spark exit settles only by its own record here: another device settles one it has no record for.
+        // A channel this node still holds a balance for stays pending too: the other device's node may not hold it.
+        val claimed = lightningService.balances?.let { balances ->
+            balances.lightningBalances.map { it.channelId() } +
+                balances.pendingBalancesFromChannelClosures.mapNotNull { it.channelId() }
+        }.orEmpty().toSet()
         held.filter { theirs ->
             val mine = localTransfers.getValue(theirs.id)
-            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT
+            theirs.isSettled && !mine.isSettled && mine.type != TransferType.SPARK_EXIT && mine.channelId !in claimed
         }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
         mergeStoredReservations(
             local = local,

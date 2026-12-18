@@ -40,6 +40,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -1112,6 +1114,40 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(transferDao) { markSettled("t1", 9) }
         verifyBlocking(transferDao, never()) { markSettled(eq("exit"), any()) }
         verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
+    }
+
+    @Test
+    fun `wallet merge keeps a to-savings transfer pending while this node still holds its sweep`() = test {
+        val mine = TransferEntity(
+            id = "fc",
+            type = TransferType.FORCE_CLOSE,
+            amountSats = 75_000,
+            channelId = "chan-x",
+            createdAt = 1,
+        )
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        // This node still claims the channel's output: the sweep has not confirmed.
+        whenever(lightningService.balances).thenReturn(
+            BalanceDetails(
+                totalOnchainBalanceSats = 0u,
+                spendableOnchainBalanceSats = 0u,
+                totalAnchorChannelsReserveSats = 0u,
+                totalLightningBalanceSats = 0u,
+                lightningBalances = emptyList(),
+                pendingBalancesFromChannelClosures = listOf(
+                    PendingSweepBalance.PendingBroadcast(channelId = "chan-x", amountSatoshis = 75_000u),
+                ),
+            )
+        )
+        // The other phone's node has no balance for chan-x, so its sync settled the imported row.
+        val theirs = mine.copy(isSettled = true, settledAt = 9)
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(walletCopy(transfers = listOf(theirs)))
+        storeWalletCopy(walletCopy(transfers = listOf(theirs)))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao, never()) { markSettled(eq("fc"), any()) }
     }
 
     @Test

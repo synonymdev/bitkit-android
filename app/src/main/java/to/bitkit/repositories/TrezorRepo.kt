@@ -1235,10 +1235,11 @@ class TrezorRepo @Inject constructor(
     }
 
     private suspend fun addOrUpdateKnownDevice(deviceInfo: TrezorDeviceInfo, features: TrezorFeatures): KnownDevice {
+        val fetchResult = fetchAccountXpubs()
+        // Read after the device answers, so a name a backup merge applied meanwhile is kept.
         val stored = hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)
         val storedEntries = stored.map { it.id to it.walletKey }.toSet()
         val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
-        val fetchResult = fetchAccountXpubs()
         val selection = trezorUiHandler.currentSelection()
         // A passphrase wallet is a separate identity on the same physical device, so the transport
         // id alone no longer identifies an entry: matching by it would overwrite another identity
