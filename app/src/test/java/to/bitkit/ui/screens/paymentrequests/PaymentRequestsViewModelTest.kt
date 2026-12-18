@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -31,7 +32,12 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private val requests = mock<PaykitWalletRequests>()
     private val checks = mock<PaykitPaymentChecks>()
-    private val pubkyRepo = mock<PubkyRepo>()
+    private val backupStateVersion = MutableStateFlow(0L)
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { signIn } doReturn MutableStateFlow(null)
+        on { backupStateVersion } doReturn backupStateVersion
+        on { identityRefreshVersion } doReturn MutableStateFlow(0L)
+    }
 
     @Test
     fun `changes during the first load fold into one more load, which shows what it read`() = test {
@@ -158,6 +164,26 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.uiState.value.isIdentityChecked)
         assertTrue(sut.uiState.value.isUnavailable)
     }
+
+    @Test
+    fun `a sign-out that ends a ring identity offers payments again`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isUnavailable)
+
+        // The teardown deleted the Ring keys and bumped the backup state.
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        backupStateVersion.value = 1L
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUnavailable)
+    }
 }
 
 // On an immediate main dispatcher, as the app's, init's collector loads before the constructor ends.
@@ -165,7 +191,12 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatcher()) {
     private val requests = mock<PaykitWalletRequests>()
     private val checks = mock<PaykitPaymentChecks>()
-    private val pubkyRepo = mock<PubkyRepo>()
+    private val backupStateVersion = MutableStateFlow(0L)
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { signIn } doReturn MutableStateFlow(null)
+        on { backupStateVersion } doReturn backupStateVersion
+        on { identityRefreshVersion } doReturn MutableStateFlow(0L)
+    }
 
     @Test
     fun `the first load runs while the view model is still being built`() = test {
