@@ -231,6 +231,10 @@ class PubkyRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val serviceInitializeMutex = Mutex()
     private val initializeMutex = Mutex()
+
+    // Set through a Ring adoption, its rollback included, so nothing outside it acts on its sign-in meanwhile.
+    @Volatile
+    private var isAdoptingRingIdentity = false
     private val deferredRestoreMutex = Mutex()
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
@@ -582,37 +586,42 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun loadIdentityData() {
+        val signIn = currentSignIn()
         coroutineScope {
             launch { loadProfile() }
             launch { loadContactRecords() }
         }
-        removeLegacyPaymentEndpointsIfPending()
+        signIn?.let { removeLegacyPaymentEndpointsIfPending(it) }
     }
 
     // Once per identity after the update from Paykit v0.1, for a wallet that is never signed out or wiped.
-    private suspend fun removeLegacyPaymentEndpointsIfPending() {
-        val publicKey = _publicKey.value ?: return
+    private suspend fun removeLegacyPaymentEndpointsIfPending(signIn: PubkySignIn) {
+        val publicKey = signIn.publicKey
         if (pubkyStore.data.first().legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
             return
         }
-        if (deleteLegacyPaymentEndpoints().getOrDefault(false)) {
+        // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.
+        if (!canRemoveLegacyEndpointsFor(signIn)) return
+        val removed = deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
+        if (removed && canRemoveLegacyEndpointsFor(signIn)) {
             pubkyStore.update { it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey) }
         }
     }
 
+    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = isCurrent(signIn) && !isAdoptingRingIdentity
+
     /**
-     * Deletes the signed-in identity's Paykit v0.1 payment endpoints. True once they are gone, false when no identity
-     * is signed in, so nothing ran.
+     * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
+     * they are gone, false when no identity is signed in, so nothing ran.
      */
     suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
-        awaitInitialization()
-        return deleteLegacyPaymentEndpoints()
+        awaitIdentityReady()
+        return deleteLegacyPaymentEndpoints(_publicKey.value ?: return Result.success(false))
     }
 
     // Not waiting for initialization, which runs it after restoring the session.
-    private suspend fun deleteLegacyPaymentEndpoints(): Result<Boolean> = withContext(ioDispatcher) {
+    private suspend fun deleteLegacyPaymentEndpoints(publicKey: String): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val publicKey = _publicKey.value ?: return@runSuspendCatching false
             pubkyService.removeLegacyPaymentEndpoints(publicKey)
             true
         }.onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
@@ -849,6 +858,7 @@ class PubkyRepo @Inject constructor(
             "Ring credential does not match '${redacted(pubky)}'"
         }
         var completed = false
+        isAdoptingRingIdentity = true
         try {
             val publicKey = rawPublicKey.ensurePubkyPrefix()
             keychain.upsertString(
@@ -894,6 +904,7 @@ class PubkyRepo @Inject constructor(
             return hasProfile
         } finally {
             if (!completed) abandonAdoption()
+            isAdoptingRingIdentity = false
         }
     }
 
