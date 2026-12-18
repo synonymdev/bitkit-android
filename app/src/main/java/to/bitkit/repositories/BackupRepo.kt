@@ -181,6 +181,7 @@ class BackupRepo @Inject constructor(
     private val walletRepo: Provider<WalletRepo>,
 ) {
     private val walletBackupMutex = Mutex()
+    private val importedAllowanceHistory = PaykitImportedAllowanceHistory(keychain)
     private val usdtBackupMutex = Mutex()
     private val activityBackupMutex = Mutex()
 
@@ -896,7 +897,9 @@ class BackupRepo @Inject constructor(
             putMerged(BackupCategory.WALLET, merge) {
                 val data = getWalletBackupDataBytes()
                 if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
-                merged.get()?.let { withStoredWallet(data, it) } ?: data
+                val built = merged.get()?.let { withStoredWallet(data, it) } ?: data
+                // Also when the merge was skipped for a copy already seen, so the other device's history stays.
+                importedAllowanceHistory.fillGaps(built, data, PAYKIT_PAYMENT_STATE)
             }
         }
     }
@@ -964,7 +967,10 @@ class BackupRepo @Inject constructor(
         }
         val payments = merged.read<JsonObject>("paykitPaymentState") ?: return
         val executor = paykitAllowanceExecutor.get()
-        payments.read<Map<String, JsonElement>>("allowances").orEmpty().forEach { (identity, state) ->
+        val allowances = payments.read<Map<String, JsonElement>>("allowances").orEmpty()
+        // The other device's allowance history is kept apart, for this device's backup copy only.
+        importedAllowanceHistory.refresh(local.paykitPaymentState?.allowances.orEmpty(), allowances)
+        allowances.forEach { (identity, state) ->
             val theirs = state.allowanceChecks() ?: return@forEach
             val current = executor.localState(identity)
             if (current.withChecksFrom(theirs) == current) return@forEach

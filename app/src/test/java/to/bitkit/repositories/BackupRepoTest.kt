@@ -1089,6 +1089,58 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet write that skips the merge still carries the other device's allowance history`() = test {
+        val identity = "pubky" + "z".repeat(52)
+        val keychainValues = mutableMapOf<String, String>()
+        whenever(keychain.loadString(any())).thenAnswer { keychainValues[it.getArgument<String>(0)] }
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            keychainValues[it.getArgument(0)] = it.getArgument(1)
+        }
+        val payment = PaykitAllowanceStateBackup.JournalEntry(
+            attemptId = "attempt-theirs",
+            isAutomatic = true,
+            requestId = PaykitPaymentRequestId("request-1", "pubky" + "y".repeat(52)),
+            allowanceId = "allowance-1",
+            amountSats = 12uL,
+            paymentEndpointIdentifier = "btc-lightning-bolt11",
+            stage = "succeeded",
+            createdAt = "2026-10-27T01:00:00.000Z",
+        )
+        whenever(paykitAllowanceExecutor.localState(identity)).thenReturn(PaykitAllowanceLocalState())
+        // The other device's copy, as the client's rules return it while this device has no history of its own.
+        val theirs = walletCopy(
+            transfers = emptyList(),
+            allowances = mapOf(identity to PaykitAllowanceStateBackup(journal = listOf(payment))),
+        )
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(theirs)
+        storeWalletCopy(theirs)
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        // The next write finds the stored copy seen: no merge, and this device's own copy has no history.
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenAnswer {
+            it.getArgument<ByteArray>(1)
+        }
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.WALLET.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                val value = it.getArgument<suspend () -> ByteArray>(3)()
+                vssBackupClient.putObject(
+                    BackupCategory.WALLET.name,
+                    value
+                ).map { item -> MergedCopy.of(value, item.version) }
+            }
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val written = json.decodeFromString<WalletBackupV1>(String(data.secondValue))
+        assertEquals(listOf(payment), written.paykitPaymentState?.allowances?.get(identity)?.journal)
+        assertEquals(
+            setOf(payment.requestId),
+            written.paykitPaymentState?.allowances?.get(identity)?.autoPaidRequestIds
+        )
+    }
+
+    @Test
     fun `wallet merge settles a transfer this device holds as pending and keeps one it settled`() = test {
         val pending = TransferEntity(
             id = "t1",
