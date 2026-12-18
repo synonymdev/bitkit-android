@@ -3988,6 +3988,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `prepareImport fails and leaves nothing pending when the own profile can't be read`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("test_secret")
+        whenever(pubkyService.importSession("test_secret")).thenReturn(VALID_SELF_KEY)
+        stubContacts()
+        sut.initialize()
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+            .thenAnswer { throw TestAppError("offline") }
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+
+        assertTrue(sut.prepareImport().isFailure)
+
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
     fun `prepareImport discards its results when the identity changes meanwhile`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val followsStarted = CompletableDeferred<Unit>()
