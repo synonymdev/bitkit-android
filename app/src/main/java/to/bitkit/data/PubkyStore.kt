@@ -28,15 +28,23 @@ class PubkyStore @Inject constructor(
         store.updateData(transform)
     }
 
-    /** Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted. */
+    /**
+     * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, and
+     * the Ring identities' contacts, so signing in again with one shows them.
+     */
     suspend fun reset() {
         store.updateData {
             PubkyStoreData(
                 pubkyAppProfileOwners = it.pubkyAppProfileOwners,
                 pubkyAppAvatarPending = it.pubkyAppAvatarPending,
-                legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
+                ringContacts = it.ringContacts,
             )
         }
+    }
+
+    /** Empties the whole store, for the wallet wipe only. */
+    suspend fun clear() {
+        store.updateData { PubkyStoreData() }
     }
 }
 
@@ -52,13 +60,23 @@ data class PubkyStoreData(
     val pubkyAppProfileOwners: Set<String> = emptySet(),
     /** Identities whose Bitkit avatar is still to be moved to pubky.app, retried on each profile load. */
     val pubkyAppAvatarPending: Set<String> = emptySet(),
-    /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
-    val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
+    /**
+     * Contacts of Pubky Ring identities, kept by Bitkit until the identity enrolls in Paykit. Keyed by the identity's
+     * canonical pubky.
+     */
+    val ringContacts: Map<String, List<RingContact>> = emptyMap(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
 }
+
+/** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */
+@Serializable
+data class RingContact(
+    val publicKey: String,
+    val name: String,
+)
 
 data class PubkyCachedProfile(
     val publicKey: String,

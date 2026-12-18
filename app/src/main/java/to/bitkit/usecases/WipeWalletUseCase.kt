@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WidgetsStore
@@ -48,6 +49,7 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
+    private val pubkyStore: PubkyStore,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
@@ -111,6 +113,8 @@ class WipeWalletUseCase @Inject constructor(
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         // The Pubky sign-in ends first, so a contact write the closing wallet fails reports the wipe, not an error.
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
+        // The sign-out above keeps the Ring identities' contacts; the wipe takes the whole store.
+        step("clear Pubky store") { pubkyStore.clear() }
         step("wipe Paykit wallet") { paykitWalletService.wipe() }
         step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
