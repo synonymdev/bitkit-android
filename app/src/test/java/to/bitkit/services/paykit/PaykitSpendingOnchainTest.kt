@@ -304,7 +304,16 @@ class PaykitSpendingOnchainTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
         whenever(
-            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), eq(SATS + SWAP_QUOTE_FEE), any(), anyOrNull(), any(), any()),
+            sparkRepo.withdraw(
+                eq(ADDRESS),
+                eq(SATS),
+                anyOrNull(),
+                eq(SATS + SWAP_QUOTE_FEE),
+                any(),
+                anyOrNull(),
+                any(),
+                any(),
+            ),
         ).thenReturn(Result.failure(SparkError.WithdrawalFeeChanged()))
         stubSwap()
 

@@ -223,8 +223,9 @@ class PaykitSpendingOnchain(
         // A swap whose fee and funding allowance would cost more than the fee the user reviewed is refused.
         val quote = swapQuote(endpoint, sats)
             ?.takeIf {
-                maxFeeSats == null ||
-                    (it.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(it.debitSat).safe() <= maxFeeSats
+                val swapFee = it.debitSat.safe() - sats.safe()
+                val reviewedFee = swapFee.safe() + holdRoutingAllowanceSats(it.debitSat).safe()
+                maxFeeSats == null || reviewedFee <= maxFeeSats
             }
             ?: throw PaykitRailNotSent("no swap route")
         val payment = swaps.commit(quote.quoteId).getOrElse {
