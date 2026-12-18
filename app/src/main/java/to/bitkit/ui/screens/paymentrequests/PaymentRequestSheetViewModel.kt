@@ -125,12 +125,17 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     // The fee the inputs coin selection picks would pay, so the reviewed fee is the one the send is held to.
     private suspend fun loadSavingsFee(request: PaykitIncomingRequest) {
+        val rate = loadSavingsRate(request) ?: return
+        quoteSavingsFee(request, rate)
+    }
+
+    private suspend fun loadSavingsRate(request: PaykitIncomingRequest): ULong? {
         val speed = settingsStore.data.first().defaultTransactionSpeed
-        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return
+        val rate = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
         _uiState.update {
             if (it.request?.key == request.key) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
         }
-        quoteSavingsFee(request, rate)
+        return rate
     }
 
     // Shows the quoted savings fee for review; false, with a retryable error shown, when it can't be quoted now.
@@ -217,14 +222,18 @@ class PaymentRequestSheetViewModel @Inject constructor(
         }
     }
 
-    // A savings fee the sheet couldn't quote when it opened, as while the node started, is quoted now and shown for
-    // review before anything is paid.
+    // A savings fee the sheet couldn't quote when it opened, as while the node started, is quoted now (with the fee
+    // rate, if that failed too) and shown for review before anything is paid.
     private fun quoteUnquotedSavingsFee(state: PaymentRequestSheetUiState) {
         val request = state.request ?: return
-        val rate = state.satsPerVbyte?.toULong() ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
-            quoteSavingsFee(request, rate, showsError = true)
+            val rate = state.satsPerVbyte?.toULong() ?: loadSavingsRate(request)
+            if (rate == null) {
+                showFeeQuoteFailed()
+            } else {
+                quoteSavingsFee(request, rate, showsError = true)
+            }
             _uiState.update { it.copy(isPaying = false) }
         }
     }
@@ -369,6 +378,9 @@ data class PaymentRequestSheetUiState(
 ) {
     /** While a pay, decline or payment check runs, so the sheet can't be dismissed under it. */
     val isLocked: Boolean get() = isPaying || isDeclining || authorization != null
+
+    /** Whether Pay can be tapped: a savings fee still unquoted is quoted on the tap, and shown before paying. */
+    val canPay: Boolean get() = plan != null || (option == PaymentRequestPayOption.SAVINGS && request?.sats != null)
 
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?
