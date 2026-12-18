@@ -51,9 +51,12 @@ class ClipboardPromptValidatorTest {
         assertEquals(true, fallback)
         assertEquals(1, decoded)
 
-        val refused = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") { decoded++ }
-        assertEquals(false, refused)
-        assertEquals(1, decoded, "A refused request must not be decoded")
+        // bitkit-core reads the first of two Lightning values, so the request is left to it.
+        val twoLnurls = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") {
+            decoded++
+        }
+        assertEquals(true, twoLnurls)
+        assertEquals(1, decoded, "An address-less LNURL request must not be resolved before consent")
     }
 
     @Test

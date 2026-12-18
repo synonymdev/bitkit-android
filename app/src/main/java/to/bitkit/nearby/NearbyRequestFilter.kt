@@ -4,7 +4,6 @@ import com.synonym.bitkitcore.validateBitcoinAddress
 import to.bitkit.env.Env
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.nfc.hasRequiredParam
-import to.bitkit.nfc.scannedPaymentRequest
 import to.bitkit.utils.NetworkValidationHelper
 
 private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -59,13 +58,16 @@ private fun hasPayableAddress(uri: String): Boolean {
 
 /**
  * Whether [request], read from a nearby device over Bluetooth, is a payment request Bitkit serves:
- * a BIP21 `bitcoin:` URI with an address, a `lightning:` BOLT11 invoice, or a USDT `ethereum:` request.
+ * a BIP21 `bitcoin:` URI with an address, a BIP 321 `bitcoin:` URI without one that carries a BOLT11 invoice
+ * (`bitcoin:?lightning=<invoice>`, as Numo sends), a `lightning:` BOLT11 invoice, or a USDT `ethereum:` request.
  *
  * Any device in range can answer a scan, so everything else the scanner understands (Pubky auth,
  * LNURL-auth/withdraw/channel, wallet connection setups, contact keys) is refused for this source.
- * So is what the scanner cannot pay, such as a BOLT12 offer or a `bitcoin:` URI left without an address,
+ * So is what the scanner cannot pay, such as a BOLT12 offer or a `bitcoin:` URI without an address or invoice,
  * since accepting it would close the scanner on an error, and a `bitcoin:` URI whose Lightning request is not a
- * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose.
+ * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose. A URI without an address and
+ * with a segwit fallback (`bc`, `tb`, `bcrt`) is refused too, since its address is not checked against the network
+ * here. bitkit-core checks the amount of a URI without an address against its invoice.
  */
 fun isNearbyPaymentRequest(request: String): Boolean {
     val trimmed = request.trim()
@@ -74,7 +76,12 @@ fun isNearbyPaymentRequest(request: String): Boolean {
         // No Bitkit flow fulfils a required (`req-`) parameter, and the decoder ignores one next to an address.
         hasRequiredParam(lowercase) -> false
         // The app decodes a unified URI's Lightning request, and decoding an LNURL contacts its server.
-        // Every Lightning value is checked, since the decoder keeps the last one.
+        // Every Lightning value is checked, since the decoder keeps the last one with an address and the first without.
+        lowercase.startsWith(BITCOIN_WITHOUT_ADDRESS) -> {
+            val lightning = lightningParams(lowercase)
+            lightning.isNotEmpty() && lightning.all(::isBolt11Invoice) && !hasSegwitFallback(lowercase)
+        }
+
         lowercase.startsWith("bitcoin:") ->
             hasPayableAddress(trimmed) && lightningParams(lowercase).all(::isBolt11Invoice)
 
@@ -85,15 +92,18 @@ fun isNearbyPaymentRequest(request: String): Boolean {
     }
 }
 
-private fun lightningParams(uri: String): List<String> = uri.substringAfter('?', missingDelimiterValue = "")
-    .split('&')
+private fun lightningParams(uri: String): List<String> = queryParams(uri)
     .filter { it.startsWith("lightning=") }
     .map { it.substringAfter('=') }
 
-/**
- * The payment request to hand to the scanner for [request] read over Bluetooth, or null when it is refused.
- * The request is rewritten before the check, so a wrapped value such as `bitcoin:?lightning=<LNURL-auth>`
- * is judged by what the scanner will actually receive.
- */
-fun nearbyPaymentRequest(request: String): String? =
-    scannedPaymentRequest(request).takeIf(::isNearbyPaymentRequest)
+private fun hasSegwitFallback(uri: String): Boolean = queryParams(uri).any { param ->
+    SEGWIT_FALLBACK_KEYS.any { param.startsWith("$it=") && param.length > it.length + 1 }
+}
+
+private fun queryParams(uri: String): List<String> = uri.substringAfter('?', missingDelimiterValue = "").split('&')
+
+private const val BITCOIN_WITHOUT_ADDRESS = "bitcoin:?"
+private val SEGWIT_FALLBACK_KEYS = listOf("bc", "tb", "bcrt")
+
+/** The payment request to hand to the scanner for [request] read over Bluetooth, or null when it is refused. */
+fun nearbyPaymentRequest(request: String): String? = request.trim().takeIf(::isNearbyPaymentRequest)

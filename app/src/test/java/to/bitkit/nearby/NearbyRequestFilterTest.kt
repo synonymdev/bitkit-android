@@ -134,8 +134,22 @@ class NearbyRequestFilterTest {
     }
 
     @Test
-    fun `hands over the rewritten payment request`() {
-        assertEquals("lightning:$invoice", nearbyPaymentRequest(PosNfcFixtures.BIP321_URI))
+    fun `accepts a bip 321 uri without an address that carries an invoice`() {
+        assertTrue(isNearbyPaymentRequest(PosNfcFixtures.BIP321_URI))
+        assertTrue(isNearbyPaymentRequest("BITCOIN:?LIGHTNING=${invoice.uppercase()}"))
+        // bitkit-core checks the amount against the invoice.
+        assertTrue(isNearbyPaymentRequest("bitcoin:?amount=0.001&lightning=$invoice&lno=lno1qgsq"))
+    }
+
+    @Test
+    fun `refuses a uri without an address that has a segwit fallback`() {
+        assertFalse(isNearbyPaymentRequest("bitcoin:?bcrt=$address&lightning=$invoice"))
+        assertFalse(isNearbyPaymentRequest("bitcoin:?BC=$mainnetAddress&lightning=$invoice"))
+    }
+
+    @Test
+    fun `hands over the payment request unchanged`() {
+        assertEquals(PosNfcFixtures.BIP321_URI, nearbyPaymentRequest(PosNfcFixtures.BIP321_URI))
         assertEquals("bitcoin:$address", nearbyPaymentRequest(" bitcoin:$address "))
     }
 }
