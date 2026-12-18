@@ -28,6 +28,7 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
@@ -161,14 +162,24 @@ class ProfileViewModel @Inject constructor(
             _isSigningOut.update { true }
             _showSignOutDialog.update { false }
             try {
+                val shown = uiState.value.publicKey
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
                         if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            pubkyRepo.signOut().getOrThrow()
+                            val signIn = pubkyRepo.currentSignIn()
+                            when {
+                                // Restoring, with no sign-in yet: the identity shown is the one saved.
+                                signIn == null -> pubkyRepo.signOut().getOrThrow()
+                                shown == null || signIn.publicKey == shown ||
+                                    PubkyPublicKeyFormat.matches(signIn.publicKey, shown) ->
+                                    pubkyRepo.signOut(signIn).getOrThrow()
+                                else -> throw PubkyContactError.SignInChanged
+                            }
                         }
                     }
                 }
-                if (result.isSuccess) {
+                // Another identity signed in since: the one this screen showed is signed out already.
+                if (result.isSuccess || result.exceptionOrNull() == PubkyContactError.SignInChanged) {
                     _effects.emit(ProfileEffect.SignedOut)
                 } else {
                     ToastEventBus.send(

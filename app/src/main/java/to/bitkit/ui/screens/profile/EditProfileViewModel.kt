@@ -213,9 +213,10 @@ class EditProfileViewModel @Inject constructor(
             if (_uiState.value.isBusy || _uiState.value.linkErrors.isNotEmpty()) return@launch
             _uiState.update { it.copy(isSaving = true) }
             val state = _uiState.value
+            val base = editBase.copy(signIn = loadedIdentitySignIn())
 
             val imageUrl = if (state.newAvatarBytes != null) {
-                pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = editBase.signIn).getOrElse {
+                pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = base.signIn).getOrElse {
                     _uiState.update { it.copy(isSaving = false) }
                     if (it == PubkyContactError.SignInChanged) {
                         Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
@@ -239,7 +240,7 @@ class EditProfileViewModel @Inject constructor(
                 links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
                 tags = state.tags,
                 imageUrl = imageUrl,
-                editBase = editBase,
+                editBase = base,
             ).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
                 ToastEventBus.send(

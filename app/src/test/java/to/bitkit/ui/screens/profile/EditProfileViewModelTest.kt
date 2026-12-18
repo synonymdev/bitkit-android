@@ -395,7 +395,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     fun `a sign-out from the failure dialog signs out only the identity the screen loaded`() = test {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
         val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
-        whenever { pubkyRepo.signOut(anyOrNull(), any()) }
+        whenever(pubkyRepo.signOut(anyOrNull(), any()))
             .thenReturn(Result.success(Unit), Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut(signIn = signIn)
         advanceUntilIdle()
@@ -415,6 +415,22 @@ class EditProfileViewModelTest : BaseUnitTest() {
         verifyBlocking(pubkyRepo) { signOut(kept, false) }
         verifyBlocking(pubkyRepo) { signOut(signIn, false) }
         verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
+    }
+
+    @Test
+    fun `a sign-out from a screen loaded signed out leaves an identity signed in since alone`() = test {
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { signOut(null, true) }
     }
 
     @Test
