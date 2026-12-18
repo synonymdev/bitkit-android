@@ -11,8 +11,8 @@
     one, so saving an edit keeps it.
 
     Precondition: an onboarded dev wallet built with PaykitFeatureFlags.arePaymentsAvailable set to
-    true and a Pubky identity created in Bitkit (Ring identities cannot use contacts) with at least
-    five saved contacts, added one by one, at least one of them with a published profile name and bio
+    true and a Pubky identity created in Bitkit (a Ring identity's contacts are kept in Bitkit, not
+    the Paykit wallet) with at least five saved contacts, added one by one, at least one of them with a published profile name and bio
     and one with no published profile. On Paykit v0.2 the list comes from the open Paykit wallet, so
     after a relaunch it can show its first-load spinner until the wallet opens.
 
