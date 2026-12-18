@@ -234,7 +234,7 @@ class ProbingToolViewModel @Inject constructor(
     }
 
     private suspend fun extractBolt11Invoice(input: String, amountSats: ULong?): String? {
-        // A `bitcoin:` URI without an address whose amount the invoice does not state is refused, as the scanner does.
+        // bitkit-core refuses a `bitcoin:` URI without an address whose amount the invoice does not state.
         if (isRefusedScan(input)) return null
         return runSuspendCatching {
             when (val decoded = coreService.decode(input)) {
