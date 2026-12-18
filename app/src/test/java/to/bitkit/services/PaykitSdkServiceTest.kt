@@ -2130,7 +2130,7 @@ class PaykitSdkServiceTest {
                 native.`when`<String> { pubkyAppProfileSessionCapabilities() }.thenReturn("profile")
                 if (failure is CancellationException) {
                     assertFailsWith<CancellationException> { service.initializeAndImportSession("saved-session") }
-                    assertFailsWith<CancellationException> { service.contactRecords() }
+                    assertFailsWith<PaykitSetupInterrupted> { service.contactRecords() }
                     service.initialize()
                     verify(sdk).initialize()
                 } else {

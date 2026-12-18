@@ -77,6 +77,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
@@ -522,7 +523,8 @@ class LightningRepo @Inject constructor(
         val isConfigChange = customServerUrl != null || customRgsServerUrl != null
 
         // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
-        if (!isWiping) scope.launch { sparkRepo.start(walletIndex) }
+        if (isWipeGateUp()) return@withContext Result.failure(WipeInProgressError())
+        scope.launch { sparkRepo.start(walletIndex) }
 
         eventHandler?.let { _eventHandlers.add(it) }
 
@@ -533,7 +535,7 @@ class LightningRepo @Inject constructor(
         var initialLifecycleState: NodeLifecycleState
 
         val result = lifecycleMutex.withLock {
-            if (isWiping) return@withLock Result.failure(WipeInProgressError())
+            if (isWipeGateUp()) return@withLock Result.failure(WipeInProgressError())
             // A stop that ran since the caller checked wins, including one that found the node already stopped.
             if (isStopRequestedSince(stopRequestsSeen, yieldsToPendingStop)) {
                 Logger.info("Skipped start because a stop was requested", context = TAG)
@@ -943,6 +945,8 @@ class LightningRepo @Inject constructor(
         isWiping = enabled
         sparkRepo.setWiping(enabled)
     }
+
+    private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
 
     fun setInitNodeLifecycleState() {
         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Initializing) }

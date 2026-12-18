@@ -3,6 +3,7 @@ package to.bitkit
 import android.app.Activity
 import org.junit.Test
 import org.mockito.kotlin.mock
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -10,6 +11,21 @@ import kotlin.test.assertTrue
 class CurrentActivityTest {
     private val sut = CurrentActivity()
     private val activity = mock<Activity>()
+
+    @Test
+    fun `foreground callback runs once each time the first activity becomes visible`() {
+        var starts = 0
+        val tracker = CurrentActivity { starts++ }
+        val other = mock<Activity>()
+
+        tracker.onActivityStarted(activity)
+        tracker.onActivityStarted(other)
+        tracker.onActivityStopped(activity)
+        assertEquals(1, starts)
+        tracker.onActivityStopped(other)
+        tracker.onActivityStarted(activity)
+        assertEquals(2, starts)
+    }
 
     @Test
     fun `has no started activity before any start`() {
