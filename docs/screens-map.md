@@ -60,6 +60,8 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | AddContactScreen.kt | Contacts › Add new contact |
 | ContactActivityScreen.kt | Contacts › Contact activity |
 | ContactDetailScreen.kt | Contacts › Contact details |
+| ContactImportOverviewScreen.kt | Profile › Profile Contacts Import |
+| ContactImportSelectScreen.kt | Profile › Profile Contacts Import Select |
 | ContactsIntroScreen.kt | Contacts › My contacts |
 | ContactsScreen.kt | Contacts › My contacts list |
 | EditContactScreen.kt | Contacts › Contact Edit |

@@ -21,6 +21,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
@@ -70,6 +71,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkyStore = mock<PubkyStore>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
     private val migrationService = mock<MigrationService>()
@@ -120,6 +122,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             lightningRepo = lightningRepo,
             pubkyRepo = pubkyRepo,
+            pubkyStore = pubkyStore,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
             paykitWalletService = paykitWalletService,
@@ -155,6 +158,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo,
             lightningRepo,
             pubkyRepo,
+            pubkyStore,
             privatePaykitAddressReservationRepo,
             paykitWalletService,
             pubkySwapsRouteRepo,
@@ -176,6 +180,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(migrationService).cleanupAfterMigration()
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
         inOrder.verify(pubkyRepo).wipeLocalState()
+        inOrder.verify(pubkyStore).clear()
         inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(paymentRequestPresenter).resetForWipe()
