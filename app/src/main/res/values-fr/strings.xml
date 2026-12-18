@@ -1246,6 +1246,7 @@
     <string name="wallet__payment_abandoned">Le paiement Lightning a été arrêté avant d\'être terminé.</string>
     <string name="wallet__payment_expired">Ce paiement Lightning a expiré. Demandez une nouvelle facture.</string>
     <string name="wallet__payment_failed_description">Votre paiement instantané a échoué. Veuillez réessayer.</string>
+    <string name="wallet__payment_fee_quote_failed">Les frais de réseau n\'ont pas pu être vérifiés, donc rien n\'a été payé. Veuillez réessayer.</string>
     <string name="wallet__payment_invoice_request_expired">Cette demande de facture Lightning a expiré. Demandez une nouvelle facture.</string>
     <string name="wallet__payment_invoice_request_rejected">Le destinataire a rejeté cette demande de facture Lightning.</string>
     <string name="wallet__payment_recipient_rejected">Le destinataire a rejeté ce paiement Lightning. Vérifiez la facture et réessayez.</string>

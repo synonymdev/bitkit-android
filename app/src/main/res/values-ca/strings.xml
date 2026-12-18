@@ -1357,6 +1357,7 @@
     <string name="wallet__payment_abandoned">El pagament Lightning s\'ha aturat abans de completar-se.</string>
     <string name="wallet__payment_expired">Aquest pagament Lightning ha caducat. Demana una factura nova.</string>
     <string name="wallet__payment_failed_description">El teu pagament instantani ha fallat. Si us plau, torna-ho a provar.</string>
+    <string name="wallet__payment_fee_quote_failed">No s\'ha pogut comprovar la comissió de xarxa, així que no s\'ha pagat res. Torna-ho a provar.</string>
     <string name="wallet__payment_invoice_request_expired">Aquesta sol·licitud de factura Lightning ha caducat. Demana una factura nova.</string>
     <string name="wallet__payment_invoice_request_rejected">El destinatari ha rebutjat aquesta sol·licitud de factura Lightning.</string>
     <string name="wallet__payment_recipient_rejected">El destinatari ha rebutjat aquest pagament Lightning. Comprova la factura i torna-ho a provar.</string>

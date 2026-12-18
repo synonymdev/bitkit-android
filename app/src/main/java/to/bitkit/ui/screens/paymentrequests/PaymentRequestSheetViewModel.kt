@@ -130,10 +130,30 @@ class PaymentRequestSheetViewModel @Inject constructor(
         _uiState.update {
             if (it.request?.key == request.key) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
         }
-        val sats = request.sats ?: return
-        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate) ?: return
-        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
+        quoteSavingsFee(request, rate)
     }
+
+    // Shows the quoted savings fee for review; false, with a retryable error shown, when it can't be quoted now.
+    private suspend fun quoteSavingsFee(
+        request: PaykitIncomingRequest,
+        rate: ULong,
+        showsError: Boolean = false,
+    ): Boolean {
+        val sats = request.sats ?: return false
+        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate)
+        if (fee == null) {
+            if (showsError) showFeeQuoteFailed()
+            return false
+        }
+        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
+        return true
+    }
+
+    private suspend fun showFeeQuoteFailed() = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = context.getString(R.string.wallet__payment_fee_quote_failed),
+    )
 
     private suspend fun loadUsdtFee(request: PaykitIncomingRequest) {
         val units = request.usdtUnits ?: return
@@ -180,6 +200,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
     fun pay() {
         val state = _uiState.value
         if (state.isPaying || state.isDeclining || state.request == null) return
+        if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
+            return quoteUnquotedSavingsFee(state)
+        }
         reviewed = state.plan ?: return
         confirmed.clear()
         // Busy from the tap, so neither a second tap nor Decline runs beside the payment check.
@@ -191,6 +214,18 @@ class PaymentRequestSheetViewModel @Inject constructor(
             } else {
                 payWithConfirmed()
             }
+        }
+    }
+
+    // A savings fee the sheet couldn't quote when it opened, as while the node started, is quoted now and shown for
+    // review before anything is paid.
+    private fun quoteUnquotedSavingsFee(state: PaymentRequestSheetUiState) {
+        val request = state.request ?: return
+        val rate = state.satsPerVbyte?.toULong() ?: return
+        _uiState.update { it.copy(isPaying = true) }
+        viewModelScope.launch {
+            quoteSavingsFee(request, rate, showsError = true)
+            _uiState.update { it.copy(isPaying = false) }
         }
     }
 
@@ -247,11 +282,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
         if (fee == null) {
             // Unquoted now, as while the node restarts: the reviewed fee stays, and Pay can be tried again.
             confirmed.clear()
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.common__error),
-                description = context.getString(R.string.wallet__payment_fee_quote_failed),
-            )
+            showFeeQuoteFailed()
             return false
         }
         if (fee <= cap) return true

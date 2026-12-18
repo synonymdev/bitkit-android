@@ -1249,6 +1249,7 @@
     <string name="wallet__payment_abandoned">Die Lightning-Zahlung wurde gestoppt, bevor sie abgeschlossen wurde.</string>
     <string name="wallet__payment_expired">Diese Lightning-Zahlung ist abgelaufen. Bitte fordere eine neue Rechnung an.</string>
     <string name="wallet__payment_failed_description">Deine sofortige Zahlung ist fehlgeschlagen. Bitte versuche es erneut.</string>
+    <string name="wallet__payment_fee_quote_failed">Die Netzwerkgebühr konnte nicht geprüft werden, daher wurde nichts bezahlt. Bitte versuche es erneut.</string>
     <string name="wallet__payment_invoice_request_expired">Diese Lightning-Rechnungsanfrage ist abgelaufen. Bitte fordere eine neue Rechnung an.</string>
     <string name="wallet__payment_invoice_request_rejected">Der Empfänger hat diese Lightning-Rechnungsanfrage abgelehnt.</string>
     <string name="wallet__payment_recipient_rejected">Der Empfänger hat diese Lightning-Zahlung abgelehnt. Bitte prüfe die Rechnung und versuche es erneut.</string>
