@@ -258,7 +258,8 @@ class PubkyRepo @Inject constructor(
     // deletion moves the generation on, so a load or save that started before or during it writes nothing after.
     private val profileWriteMutex = Mutex()
 
-    private val profileDeletionGeneration = AtomicLong(0L)
+    // Moved on per sign-in, so a deletion refuses only the loads and saves of the sign-in it deletes.
+    private val profileDeletionGenerations = mutableMapOf<PubkySignIn?, Long>()
 
     // Moved on when a save starts and when it ends. A load writes Bitkit's profile copy back only when no save runs and
     // none ran since it read the copy, so it never writes back tags a save replaced.
@@ -287,8 +288,8 @@ class PubkyRepo @Inject constructor(
     // Teardowns running, so a write failing during one reads as its end; one can run inside another.
     private val teardowns = AtomicInteger(0)
 
-    // Profile deletions under way: a contact written meanwhile would outlive the deleted profile.
-    private val profileDeletions = AtomicInteger(0)
+    // Sign-ins whose profile deletion is under way: a contact written meanwhile would outlive the deleted profile.
+    private val profileDeletions = mutableListOf<PubkySignIn?>()
     private val storedIdentityRevision = AtomicLong(0L)
     private val readOnlyProfileGeneration = AtomicLong(0L)
     private val readOnlyProfileLock = Any()
@@ -1387,11 +1388,11 @@ class PubkyRepo @Inject constructor(
         deleteProfileOnce(signIn).recoverCatching { throw (it as? SignOutFailure)?.error ?: it }
 
     private suspend fun deleteProfileOnce(signIn: PubkySignIn?): Result<Unit> = runSuspendCatching {
-        profileDeletions.incrementAndGet()
+        synchronized(profileDeletions) { profileDeletions += signIn }
         try {
             deleteProfileAndSignOut(signIn)
         } finally {
-            profileDeletions.decrementAndGet()
+            synchronized(profileDeletions) { profileDeletions -= signIn }
         }
     }.recoverCatching {
         // The deletion's own sign-out ends the sign-in even when it fails: its error is kept for the caller.
@@ -1416,12 +1417,12 @@ class PubkyRepo @Inject constructor(
             }
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
-                whileSignedIn(signIn) { profileDeletionGeneration.incrementAndGet() }
+                whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
                     if (!isRingAdoptedIdentity()) whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
                     whileSignedIn(signIn) { pubkyService.deleteBitkitProfileCopy(signIn.publicKey) }
                 } finally {
-                    profileDeletionGeneration.incrementAndGet()
+                    moveProfileDeletionGeneration(signIn)
                 }
             }
             profileWriteGeneration.incrementAndGet()
@@ -1430,6 +1431,13 @@ class PubkyRepo @Inject constructor(
         whileSignedIn(signIn) {
             signOut(signIn, whileSignedOut = signIn == null).getOrElse { throw SignOutFailure(it) }
         }
+    }
+
+    private fun profileDeletionGeneration(signIn: PubkySignIn?): Long =
+        synchronized(profileDeletionGenerations) { profileDeletionGenerations[signIn] ?: 0L }
+
+    private fun moveProfileDeletionGeneration(signIn: PubkySignIn) = synchronized(profileDeletionGenerations) {
+        profileDeletionGenerations[signIn] = profileDeletionGeneration(signIn) + 1
     }
 
     private fun isStillOn(signIn: PubkySignIn?): Boolean =
@@ -1547,7 +1555,7 @@ class PubkyRepo @Inject constructor(
         tagsUnread: Boolean,
         signIn: PubkySignIn?,
     ): SavedProfile {
-        val generation = profileDeletionGeneration.get()
+        val generation = profileDeletionGeneration(signIn)
         val readEpoch = tagsReadEpoch.get()
         // Unread when the edit began or now: either way the form's tags are not the stored ones.
         val copyUnread = tagsUnread || tagsUnavailable
@@ -1683,7 +1691,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun loadOwnProfile(signIn: PubkySignIn): LoadedProfile? {
         val publicKey = signIn.publicKey
-        val generation = profileDeletionGeneration.get()
+        val generation = profileDeletionGeneration(signIn)
         val saveEpoch = profileSaveEpoch.get()
         val paykitRead = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }
             .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
@@ -1816,7 +1824,7 @@ class PubkyRepo @Inject constructor(
         signIn: PubkySignIn?,
         block: suspend () -> T,
     ): T = profileWriteMutex.withLock {
-        check(profileDeletionGeneration.get() == generation) { "The profile was deleted since this write began" }
+        check(profileDeletionGeneration(signIn) == generation) { "The profile was deleted since this write began" }
         // Signing up has no sign-in yet; it runs, its copy write included, under the initialize lock, so no teardown
         // runs beside it.
         signIn?.let { requireCurrent(it) }
@@ -3310,7 +3318,7 @@ class PubkyRepo @Inject constructor(
     // Under contactWriteMutex: a profile deletion ends in a sign-out, so a write during one is that sign-out's.
     private fun requireContactWritable(signIn: PubkySignIn) {
         requireCurrent(signIn)
-        if (profileDeletions.get() > 0) throw PubkyContactError.SignInChanged
+        if (synchronized(profileDeletions) { signIn in profileDeletions }) throw PubkyContactError.SignInChanged
     }
 
     private suspend fun updateStoreWhile(signIn: PubkySignIn?, transform: (PubkyStoreData) -> PubkyStoreData) {

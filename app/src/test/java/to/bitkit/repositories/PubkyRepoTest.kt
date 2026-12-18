@@ -3695,6 +3695,24 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion leaves contact writes of the same identity signed in again alone`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var added: Result<*>? = null
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).doSuspendableAnswer {
+            assertTrue(sut.signOut().isSuccess)
+            authenticateForTesting(publicKey = VALID_SELF_KEY, secret = "next_secret")
+            val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+            added = sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice)
+        }
+
+        val result = sut.deleteProfile()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(true, added?.isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
     fun `a profile deletion for an ended sign-in deletes nothing of the identity signed in now`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val ended = assertNotNull(sut.currentSignIn())
