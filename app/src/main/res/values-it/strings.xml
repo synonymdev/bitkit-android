@@ -1236,8 +1236,6 @@
     <string name="wallet__payment_request_held_after_restore">Questa richiesta è stata trattenuta al ripristino del tuo wallet e il contatto potrebbe averla annullata. Pagarla comunque?</string>
     <string name="wallet__payment_request_may_be_paid">Un pagamento precedente di questa richiesta potrebbe essere già andato a buon fine. Pagare di nuovo potrebbe pagarla due volte.</string>
     <string name="wallet__payment_request_needs_check">Questo pagamento potrebbe essere già stato effettuato. Verificalo prima di pagare di nuovo.</string>
-    <string name="wallet__payment_request_notification_text">{name} richiede un pagamento. Apri Bitkit per pagarlo.</string>
-    <string name="wallet__payment_request_notification_title">Nuova richiesta di pagamento</string>
     <string name="wallet__payment_request_on_its_way">Il tuo pagamento è in arrivo.</string>
     <string name="wallet__payment_request_other_wallet_failed">Un altro dei tuoi wallet ha segnalato che il suo pagamento di questa richiesta non è riuscito. Se invece è andato a buon fine, pagando qui la pagheresti due volte.</string>
     <string name="wallet__payment_request_paid">Il tuo pagamento è andato a buon fine.</string>
@@ -1738,6 +1736,8 @@
     <string name="wallet__payment_request_expired">La richiesta di pagamento è scaduta.</string>
     <string name="wallet__payment_request_for">Per</string>
     <string name="wallet__payment_request_not_specified">Non specificato</string>
+    <string name="wallet__payment_request_notification_text">{name} richiede un pagamento. Apri Bitkit per pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nuova richiesta di pagamento</string>
     <string name="wallet__payment_request_paste">Incolla</string>
     <string name="wallet__payment_request_rate_unavailable">I tassi di pagamento non sono disponibili o sono scaduti. Riprova quando sei online.</string>
     <string name="wallet__selection_load_error">Bitkit non è riuscito a caricare i tuoi coin. Riprova.</string>

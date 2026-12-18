@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
@@ -27,6 +28,8 @@ import to.bitkit.async.appScope
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -54,6 +57,7 @@ class PaykitPushRegistration @Inject constructor(
     private val walletService: Lazy<PaykitWalletService>,
     private val requests: Lazy<PaykitWalletRequests>,
     private val firebaseMessaging: Lazy<FirebaseMessaging>,
+    private val pubkyRepo: Lazy<PubkyRepo>,
 ) {
     companion object {
         private const val TAG = "PaykitPushRegistration"
@@ -61,13 +65,13 @@ class PaykitPushRegistration @Inject constructor(
         private const val KEY_TOKEN = "registered-token"
         private const val HOOK_PATH = "/v1/hook"
 
-        private const val CODE_CLIENT_NOT_NOW = "client_not_now"
+        internal const val CODE_CLIENT_NOT_NOW = "client_not_now"
         private const val CODE_RELAY_REFUSED = "push_relay_refused"
-        private const val CODE_RELAY_QUOTA_EXCEEDED = "push_relay_quota_exceeded"
-        private const val CODE_RELAY_UNAVAILABLE = "push_relay_unavailable"
+        internal const val CODE_RELAY_QUOTA_EXCEEDED = "push_relay_quota_exceeded"
+        internal const val CODE_RELAY_UNAVAILABLE = "push_relay_unavailable"
 
         /** How often an unavailable relay is asked again before the next open or token waits for it. */
-        private const val RELAY_RETRIES = 3
+        internal const val RELAY_RETRIES = 3
 
         /** The wait before asking an unavailable relay again when it names none. */
         val RELAY_RETRY_DEFAULT = 30.seconds
@@ -78,8 +82,11 @@ class PaykitPushRegistration @Inject constructor(
         /** How long a refused call waits for the wallet's feed read before it is tried once more. */
         val FEED_READ_TIMEOUT = 20.seconds
 
-        fun relayRetryDelay(retryAfterMs: ULong?): Duration =
-            retryAfterMs?.toLong()?.milliseconds?.coerceAtMost(RELAY_RETRY_MAX) ?: RELAY_RETRY_DEFAULT
+        fun relayRetryDelay(retryAfterMs: ULong?): Duration = retryAfterMs
+            ?.coerceAtMost(RELAY_RETRY_MAX.inWholeMilliseconds.toULong())
+            ?.toLong()
+            ?.milliseconds
+            ?: RELAY_RETRY_DEFAULT
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -95,10 +102,18 @@ class PaykitPushRegistration @Inject constructor(
      */
     val needsAttention: StateFlow<Boolean> = _needsAttention.asStateFlow()
 
-    /** Registers each time the wallet opens, for the whole process. */
+    /** Registers each time the wallet opens, for the whole process, and forgets the registration at sign-out. */
     fun start() {
         if (Env.paykitPushRelayOrigin == null || !started.compareAndSet(false, true)) return
         scope.launch { walletService.get().isOpen.filter { it }.collect { launchSync(null) } }
+        scope.launch { pubkyRepo.get().publicKey.drop(1).filter { it == null }.collect { reset() } }
+    }
+
+    /** Sign-out and the wipe: stops a registration under way and forgets the registered token and a refusal. */
+    fun reset() {
+        syncJob.getAndSet(null)?.cancel()
+        preferences.edit { remove(KEY_TOKEN) }
+        _needsAttention.update { false }
     }
 
     /** FCM handed out a new token: it replaces the registered one, now or when the wallet next opens. */
@@ -120,50 +135,26 @@ class PaykitPushRegistration @Inject constructor(
         }
         val relay = WalletPushRelay(origin, PushPlatform.Fcm)
         val isNewToken = fingerprint(token) != preferences.getString(KEY_TOKEN, null)
-        val register: suspend () -> WalletPushRegistration? = {
-            if (isNewToken) wallet.registerPush(relay, origin + HOOK_PATH, token) else wallet.reregisterPush(relay)
+        // A new token is always registered, so a renewal never records it while the relay keeps the old one.
+        val register: suspend () -> WalletPushRegistration = {
+            val renewed = if (isNewToken) null else wallet.reregisterPush(relay)
+            renewed ?: wallet.registerPush(relay, origin + HOOK_PATH, token)
         }
-        runSuspendCatching { register() ?: wallet.registerPush(relay, origin + HOOK_PATH, token) }
-            .recoverCatching { recover(it, wallet, relay, token, origin) }
+        val result = runSuspendCatching { register() }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { error ->
+                runSuspendCatching { recoverPushRegistration(error, wallet, relay, register, ::awaitFeedRead) }
+            },
+        )
+        // The wallet closed or another sync took over meanwhile: this one's outcome no longer counts.
+        if (walletService.get().nativeWallet !== wallet) return
+        result
             .onSuccess {
                 preferences.edit { putString(KEY_TOKEN, fingerprint(token)) }
                 _needsAttention.update { false }
                 Logger.info("Registered Paykit push with '${it.handles}' handles", context = TAG)
             }
             .onFailure { onFailed(it) }
-    }
-
-    private suspend fun recover(
-        error: Throwable,
-        wallet: NativeWallet,
-        relay: WalletPushRelay,
-        token: String,
-        origin: String,
-    ): WalletPushRegistration = when (error) {
-        is WalletException.NeedsUser if error.failure.code() == CODE_RELAY_QUOTA_EXCEEDED -> wallet.rotatePushKey(relay)
-        is WalletException.NeedsUser if error.failure.code() == CODE_CLIENT_NOT_NOW -> {
-            // The Dispatch client's refusal for now: once the feed is read the same call may pass, so it is tried once.
-            awaitFeedRead()
-            wallet.registerPush(relay, origin + HOOK_PATH, token)
-        }
-        is WalletException.RetryLater if error.failure.code() == CODE_RELAY_UNAVAILABLE ->
-            retryUnavailable(wallet, relay, relayRetryDelay(error.failure.retryAfterMs()))
-        is WalletException.OutcomeUnknown -> wallet.reregisterPush(relay) ?: throw error
-        else -> throw error
-    }
-
-    private suspend fun retryUnavailable(
-        wallet: NativeWallet,
-        relay: WalletPushRelay,
-        wait: Duration,
-        retriesLeft: Int = RELAY_RETRIES,
-    ): WalletPushRegistration {
-        delay(wait)
-        return runSuspendCatching { checkNotNull(wallet.reregisterPush(relay)) { "No saved push setting" } }
-            .getOrElse {
-                if (retriesLeft <= 1 || it !is WalletException.RetryLater) throw it
-                retryUnavailable(wallet, relay, relayRetryDelay(it.failure.retryAfterMs()), retriesLeft - 1)
-            }
     }
 
     private suspend fun awaitFeedRead() {
@@ -187,5 +178,42 @@ class PaykitPushRegistration @Inject constructor(
     }
 
     private fun fingerprint(token: String): String =
-        MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).toHex()
+}
+
+/**
+ * Recovers a failed push registration as pubky/paykit-rs#848 maps the relay's answers: a full quota rotates the
+ * push key, the Dispatch client's `client_not_now` waits for the feed read and tries once more, an unavailable
+ * relay is asked again after its wait, and an unknown outcome registers again. Anything else, `InvalidInput`
+ * included, fails.
+ */
+internal suspend fun recoverPushRegistration(
+    error: Throwable,
+    wallet: NativeWallet,
+    relay: WalletPushRelay,
+    register: suspend () -> WalletPushRegistration,
+    awaitFeedRead: suspend () -> Unit,
+): WalletPushRegistration = when (error) {
+    is WalletException.NeedsUser if error.failure.code() == PaykitPushRegistration.CODE_RELAY_QUOTA_EXCEEDED ->
+        wallet.rotatePushKey(relay)
+    is WalletException.NeedsUser if error.failure.code() == PaykitPushRegistration.CODE_CLIENT_NOT_NOW -> {
+        awaitFeedRead()
+        register()
+    }
+    is WalletException.RetryLater if error.failure.code() == PaykitPushRegistration.CODE_RELAY_UNAVAILABLE ->
+        retryUnavailable(register, PaykitPushRegistration.relayRetryDelay(error.failure.retryAfterMs()))
+    is WalletException.OutcomeUnknown -> register()
+    else -> throw error
+}
+
+private suspend fun retryUnavailable(
+    register: suspend () -> WalletPushRegistration,
+    wait: Duration,
+    retriesLeft: Int = PaykitPushRegistration.RELAY_RETRIES,
+): WalletPushRegistration {
+    delay(wait)
+    return runSuspendCatching { register() }.getOrElse {
+        if (retriesLeft <= 1 || it !is WalletException.RetryLater) throw it
+        retryUnavailable(register, PaykitPushRegistration.relayRetryDelay(it.failure.retryAfterMs()), retriesLeft - 1)
+    }
 }

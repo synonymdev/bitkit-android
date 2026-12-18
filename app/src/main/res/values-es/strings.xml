@@ -1130,8 +1130,6 @@
     <string name="wallet__payment_request_held_after_restore">Esta solicitud quedó retenida al restaurar tu cartera, y puede que el contacto la haya cancelado. ¿Pagarla de todos modos?</string>
     <string name="wallet__payment_request_may_be_paid">Puede que un pago anterior de esta solicitud ya se haya completado. Pagar de nuevo podría pagarla dos veces.</string>
     <string name="wallet__payment_request_needs_check">Es posible que este pago ya se haya realizado. Revísalo antes de volver a pagar.</string>
-    <string name="wallet__payment_request_notification_text">{name} solicita un pago. Abre Bitkit para pagarlo.</string>
-    <string name="wallet__payment_request_notification_title">Nueva solicitud de pago</string>
     <string name="wallet__payment_request_on_its_way">Tu pago está en camino.</string>
     <string name="wallet__payment_request_other_wallet_failed">Otra de tus carteras informó de que su pago de esta solicitud falló. Si al final se completó, pagar aquí la pagaría dos veces.</string>
     <string name="wallet__payment_request_paid">Tu pago se ha completado.</string>
@@ -1734,6 +1732,8 @@
     <string name="wallet__payment_request_expired">La solicitud de pago ha caducado.</string>
     <string name="wallet__payment_request_for">Concepto</string>
     <string name="wallet__payment_request_not_specified">Sin especificar</string>
+    <string name="wallet__payment_request_notification_text">{name} solicita un pago. Abre Bitkit para pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nueva solicitud de pago</string>
     <string name="wallet__payment_request_paste">Pegar</string>
     <string name="wallet__payment_request_rate_unavailable">Los tipos de cambio no están disponibles o han caducado. Inténtelo de nuevo cuando tenga conexión.</string>
     <string name="wallet__selection_load_error">Bitkit no pudo cargar sus monedas. Inténtelo de nuevo.</string>

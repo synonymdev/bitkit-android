@@ -15,7 +15,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -23,8 +22,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.mockito.kotlin.doReturn
-import org.mockito.kotlin.mock
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.VssStoreIdProvider
@@ -39,6 +36,7 @@ import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SettingsViewModel
@@ -75,6 +73,8 @@ class SendPendingObservationDeviceTest {
     @Inject lateinit var widgetsRepo: WidgetsRepo
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
+
+    @Inject lateinit var paykitPushRegistration: PaykitPushRegistration
 
     @Inject lateinit var vssStoreIdProvider: VssStoreIdProvider
 
@@ -121,7 +121,7 @@ class SendPendingObservationDeviceTest {
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
-                mock { on { needsAttention } doReturn MutableStateFlow(false) },
+                paykitPushRegistration,
             )
             var recovered by mutableStateOf<Pair<String, Long>?>(null)
             composeTestRule.setContent {

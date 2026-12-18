@@ -1240,8 +1240,6 @@
     <string name="wallet__payment_request_held_after_restore">Tento požadavek byl při obnově peněženky pozdržen a kontakt ho možná zrušil. Přesto zaplatit?</string>
     <string name="wallet__payment_request_may_be_paid">Dřívější platba tohoto požadavku už možná proběhla. Opětovná platba by ho mohla zaplatit dvakrát.</string>
     <string name="wallet__payment_request_needs_check">Tato platba už možná byla zaplacena. Než zaplatíte znovu, ověřte ji.</string>
-    <string name="wallet__payment_request_notification_text">{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
-    <string name="wallet__payment_request_notification_title">Nová žádost o platbu</string>
     <string name="wallet__payment_request_on_its_way">Vaše platba je na cestě.</string>
     <string name="wallet__payment_request_other_wallet_failed">Jiná z vašich peněženek oznámila, že její platba tohoto požadavku selhala. Pokud nakonec proběhla, platba zde by ho zaplatila dvakrát.</string>
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>
@@ -1740,6 +1738,8 @@
     <string name="wallet__payment_request_expired">Platnost žádosti o platbu vypršela.</string>
     <string name="wallet__payment_request_for">Za</string>
     <string name="wallet__payment_request_not_specified">Neuvedeno</string>
+    <string name="wallet__payment_request_notification_text">{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
+    <string name="wallet__payment_request_notification_title">Nová žádost o platbu</string>
     <string name="wallet__payment_request_paste">Vložit</string>
     <string name="wallet__payment_request_rate_unavailable">Platební kurzy nejsou k dispozici nebo vypršely. Zkuste to znovu, až budete online.</string>
     <string name="wallet__selection_load_error">Bitkit nemohl načíst vaše mince. Zkuste to prosím znovu.</string>

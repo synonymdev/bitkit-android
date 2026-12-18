@@ -1224,8 +1224,6 @@
     <string name="wallet__payment_request_held_after_restore">Αυτό το αίτημα κρατήθηκε κατά την επαναφορά του πορτοφολιού σας και η επαφή μπορεί να το έχει ακυρώσει. Πληρωμή παρ\' όλα αυτά;</string>
     <string name="wallet__payment_request_may_be_paid">Μια προηγούμενη πληρωμή αυτού του αιτήματος μπορεί να έχει ήδη ολοκληρωθεί. Νέα πληρωμή μπορεί να το πληρώσει δύο φορές.</string>
     <string name="wallet__payment_request_needs_check">Αυτή η πληρωμή μπορεί να έχει ήδη γίνει. Ελέγξτε την πριν πληρώσετε ξανά.</string>
-    <string name="wallet__payment_request_notification_text">{name} ζητά πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.</string>
-    <string name="wallet__payment_request_notification_title">Νέο αίτημα πληρωμής</string>
     <string name="wallet__payment_request_on_its_way">Η πληρωμή σας είναι καθ\' οδόν.</string>
     <string name="wallet__payment_request_other_wallet_failed">Ένα άλλο πορτοφόλι σας ανέφερε ότι η πληρωμή του για αυτό το αίτημα απέτυχε. Αν τελικά ολοκληρώθηκε, η πληρωμή εδώ θα το πλήρωνε δύο φορές.</string>
     <string name="wallet__payment_request_paid">Η πληρωμή σας ολοκληρώθηκε.</string>
@@ -1731,6 +1729,8 @@
     <string name="wallet__payment_request_expired">Το αίτημα πληρωμής έληξε.</string>
     <string name="wallet__payment_request_for">Για</string>
     <string name="wallet__payment_request_not_specified">Δεν καθορίστηκε</string>
+    <string name="wallet__payment_request_notification_text">{name} ζητά πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.</string>
+    <string name="wallet__payment_request_notification_title">Νέο αίτημα πληρωμής</string>
     <string name="wallet__payment_request_paste">Επικόλληση</string>
     <string name="wallet__payment_request_rate_unavailable">Οι ισοτιμίες πληρωμής δεν είναι διαθέσιμες ή έχουν λήξει. Δοκίμασε ξανά όταν είσαι online.</string>
     <string name="wallet__selection_load_error">Το Bitkit δεν μπόρεσε να φορτώσει τα νομίσματά σου. Δοκίμασε ξανά.</string>

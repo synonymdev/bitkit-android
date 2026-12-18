@@ -1133,8 +1133,6 @@
     <string name="wallet__payment_request_held_after_restore">Cette demande a été retenue lors de la restauration de votre portefeuille, et le contact l\'a peut-être annulée. La payer quand même ?</string>
     <string name="wallet__payment_request_may_be_paid">Un paiement précédent de cette demande a peut-être déjà abouti. Payer à nouveau pourrait la payer deux fois.</string>
     <string name="wallet__payment_request_needs_check">Ce paiement a peut-être déjà été effectué. Vérifiez-le avant de payer à nouveau.</string>
-    <string name="wallet__payment_request_notification_text">{name} demande un paiement. Ouvrez Bitkit pour le payer.</string>
-    <string name="wallet__payment_request_notification_title">Nouvelle demande de paiement</string>
     <string name="wallet__payment_request_on_its_way">Votre paiement est en route.</string>
     <string name="wallet__payment_request_other_wallet_failed">Un autre de vos portefeuilles a signalé l\'échec de son paiement de cette demande. S\'il a finalement abouti, payer ici la paierait deux fois.</string>
     <string name="wallet__payment_request_paid">Votre paiement a abouti.</string>
@@ -1738,6 +1736,8 @@
     <string name="wallet__payment_request_expired">La demande de paiement a expiré.</string>
     <string name="wallet__payment_request_for">Pour</string>
     <string name="wallet__payment_request_not_specified">Non précisé</string>
+    <string name="wallet__payment_request_notification_text">{name} demande un paiement. Ouvrez Bitkit pour le payer.</string>
+    <string name="wallet__payment_request_notification_title">Nouvelle demande de paiement</string>
     <string name="wallet__payment_request_paste">Coller</string>
     <string name="wallet__payment_request_rate_unavailable">Les taux de paiement sont indisponibles ou ont expiré. Réessayez une fois en ligne.</string>
     <string name="wallet__selection_load_error">Bitkit n\'a pas pu charger vos UTXO. Veuillez réessayer.</string>
