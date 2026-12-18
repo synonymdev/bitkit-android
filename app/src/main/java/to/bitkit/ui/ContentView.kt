@@ -1674,7 +1674,9 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
-                onNavigateToContactImportOverview = { navController.navigateTo(Routes.ContactImportOverview) },
+                onNavigateToContactImportOverview = {
+                    navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
+                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
