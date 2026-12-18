@@ -91,7 +91,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
 
     private suspend fun stubSavingsFee(feeSats: ULong) {
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
-        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.success(feeSats))
     }
 
@@ -294,7 +294,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `pays from savings held to the fee of the inputs coin selection picks, plus a payee output's room`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
-        stubSavingsFee(1_400uL)
+        stubSavingsFee(1_484uL)
         whenever(requests.pay(any(), any(), any()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
@@ -302,7 +302,6 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
-        // 1,400 sats for the picked inputs, and 12 vB at 7 sat/vB for a P2TR or P2WSH payee output.
         assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
         sut.pay()
         advanceUntilIdle()
@@ -322,19 +321,44 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `a savings fee that rose since the review pays nothing and shows the new fee`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
-        stubSavingsFee(1_400uL)
+        stubSavingsFee(1_484uL)
         val sut = createSut()
         sut.load(request)
         advanceUntilIdle()
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
 
-        stubSavingsFee(2_800uL)
+        stubSavingsFee(2_884uL)
         sut.pay()
         advanceUntilIdle()
 
         verify(requests, never()).pay(any(), any(), any())
         assertEquals(2_884uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
+    }
+
+    @Test
+    fun `a savings fee that can't be quoted now pays nothing and keeps the reviewed fee for a retry`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        stubSavingsFee(1_484uL)
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("node restarting")))
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+
+        stubSavingsFee(1_484uL)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).pay(eq(request.id), any(), any())
     }
 
     @Test

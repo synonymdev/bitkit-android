@@ -338,6 +338,34 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), sut.onchainSend(ATTEMPT))
     }
 
+    @Test
+    fun `a savings send is held to the reviewed fee, so a higher prepared fee sends nothing`() = runTest {
+        val repo = mock<LightningRepo>()
+        val prepared = CompletableDeferred<Unit>()
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = eq(1_484uL),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+            ),
+        ).doSuspendableAnswer {
+            prepared.complete(Unit)
+            awaitCancellation()
+        }
+        val sut = rails(repo, store = sendsStore())
+        val send = launch {
+            sut.sendOnchain(SAVINGS_SEND.address, SAVINGS_SEND.sats, 7u, false, 1_484uL, ATTEMPT, "", onTxid = {})
+        }
+
+        prepared.await()
+        send.cancelAndJoin()
+    }
+
     private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {
         val sendsFile = File.createTempFile("onchain-sends", ".json").apply { deleteOnExit() }
         PaykitJsonFile(sendsFile, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() }
