@@ -324,7 +324,9 @@ class PaykitWalletService @Inject constructor(
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
         // While the takeover question is open only its answer starts the wallet, so a joined start can't open past it.
-        if (nativeWallet != null || isTearingDown || _signerTakeoverNeeded.value) return
+        // A wallet set but not yet named by its token is still opening: the lock below waits for it.
+        val isRunning = nativeWallet != null && _openToken.value != 0L
+        if (isRunning || isTearingDown || _signerTakeoverNeeded.value) return
         val answersAtStart = takeoverAnswers.get()
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
