@@ -462,6 +462,9 @@ class PubkyRepo @Inject constructor(
 
     private val initializationReady = CompletableDeferred<Unit>()
 
+    // The wallet open whose Ring contacts moved and whose contacts were read, so a load waits for its own open.
+    private val contactsReadOpen = MutableStateFlow(0L)
+
     init {
         scope.launch { initialize() }.invokeOnCompletion {
             initializationReady.complete(Unit)
@@ -476,6 +479,7 @@ class PubkyRepo @Inject constructor(
                     moveRingContactsToWallet()
                     loadContactRecords()
                 } finally {
+                    contactsReadOpen.update { open }
                     paykitWalletService.markContactsRead(open)
                 }
                 importShopContacts()
@@ -2059,8 +2063,18 @@ class PubkyRepo @Inject constructor(
      * than [CONTACT_PROFILE_FRESHNESS] ago.
      */
     suspend fun loadContacts() {
-        awaitContactsAvailable()
+        awaitContactsRead()
         loadContactRecords()
+    }
+
+    /**
+     * Readies the wallet as [awaitContactsAvailable] does, then waits while the open wallet still moves Ring contacts
+     * onto its allow list and reads its contacts, so [contacts] holds them once it returns.
+     */
+    suspend fun awaitContactsRead() {
+        awaitContactsAvailable()
+        combine(paykitWalletService.openToken, contactsReadOpen) { open, read -> open == 0L || open == read }
+            .first { it }
     }
 
     private suspend fun loadContactRecords(): Boolean {

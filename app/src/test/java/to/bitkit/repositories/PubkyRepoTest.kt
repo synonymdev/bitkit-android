@@ -4755,6 +4755,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact load while kept contacts move onto the wallet waits for them`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        val kept = CompletableDeferred<Unit>()
+        var allowList = emptyList<String>()
+        whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer {
+            kept.await()
+            allowList = listOf(VALID_CONTACT_KEY_A)
+        }
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { allowList }
+
+        openWallet()
+        runCurrent()
+        val load = async { sut.loadContacts() }
+        runCurrent()
+        assertFalse(load.isCompleted)
+        kept.complete(Unit)
+        load.await()
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
     fun `names the wallet takes from kept contacts belong to the signed-in identity`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
