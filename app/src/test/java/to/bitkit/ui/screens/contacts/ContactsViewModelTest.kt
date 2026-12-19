@@ -18,6 +18,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -235,5 +236,22 @@ class ContactsViewModelTest : BaseUnitTest() {
 
         assertTrue(effects.isEmpty())
         assertEquals("follows failed", toasts.single().description)
+    }
+
+    @Test
+    fun `a follows lookup ended by the sign-in moving on shows no toast`() = test {
+        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        val effects = mutableListOf<ContactsEffect>()
+        backgroundScope.launch { sut.effects.collect { effects.add(it) } }
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
+        assertTrue(toasts.isEmpty())
+        assertFalse(sut.uiState.value.isPreparingImport)
     }
 }

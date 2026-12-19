@@ -22,6 +22,7 @@ import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -59,6 +60,11 @@ class PubkyChoiceViewModel @Inject constructor(
                 .onSuccess { hasProfile ->
                     if (hasProfile) {
                         pubkyRepo.prepareImport().onFailure {
+                            // The sign-in moved on: nothing of it is left to report.
+                            if (it == PubkyContactError.SignInChanged) {
+                                Logger.info("Dropped a contact import after the Pubky sign-in ended", context = TAG)
+                                return@onFailure
+                            }
                             Logger.error("Failed to prepare contact import", it, context = TAG)
                             ToastEventBus.send(
                                 type = Toast.ToastType.ERROR,
