@@ -55,7 +55,10 @@ class PaykitPush internal constructor(
         private const val RELAY_QUOTA_EXCEEDED = "push_relay_quota_exceeded"
         private const val RELAY_UNAVAILABLE = "push_relay_unavailable"
 
-        /** The wait before trying an unavailable relay again when it names none. */
+        /**
+         * The wait before trying an unavailable relay again when it names none, and the first one after a failure
+         * that may pass later (offline, Play Services busy), which doubles each time in a row up to [MAX_RETRY_DELAY].
+         */
         val DEFAULT_RETRY_DELAY = 60.seconds
 
         /** The longest wait for an unavailable relay, as Paykit caps it. */
@@ -96,6 +99,9 @@ class PaykitPush internal constructor(
     private val owedSyncs = Channel<Boolean>(Channel.CONFLATED)
     private val isRepeatOwed = AtomicBoolean(false)
 
+    // Held under [mutex]: the wait after the next failure that may pass later.
+    private var transientWait = DEFAULT_RETRY_DELAY
+
     /** A new FCM token: the open wallet registers it. */
     fun onNewToken(token: String) = newToken.update { token }
 
@@ -105,6 +111,7 @@ class PaykitPush internal constructor(
      */
     suspend fun follow(wallet: NativeWallet) = coroutineScope {
         val relay = relay ?: return@coroutineScope
+        mutex.withLock { transientWait = DEFAULT_RETRY_DELAY }
         var retry: Job? = null
         val changes = combine(isAllowed, newToken) { _, _ -> false }
         merge(changes, owedSyncs.receiveAsFlow()).collect { isRepeat ->
@@ -156,7 +163,7 @@ class PaykitPush internal constructor(
             val token = runSuspendCatching { newToken.value ?: readToken() }
                 .onFailure { Logger.warn("Failed to read the push token for Paykit", it, context = TAG) }
                 .getOrNull()
-            if (token.isNullOrEmpty()) return@withLock null
+            if (token.isNullOrEmpty()) return@withLock transientRetry()
             register(wallet, relay, token, isRepeat, startedIn)
         }
 
@@ -169,7 +176,10 @@ class PaykitPush internal constructor(
         isRetried: Boolean = false,
     ): Duration? {
         val error = runSuspendCatching { registerOnce(wallet, relay, token, startedIn) }.exceptionOrNull()
-            ?: return null
+        if (error == null) {
+            transientWait = DEFAULT_RETRY_DELAY
+            return null
+        }
         when (error) {
             is WalletException.InvalidInput ->
                 Logger.error("Refused Paykit push setup '${error.field}'", context = TAG)
@@ -200,6 +210,12 @@ class PaykitPush internal constructor(
                 ).toLong().milliseconds
             }
 
+            // Offline or a relay call cut short: tried again while the wallet stays open.
+            is WalletException.NotSent, is WalletException.RetryLater -> {
+                Logger.warn("Failed to register Paykit push, will retry: '${describe(error)}'", context = TAG)
+                return transientRetry()
+            }
+
             // Each step resumes from the saved setting, so the same call is safe to repeat.
             // A repeat owed for "not now" still gets its one retry of an unknown outcome, and that retry no more.
             is WalletException.OutcomeUnknown if !isRetried ->
@@ -208,6 +224,8 @@ class PaykitPush internal constructor(
         }
         return null
     }
+
+    private fun transientRetry(): Duration = transientWait.also { transientWait = minOf(it * 2, MAX_RETRY_DELAY) }
 
     // The saved setting resumes an interrupted registration; none is kept after a restore or a removal.
     private suspend fun registerOnce(wallet: NativeWallet, relay: WalletPushRelay, token: String, startedIn: Long) {

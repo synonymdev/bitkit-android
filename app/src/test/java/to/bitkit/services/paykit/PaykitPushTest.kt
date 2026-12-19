@@ -46,12 +46,13 @@ class PaykitPushTest : BaseUnitTest() {
     private val wallet = mock<NativeWallet>()
     private val isAllowed = MutableStateFlow(true)
     private var kept: String? = null
+    private var token: suspend () -> String? = { TOKEN }
 
     private val sut = PaykitPush(
         keychain = keychain,
         relayOrigin = ORIGIN,
         isAllowed = isAllowed,
-        readToken = { TOKEN },
+        readToken = { token() },
     )
 
     private suspend fun stubKeychain() {
@@ -328,6 +329,45 @@ class PaykitPushTest : BaseUnitTest() {
         runCurrent()
 
         verify(wallet, times(2)).registerPush(RELAY, HOOK, TOKEN)
+    }
+
+    @Test
+    fun `a token that could not be read is read again later`() = test {
+        stubKeychain()
+        var reads = 0
+        token = { if (reads++ == 0) throw AppError("offline") else TOKEN }
+        follow()
+
+        verify(wallet, never()).registerPush(any(), any(), any())
+        advanceTimeBy(PaykitPush.DEFAULT_RETRY_DELAY + 1.seconds)
+        runCurrent()
+
+        verify(wallet).registerPush(RELAY, HOOK, TOKEN)
+        assertEquals(TOKEN, kept)
+    }
+
+    @Test
+    fun `a registration not sent is tried again, waiting twice as long each time`() = test {
+        stubKeychain()
+        var calls = 0
+        whenever(wallet.registerPush(any(), any(), any())).thenAnswer {
+            when (calls++) {
+                0 -> throw WalletException.NotSent(failure("offline"))
+                1 -> throw WalletException.RetryLater(failure("record_read_owed"))
+                else -> REGISTRATION
+            }
+        }
+        follow()
+
+        advanceTimeBy(PaykitPush.DEFAULT_RETRY_DELAY + 1.seconds)
+        verify(wallet, times(2)).registerPush(RELAY, HOOK, TOKEN)
+        advanceTimeBy(PaykitPush.DEFAULT_RETRY_DELAY * 2 - 2.seconds)
+        verify(wallet, times(2)).registerPush(RELAY, HOOK, TOKEN)
+        advanceTimeBy(2.seconds)
+        runCurrent()
+
+        verify(wallet, times(3)).registerPush(RELAY, HOOK, TOKEN)
+        assertEquals(TOKEN, kept)
     }
 
     private fun failure(code: String, retryAfterMs: ULong? = null) = mock<WalletFailure> {
