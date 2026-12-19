@@ -1961,9 +1961,16 @@ class PubkyRepo @Inject constructor(
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
                     paykitWalletService.keepContacts(contacts.map { it.publicKey })
+                    val moved = contacts.mapTo(mutableSetOf()) { it.publicKey }
                     updateStoreWhile(signIn) { data ->
+                        // Contacts a restore kept for the identity meanwhile stay for the next open.
+                        val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
                         data.copy(
-                            ringContacts = data.ringContacts - key,
+                            ringContacts = if (left.isEmpty()) {
+                                data.ringContacts - key
+                            } else {
+                                data.ringContacts + (key to left)
+                            },
                             contactProfileOverrides = names + data.contactProfileOverrides,
                         )
                     }

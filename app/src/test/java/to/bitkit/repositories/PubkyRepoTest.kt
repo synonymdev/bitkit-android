@@ -4632,6 +4632,29 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring contacts restored while the wallet takes the kept ones stay for its next open`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val lookupStarted = CompletableDeferred<Unit>()
+        val finishLookup = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).doSuspendableAnswer {
+            lookupStarted.complete(Unit)
+            finishLookup.await()
+            null
+        }
+
+        walletOpen.value = true
+        lookupStarted.await()
+        val backup = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_B, "Bob")))
+        assertTrue(sut.restoreRingContacts(backup).isSuccess)
+        finishLookup.complete(Unit)
+        advanceUntilIdle()
+
+        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A))
+        assertEquals(listOf(RingContact(VALID_CONTACT_KEY_B, "Bob")), store().ringContacts[VALID_SELF_KEY])
+    }
+
+    @Test
     fun `restored ring contacts merge per identity and skip those already kept`() = test {
         var stored = PubkyStoreData(
             ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Kept"))),
