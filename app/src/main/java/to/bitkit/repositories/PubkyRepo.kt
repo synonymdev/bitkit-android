@@ -41,7 +41,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -209,6 +211,9 @@ class PubkyRepo @Inject constructor(
 
         /** Longest one follow's profile read in the import preview may run. */
         internal val IMPORT_FOLLOW_LOOKUP_TIMEOUT = 10.seconds
+
+        /** Most follow profiles the import preview reads at once, so a lookup's time runs only once it starts. */
+        internal const val IMPORT_FOLLOW_LOOKUP_CONCURRENCY = 4
 
         /** Longest a profile deletion waits for the wallet holding the identity's contacts to open. */
         internal val CONTACTS_WALLET_OPEN_TIMEOUT = 30.seconds
@@ -2336,9 +2341,10 @@ class PubkyRepo @Inject constructor(
     /**
      * Looks up the signed-in identity's follows for the import overview, leaving out its own key and the pubky.app
      * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
-     * placeholder. The user waits on the Pubky Ring choice row until it returns, so each lookup still running after
-     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] is cancelled and treated as failed. Fails, leaving nothing pending, when there
-     * are follows but its own profile can't be read.
+     * placeholder. The user waits on the Pubky Ring choice row until it returns, so it reads up to
+     * [IMPORT_FOLLOW_LOOKUP_CONCURRENCY] follows at once and each lookup still running [IMPORT_FOLLOW_LOOKUP_TIMEOUT]
+     * after it starts is cancelled and treated as failed. Fails, leaving nothing pending, when there are follows but
+     * its own profile can't be read.
      */
     suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
         clearPendingImport()
@@ -2353,8 +2359,11 @@ class PubkyRepo @Inject constructor(
                 .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
             Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
 
+            val lookups = Semaphore(IMPORT_FOLLOW_LOOKUP_CONCURRENCY)
             val resolvedFollows = coroutineScope {
-                contactKeys.map { prefixedKey -> async { prefixedKey to resolveFollow(prefixedKey) } }.awaitAll()
+                contactKeys.map { prefixedKey ->
+                    async { prefixedKey to lookups.withPermit { resolveFollow(prefixedKey) } }
+                }.awaitAll()
             }
             val contacts = resolvedFollows.map { (key, profile) ->
                 profile?.withNameFallback() ?: PubkyProfile.placeholder(key)

@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -4032,6 +4034,26 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.prepareImport().isSuccess)
         assertEquals(ownProfile, sut.pendingImportProfile.value)
         assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `prepareImport starts each follow's time limit only once its lookup runs`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
+        // One read at a time, as the Pubky queue runs them, each well within the time limit.
+        val queue = Mutex()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { call ->
+            val key = call.getArgument<String>(0)
+            queue.withLock { delay(2.seconds) }
+            createSnapshot(key, createPubkyProfile(name = "Name ${key.removePrefix("pubky").first()}"))
+        }
+
+        assertTrue(sut.prepareImport().isSuccess)
+
+        assertEquals(follows.size, sut.pendingImportContacts.value.size)
+        assertTrue(sut.pendingImportContacts.value.all { it.name.startsWith("Name ") })
     }
 
     @Test
