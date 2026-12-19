@@ -580,6 +580,38 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the deferred restore closes the delete dialogs while its profile loads`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        sut.deleteProfile()
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertTrue(sut.uiState.value.showDeleteDialog)
+        val profileLoad = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.loadProfile() }.doSuspendableAnswer { profileLoad.await() }
+        val restored = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = restored))
+
+        signIn.value = restored
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+
+        assertTrue(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.showDeleteFailureDialog)
+        whenever(pubkyRepo.profileEditBase())
+            .thenReturn(ProfileEditBase(createProfile(emptyList()), "revision", signIn = restored))
+        profileLoad.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isRestoring)
+        assertFalse(sut.uiState.value.showDeleteDialog)
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),

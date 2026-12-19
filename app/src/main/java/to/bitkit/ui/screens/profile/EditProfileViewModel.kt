@@ -122,6 +122,8 @@ class EditProfileViewModel @Inject constructor(
         signInWait?.cancel()
         signInWait = viewModelScope.launch {
             pubkyRepo.signIn.first { it?.publicKey == publicKey }
+            // The delete dialogs act on the sign-in the screen loaded, so none stays open while the restored one loads.
+            _uiState.update { it.copy(isLoading = true, showDeleteDialog = false, showDeleteFailureDialog = false) }
             loadProfile()
         }
     }
@@ -232,7 +234,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun showDeleteConfirmation() {
-        if (_uiState.value.isBusy) return
+        if (_uiState.value.isBusy || _uiState.value.isLoading) return
         _uiState.update { it.copy(showDeleteDialog = true) }
     }
 
