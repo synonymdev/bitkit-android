@@ -1578,7 +1578,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(pubkyStore) { reset() }
         val order = inOrder(paykitWalletService, pubkyService)
-        order.verify(paykitWalletService).shutdown()
+        order.verify(paykitWalletService).close()
         order.verify(pubkyService).signOut()
         order.verify(paykitWalletService).forgetIdentity()
     }
@@ -1667,7 +1667,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { shutdown() }
+        verifyBlocking(paykitWalletService) { close() }
         verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
         verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         // Still signed in, under a new sign-in, so its wallet starts again.

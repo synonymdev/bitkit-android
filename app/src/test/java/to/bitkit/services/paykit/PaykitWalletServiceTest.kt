@@ -517,6 +517,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown leaves the public endpoints and their invoice up`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(publicEndpoints, never()).withdraw(any())
+        verify(publicEndpoints, never()).forgetOffer()
+    }
+
+    @Test
+    fun `closing withdraws the public endpoints before the wallet shuts down`() = test {
+        val wallet = runningWallet()
+
+        sut.close()
+
+        val order = inOrder(publicEndpoints, wallet)
+        order.verify(publicEndpoints).withdraw(wallet)
+        order.verify(wallet).shutdown()
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `a sign-out with no wallet open still drops the stored public invoice`() = test {
         sut.forgetIdentity()
 
@@ -939,7 +962,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = runningWallet()
         whenever(publicEndpoints.withdraw(wallet)).doSuspendableAnswer { awaitCancellation() }
 
-        sut.shutdown()
+        sut.close()
 
         verify(wallet).shutdown()
         assertNull(sut.nativeWallet)

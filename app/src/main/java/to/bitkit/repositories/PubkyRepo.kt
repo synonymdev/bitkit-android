@@ -3035,8 +3035,8 @@ class PubkyRepo @Inject constructor(
             val publicKey = _publicKey.value
             val result = tearingDown {
                 // Before the session it writes through is revoked.
-                runSuspendCatching { paykitWalletService.shutdown() }
-                    .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
+                runSuspendCatching { paykitWalletService.close() }
+                    .onFailure { Logger.warn("Failed to close Paykit wallet", it, context = TAG) }
                 // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
                 // back adoption or creation never does, as the identity may still be live on another device. A failed
                 // removal stays unrecorded, and the store reset keeps that record, so the next launch retries it.

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -67,11 +68,17 @@ class PaykitWalletStarter @Inject constructor(
         combine(
             lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
             pubkyRepo.get().signIn,
-        ) { isRunning, signIn -> signIn.takeIf { isRunning } }
-            .distinctUntilChanged()
-            .collectLatest { signIn ->
+        ) { isRunning, signIn -> signIn.takeIf { isRunning } to isRunning }
+            .distinctUntilChangedBy { (signIn) -> signIn }
+            .collectLatest { (signIn, isRunning) ->
                 if (signIn == null) {
-                    if (wasReady) paykitWalletService.shutdown()
+                    // A sign-in that ended takes its public endpoints down, before its teardown clears the session; a
+                    // node stop leaves them up.
+                    when {
+                        !wasReady -> Unit
+                        isRunning -> paykitWalletService.close()
+                        else -> paykitWalletService.shutdown()
+                    }
                     wasReady = false
                     return@collectLatest
                 }

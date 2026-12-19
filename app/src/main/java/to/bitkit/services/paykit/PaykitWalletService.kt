@@ -617,8 +617,16 @@ class PaykitWalletService @Inject constructor(
     private fun peer(publicKey: String): ByteArray =
         requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
 
-    /** Ends the feed and releases the store's writer, so another handle can open it. */
-    suspend fun shutdown() = stop { closeLocked() }
+    /**
+     * Ends the feed and releases the store's writer, so another handle can open it. A node stop leaves the public
+     * endpoints up, so payers can still pay offline.
+     */
+    suspend fun shutdown() = stop { shutdownLocked() }
+
+    /**
+     * The identity's sign-in ends: its public endpoints are withdrawn, then the wallet shuts down and keeps its store.
+     */
+    suspend fun close() = stop { closeLocked() }
 
     /**
      * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
