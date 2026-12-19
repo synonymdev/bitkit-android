@@ -183,6 +183,66 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a usdt fee still quoting from the open stops when pay quotes it, so only pay's quote lands`() = test {
+        val quote = PaykitUsdtQuote(
+            id = "quote",
+            units = 5_000_000uL,
+            maximumFee = 40_000uL,
+            recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+            isArbitrum = true,
+            expiresAtSeconds = 0,
+        )
+        var quoteCalls = 0
+        var isOpenQuoteEnded = false
+        whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
+            if (quoteCalls++ > 0) return@doSuspendableAnswer quote
+            try {
+                awaitCancellation()
+            } finally {
+                isOpenQuoteEnded = true
+            }
+        }
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+        assertFalse(isOpenQuoteEnded)
+
+        sut.pay()
+        advanceUntilIdle()
+
+        assertTrue(isOpenQuoteEnded)
+        assertFalse(sut.uiState.value.isPaying)
+        assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
+        verify(requests, never()).pay(any(), any(), any())
+    }
+
+    @Test
+    fun `a usdt fee quote pay started stops when another request loads`() = test {
+        var quoteCalls = 0
+        var isPayQuoteEnded = false
+        whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
+            if (quoteCalls++ == 0) error("down")
+            try {
+                awaitCancellation()
+            } finally {
+                isPayQuoteEnded = true
+            }
+        }
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isPaying)
+        sut.load(request.copy(id = RequestId(ByteArray(32), ByteArray(32) { 2 })))
+        advanceUntilIdle()
+
+        assertTrue(isPayQuoteEnded)
+        assertFalse(sut.uiState.value.isPaying)
+    }
+
+    @Test
     fun `a usdt request with USDT off offers to turn it on, and reviews only after a USDT refresh completes`() = test {
         usdtEnabled.value = false
         whenever(usdtRail.quote(any(), any())).thenReturn(

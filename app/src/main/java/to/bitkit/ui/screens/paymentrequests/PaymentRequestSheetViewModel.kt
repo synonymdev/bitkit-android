@@ -89,6 +89,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     private var loadJob: Job? = null
     private var savingsJob: Job? = null
+    private var usdtFeeJob: Job? = null
 
     fun load(request: PaykitIncomingRequest) {
         if (_uiState.value.request?.key == request.key) return
@@ -98,12 +99,13 @@ class PaymentRequestSheetViewModel @Inject constructor(
         // A load for another request ends this one, so none of its quotes lands on the next request.
         loadJob?.cancel()
         savingsJob?.cancel()
+        usdtFeeJob?.cancel()
         if (!request.isUsdt) savingsJob = viewModelScope.launch { loadSavingsFee(request) }
         loadJob = viewModelScope.launch {
             if (request.isUsdt) {
                 val isEnabled = usdtPreferences.enabled.first()
                 _uiState.update { it.copy(isUsdtEnabled = isEnabled) }
-                if (isEnabled) loadUsdtFee(request)
+                if (isEnabled) launchUsdtFee(request)
             } else {
                 loadSpendingOnchainFee(request)
             }
@@ -161,6 +163,15 @@ class PaymentRequestSheetViewModel @Inject constructor(
         description = context.getString(R.string.wallet__payment_fee_quote_failed),
     )
 
+    // One USDT fee quote runs at a time, so an earlier one never lands over a later one.
+    private fun launchUsdtFee(request: PaykitIncomingRequest, showsError: Boolean = false, onEnd: () -> Unit = {}) {
+        usdtFeeJob?.cancel()
+        usdtFeeJob = viewModelScope.launch {
+            loadUsdtFee(request, showsError)
+            onEnd()
+        }
+    }
+
     // A fee that can't be quoted is quoted again on Pay, with a retryable error shown then.
     private suspend fun loadUsdtFee(request: PaykitIncomingRequest, showsError: Boolean = false) {
         val units = request.usdtUnits ?: return
@@ -194,7 +205,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
             }.onSuccess {
                 if (_uiState.value.request?.key == request.key) {
                     _uiState.update { it.copy(isUsdtEnabled = true) }
-                    loadUsdtFee(request)
+                    launchUsdtFee(request)
                 }
             }.onFailure {
                 Logger.error("Failed to enable USDT for a payment request", it, context = TAG)
@@ -255,13 +266,11 @@ class PaymentRequestSheetViewModel @Inject constructor(
     }
 
     // A USDT fee the sheet couldn't quote when it opened is quoted now and shown for review before anything is paid.
+    // A quote still running from the open or from turning USDT on stops, so only this one writes the fee.
     private fun quoteUnquotedUsdtFee(state: PaymentRequestSheetUiState) {
         val request = state.request ?: return
         _uiState.update { it.copy(isPaying = true) }
-        viewModelScope.launch {
-            loadUsdtFee(request, showsError = true)
-            _uiState.update { it.copy(isPaying = false) }
-        }
+        launchUsdtFee(request, showsError = true) { _uiState.update { it.copy(isPaying = false) } }
     }
 
     fun onAuthorized() {
