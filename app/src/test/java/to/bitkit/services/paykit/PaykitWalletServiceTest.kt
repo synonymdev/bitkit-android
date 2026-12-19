@@ -56,6 +56,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -602,12 +603,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `contact calls on a closed wallet fail as closed`() = test {
         assertFailsWith<PaykitWalletClosedError> { sut.contacts() }
         assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
-        assertFalse(sut.isOpen.value)
+        assertEquals(0L, sut.openToken.value)
 
         runningWallet()
-        assertTrue(sut.isOpen.value)
+        assertNotEquals(0L, sut.openToken.value)
         sut.shutdown()
-        assertFalse(sut.isOpen.value)
+        assertEquals(0L, sut.openToken.value)
     }
 
     @Test

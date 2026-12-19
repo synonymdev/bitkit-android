@@ -2014,14 +2014,14 @@ class PubkyRepo @Inject constructor(
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
-        if (paykitWalletService.isOpen.value) return true
+        if (isWalletOpen()) return true
         if (isRingAdoptedIdentity()) return false
         // Read after the suspension above, so a takeover question a start raised meanwhile starts nothing.
         if (paykitWalletService.signerTakeoverNeeded.value) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
-        return paykitWalletService.isOpen.value && _signIn.value == owner
+        return isWalletOpen() && _signIn.value == owner
     }
 
     suspend fun refreshContacts(): Boolean {
@@ -2829,7 +2829,7 @@ class PubkyRepo @Inject constructor(
             // The wallet can open, and its contacts load, before the overrides are back: a load under way reads them
             // again, and one already done is redone.
             synchronized(contactsLock) { contactsRevision++ }
-            if (paykitWalletService.isOpen.value) loadContactRecords()
+            if (isWalletOpen()) loadContactRecords()
         }
     }
 
@@ -3364,7 +3364,10 @@ class PubkyRepo @Inject constructor(
     }
 
     // Until its Paykit wallet opens, a Ring identity's contacts live in the store instead of the wallet's allow list.
-    private suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !paykitWalletService.isOpen.value
+    private suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !isWalletOpen()
+
+    // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
+    private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L
 
     private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
 

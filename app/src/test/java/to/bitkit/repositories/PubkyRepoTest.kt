@@ -149,7 +149,6 @@ class PubkyRepoTest : BaseUnitTest() {
     private val settingsFlow = MutableStateFlow(SettingsData())
     private val profileSetupPending = MutableStateFlow(false)
     private var adoptedSource: String? = null
-    private val walletOpen = MutableStateFlow(false)
     private val walletOpenToken = MutableStateFlow(0L)
     private var walletOpens = 0L
     private val signerTakeoverNeeded = MutableStateFlow(false)
@@ -162,7 +161,6 @@ class PubkyRepoTest : BaseUnitTest() {
     fun setUp() = runBlocking {
         adoptedSource = null
         settingsFlow.value = SettingsData()
-        whenever(paykitWalletService.isOpen).thenReturn(walletOpen)
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
@@ -3095,6 +3093,27 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `awaitContactsRead on an opened wallet waits while its contacts are read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val read = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            read.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+
+        openWallet()
+        val awaited = launch { sut.awaitContactsRead() }
+        runCurrent()
+        assertFalse(awaited.isCompleted)
+        read.complete(Unit)
+        runCurrent()
+
+        assertTrue(awaited.isCompleted)
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
     fun `a Paykit wallet reopened while its contacts load marks each open read by its own token`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val read = CompletableDeferred<Unit>()
@@ -6002,12 +6021,10 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     private fun openWallet() {
-        walletOpen.value = true
         walletOpenToken.value = ++walletOpens
     }
 
     private fun closeWallet() {
-        walletOpen.value = false
         walletOpenToken.value = 0L
     }
 

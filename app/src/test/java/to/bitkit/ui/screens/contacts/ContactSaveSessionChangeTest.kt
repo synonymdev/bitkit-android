@@ -106,7 +106,6 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             walletIdentity = null
             Unit
         }
-        whenever(paykitWalletService.isOpen).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.openToken).thenReturn(MutableStateFlow(0L))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
