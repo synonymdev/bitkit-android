@@ -232,7 +232,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val request = state.request ?: return
         savingsJob?.cancel()
         _uiState.update { it.copy(isPaying = true) }
-        viewModelScope.launch {
+        savingsJob = viewModelScope.launch {
             val rate = state.satsPerVbyte?.toULong() ?: loadSavingsRate(request)
             if (rate == null) {
                 showFeeQuoteFailed()

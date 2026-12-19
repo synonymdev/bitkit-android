@@ -5,6 +5,7 @@ import app.cash.turbine.test
 import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -292,6 +293,36 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         assertNull(sut.uiState.value.savingsFeeSats)
         assertFalse(sut.uiState.value.isPaying)
         assertTrue(sut.uiState.value.canPay)
+    }
+
+    @Test
+    fun `a fee quote pay started stops when another contact loads`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
+        var isHanging = false
+        var isQuoteEnded = false
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            if (!isHanging) return@doSuspendableAnswer Result.failure(IllegalStateException("node starting"))
+            try {
+                awaitCancellation()
+            } finally {
+                isQuoteEnded = true
+            }
+        }
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+
+        isHanging = true
+        sut.pay()
+        advanceUntilIdle()
+        isHanging = false
+        sut.load(PUBLIC_KEY.replaceFirst('3', '4'))
+        advanceUntilIdle()
+
+        assertTrue(isQuoteEnded)
+        assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test

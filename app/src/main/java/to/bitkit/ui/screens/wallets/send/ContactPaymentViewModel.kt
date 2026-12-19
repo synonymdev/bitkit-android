@@ -201,7 +201,7 @@ class ContactPaymentViewModel @Inject constructor(
         loadJob?.cancel()
         savingsQuoteJob?.cancel()
         _uiState.update { it.copy(isPaying = true) }
-        viewModelScope.launch {
+        savingsQuoteJob = viewModelScope.launch {
             val fee = state.satsPerVbyte?.toULong()?.let { PaykitSavingsFee.quote(lightningRepo, state.sats, it) }
                 ?: quoteWithFreshRate(state)
             if (fee == null) showFeeQuoteFailed()
