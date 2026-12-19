@@ -186,8 +186,10 @@ internal suspend fun ActivityRepo.setContactOnceRecorded(
     wait: Duration = PaykitAppOutcomeEffects.ACTIVITY_WAIT,
 ) {
     setContact(publicKey, forPaymentId = paymentId).getOrThrow()
-    if (getActivity(paymentId).getOrThrow() != null) return
-    withTimeoutOrNull(wait) { activitiesChanged.first { getActivity(paymentId).getOrNull() != null } } ?: return
+    if (getActivityByPaymentId(paymentId) != null) return
+    withTimeoutOrNull(wait) {
+        activitiesChanged.first { runSuspendCatching { getActivityByPaymentId(paymentId) }.getOrNull() != null }
+    } ?: return
     setContact(publicKey, forPaymentId = paymentId, syncLdkPayments = false).getOrThrow()
 }
 

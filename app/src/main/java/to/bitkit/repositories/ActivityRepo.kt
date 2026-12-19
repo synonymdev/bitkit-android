@@ -672,7 +672,8 @@ class ActivityRepo @Inject constructor(
         return getActivityByPaymentId(forPaymentId, walletId)
     }
 
-    private suspend fun getActivityByPaymentId(
+    /** The activity for [forPaymentId], a payment hash, activity ID or on-chain txid. */
+    suspend fun getActivityByPaymentId(
         forPaymentId: String,
         walletId: String = WalletScope.default,
     ): Activity? = coreService.activity.getActivity(forPaymentId, walletId)

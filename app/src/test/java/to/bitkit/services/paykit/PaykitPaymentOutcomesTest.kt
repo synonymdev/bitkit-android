@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.PaymentEntry
@@ -25,6 +26,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
@@ -73,7 +75,7 @@ class PaykitPaymentOutcomesTest {
             val activityRepo = mock<ActivityRepo> {
                 on { activitiesChanged } doReturn changes
                 onBlocking { setContact(any(), any(), any(), any()) } doReturn Result.success(Unit)
-                onBlocking { getActivity(any(), any()) } doSuspendableAnswer { Result.success(recorded) }
+                onBlocking { getActivityByPaymentId(any(), any()) } doSuspendableAnswer { recorded }
             }
 
             val linking = launch { activityRepo.setContactOnceRecorded(PAYEE, "hash") }
@@ -93,6 +95,30 @@ class PaykitPaymentOutcomesTest {
             linking.join()
 
             verify(activityRepo).setContact(PAYEE, "hash", syncLdkPayments = false)
+        }
+    }
+
+    @Test
+    fun `an on-chain payment found by its txid is linked without waiting`() = runTest {
+        WalletScope.pushTestOverride(WALLET).use {
+            val activityRepo = mock<ActivityRepo>()
+            whenever(activityRepo.setContact(any(), any(), any(), any())).thenReturn(Result.success(Unit))
+            val onchain = OnchainActivity.create(
+                id = "ldk-payment-id",
+                txType = PaymentType.SENT,
+                txId = "txid",
+                value = 1uL,
+                fee = 1uL,
+                address = "address",
+                timestamp = 0uL,
+            )
+            whenever(activityRepo.getActivityByPaymentId("txid")).thenReturn(Activity.Onchain(onchain))
+
+            activityRepo.setContactOnceRecorded(PAYEE, "txid")
+
+            assertEquals(0L, testScheduler.currentTime)
+            verify(activityRepo).setContact(PAYEE, "txid")
+            verify(activityRepo, never()).setContact(PAYEE, "txid", syncLdkPayments = false)
         }
     }
 
