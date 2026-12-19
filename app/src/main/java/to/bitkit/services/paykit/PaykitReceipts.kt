@@ -59,7 +59,7 @@ class PaykitReceipts internal constructor(private val file: PaykitJsonFile<List<
 
     @Inject
     constructor(store: PaykitWalletStore) : this(
-        PaykitJsonFile(store.file(FILE), ListSerializer(PaykitReceipt.serializer())) { emptyList() },
+        PaykitJsonFile(store.file(FILE), ListSerializer(PaykitReceipt.serializer()), store = store) { emptyList() },
     )
 
     private val lock = Any()

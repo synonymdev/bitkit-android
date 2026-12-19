@@ -3,6 +3,8 @@ package to.bitkit.data.paykit
 import android.database.sqlite.SQLiteDatabase
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.StoreWrite
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
@@ -11,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.services.paykit.PaykitJsonFile
+import to.bitkit.services.paykit.PaykitReceipts
 import java.io.File
 import java.security.ProviderException
 import javax.crypto.AEADBadTagException
@@ -166,6 +169,27 @@ class PaykitWalletStoreTest {
 
         assertFailsWith<IllegalStateException> { file.save("after") }
         assertFalse(directory.exists())
+    }
+
+    @Test
+    fun `a receipt credited after its store is deleted is not written back`() = runTest {
+        val directory = tempFolder.newFolder()
+        val sut = PaykitWalletStore(directory, FakeCipher())
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        val receipts = PaykitReceipts(sut)
+
+        sut.delete()
+        receipts.credit(
+            confirm = {
+                receipts.noteVerified("attempt", "ab12")
+                "msg"
+            },
+            attemptOf = { "attempt" },
+        )
+
+        assertFalse(directory.exists())
+        assertTrue(receipts.statuses.first().isEmpty())
     }
 
     private fun newStore(directory: File = tempFolder.root) = PaykitWalletStore(directory, FakeCipher())
