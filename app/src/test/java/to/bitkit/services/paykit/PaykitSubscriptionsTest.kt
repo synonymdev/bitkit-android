@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
@@ -128,13 +129,16 @@ class PaykitSubscriptionsTest {
 
             reminders.schedule(listOf(running), START.toLong())
 
+            val work = argumentCaptor<OneTimeWorkRequest>()
             val order = inOrder(workManager)
             order.verify(workManager).cancelAllWorkByTag(PaykitSubscriptionReminders.WORK_TAG)
             order.verify(workManager).enqueueUniqueWork(
                 eq("paykit-subscription-${running.key}"),
                 eq(ExistingWorkPolicy.REPLACE),
-                any<OneTimeWorkRequest>(),
+                work.capture(),
             )
+            val dueAt = PaykitSubscriptionReminders.reminders(listOf(running), START.toLong()).single().atMs
+            assertEquals(dueAt, work.firstValue.workSpec.input.getLong(PaykitSubscriptionReminders.KEY_DUE_AT, 0L))
         }
     }
 

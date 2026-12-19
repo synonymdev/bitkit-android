@@ -9,6 +9,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
@@ -104,6 +105,7 @@ class PaykitSubscriptionReminders internal constructor(
         private const val TAG = "PaykitSubscriptionReminders"
         const val WORK_TAG = "paykit-subscription-reminders"
         private const val WORK_PREFIX = "paykit-subscription-"
+        const val KEY_DUE_AT = "dueAtMs"
 
         /** One reminder per subscribed request, at the start of the first period after now that isn't paid yet. */
         fun reminders(requests: List<PaykitIncomingRequest>, nowMs: Long): List<Reminder> = requests.mapNotNull {
@@ -151,6 +153,7 @@ class PaykitSubscriptionReminders internal constructor(
         reminders(requests, nowMs).filter { it.atMs > nowMs }.forEach {
             val work = OneTimeWorkRequestBuilder<PaykitSubscriptionReminderWorker>()
                 .setInitialDelay(it.atMs - nowMs, TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf(KEY_DUE_AT to it.atMs))
                 .addTag(WORK_TAG)
                 .build()
             synchronized(lock) {
@@ -207,6 +210,8 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
     private val settingsStore: SettingsStore,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        // A clock moved back since scheduling runs the work early: it waits, retrying, for the billing boundary.
+        if (nowMillis() < inputData.getLong(PaykitSubscriptionReminders.KEY_DUE_AT, 0L)) return Result.retry()
         // On screen, the subscriptions already show the due period.
         if (App.currentActivity?.hasStartedActivity == true) return Result.success()
         // Notifications turned off while the wallet was closed leave a reminder queued: it posts nothing.

@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.flow.flowOf
 import org.junit.After
 import org.junit.Before
@@ -21,6 +22,7 @@ import to.bitkit.App
 import to.bitkit.CurrentActivity
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.ext.nowMillis
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 
@@ -42,9 +44,11 @@ class PaykitSubscriptionReminderWorkerTest : BaseUnitTest() {
         App.currentActivity = null
     }
 
-    private fun worker(notificationsGranted: Boolean): PaykitSubscriptionReminderWorker {
+    private fun worker(notificationsGranted: Boolean, dueAtMs: Long = nowMillis()): PaykitSubscriptionReminderWorker {
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(notificationsGranted = notificationsGranted)))
-        return PaykitSubscriptionReminderWorker(app, mock<WorkerParameters>(), settingsStore)
+        val params = mock<WorkerParameters>()
+        whenever(params.inputData).thenReturn(workDataOf(PaykitSubscriptionReminders.KEY_DUE_AT to dueAtMs))
+        return PaykitSubscriptionReminderWorker(app, params, settingsStore)
     }
 
     @Test
@@ -60,6 +64,14 @@ class PaykitSubscriptionReminderWorkerTest : BaseUnitTest() {
         val result = worker(notificationsGranted = false).doWork()
 
         assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals(0, notifications.size)
+    }
+
+    @Test
+    fun `waits for the billing boundary when the clock moved back`() = test {
+        val result = worker(notificationsGranted = true, dueAtMs = nowMillis() + 60_000L).doWork()
+
+        assertEquals(ListenableWorker.Result.retry(), result)
         assertEquals(0, notifications.size)
     }
 
