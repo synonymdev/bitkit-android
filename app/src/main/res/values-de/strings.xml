@@ -587,6 +587,10 @@
     <string name="other__shop__categories__travel">Reisen</string>
     <string name="other__update_nav_title">Update verfügbar</string>
     <string name="other__update_title">Aktualisiere\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Gutschreiben</string>
+    <string name="paykit__credit_maybe_credited_text">Ein anderes deiner Geräte hat diese Zahlung möglicherweise schon gutgeschrieben. Eine Gutschrift auch hier könnte sie doppelt zählen.</string>
+    <string name="paykit__credit_title">Diese Zahlung gutschreiben?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit kann diese Zahlung nicht als gutgeschrieben markieren, daher könnte sie später doppelt gezählt werden.</string>
     <string name="paykit__held_list_confirm">Verwenden</string>
     <string name="paykit__held_list_text">Die Zahlungsliste eines Kontakts ist möglicherweise schon aufgebraucht oder zurückgezogen, da dieser Wallet frühere Zahlungsdaten fehlen. Trotzdem verwenden?</string>
     <string name="paykit__held_list_title">Zahlungsliste verwenden?</string>
@@ -1262,6 +1266,9 @@
     </plurals>
     <string name="wallet__payment_requests_section">ZAHLUNGSANFORDERUNGEN</string>
     <string name="wallet__payment_restored_invoice">Bitkit kann nicht bestätigen, dass diese Rechnung nicht bezahlt wurde, bevor du deine Wallet wiederhergestellt hast. Bitte fordere eine neue Rechnung an.</string>
+    <string name="wallet__receipt_failed">Beleg konnte nicht gesendet werden</string>
+    <string name="wallet__receipt_sending">Beleg wird gesendet</string>
+    <string name="wallet__receipt_sent">Beleg gesendet</string>
     <string name="wallet__receive_scan_or_tap">Scannen oder antippen zum Bezahlen</string>
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>

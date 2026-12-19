@@ -16,6 +16,8 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.PriorPaymentDoubt
+import com.synonym.paykit.Receipt
+import com.synonym.paykit.ReceiptDetails
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
@@ -118,6 +120,8 @@ class PaykitWalletRequestsTest {
         effects: PaykitOutcomeEffects? = null,
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        creditQuestions: PaykitCreditQuestions = PaykitCreditQuestions(),
+        receipts: PaykitReceipts? = null,
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -137,6 +141,12 @@ class PaykitWalletRequestsTest {
         contactPay = { contactPay },
         canPayWithoutRequest = canPayWithoutRequest,
         scheduleReminders = scheduleReminders,
+        creditQuestions = creditQuestions,
+        receipts = { receipts },
+    )
+
+    private fun receipts() = PaykitReceipts(
+        PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) { emptyList() },
     )
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
@@ -486,6 +496,90 @@ class PaykitWalletRequestsTest {
         sut.followOrders(wallet)
 
         assertEquals(2, calls)
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+    }
+
+    @Test
+    fun `a credited request keeps its receipt for the payment its proof's attempt verified`() = runTest {
+        val receipts = receipts()
+        val sut = createSut(receipts = receipts)
+        val proofReceived = payee(PayeeStatus.PROOF_RECEIVED).copy(attemptId = "attempt-1")
+        whenever(wallet.payeeActivity()).thenReturn(listOf(proofReceived))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            receipts.noteVerified("attempt-0", "other")
+            receipts.noteVerified("attempt-1", "ab12")
+            "msg-1"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(mapOf("ab12" to PaykitReceiptStatus.SENDING), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a credited period keeps its receipt for the payment its own receipt's attempt verified`() = runTest {
+        val receipts = receipts()
+        val sut = createSut(receipts = receipts)
+        val periodRecord = ByteArray(8) { 5 }
+        val billing = BillingPeriod(0uL, 10uL)
+        val period = PeriodView(periodRecord, billing, emptyList(), true, false, null)
+        val receipt = Receipt(periodRecord, PAYER_BYTES, HASH, billing, "attempt-2", "msg-2", null, null, null)
+        val recurring = payee(PayeeStatus.REQUESTED).copy(recurring = true, periods = listOf(period))
+        val credited = recurring.copy(periods = listOf(period.copy(credited = true, receipt = receipt)))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(recurring), listOf(credited))
+        whenever(wallet.confirmPayment(periodRecord, null)).thenAnswer {
+            receipts.noteVerified("attempt-2", "cd34")
+            "msg-2"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(mapOf("cd34" to PaykitReceiptStatus.SENDING), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a pass after a receive follows each receipt's delivery`() = runTest {
+        val receipts = receipts()
+        val sut = createSut(receipts = receipts)
+        receipts.noteVerified("attempt-1", "ab12")
+        receipts.credit(confirm = { "msg-1" }, attemptOf = { "attempt-1" })
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.messageDelivery("msg-1")).thenReturn(MessageDelivery.Accepted(acceptedAtMs = 1u))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(mapOf("ab12" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a credit the user said yes to that fails reaches the user`() = runTest {
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer { throw WalletException.NotSent(failure("offline")) }
+
+        assertFailsWith<WalletException.NotSent> { sut.creditAccepted(RECORD.toHex()) }
+    }
+
+    @Test
+    fun `a credit at a risk of counting twice is asked, and credited with the risk accepted on the yes`() = runTest {
+        val questions = PaykitCreditQuestions()
+        val sut = createSut(creditQuestions = questions)
+        val accepted = ReceiptDetails(unmarkedCreditConfirmed = false, maybeCreditedConfirmed = true)
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)), listOf(payee(PayeeStatus.RECEIPTED)))
+        whenever(wallet.confirmPayment(RECORD, null))
+            .thenAnswer { throw WalletException.NeedsUser(failure("maybe_credited")) }
+
+        sut.followOrders(wallet)
+
+        val asked = PaykitCreditQuestion(RECORD.toHex(), PaykitCreditQuestion.Risk.MAYBE_CREDITED)
+        assertEquals(asked, questions.question.value)
+
+        sut.creditAccepted(requireNotNull(questions.accept()))
+
+        verify(wallet).confirmPayment(RECORD, accepted)
+        assertNull(questions.question.value)
+        // The credited request leaves the active list at once.
         assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
     }
 

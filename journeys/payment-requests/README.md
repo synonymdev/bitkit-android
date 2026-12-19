@@ -51,6 +51,10 @@ bolt11 invoice without route hints as the request's only endpoint. Before runnin
 graph's node list from the LDK debug screen and check the payee is listed; otherwise report the
 journey as blocked.
 
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+(bitkit-docker README, "Homeserver proxy"). Paykit resends the receipt by itself; there is no Retry.
+
 `success-dismissal.xml` matches iOS's journey: after paying a Lightning request the sheet closes
 with no error toast or duplicate payment; closing a later unpaid request sends nothing.
 

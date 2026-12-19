@@ -587,6 +587,10 @@
     <string name="other__node_stopping">Arrêt en cours</string>
     <string name="other__update_nav_title">Mise à jour disponible</string>
     <string name="other__update_title">Mettre à jour\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Créditer</string>
+    <string name="paykit__credit_maybe_credited_text">Un autre de vos appareils a peut-être déjà crédité ce paiement. Le créditer aussi ici pourrait le compter deux fois.</string>
+    <string name="paykit__credit_title">Créditer ce paiement ?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit ne peut pas marquer ce paiement comme crédité, il pourrait donc être compté deux fois plus tard.</string>
     <string name="paykit__held_list_confirm">L\'utiliser</string>
     <string name="paykit__held_list_text">La liste de paiement d\'un contact est peut-être déjà épuisée ou retirée, car il manque à ce portefeuille un historique de paiements antérieur. L\'utiliser quand même ?</string>
     <string name="paykit__held_list_title">Utiliser la liste de paiement ?</string>
@@ -1263,6 +1267,9 @@
     </plurals>
     <string name="wallet__payment_requests_section">DEMANDES DE PAIEMENT</string>
     <string name="wallet__payment_restored_invoice">Bitkit ne peut pas confirmer que cette facture n\'a pas été payée avant la restauration de votre portefeuille. Veuillez demander une nouvelle facture.</string>
+    <string name="wallet__receipt_failed">Échec de l\'envoi du reçu</string>
+    <string name="wallet__receipt_sending">Envoi du reçu</string>
+    <string name="wallet__receipt_sent">Reçu envoyé</string>
     <string name="wallet__receive_scan_or_tap">Scannez ou approchez pour payer</string>
     <string name="wallet__send">Envoyer</string>
     <string name="wallet__receive">Recevoir</string>

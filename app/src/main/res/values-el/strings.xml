@@ -603,6 +603,10 @@
     <string name="other__update_nav_title">Διαθέσιμη ενημέρωση</string>
     <string name="other__update_text">Ενημέρωσε το Bitkit στην τελευταία έκδοση για νέες λειτουργίες και διορθώσεις σφαλμάτων!</string>
     <string name="other__update_title">Ενημέρωσε\n&lt;accent&gt;το Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Πίστωση</string>
+    <string name="paykit__credit_maybe_credited_text">Μια άλλη συσκευή σου μπορεί να έχει ήδη πιστώσει αυτή την πληρωμή. Αν την πιστώσεις και εδώ, μπορεί να μετρηθεί δύο φορές.</string>
+    <string name="paykit__credit_title">Πίστωση αυτής της πληρωμής;</string>
+    <string name="paykit__credit_unmarked_text">Το Bitkit δεν μπορεί να σημειώσει αυτή την πληρωμή ως πιστωμένη, οπότε μπορεί αργότερα να μετρηθεί δύο φορές.</string>
     <string name="paykit__held_list_confirm">Χρήση</string>
     <string name="paykit__held_list_text">Η λίστα πληρωμών μιας επαφής μπορεί να έχει ήδη εξαντληθεί ή ανακληθεί, επειδή σε αυτό το πορτοφόλι λείπει προηγούμενο ιστορικό πληρωμών. Χρήση παρ\' όλα αυτά;</string>
     <string name="paykit__held_list_title">Χρήση λίστας πληρωμών;</string>
@@ -1354,6 +1358,9 @@
     <string name="wallet__payment_requests_section">ΑΙΤΗΜΑΤΑ ΠΛΗΡΩΜΗΣ</string>
     <string name="wallet__payment_restored_invoice">Το Bitkit δεν μπορεί να επιβεβαιώσει ότι αυτό το τιμολόγιο δεν πληρώθηκε πριν επαναφέρεις το πορτοφόλι σου. Ζήτησε νέο τιμολόγιο.</string>
     <string name="wallet__peer_disconnected">Ο ομότιμος αποσυνδέθηκε.</string>
+    <string name="wallet__receipt_failed">Η αποστολή της απόδειξης απέτυχε</string>
+    <string name="wallet__receipt_sending">Αποστολή απόδειξης</string>
+    <string name="wallet__receipt_sent">Η απόδειξη στάλθηκε</string>
     <string name="wallet__receive">Λήψη</string>
     <string name="wallet__receive_bitcoin">Λήψη Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Τιμολόγιο Bitcoin</string>

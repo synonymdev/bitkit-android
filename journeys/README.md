@@ -153,7 +153,7 @@ that drive them are removed here and come back with the PR that brings their flo
 | --- | --- |
 | `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
 | `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
-| `payment-requests/paid-request-receipt.xml`, `hardware-wallet/shop-onchain-proof.xml` | the receipts, proofs and push PR |
+| `hardware-wallet/shop-onchain-proof.xml` | the receipts, proofs and push PR |
 | `payment-requests/` (`absolute-payment-deadline`, `accepted-device-ownership`, `definite-pre-broadcast-retry`, `expiry-toast`, `fixed-price-bitcoin`, `fixed-quoted-confirmation`, `issuer-interoperability`, `payment-deadline-history`, `requested-resolution-failure`, `unpayable-endpoint`), `paykit-quoted-usdt.xml`, `send/onchain-single-activity.xml`, `wallet/ordinary-during-paykit-outage.xml` | not assigned yet: each comes back with the v0.2 PR that restores its behaviour, or is retired if v0.2 drops it |
 
 ## Cross-platform
@@ -181,6 +181,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `usdt-receive-amount-and-units.xml` | same file and journey name; the Edit slide step (Amount slides in from the right, Back slides it out over the QR) waits on synonymdev/bitkit-ios#1018, since iOS still swaps the USDT receive pages without a transition. Port the step with that fix. |
 | `usdt-payment-restoration.xml` | same file, journey name and actions; Android restores an unpaid amount draft after process death, while iOS may return to the wallet. A submitted payment must return to the wallet without reopening the paid draft on either platform. |
 | `payment-requests/success-dismissal.xml` | same file and journey name; both platforms close successful and unpaid requests without a send error or duplicate payment. Android pays from the Payment Request sheet, which closes by itself after Pay. |
+| `payment-requests/paid-request-receipt.xml` | same file and journey name; both platforms show the receipt line (`PaykitReceiptStatus`) on the received sheet and the activity row. On Paykit v0.2 Android has no Retry (`PaykitReceiptRetry`): Paykit resends the receipt itself. |
 | `payment-requests/minimum-onchain-amount.xml` | same file and journey name; on Paykit v0.2 Android checks the requester side, where Savings is offered only from the 546-sat dust limit. |
 | No matching intermediate return route | `amount-limits/custom-fee-wallet-switch.xml` is iOS-only: Custom returns through the fee picker before confirmation. Android's `setTransactionSpeed` returns directly to confirmation. |
 | `amount-limits/send-spending-after-receive.xml` | Android-only regression for stale outbound channel capacity immediately after a receipt. The shared Send2 E2E case already checks over-limit rejection on iOS. |

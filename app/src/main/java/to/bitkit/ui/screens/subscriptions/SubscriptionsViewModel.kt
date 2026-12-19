@@ -31,6 +31,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.USat
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitCreditQuestion
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -59,6 +60,9 @@ class SubscriptionsViewModel @Inject constructor(
     }
 
     val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+
+    /** A received payment Paykit credits only once the user accepts the risk of counting it twice. */
+    val creditQuestion: StateFlow<PaykitCreditQuestion?> = requests.creditQuestion
 
     private val _uiState = MutableStateFlow(SubscriptionsUiState())
     val uiState: StateFlow<SubscriptionsUiState> = _uiState.asStateFlow()
@@ -128,6 +132,17 @@ class SubscriptionsViewModel @Inject constructor(
         }
         if (current == generation.get()) _uiState.update { it.copy(hasLoaded = true) }
     }
+
+    fun acceptCredit() {
+        viewModelScope.launch {
+            runSuspendCatching { requests.acceptCredit() }.onFailure {
+                Logger.error("Failed to credit a received payment", it, context = TAG)
+                ToastEventBus.send(it)
+            }
+        }
+    }
+
+    fun dismissCredit() = requests.dismissCredit()
 
     fun dismissV01Notice() {
         _uiState.update { it.copy(showsV01Notice = false) }

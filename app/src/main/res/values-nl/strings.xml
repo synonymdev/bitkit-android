@@ -603,6 +603,10 @@
     <string name="other__update_nav_title">Update beschikbaar</string>
     <string name="other__update_text">Werk Bitkit bij naar de nieuwste versie voor nieuwe functies en bugfixes!</string>
     <string name="other__update_title">Update\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Bijschrijven</string>
+    <string name="paykit__credit_maybe_credited_text">Een ander apparaat van je heeft deze betaling mogelijk al bijgeschreven. Ook hier bijschrijven kan hem dubbel tellen.</string>
+    <string name="paykit__credit_title">Deze betaling bijschrijven?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit kan deze betaling niet als bijgeschreven markeren, dus hij kan later dubbel worden geteld.</string>
     <string name="paykit__held_list_confirm">Gebruiken</string>
     <string name="paykit__held_list_text">De betaallijst van een contact is mogelijk al opgebruikt of ingetrokken, omdat deze wallet eerdere betaalgeschiedenis mist. Toch gebruiken?</string>
     <string name="paykit__held_list_title">Betaallijst gebruiken?</string>
@@ -1367,6 +1371,9 @@
     <string name="wallet__payment_requests_section">BETAALVERZOEKEN</string>
     <string name="wallet__payment_restored_invoice">Bitkit kan niet bevestigen dat deze factuur niet is betaald voordat je je wallet herstelde. Vraag een nieuwe factuur aan.</string>
     <string name="wallet__peer_disconnected">Peer niet verbonden.</string>
+    <string name="wallet__receipt_failed">Ontvangstbewijs verzenden mislukt</string>
+    <string name="wallet__receipt_sending">Ontvangstbewijs verzenden</string>
+    <string name="wallet__receipt_sent">Ontvangstbewijs verzonden</string>
     <string name="wallet__receive">Ontvangen</string>
     <string name="wallet__receive_bitcoin">Bitcoin ontvangen</string>
     <string name="wallet__receive_bitcoin_invoice">Bitcoin-factuur</string>

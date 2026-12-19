@@ -53,6 +53,7 @@ import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.MoneyMSB
 import to.bitkit.ui.components.PaykitAmountCell
+import to.bitkit.ui.components.PaykitCreditDialog
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SecondaryButton
@@ -94,6 +95,11 @@ fun SubscriptionsScreen(
         pendingPaymentRequestCount = pendingPaymentRequestCount,
         paymentsContent = paymentsContent,
     )
+
+    val creditQuestion by viewModel.creditQuestion.collectAsStateWithLifecycle()
+    creditQuestion?.let {
+        PaykitCreditDialog(question = it, onConfirm = viewModel::acceptCredit, onDismiss = viewModel::dismissCredit)
+    }
 }
 
 @Composable

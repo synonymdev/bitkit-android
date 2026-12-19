@@ -604,6 +604,10 @@
     <string name="other__update_nav_title">Actualización Disponible</string>
     <string name="other__update_text">Por favor, ¡actualice Bitkit a la última versión para nuevas funciones y corregir errores!</string>
     <string name="other__update_title">Actualizar\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Acreditar</string>
+    <string name="paykit__credit_maybe_credited_text">Es posible que otro de tus dispositivos ya haya acreditado este pago. Acreditarlo también aquí podría contarlo dos veces.</string>
+    <string name="paykit__credit_title">¿Acreditar este pago?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit no puede marcar este pago como acreditado, por lo que podría contarse dos veces más adelante.</string>
     <string name="paykit__held_list_confirm">Usarla</string>
     <string name="paykit__held_list_text">Puede que la lista de pagos de un contacto ya se haya agotado o retirado, porque a esta cartera le falta historial de pagos anterior. ¿Usarla de todos modos?</string>
     <string name="paykit__held_list_title">¿Usar lista de pagos?</string>
@@ -1368,6 +1372,9 @@
     <string name="wallet__payment_requests_section">SOLICITUDES DE PAGO</string>
     <string name="wallet__payment_restored_invoice">Bitkit no puede confirmar que esta factura no se pagó antes de restaurar tu monedero. Solicita una nueva factura.</string>
     <string name="wallet__peer_disconnected">Par desconectado.</string>
+    <string name="wallet__receipt_failed">Error al enviar el recibo</string>
+    <string name="wallet__receipt_sending">Enviando recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive">Recibir</string>
     <string name="wallet__receive_bitcoin">Recibir Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Factura bitcoin</string>

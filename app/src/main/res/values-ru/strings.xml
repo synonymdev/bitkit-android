@@ -615,6 +615,10 @@
     <string name="other__update_nav_title">Доступно Обновление</string>
     <string name="other__update_text">Пожалуйста, обновите Bitkit до последней версии для новых функций и исправления ошибок!</string>
     <string name="other__update_title">Обновите\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Зачислить</string>
+    <string name="paykit__credit_maybe_credited_text">Другое ваше устройство, возможно, уже зачислило этот платёж. Зачисление и здесь может учесть его дважды.</string>
+    <string name="paykit__credit_title">Зачислить этот платёж?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit не может отметить этот платёж как зачисленный, поэтому позже он может быть учтён дважды.</string>
     <string name="paykit__held_list_confirm">Использовать</string>
     <string name="paykit__held_list_text">Платёжный список контакта мог быть уже израсходован или отозван, так как в этом кошельке нет более ранней истории платежей. Всё равно использовать?</string>
     <string name="paykit__held_list_title">Использовать платёжный список?</string>
@@ -1385,6 +1389,9 @@
     <string name="wallet__payment_requests_section">ЗАПРОСЫ НА ОПЛАТУ</string>
     <string name="wallet__payment_restored_invoice">Bitkit не может подтвердить, что этот счёт не был оплачен до восстановления вашего кошелька. Запросите новый счёт.</string>
     <string name="wallet__peer_disconnected">Пир отключён.</string>
+    <string name="wallet__receipt_failed">Не удалось отправить квитанцию</string>
+    <string name="wallet__receipt_sending">Отправка квитанции</string>
+    <string name="wallet__receipt_sent">Квитанция отправлена</string>
     <string name="wallet__receive">Получить</string>
     <string name="wallet__receive_bitcoin">Получить Биткоин</string>
     <string name="wallet__receive_bitcoin_invoice">Биткоин инвойс</string>

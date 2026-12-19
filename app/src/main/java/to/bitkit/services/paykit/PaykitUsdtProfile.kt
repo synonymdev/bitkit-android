@@ -77,7 +77,8 @@ object PaykitUsdtProfile {
             }.getOrNull()
         }
 
-        private val logIndex: ULong? get() = receiptLogIndex.takeIf { s -> s.all { it in '0'..'9' } }?.toULongOrNull()
+        /** The log index in decimal, as [settlementId] and core name it. */
+        val logIndex: ULong? get() = receiptLogIndex.takeIf { s -> s.all { it in '0'..'9' } }?.toULongOrNull()
 
         val json: ByteArray
             get() = JsonObject(

@@ -121,6 +121,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val backupStore = mock<PaykitWalletBackupStore>()
     private val pubkyService = mock<PubkyService>()
     private val restore = mock<PaykitWalletRestore>()
+    private val push = mock<PaykitPush>()
     private val sut = createSut(Dispatchers.IO)
 
     @get:Rule
@@ -180,6 +181,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(allowances, never()).reset()
         verify(requests, never()).reset()
         verifyBlocking(backupStore, never()) { clear() }
+        verifyBlocking(push, never()) { forget() }
         // Only the restore questions go: the reopened wallet reads them again.
         verify(restore).reset()
     }
@@ -294,6 +296,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
             usdtPreferences = Lazy { mock<UsdtPreferencesRepo>() },
             reminders = Lazy { reminders },
+            receipts = Lazy { mock<PaykitReceipts>() },
+            creditQuestions = PaykitCreditQuestions(),
             ioDispatcher = Dispatchers.Unconfined,
         )
         service = createSut(Dispatchers.IO, walletRequests)
@@ -810,6 +814,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node stop keeps push registered`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(push, never()) { unregister(any()) }
+        verifyBlocking(push, never()) { forget() }
+    }
+
+    @Test
+    fun `closing the sign-in unregisters push`() = test {
+        val wallet = runningWallet()
+
+        sut.close()
+
+        verify(push).unregister(wallet)
+    }
+
+    @Test
     fun `closing withdraws the public endpoints before the wallet shuts down`() = test {
         val wallet = runningWallet()
 
@@ -1303,8 +1327,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.close()
 
+        // Push unregisters beside the withdrawal, under the same deadline, never after it.
+        verify(push).unregister(wallet)
         verify(wallet).shutdown()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a sign-out withdraws and unregisters push, then forgets the kept token`() = test {
+        val wallet = runningWallet()
+
+        sut.forgetIdentity()
+
+        // The withdrawal and the unregistering run at once, in no set order; the forget comes after both.
+        verify(publicEndpoints).withdraw(wallet)
+        inOrder(push) {
+            verify(push).unregister(wallet)
+            verify(push).forget()
+        }
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
@@ -1437,6 +1477,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         backupStore = backupStore,
         restore = Lazy { restore },
+        push = Lazy { push },
+        receipts = Lazy { mock<PaykitReceipts>() },
         ioDispatcher = ioDispatcher,
     )
 }

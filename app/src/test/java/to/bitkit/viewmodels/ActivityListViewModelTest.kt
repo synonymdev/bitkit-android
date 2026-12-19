@@ -78,6 +78,7 @@ class ActivityListViewModelTest : BaseUnitTest() {
         settingsStore = settingsStore,
         paykitPaymentChecks = mock { on { checks } doReturn flowOf(emptyList()) },
         paykitUsdtContacts = mock { on { contacts } doReturn flowOf(emptyMap()) },
+        paykitReceipts = mock { on { statuses } doReturn flowOf(emptyMap()) },
     )
 
     @Test

@@ -781,6 +781,10 @@
     <string name="other__update_nav_title">Update Available</string>
     <string name="other__update_text">Please update Bitkit to the latest version for new features and bug fixes!</string>
     <string name="other__update_title">Update\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Credit</string>
+    <string name="paykit__credit_maybe_credited_text">Another of your devices may already have credited this payment. Crediting it here too could count it twice.</string>
+    <string name="paykit__credit_title">Credit This Payment?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit can\'t mark this payment as credited, so it could be counted twice later.</string>
     <string name="paykit__held_list_confirm">Use It</string>
     <string name="paykit__held_list_text">A contact\'s payment list may already be used up or withdrawn, as this wallet is missing earlier payment history. Use it anyway?</string>
     <string name="paykit__held_list_title">Use Payment List?</string>
@@ -1720,6 +1724,9 @@
     <string name="wallet__payment_timeout">Payment timed out. Please try again.</string>
     <string name="wallet__payment_unknown_required_features">This Lightning invoice uses features Bitkit does not support yet.</string>
     <string name="wallet__peer_disconnected">Peer disconnected.</string>
+    <string name="wallet__receipt_failed">Receipt failed</string>
+    <string name="wallet__receipt_sending">Sending receipt</string>
+    <string name="wallet__receipt_sent">Receipt sent</string>
     <string name="wallet__receive">Receive</string>
     <string name="wallet__receive_bitcoin">Receive Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Bitcoin invoice</string>

@@ -603,6 +603,10 @@
     <string name="other__update_nav_title">تحديث متاح</string>
     <string name="other__update_text">يرجى تحديث Bitkit إلى أحدث إصدار للحصول على ميزات جديدة وإصلاحات!</string>
     <string name="other__update_title">تحديث\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">إضافة</string>
+    <string name="paykit__credit_maybe_credited_text">ربما أضاف جهاز آخر من أجهزتك هذه الدفعة إلى الرصيد بالفعل. إضافتها هنا أيضاً قد تحتسبها مرتين.</string>
+    <string name="paykit__credit_title">هل تريد إضافة هذه الدفعة إلى الرصيد؟</string>
+    <string name="paykit__credit_unmarked_text">لا يستطيع Bitkit وضع علامة على هذه الدفعة بأنها أضيفت إلى الرصيد، لذا قد تُحتسب مرتين لاحقاً.</string>
     <string name="paykit__held_list_confirm">استخدامها</string>
     <string name="paykit__held_list_text">ربما استُنفدت قائمة الدفع الخاصة بجهة اتصال أو سُحبت، لأن هذه المحفظة تفتقد سجل مدفوعات سابقًا. هل تريد استخدامها على أي حال؟</string>
     <string name="paykit__held_list_title">استخدام قائمة الدفع؟</string>
@@ -1354,6 +1358,9 @@
     <string name="wallet__payment_requests_section">طلبات الدفع</string>
     <string name="wallet__payment_restored_invoice">لا يستطيع Bitkit التأكد من أن هذه الفاتورة لم تُدفع قبل استعادة محفظتك. يرجى طلب فاتورة جديدة.</string>
     <string name="wallet__peer_disconnected">انقطع اتصال النظير.</string>
+    <string name="wallet__receipt_failed">فشل إرسال الإيصال</string>
+    <string name="wallet__receipt_sending">جارٍ إرسال الإيصال</string>
+    <string name="wallet__receipt_sent">تم إرسال الإيصال</string>
     <string name="wallet__receive">استلام</string>
     <string name="wallet__receive_bitcoin">استلام Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">فاتورة Bitcoin</string>

@@ -55,6 +55,7 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PaykitAmountCell
+import to.bitkit.ui.components.PaykitCreditDialog
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SecondaryButton
@@ -90,6 +91,11 @@ fun PaymentRequestsScreen(
         onRequestPayment = onRequestPayment,
         onSubscription = onSubscription,
     )
+
+    val creditQuestion by viewModel.creditQuestion.collectAsStateWithLifecycle()
+    creditQuestion?.let {
+        PaykitCreditDialog(question = it, onConfirm = viewModel::acceptCredit, onDismiss = viewModel::dismissCredit)
+    }
 }
 
 /** The payment requests list and its Request Payment button, as Subscriptions' Payments tab shows them. */
