@@ -13,6 +13,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -83,6 +84,26 @@ class AddContactViewModelTest : BaseUnitTest() {
 
         assertEquals(profile, sut.uiState.value.fetchedProfile)
         assertNull(sut.uiState.value.error)
+    }
+
+    @Test
+    fun `a relaunch onto the screen checks the key only once the repository has initialized`() = test {
+        val initialized = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY))
+            .thenReturn(Result.success(PubkyProfile.placeholder(TEST_PUBLIC_KEY)))
+
+        val sut = createSut()
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).fetchContactProfile(any())
+        assertTrue(sut.uiState.value.isLoading)
+
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo).fetchContactProfile(TEST_PUBLIC_KEY)
+        assertFalse(sut.uiState.value.isLoading)
     }
 
     @Test

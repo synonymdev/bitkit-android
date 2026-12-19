@@ -64,6 +64,8 @@ class AddContactViewModel @Inject constructor(
                     publicKeyInput = publicKey,
                 )
             }
+            // A relaunch onto this screen checks the key against the identity and contacts only once restored.
+            pubkyRepo.awaitInitialization()
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
                     currentCoroutineContext().ensureActive()
