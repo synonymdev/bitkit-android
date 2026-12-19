@@ -44,7 +44,6 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.USat
 import to.bitkit.models.safe
 import to.bitkit.repositories.CurrencyRepo
-import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.UsdtSelfSendError
@@ -106,12 +105,6 @@ class UsdtViewModel @Inject constructor(
         SharingStarted.WhileSubscribed(5000),
         SettingsData(hideBalance = true)
     )
-    var sendPayment: (suspend (UsdtQuote) -> Unit)? = null
-        set(value) {
-            if (value != null) requiresPaymentContext = true
-            field = value
-        }
-    private var requiresPaymentContext = false
     private val _state = MutableStateFlow(UsdtSendState())
     private var maximumQuote: UsdtQuote? = null
     private var preparedQuote: PreparedQuote? = null
@@ -459,11 +452,10 @@ class UsdtViewModel @Inject constructor(
     )
 
     /**
-     * Whether Spending can pay [recipient] on [destination]: never for a Paykit payment, which settles with a proof an
-     * Orchestra delivery can't give, and only while Spark can send and a route pays that network.
+     * Whether Spending can pay [recipient] on [destination]: only while Spark can send and a route pays that network.
      */
     private suspend fun canPayFromSpending(recipient: String, destination: UsdtDestination): Boolean {
-        if (requiresPaymentContext || !sparkRepo.canPayUsdt()) return false
+        if (!sparkRepo.canPayUsdt()) return false
         return spendingRoute(recipient, destination) != null
     }
 
@@ -672,9 +664,7 @@ class UsdtViewModel @Inject constructor(
         runSuspendCatching {
             // A payment from Spending whose outcome is unknown may already pay this recipient.
             sparkRepo.heldUsdtSend(quote.recipient)?.let { throw it }
-            val payment = sendPayment
-            if (requiresPaymentContext && payment == null) throw PaykitPaymentRequestError.RequestUnavailable
-            if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
+            repo.send(quote).getOrThrow()
         }
             .onSuccess {
                 _state.update { it.copy(submitted = true) }
@@ -792,8 +782,6 @@ internal val UsdtSpendingPayment.isSettled: Boolean
 internal fun Throwable.messageResource(): Int = when (this) {
     is UsdtSpendingError -> messageResource()
     is PaykitAmountError -> messageResource()
-    is PaykitPaymentRequestError.RequestExpired -> R.string.wallet__payment_request_expired
-    is PaykitPaymentRequestError -> R.string.wallet__payment_request_unavailable
     is UsdtSelfSendError -> R.string.usdt__error_self_send
     is UsdtException.NotConfigured -> R.string.usdt__error_configuration
     is UsdtException.InvalidAmount -> R.string.usdt__error_amount

@@ -1,0 +1,240 @@
+package to.bitkit.data.paykit
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteFullException
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.StoreEntry
+import com.synonym.paykit.StoreWrite
+import com.synonym.paykit.WalletStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import to.bitkit.data.keychain.AndroidKeyStore
+import to.bitkit.env.Env
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.security.MessageDigest
+import java.util.Locale
+import javax.crypto.AEADBadTagException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Seals each stored value to this device, so a copied store can't be read anywhere else. */
+interface PaykitStoreCipher {
+    fun seal(data: ByteArray): ByteArray
+    fun open(data: ByteArray): ByteArray
+    fun forget()
+}
+
+class KeystorePaykitStoreCipher : PaykitStoreCipher {
+    companion object {
+        private const val ALIAS = "paykit-store"
+    }
+
+    private val keyStore by lazy { AndroidKeyStore(alias = ALIAS, isStrongBoxPreferred = false) }
+
+    override fun seal(data: ByteArray): ByteArray = keyStore.encrypt(data)
+
+    override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
+
+    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept. Without a key
+    // there is nothing to forget, and none is made.
+    override fun forget() {
+        if (AndroidKeyStore.containsAlias(ALIAS)) keyStore.resetEncryptionKey()
+    }
+}
+
+/**
+ * Paykit's device store: SQLite under `noBackupFilesDir`, so system backups never carry it, with every value sealed by
+ * a Keystore key that never leaves the device. Each namespace has one writer across threads and processes: the owner
+ * holds a file lock, which the system drops when its process ends.
+ */
+@Singleton
+class PaykitWalletStore internal constructor(
+    private val directory: File,
+    private val cipher: PaykitStoreCipher,
+) : WalletStore {
+    companion object {
+        private const val DATABASE = "paykit.sqlite"
+        private const val ENTRIES = "entries"
+        private const val SCHEMA = "CREATE TABLE IF NOT EXISTS $ENTRIES " +
+            "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
+
+        /** How long a write waits for another namespace's or process's commit before it fails as busy. */
+        private const val BUSY_TIMEOUT_MS = 5000
+    }
+
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        directory = File(context.noBackupFilesDir, "paykit/${Env.network.name.lowercase(Locale.ROOT)}"),
+        cipher = KeystorePaykitStoreCipher(),
+    )
+
+    private class Writer(val owner: ByteArray, val lock: FileLock)
+
+    private val writers = mutableMapOf<String, Writer>()
+    private var openDatabase: SQLiteDatabase? = null
+
+    /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
+    val exists: Boolean get() = File(directory, DATABASE).exists()
+
+    // Reads hold the store's lock too, so a wipe never closes the database under one or a read reopens it after.
+    @Synchronized
+    override fun get(namespace: String, key: ByteArray): ByteArray? = storageCall {
+        database().rawQuery(
+            "SELECT value FROM $ENTRIES WHERE namespace = ? AND key = ${key.toBlobLiteral()}",
+            arrayOf(namespace),
+        ).use { if (it.moveToFirst()) unseal(namespace, key, it.getBlob(0)) else null }
+    }
+
+    @Synchronized
+    override fun scan(namespace: String, prefix: ByteArray, after: ByteArray?, limit: UInt): List<StoreEntry> =
+        storageCall {
+            val prefixHex = prefix.toHexKey()
+            // Without a start key every key counts, the empty key too.
+            val afterClause = if (after == null) "" else "AND hex(key) > ? "
+            val args = listOfNotNull(namespace, prefixHex.length.toString(), prefixHex, after?.toHexKey(), "$limit")
+            database().rawQuery(
+                "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ? " +
+                    "${afterClause}ORDER BY key LIMIT ?",
+                args.toTypedArray(),
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val key = cursor.getBlob(0)
+                        add(StoreEntry(key, unseal(namespace, key, cursor.getBlob(1))))
+                    }
+                }
+            }
+        }
+
+    @Synchronized
+    override fun acquire(namespace: String, owner: ByteArray): Boolean {
+        writers[namespace]?.let { return it.owner.contentEquals(owner) }
+        val lock = storageCall {
+            directory.mkdirs()
+            // Hashed, so a long namespace still names a file the system accepts.
+            val lockName = MessageDigest.getInstance("SHA-256").digest(namespace.encodeToByteArray()).toHexKey()
+            val channel = RandomAccessFile(File(directory, "$lockName.lock"), "rw")
+                .channel
+            val lock = runCatching { channel.tryLock() }.getOrElse {
+                if (it !is OverlappingFileLockException) {
+                    channel.close()
+                    throw it
+                }
+                null
+            }
+            lock ?: channel.close()
+            lock
+        } ?: return false
+        writers[namespace] = Writer(owner.copyOf(), lock)
+        return true
+    }
+
+    @Synchronized
+    override fun release(namespace: String, owner: ByteArray) {
+        val writer = writers[namespace]?.takeIf { it.owner.contentEquals(owner) } ?: return
+        // Removed first: a close that fails leaves no writer behind that would refuse the next acquire.
+        writers.remove(namespace)
+        storageCall { writer.lock.channel().close() }
+    }
+
+    @Synchronized
+    override fun commitIf(namespace: String, owner: ByteArray, writes: List<StoreWrite>): Boolean {
+        val writer = writers[namespace] ?: return false
+        if (!writer.owner.contentEquals(owner) || !writer.lock.isValid) return false
+        val db = storageCall { database().apply { beginTransaction() } }
+        runCatching {
+            writes.forEach { apply(db, namespace, it) }
+            db.setTransactionSuccessful()
+        }.onFailure {
+            // The transaction rolls back, so nothing applied.
+            runCatching { db.endTransaction() }
+            if (it is SQLiteFullException) throw StorageException.Full()
+            if (it is SQLiteDatabaseCorruptException) throw StorageException.Corrupt()
+            throw StorageException.Unavailable()
+        }
+        runCatching { db.endTransaction() }.onFailure { throw StorageException.Unknown() }
+        return true
+    }
+
+    /** Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. */
+    @Synchronized
+    fun delete() {
+        writers.values.forEach { runCatching { it.lock.channel().close() } }
+        writers.clear()
+        openDatabase?.close()
+        openDatabase = null
+        directory.deleteRecursively()
+        cipher.forget()
+    }
+
+    @Synchronized
+    private fun database(): SQLiteDatabase = openDatabase ?: run {
+        directory.mkdirs()
+        val db = SQLiteDatabase.openOrCreateDatabase(File(directory, DATABASE), null)
+        runCatching {
+            // Every namespace and process shares this file. A PRAGMA that returns a row runs as a query.
+            db.rawQuery("PRAGMA busy_timeout = $BUSY_TIMEOUT_MS", null).use { it.moveToFirst() }
+            db.execSQL(SCHEMA)
+            db.execSQL("PRAGMA synchronous = FULL")
+        }.onFailure {
+            db.close()
+            throw it
+        }
+        db.also { openDatabase = it }
+    }
+
+    private fun apply(db: SQLiteDatabase, namespace: String, write: StoreWrite) {
+        when (write) {
+            is StoreWrite.Put -> db.execSQL(
+                "INSERT OR REPLACE INTO $ENTRIES (namespace, key, value) VALUES (?, ?, ?)",
+                arrayOf(namespace, write.key, cipher.seal(header(namespace, write.key) + write.value)),
+            )
+
+            is StoreWrite.Delete -> db.execSQL(
+                "DELETE FROM $ENTRIES WHERE namespace = ? AND key = ${write.key.toBlobLiteral()}",
+                arrayOf(namespace),
+            )
+
+            is StoreWrite.DeletePrefix -> db.execSQL(
+                "DELETE FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ?",
+                arrayOf<Any>(namespace, write.prefix.size * 2, write.prefix.toHexKey()),
+            )
+        }
+    }
+
+    // Each sealed value names its namespace and key, so a row moved to another namespace or key reads as corrupt.
+    private fun header(namespace: String, key: ByteArray): ByteArray {
+        val name = namespace.encodeToByteArray()
+        return name.size.toBytes() + name + key.size.toBytes() + key
+    }
+
+    private fun unseal(namespace: String, key: ByteArray, sealed: ByteArray): ByteArray {
+        val opened = runCatching { cipher.open(sealed) }.getOrElse {
+            // Only a value that fails authentication, or is too short to hold one, is corrupt; a Keystore that
+            // fails now may work later.
+            if (it is AEADBadTagException || it is IndexOutOfBoundsException) throw StorageException.Corrupt()
+            throw StorageException.Unavailable()
+        }
+        val header = header(namespace, key)
+        if (opened.size < header.size || !opened.copyOfRange(0, header.size).contentEquals(header)) {
+            throw StorageException.Corrupt()
+        }
+        return opened.copyOfRange(header.size, opened.size)
+    }
+
+    private inline fun <T> storageCall(block: () -> T): T = runCatching(block).getOrElse {
+        if (it is StorageException) throw it
+        if (it is SQLiteDatabaseCorruptException) throw StorageException.Corrupt()
+        throw StorageException.Unavailable()
+    }
+}
+
+private fun ByteArray.toHexKey(): String = joinToString("") { "%02X".format(it) }
+
+private fun ByteArray.toBlobLiteral(): String = "X'${toHexKey()}'"
+
+private fun Int.toBytes(): ByteArray = ByteArray(Int.SIZE_BYTES) { (this shr (8 * (Int.SIZE_BYTES - 1 - it))).toByte() }

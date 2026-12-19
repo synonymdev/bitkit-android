@@ -30,7 +30,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import to.bitkit.R
 import to.bitkit.ext.scopedId
-import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Caption13Up
@@ -59,7 +58,6 @@ fun ActivityListGrouped(
     onAllActivityButtonClick: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(top = 20.dp),
     activityTestTagPrefix: String = "Activity",
-    showContactAvatar: Boolean = true,
     hardwareIds: ImmutableSet<String> = persistentSetOf(),
     titleProvider: @Composable (Activity) -> String? = { null },
     usdtItems: ImmutableList<UsdtTransfer> = persistentListOf(),
@@ -117,13 +115,12 @@ fun ActivityListGrouped(
                                         placementSpec = tween(durationMillis = 300)
                                     )
                             ) {
-                                ActivityContactRow(
+                                ActivityItemRow(
                                     item,
                                     onActivityItemClick,
                                     "$activityTestTagPrefix-$index",
                                     titleProvider(item),
                                     hardwareIds,
-                                    showContactAvatar
                                 )
                                 if (index < groupedItems.lastIndex) {
                                     VerticalSpacer(16.dp)
@@ -165,24 +162,19 @@ fun ActivityListGrouped(
 }
 
 @Composable
-private fun ActivityContactRow(
+private fun ActivityItemRow(
     item: Activity,
     onClick: (Activity) -> Unit,
     testTag: String,
     title: String?,
     hardwareIds: ImmutableSet<String>,
-    showContactAvatar: Boolean,
 ) {
-    val contacts by activityListViewModel?.contacts?.collectAsStateWithLifecycle() ?: remember {
-        mutableStateOf(persistentListOf())
-    }
     ActivityRow(
         item = item,
         onClick = onClick,
         testTag = testTag,
-        title = title ?: contactActivityTitle(item, contacts),
+        title = title,
         isHardware = item.scopedId() in hardwareIds,
-        contact = if (showContactAvatar) contactForActivity(item, contacts) else null
     )
 }
 

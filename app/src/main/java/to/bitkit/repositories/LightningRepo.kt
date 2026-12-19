@@ -823,7 +823,7 @@ class LightningRepo @Inject constructor(
                 )
                 val attempt = observed ?: onchainSendAttemptStore.current()
                 if (attempt != null && attempt.txid.equals(observedTxid, ignoreCase = true) &&
-                    attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.requestId == null
+                    attempt.hasPositiveEvidence && !attempt.localFollowupComplete
                 ) {
                     finishOnchainSendLocally(attempt)
                     onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -2984,7 +2984,7 @@ class LightningRepo @Inject constructor(
                 delay(1.seconds)
                 if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
                 val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
-                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete || attempt.requestId != null) {
+                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete) {
                     return@launch
                 }
                 completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
@@ -2995,9 +2995,8 @@ class LightningRepo @Inject constructor(
 
     suspend fun completeAcceptedOrdinaryFollowup(txid: String) {
         val attempt = onchainSendAttemptStore.current()
-        if (attempt != null && attempt.requestId == null &&
-            attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence
-        ) {
+        // A Paykit v0.1 request's proof is no longer sent, so its accepted send finishes like an ordinary one.
+        if (attempt != null && attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence) {
             runSuspendCatching {
                 finishOnchainSendLocally(attempt)
                 onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -3098,9 +3097,56 @@ class LightningRepo @Inject constructor(
         removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
     ): Boolean = onchainSendAttemptStore.abandonUnbroadcast(expected, removeOriginalProof)
 
-    suspend fun releaseInterruptedShopPreparation(
-        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
-    ): Boolean = onchainSendAttemptStore.releaseInterruptedShopPreparation(removeOriginalProof)
+    /** Whether [attempt] pays a Spark exit's funding address, current or earlier, or the exit cannot be read. */
+    suspend fun isSparkExitFunding(attempt: OnchainSendAttempt): Boolean = withContext(bgDispatcher) {
+        SparkExitFundingRelease.isFundingOfStoredExit(attempt)
+    }
+
+    /** Whether the order, request or exit [attempt] pays has ended, so its unconfirmed send may be released. */
+    suspend fun onchainSendHasEnded(attempt: OnchainSendAttempt): Boolean = withContext(bgDispatcher) {
+        SparkExitFundingRelease.hasEnded(attempt)
+    }
+
+    /**
+     * Releases [attempt] once the order or Spark exit it pays has ended and none of its transactions reached the
+     * network: it sends its coins back to the wallet, after [approveRelease] approves the release receipt.
+     */
+    suspend fun releaseEndedOnchainSend(
+        attempt: OnchainSendAttempt,
+        approveRelease: suspend (OnchainPreparedReceipt) -> Unit,
+    ): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            if (!SparkExitFundingRelease.hasEnded(attempt)) throw OnchainSendAbandonRefusedError(requestOpen = true)
+            val pendingRelease = attempt.releaseTxid
+            if (pendingRelease != null && walletKnowsTransaction(pendingRelease)) {
+                return@runSuspendCatching finishRelease(attempt)
+            }
+            if (!onchainCandidatesNeverReachedNetwork(attempt)) {
+                throw OnchainSendAbandonRefusedError(requestOpen = false)
+            }
+            // Approve before anything changes, so a release cut short can still finish.
+            val approved = if (attempt.releaseApproved) attempt else approveOnchainRelease(attempt)
+            approved ?: throw OnchainSendBlockedError(attempt)
+            // A coin is already spent: an earlier release or another transaction made the original unconfirmable.
+            if (originalCoinSpentElsewhere(approved)) return@runSuspendCatching finishRelease(approved)
+            val prepared = prepareRelease(approved)
+            check(releaseOutbids(prepared.receipt, approved))
+            approveRelease(prepared.receipt)
+            val recorded = recordOnchainRelease(approved, prepared.receipt.txid)
+                ?: throw OnchainSendBlockedError(attempt)
+            when (prepared.broadcast()) {
+                is OnchainSendOutcome.Accepted -> finishRelease(recorded)
+                // A conflicting candidate may be in a mempool; keep the guard until a sync resolves it.
+                is OnchainSendOutcome.Rejected -> throw OnchainSendAbandonRefusedError(requestOpen = false)
+                is OnchainSendOutcome.Unknown -> throw OnchainSendAbandonPendingError()
+            }
+        }
+    }
+
+    private suspend fun finishRelease(attempt: OnchainSendAttempt) {
+        if (!abandonUnbroadcastOnchainSend(attempt) { true }) throw OnchainSendBlockedError(attempt)
+        Logger.info("Released on-chain payment '${attempt.txid}' through '${attempt.releaseTxid}'", context = TAG)
+    }
 
     suspend fun finishAcceptedShopActivity(requestId: PaykitPaymentRequestId, txid: String) {
         val attempt = onchainSendAttemptStore.current()

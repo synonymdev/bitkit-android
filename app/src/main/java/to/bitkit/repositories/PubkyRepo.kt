@@ -4,13 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.graphics.scale
 import coil3.ImageLoader
-import com.synonym.paykit.ContactRecord
-import com.synonym.paykit.ContactUpdate
-import com.synonym.paykit.PaykitException
-import com.synonym.paykit.ProfileResolution
-import com.synonym.paykit.PubkyAuthCompanionClaim
-import com.synonym.paykit.PubkyProfileSnapshot
-import com.synonym.paykit.PubkyProfileUpdate
+import com.synonym.bitkitcore.PubkyAuthCompanionClaim
+import com.synonym.bitkitcore.PubkyProfileSnapshot
+import com.synonym.bitkitcore.PubkyProfileUpdate
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.post
@@ -18,17 +14,12 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,9 +29,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,17 +39,14 @@ import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
-import to.bitkit.data.hasPaykitState
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.paykitDisabled
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
-import to.bitkit.ext.isPaykitIdentityError
-import to.bitkit.ext.isPaykitStateFromNewerVersion
-import to.bitkit.ext.isPaykitTemporarilyUnavailable
-import to.bitkit.ext.nowMs
+import to.bitkit.ext.isPubkyConcurrentUpdate
+import to.bitkit.ext.isPubkyIdentityError
+import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
@@ -69,7 +54,6 @@ import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
-import to.bitkit.models.PubkyModerationBot
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkyProfileLink
@@ -80,9 +64,8 @@ import to.bitkit.models.isSocialV1WebUri
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
-import to.bitkit.services.PaykitReadLane
-import to.bitkit.services.PaykitReadTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
@@ -90,36 +73,25 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.min
-import kotlin.time.Clock
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.ExperimentalTime
-import com.synonym.paykit.PubkyProfileLink as SdkPubkyProfileLink
-
-sealed class PubkyContactError(message: String) : AppError(message) {
-    data object AlreadyExists : PubkyContactError("Contact already exists")
-    data object CannotAddSelf : PubkyContactError("Cannot add your own pubky as a contact")
-    data object InvalidFormat : PubkyContactError("Invalid pubky key format")
-    data object ActiveSubscription : PubkyContactError("Contact has an active subscription")
-    data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
-}
+import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
 
 /**
- * One sign-in of a Pubky identity. Work the user starts in it, such as a contact edit that first waits for a profile
- * lookup, checks [PubkyRepo.isCurrent] before it writes, so it stops once that identity signs out or the next sign-in
- * starts. Every sign-in starts a new one, even when it signs in the same identity again. Adopting a Ring identity ends
- * the current one before it installs the adopted session, so an adoption that fails at sign-in ends it too. Restoring
- * or refreshing the session of the identity already signed in keeps it. It holds no secret.
+ * One sign-in of a Pubky identity. Work the user starts in it, such as a profile edit, checks [PubkyRepo.isCurrent]
+ * before it writes, so it stops once that identity signs out or the next sign-in starts. Every sign-in starts a new
+ * one, even when it signs in the same identity again. A Ring identity is adopted only with no identity in the app, so
+ * its sign-in follows none. Restoring or refreshing the session of the identity already signed in keeps it. It holds no
+ * secret.
  */
-class PubkySignIn internal constructor(val publicKey: String, internal val generation: Long)
+class PubkySignIn internal constructor(val publicKey: String, internal val generation: Long) {
+    override fun equals(other: Any?): Boolean =
+        other is PubkySignIn && other.publicKey == publicKey && other.generation == generation
 
-private fun Throwable.hasCause(error: AppError): Boolean =
-    generateSequence(this) { it.cause }.any { it == error }
-
-private fun Throwable.isPaykitReadTimeout(): Boolean =
-    generateSequence(this) { it.cause }.any { it is PaykitReadTimeoutError }
+    override fun hashCode(): Int = 31 * publicKey.hashCode() + generation.hashCode()
+}
 
 data object PubkyAlreadySignedInError : AppError("Already signed in")
 
@@ -127,7 +99,8 @@ data object PubkyIdentityUnavailableError : AppError("Pubky identity is not avai
 
 /**
  * The profile an edit starts from and the pubky.app revision it was read at; null when none exists yet. [tagsUnread] is
- * set when the Paykit copy could not be read, so the profile's tags are not the stored ones and a save keeps those.
+ * set when Bitkit's profile copy could not be read, so the profile's tags are not the stored ones and a save keeps
+ * those.
  */
 data class ProfileEditBase(val profile: PubkyProfile?, val revision: String?, val tagsUnread: Boolean = false)
 
@@ -173,7 +146,6 @@ enum class PubkyIdentityReadiness {
     Unavailable,
 }
 
-@OptIn(ExperimentalTime::class)
 @Singleton
 class PubkyRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -185,7 +157,7 @@ class PubkyRepo @Inject constructor(
     private val pubkyStore: PubkyStore,
     private val settingsStore: SettingsStore,
     private val httpClient: HttpClient,
-    private val clock: Clock,
+    private val paykitWalletService: PaykitWalletService,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -194,25 +166,13 @@ class PubkyRepo @Inject constructor(
         private const val AVATAR_MAX_SIZE = 400
         private const val AVATAR_QUALITY = 80
 
-        /** Longest one follow's profile read in the import preview may run once it has a read slot. */
-        internal val IMPORT_FOLLOW_LOOKUP_TIMEOUT = 10.seconds
-
-        /** How long a contact profile resolved in this session is shown without being looked up again. */
-        internal val CONTACT_PROFILE_FRESHNESS = 10.minutes
-
-        /** Shortest time between two contact list updates of a background profile refresh. */
-        internal val CONTACT_REFRESH_BATCH_WINDOW = 300.milliseconds
-
-        /** Delay before retrying a contact observation deferred by payment review or submission. */
-        private val CONTACT_LOAD_RETRY_INTERVAL = 500.milliseconds
-
         /** Maximum automatic restore attempts during one foreground recovery window. */
         private const val DEFERRED_RESTORE_ATTEMPTS = 8
 
         /** Delay after a deferred restore before another attempt may begin. */
         private val DEFERRED_RESTORE_INTERVAL = 5.seconds
 
-        // pubky.app profile limits (pubky-app-specs), applied when moving a Bitkit profile there.
+        // pubky.app profile limits (pubky-app-specs), applied to a profile written without a base.
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
         private const val PUBKY_APP_BIO_MAX_LENGTH = 160
         private const val PUBKY_APP_LINKS_MAX_COUNT = 5
@@ -221,6 +181,10 @@ class PubkyRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val serviceInitializeMutex = Mutex()
     private val initializeMutex = Mutex()
+
+    // Set through a Ring adoption, its rollback included, so nothing outside it acts on its sign-in meanwhile.
+    @Volatile
+    private var isAdoptingRingIdentity = false
     private val deferredRestoreMutex = Mutex()
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
@@ -229,17 +193,7 @@ class PubkyRepo @Inject constructor(
     private val completedProfileLoadVersion = AtomicLong()
     private var completedProfileSignInGeneration = -1L
     private var completedProfileWriteGeneration = -1L
-    private val loadContactsMutex = Mutex()
-    private var contactRefresh: Pair<PubkySignIn, Deferred<Boolean>>? = null
-    private var contactRefreshWaiters = 0
-    private val contactsLock = Any()
-    private var contactsRevision = 0L
-    private val sessionContactProfiles = mutableMapOf<String, SessionContactProfile>()
-    private var sessionContactProfilesOwner: String? = null
-    private var contactProfileRefresh: ContactProfileRefresh? = null
-    private val contactScreenLookups = mutableMapOf<String, Job>()
     private val adoptedSourceCheckMutex = Mutex()
-    private val adoptionMutex = Mutex()
     private val profileWriteGeneration = AtomicLong(0L)
     private val profileStateLock = Any()
 
@@ -248,12 +202,12 @@ class PubkyRepo @Inject constructor(
     private val profileWriteMutex = Mutex()
     private val profileDeletionGeneration = AtomicLong(0L)
 
-    // Moved on when a save starts and when it ends. A load writes the Paykit copy back only when no save runs and none
-    // ran since it read the copy, so it never writes back tags a save replaced.
+    // Moved on when a save starts and when it ends. A load writes Bitkit's profile copy back only when no save runs and
+    // none ran since it read the copy, so it never writes back tags a save replaced.
     private val profileSaveEpoch = AtomicLong(0L)
     private val profileSavesRunning = AtomicInteger(0)
 
-    // Orders each save's Paykit copy write after the one an earlier save left running.
+    // Orders each save's profile copy write after the one an earlier save left running.
     private val copyWriteOrder = Mutex()
     private var pendingCopyWrite: Job? = null
 
@@ -261,7 +215,7 @@ class PubkyRepo @Inject constructor(
     @Volatile
     private var ownProfileRevision: String? = null
 
-    /** Whether the shown tags may omit tags from the Paykit copy. */
+    /** Whether the shown tags may omit tags from Bitkit's profile copy. */
     @Volatile
     private var tagsUnavailable = false
 
@@ -272,9 +226,6 @@ class PubkyRepo @Inject constructor(
     private var restoreBase: RestoreBase? = null
     private val signInGeneration = AtomicLong(0L)
     private val storedIdentityRevision = AtomicLong(0L)
-
-    @Volatile
-    private var updatePromptIdentityRevision: Long? = null
     private val readOnlyProfileGeneration = AtomicLong(0L)
     private val readOnlyProfileLock = Any()
     private var isServiceInitialized = false
@@ -290,53 +241,22 @@ class PubkyRepo @Inject constructor(
     private val _publicKey = MutableStateFlow<String?>(null)
     val publicKey: StateFlow<String?> = _publicKey.asStateFlow()
 
+    private val _signIn = MutableStateFlow<PubkySignIn?>(null)
+
+    /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
+    val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
+
     private val _isLoadingProfile = MutableStateFlow(false)
     val isLoadingProfile: StateFlow<Boolean> = _isLoadingProfile.asStateFlow()
 
     private val _isRestoringSession = MutableStateFlow(true)
     val isRestoringSession: StateFlow<Boolean> = _isRestoringSession.asStateFlow()
 
-    private val _contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
-    val contacts: StateFlow<List<PubkyProfile>> = _contacts.asStateFlow()
-
-    private val _contactsLoadVersion = MutableStateFlow(0L)
-    val contactsLoadVersion: StateFlow<Long> = _contactsLoadVersion.asStateFlow()
-
-    private val _contactsLoadCompletionVersion = MutableStateFlow(0L)
-    val contactsLoadCompletionVersion: StateFlow<Long> = _contactsLoadCompletionVersion.asStateFlow()
-
-    private val _isLoadingContacts = MutableStateFlow(false)
-    val isLoadingContacts: StateFlow<Boolean> = _isLoadingContacts.asStateFlow()
-
     private val _sessionRestorationFailed = MutableStateFlow(false)
     val sessionRestorationFailed: StateFlow<Boolean> = _sessionRestorationFailed.asStateFlow()
 
-    private val _sessionRestorationNeedsUpdate = MutableStateFlow(false)
-    val sessionRestorationNeedsUpdate: StateFlow<Boolean> = _sessionRestorationNeedsUpdate.asStateFlow()
-
-    private val _restorationNeedsUpdate = MutableStateFlow(false)
-
-    /** Stays set after the one-time prompt, so Profile can show why retrying does not help. */
-    val restorationNeedsUpdate: StateFlow<Boolean> = _restorationNeedsUpdate.asStateFlow()
-
     private val _adoptedSourceLost = MutableStateFlow(false)
     val adoptedSourceLost: StateFlow<Boolean> = _adoptedSourceLost.asStateFlow()
-
-    private val _pendingImportProfile = MutableStateFlow<PubkyProfile?>(null)
-    val pendingImportProfile: StateFlow<PubkyProfile?> = _pendingImportProfile.asStateFlow()
-
-    private val _pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
-    val pendingImportContacts: StateFlow<List<PubkyProfile>> = _pendingImportContacts.asStateFlow()
-
-    private val activeContactImports = MutableStateFlow(0)
-    val isImportingContacts: StateFlow<Boolean> = activeContactImports.map { it > 0 }
-        .stateIn(scope, SharingStarted.Eagerly, false)
-
-    private val _contactImportVersion = MutableStateFlow(0L)
-    val contactImportVersion: StateFlow<Long> = _contactImportVersion.asStateFlow()
-
-    private val _contactImportFailure = MutableStateFlow<Throwable?>(null)
-    val contactImportFailure: StateFlow<Throwable?> = _contactImportFailure.asStateFlow()
 
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
@@ -373,65 +293,6 @@ class PubkyRepo @Inject constructor(
         data class Restored(val publicKey: String) : InitResult
         data object RestorationFailed : InitResult
         data object RestorationDeferred : InitResult
-        data object RestorationNeedsUpdate : InitResult
-    }
-
-    private data class SavedContact(
-        val profile: PubkyProfile,
-        val label: String?,
-        val needsRefresh: Boolean,
-        val showsLabelOnly: Boolean = false,
-    )
-
-    private class SessionContactProfile(val profile: PubkyProfile, private val resolvedAtMillis: Long) {
-        fun isFresh(now: Long): Boolean =
-            now - resolvedAtMillis in 0 until CONTACT_PROFILE_FRESHNESS.inWholeMilliseconds
-    }
-
-    private class RefreshedContact(val contact: SavedContact, val profile: PubkyProfile)
-
-    private class ContactProfileRefresh(
-        val owner: String,
-        contacts: List<SavedContact>,
-        scope: CoroutineScope,
-        lookUp: suspend (ContactProfileRefresh, SavedContact) -> Unit,
-        onFinished: (ContactProfileRefresh) -> Unit,
-    ) {
-        private val keys = contacts.mapTo(mutableSetOf()) { it.profile.publicKey }
-        private val labelOnly = contacts.filter { it.showsLabelOnly }.associateBy { it.profile.publicKey }
-
-        val job = SupervisorJob(scope.coroutineContext.job)
-
-        val refreshScope = CoroutineScope(scope.coroutineContext + job)
-        val pendingResults = mutableMapOf<String, RefreshedContact>()
-        var scheduledApply: Job? = null
-        private val bulkLookups = contacts.associate {
-            it.profile.publicKey to refreshScope.launch(start = CoroutineStart.LAZY) {
-                lookUp(this@ContactProfileRefresh, it)
-            }
-        }
-        private val finish = refreshScope.launch(start = CoroutineStart.LAZY) {
-            bulkLookups.values.joinAll()
-            onFinished(this@ContactProfileRefresh)
-        }
-
-        fun start() {
-            bulkLookups.values.forEach { it.start() }
-            finish.start()
-            job.complete()
-        }
-
-        fun covers(other: ContactProfileRefresh): Boolean =
-            job.isActive && owner == other.owner && keys.containsAll(other.keys)
-
-        fun takeOver(owner: String, publicKey: String, isShown: (SavedContact) -> Boolean): SavedContact? {
-            if (this.owner != owner) return null
-            val contact = labelOnly[publicKey]?.takeIf(isShown) ?: return null
-            val bulkLookup = bulkLookups.getValue(publicKey).takeUnless { it.isCompleted || it.isCancelled }
-                ?: return null
-            bulkLookup.cancel()
-            return contact
-        }
     }
 
     private val initializationReady = CompletableDeferred<Unit>()
@@ -446,6 +307,42 @@ class PubkyRepo @Inject constructor(
 
     suspend fun awaitInitialization() = withContext(ioDispatcher) {
         initializationReady.await()
+    }
+
+    private suspend fun <T> withInitializedLock(block: suspend () -> T): T {
+        // Startup restoring the saved session after an identity change would undo it, so the change waits for it.
+        awaitInitialization()
+        return initializeMutex.withLock { withContext(InitializeLockHeld()) { block() } }
+    }
+
+    // Marks work under the initialize lock, so a session refresh it reaches runs in place instead of waiting on itself.
+    private class InitializeLockHeld : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<InitializeLockHeld>
+    }
+
+    // A Ring adoption's own profile load: an identity error gets no refresh, and fails the adoption instead.
+    private class NoSessionRefresh : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<NoSessionRefresh>
+
+        @Volatile
+        var isRefused = false
+    }
+
+    /**
+     * Gives the signed-in identity's session the Paykit Dispatch paths, for Paykit self-enrollment. Signs in only while
+     * [isCurrent] holds, checked under the lock every sign-out and reset clears the identity under.
+     */
+    suspend fun ensureDispatchSession(
+        secretKeyHex: String,
+        isCurrent: () -> Boolean,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        withInitializedLock {
+            if (!isCurrent()) return@withInitializedLock Result.success(Unit)
+            runSuspendCatching {
+                // The session is in the backup, so a replaced one is backed up again.
+                if (pubkyService.ensureDispatchSession(secretKeyHex)) notifyBackupStateChanged()
+            }
+        }
     }
 
     suspend fun republishIdentityIfNeeded(): Result<Unit> = withContext(ioDispatcher) {
@@ -487,12 +384,14 @@ class PubkyRepo @Inject constructor(
      * Restoration waits for active identity work and runs in the repository scope, so cancelling the caller does not
      * interrupt it. Profile and contact loading are not awaited.
      */
-    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = withContext(ioDispatcher) {
+    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = awaitIdentity(loadData = true)
+
+    private suspend fun awaitIdentity(loadData: Boolean): PubkyIdentityReadiness = withContext(ioDispatcher) {
         awaitInitialization()
         if (_publicKey.value != null) return@withContext PubkyIdentityReadiness.Ready
         scope.async {
             val restored = restoreSession()
-            if (restored) {
+            if (restored && loadData) {
                 scope.launch { loadIdentityData() }
             }
         }.await()
@@ -504,10 +403,55 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun loadIdentityData() {
-        coroutineScope {
-            launch { loadProfile() }
-            launch { loadContacts() }
+        val signIn = currentSignIn()
+        loadProfile()
+        signIn?.let { removeLegacyPaymentEndpointsIfPending(it) }
+    }
+
+    // Once per identity after the update from Paykit v0.1, for a wallet that is never signed out or wiped.
+    // A store failure leaves the removal owed for the next launch, never failing the identity it runs for.
+    private suspend fun removeLegacyPaymentEndpointsIfPending(signIn: PubkySignIn) {
+        runSuspendCatching { removeLegacyPaymentEndpointsIfPendingOrThrow(signIn) }
+            .onFailure { Logger.warn("Failed to record Paykit v0.1 payment endpoint removal", it, context = TAG) }
+    }
+
+    private suspend fun removeLegacyPaymentEndpointsIfPendingOrThrow(signIn: PubkySignIn) {
+        val publicKey = signIn.publicKey
+        if (pubkyStore.data.first().legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
+            return
         }
+        // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.
+        if (!canRemoveLegacyEndpointsFor(signIn)) return
+        val removed = deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
+        if (!removed) return
+        pubkyStore.update {
+            if (!canRemoveLegacyEndpointsFor(signIn)) return@update it
+            it.copy(legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved + publicKey)
+        }
+    }
+
+    // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
+    // sign-in is already visible.
+    private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
+
+    /**
+     * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
+     * they are gone, false when no identity is signed in or a Ring adoption that may still roll back is under way, so
+     * nothing ran.
+     */
+    suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
+        // Only the session: a profile load would write to the homeserver, racing the wipe that called this.
+        awaitIdentity(loadData = false)
+        val signIn = currentSignIn()?.takeIf { canRemoveLegacyEndpointsFor(it) } ?: return Result.success(false)
+        return deleteLegacyPaymentEndpoints(signIn.publicKey)
+    }
+
+    // Not waiting for initialization, which runs it after restoring the session.
+    private suspend fun deleteLegacyPaymentEndpoints(publicKey: String): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            pubkyService.removeLegacyPaymentEndpoints(publicKey)
+            true
+        }.onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
     }
 
     private suspend fun restoreSession(expectedGeneration: Long? = null): Boolean {
@@ -536,7 +480,7 @@ class PubkyRepo @Inject constructor(
             val hasIdentity = hasIdentity()
             _identityRefreshVersion.update { it + 1 }
             hasIdentity && initializeSession(notifyFailure = false)
-        }.onFailure { Logger.warn("Failed to retry paykit session restoration", it, context = TAG) }
+        }.onFailure { Logger.warn("Failed to retry Pubky session restoration", it, context = TAG) }
             .getOrDefault(false)
     }
 
@@ -547,12 +491,11 @@ class PubkyRepo @Inject constructor(
             val importedSession = runSuspendCatching {
                 ensureServiceInitialized(savedSession.getOrNull())
             }.onFailure {
-                Logger.error("Failed to initialize paykit", it, context = TAG)
-                deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPaykitTemporarilyUnavailable() }
-                if (notifyFailure && it.isPaykitIdentityError() && hasSavedSession()) {
+                Logger.error("Failed to initialize Pubky", it, context = TAG)
+                deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPubkyTemporarilyUnavailable() }
+                if (notifyFailure && it.isPubkyIdentityError() && hasSavedSession()) {
                     _sessionRestorationFailed.update { true }
                 }
-                if (it.isPaykitStateFromNewerVersion()) askForUpdateOnce()
             }.getOrElse { return false }
 
             if (notifyFailure) _sessionRestorationFailed.update { false }
@@ -566,30 +509,26 @@ class PubkyRepo @Inject constructor(
                     importedSession = importedSession,
                 )
             }.onFailure {
-                Logger.error("Failed to initialize paykit", it, context = TAG)
+                Logger.error("Failed to initialize Pubky session", it, context = TAG)
             }.getOrElse { it.toFailedInitResult() }
 
             when (result) {
                 is InitResult.NoSession -> {
                     clearAuthenticatedState()
-                    Logger.debug("Found no saved paykit session", context = TAG)
+                    Logger.debug("Found no saved Pubky session", context = TAG)
                 }
                 is InitResult.Restored -> {
                     _sessionRestorationFailed.update { false }
-                    _sessionRestorationNeedsUpdate.update { false }
-                    _restorationNeedsUpdate.update { false }
-                    updatePromptIdentityRevision = null
                     continueSignIn(result.publicKey)
-                    Logger.info("Restored paykit session for '${redacted(result.publicKey)}'", context = TAG)
+                    Logger.info("Restored Pubky session for '${redacted(result.publicKey)}'", context = TAG)
                 }
-                InitResult.RestorationFailed, InitResult.RestorationDeferred, InitResult.RestorationNeedsUpdate -> {
+                InitResult.RestorationFailed, InitResult.RestorationDeferred -> {
                     clearAuthenticatedState(
                         clearCachedProfile = false,
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
                     )
                     if (notifyFailure) _sessionRestorationFailed.update { result == InitResult.RestorationFailed }
-                    if (result == InitResult.RestorationNeedsUpdate) askForUpdateOnce()
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
@@ -600,7 +539,7 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private fun hasSavedSession(): Boolean = runCatching {
+    private suspend fun hasSavedSession(): Boolean = runSuspendCatching {
         keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)
     }.getOrNull()?.isNotBlank() == true
 
@@ -633,15 +572,11 @@ class PubkyRepo @Inject constructor(
                 }
                 InitResult.Restored(publicKey.ensurePubkyPrefix())
             }.getOrElse {
-                if (it.isPaykitTemporarilyUnavailable()) {
+                if (it.isPubkyTemporarilyUnavailable()) {
                     Logger.warn("Deferred session restoration, keeping saved session", it, context = TAG)
                     return@getOrElse InitResult.RestorationDeferred
                 }
-                if (it.isPaykitStateFromNewerVersion()) {
-                    Logger.warn("Kept saved session, paykit state needs an app update", it, context = TAG)
-                    return@getOrElse InitResult.RestorationNeedsUpdate
-                }
-                Logger.warn("Failed to restore paykit session, attempting re-sign-in", it, context = TAG)
+                Logger.warn("Failed to restore Pubky session, attempting re-sign-in", it, context = TAG)
                 resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex())
             }
         } else {
@@ -674,26 +609,11 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private fun Throwable.toFailedInitResult(): InitResult = when {
-        isPaykitTemporarilyUnavailable() -> InitResult.RestorationDeferred
-        isPaykitStateFromNewerVersion() -> InitResult.RestorationNeedsUpdate
-        else -> InitResult.RestorationFailed
-    }
+    private fun Throwable.toFailedInitResult(): InitResult =
+        if (isPubkyTemporarilyUnavailable()) InitResult.RestorationDeferred else InitResult.RestorationFailed
 
     fun clearSessionRestorationFailed() {
         _sessionRestorationFailed.update { false }
-    }
-
-    private fun askForUpdateOnce() {
-        _restorationNeedsUpdate.update { true }
-        val revision = storedIdentityRevision.get()
-        if (updatePromptIdentityRevision == revision) return
-        updatePromptIdentityRevision = revision
-        _sessionRestorationNeedsUpdate.update { true }
-    }
-
-    fun clearSessionRestorationNeedsUpdate() {
-        _sessionRestorationNeedsUpdate.update { false }
     }
 
     // endregion
@@ -727,9 +647,11 @@ class PubkyRepo @Inject constructor(
                 if (currentReference != reference) return@withLock
 
                 Logger.warn("Adopted ring identity '${redacted(reference)}' is gone, clearing session", context = TAG)
-                runSuspendCatching { pubkyService.clearSessionAccess() }
-                    .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
-                clearLocalState()
+                tearingDown {
+                    runSuspendCatching { pubkyService.clearSessionAccess() }
+                        .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
+                    clearLocalState()
+                }
                 _adoptedSourceLost.update { true }
             }
         } finally {
@@ -740,85 +662,90 @@ class PubkyRepo @Inject constructor(
     /**
      * Adopts the Ring identity [pubky]. [knownProfile] is read once sign-in completes, and a profile it returns that
      * matches the signed-in key is used instead of resolving the profile again; it must return only a profile that was
-     * found, never the result of a failed or empty lookup. Like iOS, it ends the current [PubkySignIn] before it
-     * installs the adopted session, so an adoption that fails at sign-in ends it too.
+     * found, never the result of a failed or empty lookup. Like iOS, it needs no identity in the app: one that is
+     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out.
      */
     suspend fun adoptRingIdentity(
         pubky: String,
         knownProfile: () -> PubkyProfile? = { null },
     ): Result<Boolean> = withContext(ioDispatcher) {
-        val reference = "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky"
-        adoptionMutex.withLock {
-            var sessionInstalled = false
-            var completed = false
-            try {
-                runSuspendCatching {
-                    val publicKey = initializeMutex.withLock {
-                        ensureServiceInitialized()
-                        val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
-                        val rawPublicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
-                        require(PubkyPublicKeyFormat.matches(rawPublicKey, pubky)) {
-                            "Ring credential does not match '${redacted(pubky)}'"
-                        }
-                        keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, reference)
-                        // Before the SDK installs the session, which can be of the same identity: a contact save of the
-                        // ending sign-in that the SDK runs after it then fails the sign-in check under the SDK lock.
-                        signInGeneration.incrementAndGet()
-                        storedIdentityRevision.incrementAndGet()
-                        signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
-                        sessionInstalled = true
-
-                        val prefixedPublicKey = rawPublicKey.ensurePubkyPrefix()
-                        clearProfileIfIdentityChanged(prefixedPublicKey)
-                        startSignIn(prefixedPublicKey)
-                        notifyBackupStateChanged()
-                        Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
-                        prefixedPublicKey
-                    }
-
-                    val handoffProfile = knownProfile()
-                        ?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-                        ?.copy(publicKey = publicKey)
-                    if (handoffProfile == null) loadProfile()
-                    loadContacts()
-
-                    initializeMutex.withLock {
-                        check(_publicKey.value == publicKey) { "Adopted Pubky identity changed before setup completed" }
-                        handoffProfile?.let { profile ->
-                            setProfile(profile)
-                            runSuspendCatching { cacheMetadata(profile) }
-                                .onFailure { Logger.warn("Failed to cache adopted profile", it, context = TAG) }
-                        }
-                        val hasProfile = handoffProfile != null || _profile.value?.publicKey == publicKey
-                        runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
-                            .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
-                        completed = true
-                        hasProfile
-                    }
-                }.onFailure { clearAdoptedSourceIfMatches(reference) }
-            } catch (error: CancellationException) {
-                if (!completed) rollBackInterruptedAdoption(reference, sessionInstalled)
-                throw error
-            }
-        }
-    }
-
-    private suspend fun rollBackInterruptedAdoption(reference: String, sessionInstalled: Boolean) {
-        withContext(NonCancellable + ioDispatcher) {
-            initializeMutex.withLock {
-                if (keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) != reference) return@withLock
-                if (sessionInstalled && !discardAbandonedSession()) clearLocalState()
-                clearAdoptedSourceIfMatches(reference)
-            }
-        }
-    }
-
-    private suspend fun clearAdoptedSourceIfMatches(reference: String) {
         runSuspendCatching {
-            if (keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) == reference) {
-                keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+            // One lock from the checks through the profile load, so nothing else runs between them, and a failure
+            // clears what the adoption left before anything else reads it.
+            val (hasProfile, signIn) = withInitializedLock { adoptLocked(pubky, knownProfile) }
+            // A later restore finds the identity signed in and loads nothing, so the removal runs once adopted.
+            removeLegacyPaymentEndpointsIfPending(signIn)
+            hasProfile
+        }
+    }
+
+    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Pair<Boolean, PubkySignIn> {
+        ensureServiceInitialized()
+        check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
+        val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
+        val rawPublicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
+        require(PubkyPublicKeyFormat.matches(rawPublicKey, pubky)) {
+            "Ring credential does not match '${redacted(pubky)}'"
+        }
+        var completed = false
+        isAdoptingRingIdentity = true
+        try {
+            keychain.upsertString(
+                Keychain.Key.SHARED_PUBKY_SOURCE.name,
+                "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
+            )
+            storedIdentityRevision.incrementAndGet()
+            signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
+
+            val publicKey = rawPublicKey.ensurePubkyPrefix()
+            clearProfileIfIdentityChanged(publicKey)
+            // Held from before the sign-in starts through the profile it installs, so no other load runs before the
+            // adoption's own, outside its no-refresh rule.
+            val (signIn, handoffProfile) = loadProfileMutex.withLock {
+                startSignIn(publicKey)
+                notifyBackupStateChanged()
+                Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
+                val signIn = checkNotNull(currentSignIn())
+                val handoffProfile = knownProfile()
+                    ?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+                    ?.copy(publicKey = publicKey)
+                if (handoffProfile == null) {
+                    val noRefresh = NoSessionRefresh()
+                    withContext(noRefresh) { loadProfileLocked(signIn, completedProfileLoadVersion.get()) }
+                    check(!noRefresh.isRefused) { "Adopted Pubky session was refused" }
+                } else {
+                    setProfile(handoffProfile)
+                    runSuspendCatching { cacheMetadata(handoffProfile) }
+                        .onFailure { Logger.warn("Failed to cache adopted profile", it, context = TAG) }
+                }
+                signIn to handoffProfile
             }
-        }.onFailure { Logger.warn("Failed to clear adopted ring source", it, context = TAG) }
+            check(isCurrent(signIn)) { "Adopted Pubky identity changed before setup completed" }
+            val hasProfile = handoffProfile != null || _profile.value?.publicKey == publicKey
+            runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
+                .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
+            completed = true
+            return hasProfile to signIn
+        } finally {
+            try {
+                if (!completed) abandonAdoption()
+            } finally {
+                isAdoptingRingIdentity = false
+            }
+        }
+    }
+
+    private suspend fun abandonAdoption() = withContext(NonCancellable + ioDispatcher) {
+        // Nothing was signed in before the adoption, so all it left is its own and goes, in one teardown.
+        tearingDown {
+            if (hasSavedSession()) {
+                discardAbandonedSession()
+            } else {
+                runSuspendCatching { pubkyService.clearSessionAccess() }
+                    .onFailure { Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG) }
+            }
+            clearLocalState()
+        }
     }
 
     private suspend fun signInOrSignUpAdoptedIdentity(secretKeyHex: String, publicKey: String) {
@@ -854,23 +781,12 @@ class PubkyRepo @Inject constructor(
     private suspend fun clearProfileIfIdentityChanged(publicKey: String) {
         if (_publicKey.value == publicKey) return
         clearPubkyImageDiskCache()
-        _contactsLoadVersion.update { 0L }
         setProfile(null)
-        _contacts.update { emptyList() }
-        clearSessionContactProfiles()
-        clearPendingImport()
     }
 
     // endregion
 
-    // region Payment endpoints
-
-    suspend fun removeBitkitPaymentEndpoints(): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            pubkyService.removeBitkitPaymentEndpoints()
-            Unit
-        }
-    }
+    // region Sign-in state
 
     suspend fun currentPublicKey(): Result<String?> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -879,16 +795,10 @@ class PubkyRepo @Inject constructor(
     }
 
     /** The current sign-in, for work that must stop once it ends, or null when no identity is signed in. */
-    fun currentSignIn(): PubkySignIn? {
-        // The generation is read first, so a sign-out between the two reads leaves a sign-in that is already over.
-        val generation = signInGeneration.get()
-        val publicKey = _publicKey.value ?: return null
-        return PubkySignIn(publicKey, generation)
-    }
+    fun currentSignIn(): PubkySignIn? = _signIn.value
 
     /** Whether [signIn] has not ended: its identity has not signed out and no other sign-in has started since. */
-    fun isCurrent(signIn: PubkySignIn): Boolean =
-        signInGeneration.get() == signIn.generation && _publicKey.value == signIn.publicKey
+    fun isCurrent(signIn: PubkySignIn): Boolean = _signIn.value == signIn
 
     /** Captures the stored identity across session restoration and expires when that identity is replaced. */
     internal fun storedIdentityGuard(): () -> Boolean {
@@ -913,58 +823,60 @@ class PubkyRepo @Inject constructor(
     suspend fun loadProfile() {
         val signIn = currentSignIn() ?: return loadReadOnlyProfile()
         val version = completedProfileLoadVersion.get()
-        loadProfileMutex.withLock {
-            if (!isCurrent(signIn)) return
-            val writeGeneration = profileWriteGeneration.get()
-            if (completedProfileLoadVersion.get() != version && completedProfileSignInGeneration == signIn.generation &&
-                completedProfileWriteGeneration == writeGeneration
-            ) {
-                return
-            }
-            val isCurrentLoad = { isCurrent(signIn) && profileWriteGeneration.get() == writeGeneration }
+        loadProfileMutex.withLock { loadProfileLocked(signIn, version) }
+    }
 
-            _isLoadingProfile.update { true }
-            try {
-                runSuspendCatching {
-                    withContext(ioDispatcher) {
-                        loadOwnProfile(signIn.publicKey) ?: throw PubkyProfileNotFoundError()
-                    }
-                }.onSuccess { loaded ->
-                    val installed = synchronized(profileStateLock) {
+    private suspend fun loadProfileLocked(signIn: PubkySignIn, version: Long) {
+        if (!isCurrent(signIn)) return
+        val writeGeneration = profileWriteGeneration.get()
+        if (completedProfileLoadVersion.get() != version && completedProfileSignInGeneration == signIn.generation &&
+            completedProfileWriteGeneration == writeGeneration
+        ) {
+            return
+        }
+        val isCurrentLoad = { isCurrent(signIn) && profileWriteGeneration.get() == writeGeneration }
+
+        _isLoadingProfile.update { true }
+        try {
+            runSuspendCatching {
+                withContext(ioDispatcher) {
+                    loadOwnProfile(signIn.publicKey) ?: throw PubkyProfileNotFoundError()
+                }
+            }.onSuccess { loaded ->
+                val installed = synchronized(profileStateLock) {
+                    if (!isCurrentLoad()) return@synchronized false
+                    ownProfileRevision = loaded.revision
+                    tagsReadEpoch.incrementAndGet()
+                    tagsUnavailable = loaded.tagsUnread
+                    _profile.value = loaded.profile
+                    true
+                }
+                if (!installed) {
+                    Logger.debug("Skipped stale profile load for '${redacted(signIn.publicKey)}'", context = TAG)
+                    return@onSuccess
+                }
+                invalidateReadOnlyProfile()
+                cacheMetadata(loaded.profile, isCurrentLoad)
+            }.onFailure {
+                Logger.error("Failed to load profile", it, context = TAG)
+                // A profile deleted on pubky.app is set up again rather than left unreachable.
+                if (it is PubkyProfileNotFoundError) {
+                    val cleared = synchronized(profileStateLock) {
                         if (!isCurrentLoad()) return@synchronized false
-                        ownProfileRevision = loaded.revision
+                        ownProfileRevision = null
+                        tagsUnavailable = false
                         tagsReadEpoch.incrementAndGet()
-                        tagsUnavailable = loaded.tagsUnread
-                        _profile.value = loaded.profile
+                        _profile.value = null
                         true
                     }
-                    if (!installed) {
-                        Logger.debug("Skipped stale profile load for '${redacted(signIn.publicKey)}'", context = TAG)
-                        return@onSuccess
-                    }
-                    invalidateReadOnlyProfile()
-                    cacheMetadata(loaded.profile, isCurrentLoad)
-                }.onFailure {
-                    Logger.error("Failed to load profile", it, context = TAG)
-                    // A profile deleted on pubky.app is set up again rather than left unreachable.
-                    if (it is PubkyProfileNotFoundError) {
-                        val cleared = synchronized(profileStateLock) {
-                            if (!isCurrentLoad()) return@synchronized false
-                            ownProfileRevision = null
-                            tagsUnavailable = false
-                            tagsReadEpoch.incrementAndGet()
-                            _profile.value = null
-                            true
-                        }
-                        if (cleared) settingsStore.setPubkyProfileSetupPending(true)
-                    }
+                    if (cleared) settingsStore.setPubkyProfileSetupPending(true)
                 }
-                completedProfileSignInGeneration = signIn.generation
-                completedProfileWriteGeneration = writeGeneration
-                completedProfileLoadVersion.incrementAndGet()
-            } finally {
-                _isLoadingProfile.update { false }
             }
+            completedProfileSignInGeneration = signIn.generation
+            completedProfileWriteGeneration = writeGeneration
+            completedProfileLoadVersion.incrementAndGet()
+        } finally {
+            _isLoadingProfile.update { false }
         }
     }
 
@@ -998,31 +910,35 @@ class PubkyRepo @Inject constructor(
     suspend fun fetchRemoteProfile(publicKey: String): Result<PubkyProfile?> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
-            val paykitRead = runSuspendCatching { pubkyService.fetchPaykitProfile(prefixedKey) }
+            val copyRead = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(prefixedKey) }
                 .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
-            val paykitData = paykitRead.getOrNull()?.let { PubkyProfileData.fromPaykitProfile(it.profile) }
+            val copyData = copyRead.getOrNull()
             // Cleared before the read, so a failed lookup never leaves an earlier visit's base to save against.
             restoreBase = null
             val snapshot = readRetryingOnce(prefixedKey) { pubkyService.fetchPubkyProfileWithRevision(prefixedKey) }
             if (snapshot == null) {
-                paykitRead.getOrThrow()
-                return@withContext paykitData?.toPubkyProfile(prefixedKey)?.also {
+                copyRead.getOrThrow()
+                return@withContext copyData?.toPubkyProfile(prefixedKey)?.also {
                     restoreBase = RestoreBase(prefixedKey, it, revision = null)
                 }
             }
-            PubkyProfile.fromPubkyProfile(prefixedKey, snapshot.profile).copy(tags = paykitData?.tags.orEmpty()).also {
-                restoreBase = RestoreBase(prefixedKey, it, snapshot.revision, tagsUnread = paykitRead.isFailure)
+            PubkyProfile.fromPubkyProfile(prefixedKey, snapshot.profile).copy(tags = copyData?.tags.orEmpty()).also {
+                restoreBase = RestoreBase(prefixedKey, it, snapshot.revision, tagsUnread = copyRead.isFailure)
             }
         }
     }
 
     /**
-     * Resolves [publicKey]'s profile once, without retrying, for display only. A null or failed result is not proof
-     * that the profile does not exist.
+     * Resolves [publicKey]'s pubky.app profile once, without retrying, for display only. A null or failed result is
+     * not proof that the profile does not exist.
      */
-    suspend fun fetchDisplayProfile(publicKey: String): Result<PubkyProfile?> =
-        resolveContactProfile(publicKey, retry = false)
-            .onFailure { Logger.warn("Failed to fetch display profile '${redacted(publicKey)}'", it, context = TAG) }
+    suspend fun fetchDisplayProfile(publicKey: String): Result<PubkyProfile?> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            val prefixedKey = publicKey.ensurePubkyPrefix()
+            pubkyService.fetchPubkyProfileWithRevision(prefixedKey)
+                ?.let { PubkyProfile.fromPubkyProfile(prefixedKey, it.profile) }
+        }
+    }.onFailure { Logger.warn("Failed to fetch display profile '${redacted(publicKey)}'", it, context = TAG) }
 
     // endregion
 
@@ -1047,9 +963,9 @@ class PubkyRepo @Inject constructor(
         tags: List<String>,
         avatarBytes: ByteArray?,
     ): Result<Unit> {
-        val result = initializeMutex.withLock {
+        val result = withInitializedLock {
             if (settingsStore.isPubkyProfileSetupPending.first() && _publicKey.value != null) {
-                return@withLock runSuspendCatching {
+                return@withInitializedLock runSuspendCatching {
                     withContext(ioDispatcher) {
                         val publicKey = requireNotNull(_publicKey.value) { "No active Pubky session" }
                         val saved = publishIdentityProfile(publicKey, name, bio, links, tags, avatarBytes)
@@ -1079,13 +995,9 @@ class PubkyRepo @Inject constructor(
             }
         }
 
-        val (publicKey, tagError) = result.getOrElse { return Result.failure(it) }
-        val signIn = currentSignIn()?.takeIf { it.publicKey == publicKey }
-        if (signIn != null) {
-            scope.launch {
-                if (isCurrent(signIn)) loadContacts()
-            }
-        }
+        val (signIn, tagError) = result.getOrElse { return Result.failure(it) }
+        // A later restore finds the identity signed in and loads nothing, so the removal runs here.
+        removeLegacyPaymentEndpointsIfPending(signIn)
         return tagError?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
@@ -1125,19 +1037,25 @@ class PubkyRepo @Inject constructor(
         val base = restore?.profile?.takeIf { restore.revision != null }
         val saved = runSuspendCatching {
             writeProfile(
-                publicKey, name, bio, links, tags, imageUrl, base,
+                publicKey = publicKey,
+                name = name,
+                bio = bio,
+                links = links,
+                tags = tags,
+                imageUrl = imageUrl,
+                base = base,
                 expectedRevision = restore?.revision,
                 tagsUnread = restore?.tagsUnread == true,
             )
         }.getOrElse {
-            if (!it.isConcurrentUpdate()) throw it
+            if (!it.isPubkyConcurrentUpdate()) throw it
             throw PubkyProfileChangedError(it)
         }
         restoreBase = null
         return saved
     }
 
-    private suspend fun finishIdentityCreation(publicKey: String, saved: SavedProfile): String {
+    private suspend fun finishIdentityCreation(publicKey: String, saved: SavedProfile): PubkySignIn {
         val createdProfile = saved.profile
         startSignIn(publicKey)
         installSavedProfile(saved)
@@ -1145,7 +1063,7 @@ class PubkyRepo @Inject constructor(
         settingsStore.setPubkyProfileSetupPending(false)
         notifyBackupStateChanged()
         Logger.info("Created identity for '${redacted(publicKey)}'", context = TAG)
-        return publicKey
+        return checkNotNull(currentSignIn())
     }
 
     private suspend fun revokeIncompleteIdentitySessionIfNeeded(shouldRevokeSession: Boolean) {
@@ -1153,27 +1071,18 @@ class PubkyRepo @Inject constructor(
         discardAbandonedSession()
     }
 
-    private suspend fun discardAbandonedSession(): Boolean {
-        val revocationError = runSuspendCatching {
-            withContext(NonCancellable + ioDispatcher) {
-                pubkyService.signOut()
-            }
-        }.exceptionOrNull() ?: return false
+    // Whole, inside NonCancellable: a cancelled sign-up discards its session all the same.
+    private suspend fun discardAbandonedSession(): Boolean = withContext(NonCancellable + ioDispatcher) {
+        tearingDown {
+            val revocationError = runSuspendCatching { pubkyService.signOut() }.exceptionOrNull()
+                ?: return@tearingDown false
 
-        Logger.warn("Failed to revoke abandoned Pubky session", revocationError, context = TAG)
-        var clearedLocalState = false
-        runSuspendCatching {
-            withContext(NonCancellable + ioDispatcher) {
-                pubkyService.forgetSessionAccess()
-            }
-        }.onFailure {
-            Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG)
-            withContext(NonCancellable + ioDispatcher) {
-                clearLocalState(publicPaykitCleanupPending = true)
-            }
-            clearedLocalState = true
+            Logger.warn("Failed to revoke abandoned Pubky session", revocationError, context = TAG)
+            runSuspendCatching { pubkyService.clearSessionAccess() }.onFailure {
+                Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG)
+                clearLocalState()
+            }.isFailure
         }
-        return clearedLocalState
     }
 
     suspend fun uploadAvatar(imageBytes: ByteArray, publicKey: String? = null): Result<String> = runSuspendCatching {
@@ -1227,7 +1136,7 @@ class PubkyRepo @Inject constructor(
                     tagsUnread = editBase.tagsUnread,
                 )
             }.getOrElse {
-                if (!it.isConcurrentUpdate()) throw it
+                if (!it.isPubkyConcurrentUpdate()) throw it
                 ownProfileRevision = null
                 scope.launch { loadProfile() }
                 throw PubkyProfileChangedError(it)
@@ -1255,27 +1164,17 @@ class PubkyRepo @Inject constructor(
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
-            clearSessionContactProfiles()
-            deleteAllContacts()
             profileWriteMutex.withLock {
                 profileDeletionGeneration.incrementAndGet()
                 try {
                     if (!isRingAdoptedIdentity()) deletePubkyAppProfile()
-                    runSuspendCatching {
-                        pubkyService.deletePaykitProfile()
-                    }.getOrElse {
-                        if (!it.isMissingPubkyData()) {
-                            throw it
-                        }
-                        Logger.info("Continuing sign out, bitkit profile storage already missing", context = TAG)
-                    }
+                    _publicKey.value?.let { pubkyService.deleteBitkitProfileCopy(it) }
                 } finally {
                     profileDeletionGeneration.incrementAndGet()
                 }
             }
             profileWriteGeneration.incrementAndGet()
         }
-        settingsStore.update { it.paykitDisabled(markPublicCleanupPending = it.hasPaykitState()) }
         signOut().getOrThrow()
     }
 
@@ -1284,36 +1183,11 @@ class PubkyRepo @Inject constructor(
         val known = ownProfileRevision
         val revision = known ?: pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision ?: return
         runSuspendCatching { withPubkyAppScope { pubkyService.deletePubkyProfile(revision, publicKey) } }.getOrElse {
-            if (known == null || !it.isConcurrentUpdate()) throw it
+            if (known == null || !it.isPubkyConcurrentUpdate()) throw it
             val current = pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision
             if (current != null) withPubkyAppScope { pubkyService.deletePubkyProfile(current, publicKey) }
         }
         ownProfileRevision = null
-    }
-
-    private suspend fun deleteAllContacts() {
-        val records = runSuspendCatching {
-            pubkyService.contactRecords()
-        }.getOrElse {
-            if (!it.isMissingPubkyData()) throw it
-            emptyList()
-        }
-        runSuspendCatching {
-            val removed = pubkyService.removeContacts(records.map { it.publicKey })
-            if (removed.size != records.size) {
-                Logger.warn("Retained contacts that could not be removed during profile deletion", context = TAG)
-            }
-        }.onFailure {
-            Logger.warn("Failed to delete contacts", it, context = TAG)
-        }
-        pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
-        notifyBackupStateChanged()
-        synchronized(contactsLock) {
-            cancelContactScreenLookups()
-            updateContacts { emptyList() }
-        }
-        markContactsLoaded()
-        Logger.info("Deleted all contacts", context = TAG)
     }
 
     private suspend fun writeProfile(
@@ -1374,7 +1248,7 @@ class PubkyRepo @Inject constructor(
                 else -> imageUrl.orEmpty()
             },
             links = links.takeIf { base == null || it != base.links }
-                ?.map { SdkPubkyProfileLink(title = it.label, url = it.url) },
+                ?.map { CorePubkyProfileLink(title = it.label, url = it.url) },
         )
         val snapshot = profileWrite(generation) {
             withPubkyAppScope { pubkyService.publishPubkyProfile(update, expectedRevision, publicKey) }
@@ -1401,10 +1275,12 @@ class PubkyRepo @Inject constructor(
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
             it.copy(tags = keptTags ?: baseTags, imageUrl = pendingAvatar ?: it.imageUrl)
         }
-        // Tags live only in the Paykit copy, so a changed tag that it does not take is reported.
-        val copyData = profile.toProfileData().toPaykitProfile()
+        // Tags live only in Bitkit's profile copy, so a changed tag that it does not take is reported.
+        val copyData = profile.toProfileData()
         val copyError = writeProfileCopy(keptTags, baseTags) {
-            runSuspendCatching { profileWrite(generation) { pubkyService.publishPaykitProfile(copyData, publicKey) } }
+            runSuspendCatching {
+                profileWrite(generation) { pubkyService.publishBitkitProfileCopy(copyData, publicKey) }
+            }
                 .onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
                 .exceptionOrNull()
         }
@@ -1456,8 +1332,7 @@ class PubkyRepo @Inject constructor(
      */
     private suspend fun storedCopy(publicKey: String, copyUnread: Boolean): StoredCopy? {
         if (!copyUnread) return StoredCopy(tags = null, image = null)
-        val record = runSuspendCatching { pubkyService.fetchPaykitProfile(publicKey) }.getOrElse { return null }
-        val data = record?.let { PubkyProfileData.fromPaykitProfile(it.profile) }
+        val data = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }.getOrElse { return null }
         return StoredCopy(tags = data?.tags.orEmpty(), image = data?.image)
     }
 
@@ -1477,9 +1352,9 @@ class PubkyRepo @Inject constructor(
     private suspend fun loadOwnProfile(publicKey: String): LoadedProfile? {
         val generation = profileDeletionGeneration.get()
         val saveEpoch = profileSaveEpoch.get()
-        val paykitRead = runSuspendCatching { pubkyService.fetchPaykitProfile(publicKey) }
+        val paykitRead = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }
             .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
-        val paykitData = paykitRead.getOrNull()?.let { PubkyProfileData.fromPaykitProfile(it.profile) }
+        val paykitData = paykitRead.getOrNull()
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
@@ -1505,7 +1380,6 @@ class PubkyRepo @Inject constructor(
         if (!hadPubkyAppProfile) {
             pubkyStore.update { it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + publicKey) }
         }
-        if (snapshot !== fetched) ownProfileRevision = snapshot.revision
         val avatarPending = pendingAvatar != null && snapshot.profile.image == null && (migrating || retryingAvatar)
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
             it.copy(tags = paykitData?.tags.orEmpty(), imageUrl = if (avatarPending) pendingAvatar else it.imageUrl)
@@ -1529,7 +1403,7 @@ class PubkyRepo @Inject constructor(
                 name = fitted.name,
                 bio = fitted.bio,
                 image = keptImage,
-                links = fitted.links.map { SdkPubkyProfileLink(title = it.label, url = it.url) },
+                links = fitted.links.map { CorePubkyProfileLink(title = it.label, url = it.url) },
             )
             val image = data.image?.takeIf { it.isPaykitStorage() }
             // Recorded before the profile is created without it, so an app stopped before the move still retries it.
@@ -1575,9 +1449,6 @@ class PubkyRepo @Inject constructor(
         pubkyStore.update { it.copy(pubkyAppAvatarPending = it.pubkyAppAvatarPending + publicKey) }
     }.getOrNull()
 
-    private fun Throwable.isConcurrentUpdate() =
-        generateSequence(this) { it.cause }.any { it is PaykitException.ConcurrentUpdate }
-
     private fun String.isPaykitStorage() = "/pub/paykit/" in this
 
     private fun String.isPubkyAppFile() =
@@ -1590,13 +1461,17 @@ class PubkyRepo @Inject constructor(
         generation: Long,
         saveEpoch: Long,
     ) {
-        runSuspendCatching {
-            profileWrite(generation) {
-                // Checked under the write lock, so a save that starts after it writes its copy after this one.
-                if (profileSavesRunning.get() != 0 || profileSaveEpoch.get() != saveEpoch) return@profileWrite
-                pubkyService.publishPaykitProfile(profile.toProfileData().toPaykitProfile(), publicKey)
-            }
-        }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
+        // After any copy write an earlier save left running, so that older write never lands over this one.
+        copyWriteOrder.withLock {
+            pendingCopyWrite?.join()
+            runSuspendCatching {
+                profileWrite(generation) {
+                    // Checked under the write lock, so a save that starts after it writes its copy after this one.
+                    if (profileSavesRunning.get() != 0 || profileSaveEpoch.get() != saveEpoch) return@profileWrite
+                    pubkyService.publishBitkitProfileCopy(profile.toProfileData(), publicKey)
+                }
+            }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
+        }
     }
 
     /** Runs a write of a load or save that started at [generation], refused once a profile deletion began since. */
@@ -1606,8 +1481,32 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun <T> withPubkyAppScope(block: suspend () -> T): T = runSuspendCatching { block() }.getOrElse {
-        if (!it.isPaykitIdentityError() || !refreshSessionIfPossible().getOrDefault(false)) throw it
+        if (!it.isPubkyIdentityError()) throw it
+        currentCoroutineContext()[NoSessionRefresh]?.let { noRefresh ->
+            noRefresh.isRefused = true
+            throw it
+        }
+        if (!refreshForWrite()) throw it
         block()
+    }
+
+    private suspend fun refreshForWrite(): Boolean {
+        if (currentCoroutineContext()[InitializeLockHeld] != null) return refreshSignedIn()
+        // A write holds profile locks that holders of the initialize lock take after it, so it never waits for that
+        // lock: held means an identity change or another refresh is under way, and the write fails as without one.
+        if (!initializationReady.isCompleted || !initializeMutex.tryLock()) return false
+        return try {
+            withContext(InitializeLockHeld()) { refreshSignedIn() }
+        } finally {
+            initializeMutex.unlock()
+        }
+    }
+
+    // Nobody signed in, as while an identity is being created, gets no refresh: its write fails, and its own cleanup
+    // runs.
+    private suspend fun refreshSignedIn(): Boolean {
+        if (_publicKey.value == null) return false
+        return runSuspendCatching { refreshSession() }.getOrDefault(false)
     }
 
     private fun compressAvatar(imageBytes: ByteArray): ByteArray {
@@ -1625,398 +1524,6 @@ class PubkyRepo @Inject constructor(
             scaled.compress(Bitmap.CompressFormat.JPEG, AVATAR_QUALITY, out)
             out.toByteArray()
         }
-    }
-
-    // endregion
-
-    // region Contact management
-
-    private val shopContactImporter = ShopContactImporter(pubkyService)
-
-    suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
-        withContext<Unit>(ioDispatcher) {
-            val signIn = currentSignIn() ?: return@withContext
-            shopContactImporter.importPage(signIn, refreshContacts = { loadContactRecords() }) { isCurrent(signIn) }
-        }
-    }.onFailure {
-        Logger.warn("Failed to import Shop contacts", it, context = TAG)
-    }
-
-    suspend fun refreshContacts(): Boolean {
-        val signIn = currentSignIn() ?: return false
-        val refresh = synchronized(contactsLock) {
-            val pending = contactRefresh?.takeIf { isCurrent(it.first) && it.second.isActive }?.second
-                ?: scope.async(start = CoroutineStart.LAZY) {
-                    if (!isCurrent(signIn)) return@async false
-                    val loaded = loadContactRecords()
-                    loaded && isCurrent(signIn)
-                }.also {
-                    contactRefresh = signIn to it
-                    contactRefreshWaiters = 0
-                    it.start()
-                }
-            contactRefreshWaiters++
-            pending
-        }
-        return try {
-            refresh.await()
-        } finally {
-            synchronized(contactsLock) {
-                if (contactRefresh?.second === refresh && --contactRefreshWaiters == 0) {
-                    refresh.cancel()
-                    contactRefresh = null
-                }
-            }
-        }
-    }
-
-    /**
-     * Publishes the saved contact records without waiting for any profile lookup. A record without a profile override
-     * or a stored Paykit profile shows the profile resolved earlier in this session, else its label, and is then
-     * refreshed in the background on the bulk read lane, its row updating once its lookup finishes, unless its profile
-     * was resolved less than [CONTACT_PROFILE_FRESHNESS] ago.
-     */
-    suspend fun loadContacts() {
-        loadContactRecords()
-    }
-
-    private suspend fun loadContactRecords(): Boolean {
-        val signIn = currentSignIn() ?: return false
-        val pk = signIn.publicKey
-        loadContactsMutex.lock()
-        if (!isCurrent(signIn)) {
-            loadContactsMutex.unlock()
-            return false
-        }
-
-        _isLoadingContacts.update { true }
-        var shouldMarkLoadCompleted = false
-        var loaded = false
-        var contactsToRefresh = emptyList<SavedContact>()
-        try {
-            var reload: Boolean
-            do {
-                val revision = synchronized(contactsLock) { contactsRevision }
-                reload = false
-                runSuspendCatching {
-                    withContext(ioDispatcher) {
-                        val records = pubkyService.observedContactRecords(pk)
-                        val overrides = pubkyStore.data.first().contactProfileOverrides
-                        records.map { savedContact(it, overrides) }
-                    }
-                }.onSuccess { savedContacts ->
-                    if (!isCurrent(signIn)) {
-                        Logger.debug("Skipped stale contacts load for '${redacted(pk)}'", context = TAG)
-                        return@onSuccess
-                    }
-                    synchronized(contactsLock) {
-                        if (contactsRevision != revision) {
-                            reload = true
-                            return@onSuccess
-                        }
-                        val now = clock.nowMs()
-                        val loadedContacts = savedContacts.map { it.withSessionProfile(pk, now) }
-                        _contacts.update { loadedContacts.map { it.profile }.sortedBy { it.name.lowercase() } }
-                        contactsToRefresh = loadedContacts.filter { it.needsRefresh }
-                    }
-                    markContactsLoaded()
-                    loaded = true
-                    shouldMarkLoadCompleted = true
-                }.onFailure {
-                    if (it.hasCause(PaykitPaymentRequestError.OperationInProgress)) {
-                        reload = isCurrent(signIn)
-                        if (reload) delay(CONTACT_LOAD_RETRY_INTERVAL)
-                    } else {
-                        shouldMarkLoadCompleted = isCurrent(signIn)
-                        Logger.error("Failed to load contacts", it, context = TAG)
-                    }
-                }
-            } while (reload && isCurrent(signIn))
-        } finally {
-            _isLoadingContacts.update { false }
-            loadContactsMutex.unlock()
-            if (shouldMarkLoadCompleted && isCurrent(signIn)) markContactsLoadCompleted()
-        }
-        if (isCurrent(signIn)) refreshContactProfiles(pk, contactsToRefresh)
-        return loaded && isCurrent(signIn)
-    }
-
-    /**
-     * Resolves a saved contact's profile on the interactive read lane while its row still shows only its label
-     * because the background refresh of [loadContacts] has not finished looking it up, so a screen showing that
-     * contact does not wait behind bulk reads and an edit made there keeps the contact's avatar, bio and links. The
-     * lookup takes the contact over from the refresh, which stops its own lookup and never applies a result for it,
-     * and a caller arriving meanwhile waits for the same lookup. Removing the contact, sign-out, profile deletion or an
-     * identity change stops it and drops its result, as the contact can be added back with a newer profile before it
-     * returns; a later refresh does not stop it. It returns at once for any other row; when the lookup fails, the row
-     * keeps its label. A profile already found by the refresh but not yet applied to the contact list is applied at
-     * once.
-     */
-    suspend fun resolvePendingContactProfile(publicKey: String) {
-        val owner = _publicKey.value ?: return
-        val key = publicKey.ensurePubkyPrefix()
-        val lookup = synchronized(contactsLock) {
-            contactProfileRefresh?.let { if (key in it.pendingResults) applyRefreshResults(it) }
-            contactScreenLookups[key]?.takeUnless { it.isCompleted }
-                ?: contactProfileRefresh?.takeOver(owner, key) { it.profile in _contacts.value }?.let { contact ->
-                    scope.launch(start = CoroutineStart.LAZY) {
-                        refreshContactProfile(owner, contact, PaykitReadLane.Interactive)
-                    }.also { contactScreenLookups[key] = it }
-                }
-        } ?: return
-        lookup.join()
-    }
-
-    suspend fun fetchContactProfile(publicKey: String): Result<PubkyProfile> {
-        val prefixedKey = runCatching { requireCanonicalAddableContactPublicKey(publicKey) }
-            .getOrElse { return Result.failure(it) }
-        return resolveContactProfile(prefixedKey, retry = true)
-            .map { it ?: PubkyProfile.placeholder(prefixedKey) }
-            .recoverCatching {
-                if (it is CancellationException) {
-                    throw it
-                }
-                Logger.warn("Falling back to placeholder contact '${redacted(prefixedKey)}'", it, context = TAG)
-                PubkyProfile.placeholder(prefixedKey)
-            }
-    }
-
-    suspend fun addContact(
-        publicKey: String,
-        existingProfile: PubkyProfile? = null,
-    ): Result<Unit> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val prefixedKey = requireCanonicalAddableContactPublicKey(
-                publicKey = publicKey,
-                allowExisting = existingProfile != null,
-            )
-            val profile = (
-                existingProfile?.copy(publicKey = prefixedKey)
-                    ?: resolveContactProfile(prefixedKey, retry = true).getOrThrow()
-                    ?: PubkyProfile.placeholder(prefixedKey)
-                ).withNameFallback()
-            pubkyService.saveContact(
-                prefixedKey,
-                profile.name,
-                restorePrivateConnection = true,
-            )
-            _publicKey.value?.let { cacheSessionContactProfiles(it, listOf(profile)) }
-            updateContacts { current ->
-                (current.filter { it.publicKey != prefixedKey } + profile)
-                    .sortedBy { it.name.lowercase() }
-            }
-            markContactsLoaded()
-            Logger.info("Added contact '${redacted(prefixedKey)}'", context = TAG)
-        }
-    }
-
-    /**
-     * Saves a contact's label and keeps the rest of its profile as the contact's local override. The edit belongs to
-     * [signIn]: once that identity signs out or the next sign-in starts, it fails with
-     * [PubkyContactError.SignInChanged]. The SDK checks [signIn] under the lock it saves under, so an edit whose
-     * sign-in ended before the SDK runs its save writes nothing. When the sign-in ends after the SDK save, the label
-     * stays saved for that identity, but no override or contact row is written. Sign-out clears the overrides, so a
-     * save that lands after it must not write one back, least of all for the next identity, which may have saved a
-     * contact with the same key.
-     */
-    suspend fun updateContact(
-        signIn: PubkySignIn,
-        publicKey: String,
-        name: String,
-        bio: String,
-        imageUrl: String?,
-        links: List<PubkyProfileLink>,
-        tags: List<String>,
-    ): Result<Unit> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val prefixedKey = publicKey.ensurePubkyPrefix()
-            val resolvedName = PubkyProfile.resolveDisplayName(prefixedKey, name)
-            val updatedProfile = PubkyProfile(
-                publicKey = prefixedKey,
-                name = resolvedName,
-                bio = bio,
-                imageUrl = imageUrl,
-                links = links,
-                tags = tags,
-                status = null,
-            )
-            requireCurrent(signIn)
-            // The SDK checks the identity and the sign-in under the same lock as the save, so no session that another
-            // sign-in installs can slip in between, not even one of the same identity.
-            pubkyService.saveContact(
-                prefixedKey,
-                resolvedName,
-                expectedIdentity = signIn.publicKey,
-                isStillCurrent = { isCurrent(signIn) },
-            )
-            upsertContactProfileOverride(updatedProfile, signIn)
-            synchronized(contactsLock) {
-                requireCurrent(signIn)
-                updateContacts { current ->
-                    current.map { if (it.publicKey == prefixedKey) updatedProfile else it }
-                        .sortedBy { it.name.lowercase() }
-                }
-            }
-            markContactsLoaded()
-            Logger.info("Updated contact '${redacted(prefixedKey)}'", context = TAG)
-        }
-    }.recoverCatching {
-        if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
-        throw it
-    }
-
-    suspend fun removeContact(publicKey: String): Result<Unit> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val prefixedKey = publicKey.ensurePubkyPrefix()
-            pubkyService.removeContact(prefixedKey)
-            synchronized(contactsLock) { contactScreenLookups.remove(prefixedKey)?.cancel() }
-            removeContactProfileOverride(prefixedKey)
-            updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
-            markContactsLoaded()
-            Logger.info("Removed contact '${redacted(prefixedKey)}'", context = TAG)
-        }
-    }.recoverCatching {
-        if (it.hasCause(PubkyContactError.ActiveSubscription)) throw PubkyContactError.ActiveSubscription
-        throw it
-    }
-
-    /**
-     * Saves [profiles], the follows [prepareImport] resolved, without looking them up again; receiver discovery runs
-     * during contact refresh. Contacts already saved and duplicate selections are skipped. The remaining contacts
-     * are saved atomically, so a failed batch leaves them all pending for retry. The import runs in the repository
-     * scope, so it finishes even when the caller is cancelled, rejects an ended sign-in, and clears the import once it
-     * succeeds. A success bumps [contactImportVersion] and a failure sets [contactImportFailure], so both reach the app
-     * after the import screens are gone. An import stopped by an identity change, such as a sign-out, reports nothing.
-     */
-    suspend fun importContacts(profiles: List<PubkyProfile>): Result<Unit> =
-        scope.async(start = CoroutineStart.UNDISPATCHED) {
-            val signIn = currentSignIn()
-            activeContactImports.update { it + 1 }
-            try {
-                saveImportedContacts(profiles, signIn)
-                    .onSuccess {
-                        if (signIn != null && isCurrent(signIn)) _contactImportVersion.update { it + 1 }
-                    }
-                    .onFailure { error ->
-                        if (signIn != null && !isCurrent(signIn)) {
-                            Logger.info("Stopped a contact import after the identity changed", context = TAG)
-                            return@onFailure
-                        }
-                        Logger.error("Failed to import contacts", error, context = TAG)
-                        _contactImportFailure.update { error }
-                    }
-            } finally {
-                activeContactImports.update { it - 1 }
-            }
-        }.await()
-
-    private suspend fun saveImportedContacts(
-        profiles: List<PubkyProfile>,
-        expectedSignIn: PubkySignIn?,
-    ): Result<Unit> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val signIn = requireNotNull(expectedSignIn) { "Not authenticated" }
-            requireCurrent(signIn)
-            val existing = _contacts.value.map { it.publicKey }.toMutableSet()
-            val imported = profiles
-                .filter { existing.add(it.publicKey) }
-                .map { it.withNameFallback() }
-            if (imported.isNotEmpty()) {
-                pubkyService.saveContacts(
-                    updates = imported.map { ContactUpdate(it.publicKey, it.name) },
-                    expectedIdentity = signIn.publicKey,
-                    isStillCurrent = { isCurrent(signIn) },
-                )
-            }
-            synchronized(contactsLock) {
-                requireCurrent(signIn)
-                cacheSessionContactProfiles(signIn.publicKey, imported)
-                updateContacts { current ->
-                    val currentKeys = current.map { it.publicKey }.toSet()
-                    (current + imported.filter { it.publicKey !in currentKeys })
-                        .sortedBy { it.name.lowercase() }
-                }
-            }
-            markContactsLoaded()
-            Logger.info("Imported '${imported.size}' contacts", context = TAG)
-            clearPendingImport()
-        }
-    }
-
-    /**
-     * Looks up the signed-in identity's follows for the import overview, leaving out its own key and the pubky.app
-     * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
-     * placeholder. Its lookups use the interactive
-     * read lane, since the user waits on the Pubky Ring choice row until it returns, and each one still running
-     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] after it got its read slot is cancelled and treated as failed; waiting for a read
-     * slot does not count.
-     */
-    suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
-        clearPendingImport()
-        val pk = requireNotNull(_publicKey.value) { "Not authenticated" }
-        withContext(ioDispatcher) {
-            val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
-            val contactKeys = pubkyService.getContacts(pk).filterNot {
-                (canonicalOwnKey != null && PubkyPublicKeyFormat.canonicalized(it) == canonicalOwnKey) ||
-                    PubkyModerationBot.matches(it)
-            }
-            Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
-
-            val resolvedFollows = coroutineScope {
-                contactKeys.map { contactPk ->
-                    val prefixedKey = contactPk.ensurePubkyPrefix()
-                    async {
-                        prefixedKey to runSuspendCatching {
-                            pubkyService.resolveContactProfile(
-                                publicKey = prefixedKey,
-                                allowPubkyProfileFallback = true,
-                                lane = PaykitReadLane.Interactive,
-                                timeout = IMPORT_FOLLOW_LOOKUP_TIMEOUT,
-                            )?.let(::profileFromResolution)
-                        }.onFailure {
-                            if (it.isPaykitReadTimeout()) {
-                                Logger.warn(
-                                    "Timed out resolving follow '${redacted(prefixedKey)}' after " +
-                                        "'$IMPORT_FOLLOW_LOOKUP_TIMEOUT'",
-                                    context = TAG,
-                                )
-                            } else {
-                                Logger.warn("Failed to resolve follow '${redacted(prefixedKey)}'", it, context = TAG)
-                            }
-                        }.getOrNull()
-                    }
-                }.awaitAll()
-            }
-            val contacts = resolvedFollows.map { (key, profile) ->
-                profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
-            }.sortedBy { it.name.lowercase() }
-
-            val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
-                ?: resolveContactProfile(pk, retry = true).getOrNull()
-            check(_publicKey.value == pk) { "Pubky identity changed while preparing import" }
-
-            cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
-            _pendingImportProfile.update { ownProfile }
-            _pendingImportContacts.update { contacts }
-        }
-    }
-
-    suspend fun clearPendingImport() = withContext(ioDispatcher) {
-        _pendingImportProfile.update { null }
-        _pendingImportContacts.update { emptyList() }
-    }
-
-    /**
-     * Drops the pending import when the user leaves the import screens, unless an import is running: that import
-     * clears it once it succeeds and keeps it when it fails, so the follows it could not save stay pending.
-     */
-    suspend fun discardPendingImport() = withContext(ioDispatcher) {
-        if (activeContactImports.value > 0) return@withContext
-        clearPendingImport()
-    }
-
-    fun clearContactImportFailure() {
-        _contactImportFailure.update { null }
     }
 
     // endregion
@@ -2081,21 +1588,21 @@ class PubkyRepo @Inject constructor(
                 return@withContext PubkyAuthRequest.parseGrantSignup(
                     rawUrl = authUrl,
                     clientId = details.clientId.orEmpty(),
-                    relay = details.relayUrl.orEmpty(),
+                    relay = details.relay.orEmpty(),
                     capabilities = details.capabilities.orEmpty(),
-                    homeserverPublicKey = details.homeserverPublicKey,
+                    homeserverPublicKey = details.homeserver,
                 ).getOrThrow()
             }
             PubkyAuthRequest.parse(
                 rawUrl = authUrl,
                 clientId = details.clientId.orEmpty(),
-                relay = details.relayUrl.orEmpty(),
+                relay = details.relay.orEmpty(),
                 capabilities = details.capabilities.orEmpty(),
             ).getOrThrow()
         }
     }
 
-    suspend fun approveSignupAuth(request: PubkyAuthRequest): Result<Unit> = initializeMutex.withLock {
+    suspend fun approveSignupAuth(request: PubkyAuthRequest): Result<Unit> = withInitializedLock {
         runSuspendCatching {
             withContext(ioDispatcher) {
                 require(request.isSignup) { "Not a Pubky signup request" }
@@ -2106,7 +1613,6 @@ class PubkyRepo @Inject constructor(
                 if (hasIdentity()) throw PubkyAlreadySignedInError
 
                 keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-                settingsStore.update { it.copy(sharesPrivatePaykitEndpoints = false) }
                 val registeredSession = pubkyService.registerIdentity(
                     secretKeyHex = secretKeyHex,
                     homeserverZ32 = requireNotNull(request.homeserverPublicKey),
@@ -2121,7 +1627,7 @@ class PubkyRepo @Inject constructor(
                 }
                 var activated = false
                 try {
-                    pubkyService.activateRegisteredIdentity(registeredSession)
+                    pubkyService.activateRegisteredIdentity(registeredSession, secretKeyHex)
                     activated = true
                 } finally {
                     if (!activated) {
@@ -2139,11 +1645,13 @@ class PubkyRepo @Inject constructor(
                 } finally {
                     if (!pendingSaved) {
                         withContext(NonCancellable) {
-                            runSuspendCatching { pubkyService.forgetSessionAccess() }
-                                .onFailure {
-                                    Logger.warn("Failed to roll back Pubky signup session", it, context = TAG)
-                                }
-                            clearLocalState()
+                            tearingDown {
+                                runSuspendCatching { pubkyService.clearSessionAccess() }
+                                    .onFailure {
+                                        Logger.warn("Failed to roll back Pubky signup session", it, context = TAG)
+                                    }
+                                clearLocalState()
+                            }
                         }
                     }
                 }
@@ -2299,38 +1807,58 @@ class PubkyRepo @Inject constructor(
 
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            ensureServiceInitialized()
-
-            initializeMutex.withLock {
-                runSuspendCatching { pubkyService.forgetSessionAccess() }
-                    .onFailure {
-                        Logger.warn(
-                            "Failed to forget existing Pubky session before restore",
-                            it,
-                            context = TAG,
-                        )
-                    }
-                clearAuthenticatedState()
-                runCatching { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }
-                runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-                runCatching { keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
-
-                when (backup?.kind) {
-                    null -> Unit
-
-                    PubkySessionBackupKind.LocalSeed -> {
-                        val secretKeyHex = deriveLocalSecretKeyFromWalletSeed()
-                        keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, secretKeyHex)
-                        pubkyService.signIn(secretKeyHex)
-                        startSignIn(pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix())
-                    }
-
-                    PubkySessionBackupKind.ExternalSession -> Unit
+            val signIn = withInitializedLock {
+                val started = tearingDown {
+                    // A service that can't start still has its session cleared below; only a sign-in needs it.
+                    val started = runSuspendCatching { ensureServiceInitialized() }
+                    stopPaykitWallet()
+                    runSuspendCatching { pubkyService.clearSessionAccess() }
+                        .onFailure {
+                            Logger.warn(
+                                "Failed to forget existing Pubky session before restore",
+                                it,
+                                context = TAG,
+                            )
+                        }
+                    deleteKeys(
+                        Keychain.Key.PAYKIT_SESSION,
+                        Keychain.Key.PUBKY_SECRET_KEY,
+                        Keychain.Key.SHARED_PUBKY_SOURCE,
+                    )
+                    clearAuthenticatedState()
+                    notifyBackupStateChanged()
+                    started
                 }
 
-                notifyBackupStateChanged()
+                if (backup?.kind != PubkySessionBackupKind.LocalSeed) return@withInitializedLock null
+                try {
+                    started.getOrThrow()
+                    // A restore cancelled during its teardown signs nothing in.
+                    currentCoroutineContext().ensureActive()
+                    restoreLocalSeed()
+                    currentSignIn()
+                } finally {
+                    notifyBackupStateChanged()
+                }
             }
+            // A later restore finds the identity signed in and loads nothing, so the removal runs here.
+            signIn?.let { removeLegacyPaymentEndpointsIfPending(it) }
         }
+    }
+
+    // Whole once started, and rolled back whole on any failure: the sign-in saves the key and session, so a failure
+    // anywhere leaves neither, and the app signed out.
+    private suspend fun restoreLocalSeed() = withContext(NonCancellable) {
+        val secretKeyHex = deriveLocalSecretKeyFromWalletSeed()
+        runSuspendCatching {
+            pubkyService.signIn(secretKeyHex)
+            startSignIn(pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix())
+        }.onFailure {
+            moveSignIn(null, publishesKey = true)
+            runSuspendCatching { pubkyService.clearSessionAccess() }
+                .onFailure { Logger.warn("Failed to forget restored Pubky session", it, context = TAG) }
+            deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY)
+        }.getOrThrow()
     }
 
     suspend fun restoreContactProfileOverrides(
@@ -2348,18 +1876,29 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    suspend fun refreshSessionIfPossible(): Result<Boolean> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val storedSecretKeyHex = activeSecretKeyHex() ?: return@withContext false
-
-            pubkyService.signIn(storedSecretKeyHex)
-            val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
-
-            notifyBackupStateChanged()
-            continueSignIn(publicKey)
-
-            true
+    /**
+     * Signs the stored identity in again; false without a key. Runs under the initialize lock, which every sign-in
+     * change and teardown takes, so none runs beside it; work already holding the lock refreshes in place.
+     */
+    suspend fun refreshSessionIfPossible(): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (currentCoroutineContext()[InitializeLockHeld] != null) {
+                refreshSession()
+            } else {
+                withInitializedLock { refreshSession() }
+            }
         }
+    }
+
+    private suspend fun refreshSession(): Boolean {
+        val storedSecretKeyHex = activeSecretKeyHex() ?: return false
+
+        pubkyService.signIn(storedSecretKeyHex)
+        val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
+
+        continueSignIn(publicKey)
+        notifyBackupStateChanged()
+        return true
     }
 
     // endregion
@@ -2367,49 +1906,52 @@ class PubkyRepo @Inject constructor(
     // region Sign out
 
     suspend fun signOut(): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
-        initializeMutex.withLock {
-            val hadPaykitState = settingsStore.data.first().hasPaykitState()
-            val endpointCleanupResult = removeBitkitPaymentEndpoints()
-                .onFailure { Logger.warn("Failed to remove Bitkit payment endpoints", it, context = TAG) }
-
-            val result = runSuspendCatching {
-                pubkyService.signOut()
-            }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
-
-            if (result.isFailure) {
-                if (hadPaykitState) {
-                    runSuspendCatching {
-                        settingsStore.update { it.copy(publicPaykitCleanupPending = true) }
-                    }.onFailure {
-                        Logger.warn("Failed to mark Paykit state for reconciliation", it, context = TAG)
-                    }
+        withInitializedLock {
+            val publicKey = _publicKey.value
+            tearingDown {
+                // Before the session it writes through is revoked.
+                runSuspendCatching { paykitWalletService.shutdown() }
+                    .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
+                // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
+                // back adoption or creation never does, as the identity may still be live on another device. A failed
+                // removal stays unrecorded, and the store reset keeps that record, so the next launch retries it.
+                publicKey?.let { key ->
+                    runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
+                        .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
                 }
-                return@withLock result
+                val result = runSuspendCatching {
+                    pubkyService.signOut()
+                }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
+                // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet
+                // starts again, as long as its session is still there.
+                if (result.isSuccess) clearLocalState() else resumeAfterFailedSignOut(publicKey)
+                result
             }
-
-            clearLocalState(publicPaykitCleanupPending = endpointCleanupResult.isFailure && hadPaykitState)
-            result
         }
     }
 
     suspend fun forgetUnrestoredIdentity(): Result<Boolean> = withContext(NonCancellable + ioDispatcher) {
-        initializeMutex.withLock {
-            if (_publicKey.value != null) return@withLock Result.success(false)
+        withInitializedLock {
+            if (_publicKey.value != null) return@withInitializedLock Result.success(false)
             runSuspendCatching {
-                pubkyService.forgetSessionAccess()
-                clearLocalState()
+                tearingDown {
+                    pubkyService.clearSessionAccess()
+                    clearLocalState()
+                }
                 true
             }.onFailure { Logger.error("Failed to forget unrestored Pubky identity", it, context = TAG) }
         }
     }
 
-    suspend fun wipeLocalState() = initializeMutex.withLock {
-        runSuspendCatching {
-            withContext(ioDispatcher) { pubkyService.forgetSessionAccess() }
-        }.onFailure {
-            Logger.warn("Failed to forget local Pubky session access", it, context = TAG)
+    suspend fun wipeLocalState() = withInitializedLock {
+        tearingDown {
+            runSuspendCatching {
+                withContext(ioDispatcher) { pubkyService.clearSessionAccess() }
+            }.onFailure {
+                Logger.warn("Failed to forget local Pubky session access", it, context = TAG)
+            }
+            clearLocalState()
         }
-        clearLocalState()
     }
 
     // endregion
@@ -2429,146 +1971,6 @@ class PubkyRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to clear pubky image disk cache", it, context = TAG) }
     }
 
-    private fun savedContact(record: ContactRecord, overrides: Map<String, PubkyProfileData>): SavedContact {
-        val prefixedKey = record.publicKey.ensurePubkyPrefix()
-        overrides[prefixedKey]?.let {
-            val profile = it.toPubkyProfile(prefixedKey).withNameFallback(record.label)
-            return SavedContact(profile, record.label, needsRefresh = false)
-        }
-        record.profile?.let {
-            val profile = PubkyProfile.fromPaykitProfile(prefixedKey, it).withNameFallback(record.label)
-            return SavedContact(profile, record.label, needsRefresh = false)
-        }
-        val profile = PubkyProfile.forDisplay(publicKey = prefixedKey, name = record.label, imageUrl = null)
-        return SavedContact(profile, record.label, needsRefresh = true, showsLabelOnly = true)
-    }
-
-    private fun SavedContact.withSessionProfile(owner: String, now: Long): SavedContact {
-        if (!needsRefresh) return this
-        val cached = sessionContactProfile(owner, profile.publicKey) ?: return this
-        return copy(
-            profile = cached.profile.withNameFallback(label),
-            needsRefresh = !cached.isFresh(now),
-            showsLabelOnly = false,
-        )
-    }
-
-    private fun refreshContactProfiles(owner: String, contacts: List<SavedContact>) {
-        if (contacts.isEmpty()) return
-        val refresh = ContactProfileRefresh(
-            owner = owner,
-            contacts = contacts,
-            scope = scope,
-            lookUp = { refresh, contact -> refreshContactProfile(owner, contact, PaykitReadLane.Bulk, refresh) },
-            onFinished = { synchronized(contactsLock) { applyRefreshResults(it) } },
-        )
-        val replaced = synchronized(contactsLock) {
-            val active = contactProfileRefresh
-            if (_publicKey.value != owner || active?.covers(refresh) == true) {
-                refresh.job.cancel()
-                return
-            }
-            contactProfileRefresh = refresh
-            active
-        }
-        replaced?.job?.cancel()
-        refresh.start()
-    }
-
-    private suspend fun refreshContactProfile(
-        owner: String,
-        contact: SavedContact,
-        lane: PaykitReadLane,
-        refresh: ContactProfileRefresh? = null,
-    ) {
-        val lookup = currentCoroutineContext().job
-        val publicKey = contact.profile.publicKey
-        val resolved = resolveContactProfile(publicKey, retry = false, lane = lane)
-            .onFailure { Logger.warn("Failed to resolve contact '${redacted(publicKey)}'", it, context = TAG) }
-            .getOrNull() ?: return
-        val refreshed = RefreshedContact(contact, resolved.withNameFallback(contact.label))
-        synchronized(contactsLock) {
-            if (_publicKey.value != owner || !lookup.isActive) return
-            cacheSessionContactProfiles(owner, listOf(resolved))
-            when (refresh) {
-                null -> applyRefreshedContacts(listOf(refreshed))
-                else -> queueRefreshedContact(refresh, refreshed)
-            }
-        }
-    }
-
-    private fun queueRefreshedContact(refresh: ContactProfileRefresh, refreshed: RefreshedContact) {
-        refresh.pendingResults[refreshed.contact.profile.publicKey] = refreshed
-        if (refresh.scheduledApply != null) return
-        refresh.scheduledApply = refresh.refreshScope.launch {
-            delay(CONTACT_REFRESH_BATCH_WINDOW)
-            synchronized(contactsLock) { applyRefreshResults(refresh) }
-        }
-    }
-
-    private fun applyRefreshResults(refresh: ContactProfileRefresh) {
-        refresh.scheduledApply?.cancel()
-        refresh.scheduledApply = null
-        val results = refresh.pendingResults.values.toList()
-        refresh.pendingResults.clear()
-        if (results.isEmpty() || refresh.job.isCancelled || _publicKey.value != refresh.owner) return
-        applyRefreshedContacts(results)
-    }
-
-    private fun applyRefreshedContacts(results: List<RefreshedContact>) {
-        val replacements = results.associate { it.contact.profile to it.profile }
-        if (_contacts.value.none { it in replacements }) return
-        _contacts.update { current -> current.map { replacements[it] ?: it }.sortedBy { it.name.lowercase() } }
-    }
-
-    private fun sessionContactProfile(owner: String, publicKey: String): SessionContactProfile? =
-        synchronized(contactsLock) {
-            sessionContactProfiles[publicKey].takeIf { sessionContactProfilesOwner == owner }
-        }
-
-    private fun cacheSessionContactProfiles(owner: String, profiles: Collection<PubkyProfile>) {
-        synchronized(contactsLock) {
-            if (_publicKey.value != owner) return
-            if (sessionContactProfilesOwner != owner) {
-                sessionContactProfiles.clear()
-                sessionContactProfilesOwner = owner
-            }
-            val now = clock.nowMs()
-            profiles.filter { it != PubkyProfile.placeholder(it.publicKey) }
-                .forEach { sessionContactProfiles[it.publicKey] = SessionContactProfile(it, now) }
-        }
-    }
-
-    private fun clearSessionContactProfiles() {
-        synchronized(contactsLock) {
-            contactProfileRefresh?.job?.cancel()
-            contactProfileRefresh?.pendingResults?.clear()
-            contactProfileRefresh = null
-            cancelContactScreenLookups()
-            sessionContactProfiles.clear()
-            sessionContactProfilesOwner = null
-        }
-    }
-
-    private fun cancelContactScreenLookups() {
-        synchronized(contactsLock) {
-            contactScreenLookups.values.forEach { it.cancel() }
-            contactScreenLookups.clear()
-        }
-    }
-
-    private suspend fun resolveContactProfile(
-        publicKey: String,
-        retry: Boolean,
-        lane: PaykitReadLane = PaykitReadLane.Interactive,
-    ): Result<PubkyProfile?> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val prefixedKey = publicKey.ensurePubkyPrefix()
-            if (!retry) return@withContext resolveProfileOnce(prefixedKey, lane)
-            readRetryingOnce(prefixedKey) { resolveProfileOnce(prefixedKey, lane) }
-        }
-    }
-
     private suspend fun <T : Any> readRetryingOnce(publicKey: String, read: suspend () -> T?): T? {
         var lastError: Throwable? = null
         repeat(2) { attempt ->
@@ -2582,57 +1984,6 @@ class PubkyRepo @Inject constructor(
         }
         lastError?.let { throw it }
         return null
-    }
-
-    private suspend fun resolveProfileOnce(prefixedKey: String, lane: PaykitReadLane): PubkyProfile? =
-        pubkyService.resolveContactProfile(
-            publicKey = prefixedKey,
-            allowPubkyProfileFallback = true,
-            lane = lane,
-        )?.let(::profileFromResolution)
-
-    private fun profileFromResolution(resolution: ProfileResolution): PubkyProfile {
-        val prefixedKey = resolution.publicKey.ensurePubkyPrefix()
-        resolution.paykitProfile?.let {
-            return PubkyProfile.fromPaykitProfile(prefixedKey, it)
-        }
-        resolution.pubkyProfile?.let {
-            return PubkyProfile.fromPubkyProfile(prefixedKey, it)
-        }
-        return PubkyProfile.forDisplay(
-            publicKey = prefixedKey,
-            name = resolution.displayName,
-            imageUrl = resolution.imageUri,
-        )
-    }
-
-    private suspend fun upsertContactProfileOverride(profile: PubkyProfile, signIn: PubkySignIn) {
-        val prefixedKey = profile.publicKey.ensurePubkyPrefix()
-        pubkyStore.update { data ->
-            // Checked as the store applies the write: sign-out ends the sign-in before it resets the store.
-            if (!isCurrent(signIn)) return@update data
-            data.copy(
-                ownerPublicKey = signIn.publicKey,
-                contactProfileOverrides = data.contactProfileOverrides + (prefixedKey to profile.toProfileData()),
-            )
-        }
-        notifyBackupStateChanged()
-    }
-
-    private fun requireCurrent(signIn: PubkySignIn) {
-        if (!isCurrent(signIn)) throw PubkyContactError.SignInChanged
-    }
-
-    private suspend fun removeContactProfileOverride(publicKey: String) {
-        val prefixedKey = publicKey.ensurePubkyPrefix()
-        val ownerPublicKey = requireNotNull(_publicKey.value) { "Pubky identity unavailable" }
-        pubkyStore.update { data ->
-            data.copy(
-                ownerPublicKey = ownerPublicKey,
-                contactProfileOverrides = data.contactProfileOverrides - prefixedKey,
-            )
-        }
-        notifyBackupStateChanged()
     }
 
     private suspend fun cacheMetadata(profile: PubkyProfile, isCurrent: () -> Boolean = { true }) {
@@ -2657,7 +2008,7 @@ class PubkyRepo @Inject constructor(
                 }
                 ?.let { sharedPubkyClient.ringCredential(it).getOrNull() }
 
-        val derivedPublicKey = runCatching {
+        val derivedPublicKey = runSuspendCatching {
             pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix()
         }.onFailure {
             Logger.warn("Ignoring invalid managed secret key for '${redacted(publicKey)}'", it, context = TAG)
@@ -2670,13 +2021,12 @@ class PubkyRepo @Inject constructor(
         if (derivedPublicKey != null) {
             Logger.warn("Ignoring stale managed secret key for '${redacted(publicKey)}'", context = TAG)
         }
-        runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-            .onSuccess { notifyBackupStateChanged() }
+        // Only "no usable key": a key check never deletes, as the key it read may be the next identity's.
         null
     }
 
     private suspend fun adoptedRingPubky(): String? =
-        runCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }.getOrNull()
+        runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }.getOrNull()
             ?.substringAfter(SharedPubkyContract.RING_SOURCE_PREFIX, "")
             ?.takeIf { it.isNotBlank() }
 
@@ -2696,7 +2046,7 @@ class PubkyRepo @Inject constructor(
         val mnemonic = requireNotNull(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)) {
             "BIP39 mnemonic not found in keychain"
         }
-        pubkyService.deriveSecretKey(mnemonic)
+        pubkyService.secretKeyFromMnemonic(mnemonic)
     }
 
     private fun notifyBackupStateChanged() {
@@ -2728,11 +2078,25 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun startSignIn(publicKey: String, restoringStoredIdentity: Boolean = false) {
-        // First, so the sign-in it replaces has ended before the key is published, even when it is the same identity.
-        signInGeneration.incrementAndGet()
         if (!restoringStoredIdentity) storedIdentityRevision.incrementAndGet()
         invalidateReadOnlyProfile(keepingPublicKey = publicKey)
-        _publicKey.update { publicKey }
+        moveSignIn(publicKey, publishesKey = true)
+    }
+
+    // Every sign-in starts and ends here, so [signIn] shows each change of the generation.
+    private fun moveSignIn(next: String?, publishesKey: Boolean) {
+        // The sign-in first: [currentSignIn] and [isCurrent] read only it, so the one it replaces has ended before
+        // anything of the next one shows, even for the same identity.
+        val generation = signInGeneration.incrementAndGet()
+        _signIn.update { next?.let { PubkySignIn(it, generation) } }
+        if (publishesKey) _publicKey.update { next }
+    }
+
+    private suspend fun resumeAfterFailedSignOut(publicKey: String?) {
+        publicKey ?: return
+        val hasSession = runSuspendCatching { pubkyService.currentPublicKey()?.ensurePubkyPrefix() == publicKey }
+            .getOrDefault(false)
+        if (hasSession) moveSignIn(publicKey, publishesKey = true) else clearLocalState()
     }
 
     private fun continueSignIn(publicKey: String) {
@@ -2751,111 +2115,57 @@ class PubkyRepo @Inject constructor(
         preserveStoredIdentity: Boolean = false,
     ) = withContext(ioDispatcher) {
         // First, so work of the ending sign-in stops before the store reset below, and cannot write after it.
-        signInGeneration.incrementAndGet()
-        if (!preserveStoredIdentity) {
-            storedIdentityRevision.incrementAndGet()
-            _restorationNeedsUpdate.update { false }
-        }
+        moveSignIn(null, publishesKey = false)
+        if (!preserveStoredIdentity) storedIdentityRevision.incrementAndGet()
         if (clearCachedProfile) {
             invalidateReadOnlyProfile()
             evictPubkyImages()
             profileWriteGeneration.incrementAndGet()
             runSuspendCatching { pubkyStore.reset() }
         }
-        synchronized(contactsLock) {
-            contactRefresh?.second?.cancel()
-            contactRefresh = null
-        }
         _publicKey.update { null }
         setProfile(null)
-        updateContacts { emptyList() }
-        clearSessionContactProfiles()
-        _contactsLoadVersion.update { 0L }
-        _contactsLoadCompletionVersion.update { 0L }
-        clearPendingImport()
-        if (clearRestorationFailure) {
-            _sessionRestorationFailed.update { false }
-            _sessionRestorationNeedsUpdate.update { false }
+        if (clearRestorationFailure) _sessionRestorationFailed.update { false }
+    }
+
+    /** The Paykit wallet runs on the identity's key and session, so it stops before they go or change. */
+    private suspend fun stopPaykitWallet() {
+        val first = runSuspendCatching { paykitWalletService.forgetIdentity() }
+        val stopped = if (first.isSuccess) first else runSuspendCatching { paykitWalletService.forgetIdentity() }
+        // A marker left behind names this identity, so the next open of another one deletes it and its store.
+        stopped.onFailure { Logger.error("Failed to drop the Paykit enrollment", it, context = TAG) }
+    }
+
+    private suspend fun clearLocalState() = withContext(ioDispatcher) {
+        tearingDown {
+            stopPaykitWallet()
+            // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
+            deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
+            runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
+                .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
+            clearAuthenticatedState()
+            notifyBackupStateChanged()
         }
     }
 
-    private fun updateContacts(transform: (List<PubkyProfile>) -> List<PubkyProfile>) {
-        synchronized(contactsLock) {
-            contactsRevision++
-            _contacts.update(transform)
-        }
+    // Run under the initialize lock, as every sign-in change and refresh is: ends the sign-in and its public key first,
+    // so its work stops and no old key shows while anything goes, and runs whole once started, so a cancel never leaves
+    // a live session without a sign-in.
+    private suspend fun <T> tearingDown(block: suspend () -> T): T = withContext(NonCancellable) {
+        moveSignIn(null, publishesKey = true)
+        block()
     }
 
-    private fun markContactsLoaded() {
-        _contactsLoadVersion.update { it + 1 }
-    }
-
-    private fun markContactsLoadCompleted() {
-        _contactsLoadCompletionVersion.update { it + 1 }
-    }
-
-    private suspend fun clearLocalState(publicPaykitCleanupPending: Boolean = false) = withContext(ioDispatcher) {
-        runCatching { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }
-        runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-        runSuspendCatching { clearPublicPaykitSharingState(publicPaykitCleanupPending) }
-            .onFailure { Logger.warn("Failed to clear public Paykit sharing state", it, context = TAG) }
-        notifyBackupStateChanged()
-        clearAuthenticatedState()
-    }
-
-    private suspend fun clearPublicPaykitSharingState(publicPaykitCleanupPending: Boolean) {
-        settingsStore.update {
-            it.copy(
-                hasConfirmedPublicPaykitEndpoints = false,
-                sharesPublicPaykitEndpoints = false,
-                sharesPrivatePaykitEndpoints = false,
-                publicPaykitBolt11 = "",
-                publicPaykitBolt11PaymentHash = "",
-                publicPaykitBolt11ExpiresAtMillis = 0,
-                publicPaykitCleanupPending = publicPaykitCleanupPending,
-            )
-        }
-        settingsStore.setPubkyProfileSetupPending(false)
-    }
-
-    private fun requireCanonicalAddableContactPublicKey(
-        publicKey: String,
-        allowExisting: Boolean = false,
-    ): String {
-        val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey)
-        contactValidationError(prefixedKey, allowExisting)?.let { throw it }
-        return checkNotNull(prefixedKey) { "Normalized pubky key is required" }
-    }
-
-    private fun contactValidationError(prefixedKey: String?, allowExisting: Boolean = false): PubkyContactError? {
-        if (prefixedKey == null) return PubkyContactError.InvalidFormat
-        if (_publicKey.value == prefixedKey) return PubkyContactError.CannotAddSelf
-        if (!allowExisting && _contacts.value.any { PubkyPublicKeyFormat.matches(it.publicKey, prefixedKey) }) {
-            return PubkyContactError.AlreadyExists
-        }
-        return null
-    }
+    private suspend fun deleteKeys(vararg keys: Keychain.Key): Boolean = keys.map { key ->
+        runSuspendCatching { keychain.delete(key.name) }
+            .onFailure { Logger.warn("Failed to delete '${key.name}'", it, context = TAG) }
+            .isSuccess
+    }.all { it }
 
     private fun String.ensurePubkyPrefix(): String =
         if (startsWith(PUBKY_PREFIX)) this else "$PUBKY_PREFIX$this"
 
     private fun redacted(publicKey: String): String = PubkyPublicKeyFormat.redacted(publicKey)
-
-    private fun Throwable.isMissingPubkyData(): Boolean {
-        val fullMessage = buildErrorMessage()
-        return fullMessage.contains("404") ||
-            fullMessage.contains("not found", ignoreCase = true) ||
-            fullMessage.contains("missing", ignoreCase = true)
-    }
-
-    private fun Throwable.buildErrorMessage(): String =
-        buildString {
-            append(message.orEmpty())
-            cause?.message?.takeIf { it.isNotBlank() }?.let {
-                append(" ")
-                append(it)
-            }
-        }
 
     // endregion
 }

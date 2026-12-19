@@ -48,7 +48,6 @@ import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.NumberPad
 import to.bitkit.ui.components.NumberPadTextField
 import to.bitkit.ui.components.PrimaryButton
-import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.TagButton
 import to.bitkit.ui.components.UnitButton
 import to.bitkit.ui.components.VerticalSpacer
@@ -71,8 +70,6 @@ fun EditInvoiceScreen(
     onClickAddTag: () -> Unit,
     onClickTag: (String) -> Unit,
     onDescriptionUpdate: (String) -> Unit,
-    showPaymentRequestButton: Boolean,
-    onClickPaymentRequest: (amountSats: ULong, note: String) -> Unit,
     onBack: () -> Unit,
     onchainOnly: Boolean = false,
     updateOnchainInvoice: (ULong?) -> Unit = {},
@@ -107,10 +104,6 @@ fun EditInvoiceScreen(
         },
         onClickAddTag = onClickAddTag,
         onClickTag = onClickTag,
-        showPaymentRequestButton = showPaymentRequestButton,
-        onClickPaymentRequest = {
-            onClickPaymentRequest(amountInputUiState.sats.toULong(), walletUiState.bip21Description)
-        },
         onchainOnly = onchainOnly,
     )
 }
@@ -132,8 +125,6 @@ fun EditInvoiceContent(
     onClickAddTag: () -> Unit,
     onTextChanged: (String) -> Unit,
     onClickTag: (String) -> Unit,
-    showPaymentRequestButton: Boolean = false,
-    onClickPaymentRequest: () -> Unit = {},
     isLoading: Boolean = false,
     currencies: CurrencyState = LocalCurrencies.current,
 ) {
@@ -285,16 +276,6 @@ fun EditInvoiceContent(
                         }
 
                         FillHeight()
-
-                        if (showPaymentRequestButton) {
-                            SecondaryButton(
-                                text = stringResource(R.string.wallet__payment_request_send),
-                                onClick = onClickPaymentRequest,
-                                enabled = amountInputUiState.sats > 0,
-                                modifier = Modifier.testTag("PaymentRequestSendButton"),
-                            )
-                            VerticalSpacer(12.dp)
-                        }
 
                         PrimaryButton(
                             text = stringResource(R.string.wallet__receive_show_qr),

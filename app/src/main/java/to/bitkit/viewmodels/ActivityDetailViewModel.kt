@@ -226,22 +226,6 @@ class ActivityDetailViewModel @Inject constructor(
         }
     }
 
-    fun detachContact() {
-        val currentActivity = activity ?: return
-        val id = currentActivity.rawId()
-        viewModelScope.launch(bgDispatcher) {
-            activityRepo.clearContact(
-                forPaymentId = id,
-                syncLdkPayments = false,
-                walletId = currentActivity.walletId(),
-            ).onSuccess {
-                reloadActivity(id, currentActivity.walletId())
-            }.onFailure {
-                Logger.error("Failed to detach contact for activity '$id'", it, context = TAG)
-            }
-        }
-    }
-
     fun fetchTransactionDetails(txid: String) {
         if (activity == null) {
             _txDetails.update { null }

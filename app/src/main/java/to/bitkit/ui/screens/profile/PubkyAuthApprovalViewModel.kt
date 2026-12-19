@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.synonym.paykit.PubkyAuthCompanionClaimApprovalException
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.Endpoint
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthRequest
@@ -27,13 +28,13 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
-import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.utils.Logger
@@ -407,14 +408,16 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         if (approvalResult.isFailure) {
             val approvalError = checkNotNull(approvalResult.exceptionOrNull()) { "Authorization failed" }
+            val timedOut = approvalError.isRingTimeout()
             preparedClaim?.let { claim ->
                 when {
-                    // The server holds the reused account now, so a retry must share the same one.
-                    isReused && approvalError.isPostDeliveryAuthorizationFailure() ->
+                    // The server holds (or may hold, after a timeout) the reused account, so a retry shares it.
+                    isReused && (timedOut || approvalError.isPostDeliveryAuthorizationFailure()) ->
                         pinDeliveredAccount(authUrl, claim.account.id)
+                    // A timed-out approval may have delivered the account, so its tracking stays on.
                     !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
-                        preserveAuthorizingState,
+                        preserveAuthorizingState || timedOut,
                     )
                 }
             }
@@ -608,14 +611,13 @@ private class InFlightAuthorization(
     var uiState: PubkyAuthApprovalUiState? = null
 }
 
-private fun Throwable.isPostDeliveryAuthorizationFailure(): Boolean {
-    var current: Throwable? = this
-    while (current != null) {
-        if (current is PubkyAuthCompanionClaimApprovalException.AuthorizationFailure) return true
-        current = current.cause
-    }
-    return false
-}
+private fun Throwable.causeChain() = generateSequence(this) { it.cause }
+
+private fun Throwable.isPostDeliveryAuthorizationFailure() =
+    causeChain().any { it is PubkyCompanionClaimException.AuthorizationFailure }
+
+// Service calls wrap errors in AppError, so the timeout can sit anywhere in the cause chain.
+private fun Throwable.isRingTimeout() = causeChain().any { it is PubkyRingAuthTimeoutError }
 
 private val PubkyAuthClaim.requiresUsdtAddress: Boolean
-    get() = sharesUsdt && !sharesBitcoin && !includesPaykitAccess
+    get() = sharesUsdt && !sharesBitcoin

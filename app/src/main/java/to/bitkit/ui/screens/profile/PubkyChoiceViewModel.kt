@@ -22,10 +22,8 @@ import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
-import to.bitkit.ui.utils.profileErrorDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -35,7 +33,6 @@ private const val TAG = "PubkyChoiceViewModel"
 class PubkyChoiceViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PubkyChoiceUiState())
     val uiState = _uiState.asStateFlow()
@@ -60,24 +57,11 @@ class PubkyChoiceViewModel @Inject constructor(
         viewModelScope.launch {
             pubkyRepo.adoptRingIdentity(pubky) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
-                    if (hasProfile) {
-                        pubkyRepo.prepareImport().onFailure {
-                            Logger.error("Failed to prepare contact import", it, context = TAG)
-                            ToastEventBus.send(
-                                type = Toast.ToastType.ERROR,
-                                title = context.getString(R.string.common__error),
-                                description = it.profileErrorDescription(context),
-                            )
-                        }
-                    }
                     _uiState.update { it.copy(adoptingPubky = null) }
-                    val effect = when {
-                        !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile
-                        pubkyRepo.pendingImportContacts.value.isEmpty() -> PubkyChoiceEffect.NavigateToPayContacts
-                        else -> PubkyChoiceEffect.NavigateToContactImportOverview
-                    }
-                    if (effect == PubkyChoiceEffect.NavigateToPayContacts) {
-                        contactPaymentSettingsRepo.enableForNewProfile()
+                    val effect = if (hasProfile) {
+                        PubkyChoiceEffect.NavigateToProfile
+                    } else {
+                        PubkyChoiceEffect.NavigateToCreateProfile
                     }
                     _effects.emit(effect)
                 }
@@ -87,7 +71,7 @@ class PubkyChoiceViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__auth_error_title),
-                        description = it.profileErrorDescription(context),
+                        description = it.message,
                     )
                 }
         }
@@ -151,6 +135,5 @@ data class RingIdentity(
 
 sealed interface PubkyChoiceEffect {
     data object NavigateToCreateProfile : PubkyChoiceEffect
-    data object NavigateToContactImportOverview : PubkyChoiceEffect
-    data object NavigateToPayContacts : PubkyChoiceEffect
+    data object NavigateToProfile : PubkyChoiceEffect
 }

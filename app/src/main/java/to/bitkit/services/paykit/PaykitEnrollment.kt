@@ -1,0 +1,212 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.EnrollmentInfo
+import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.WalletEnrollment
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletHost
+import com.synonym.paykit.WalletScopes
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
+import java.security.SecureRandom
+
+/**
+ * What self-enrollment keeps across a kill: the reference and the auth values every retry must repeat, and, once
+ * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
+ * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
+ * anew. It names the identity it enrolls, so it is never used for another one.
+ */
+@Serializable
+class PaykitEnrollmentState(
+    val reference: String,
+    val clientKey: String,
+    val authSecret: String,
+    val appId: String? = null,
+    val identity: String? = null,
+) {
+    companion object {
+        private const val REFERENCE_BYTES = 16
+        private const val AUTH_BYTES = 32
+
+        fun fresh(identity: String, random: (Int) -> ByteArray = ::secureRandom) = PaykitEnrollmentState(
+            reference = random(REFERENCE_BYTES).toHex(),
+            clientKey = random(AUTH_BYTES).toHex(),
+            authSecret = random(AUTH_BYTES).toHex(),
+            identity = identity,
+        )
+
+        fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
+    }
+
+    fun installed(appId: ByteArray) = PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), identity)
+}
+
+interface PaykitEnrollmentStateStore {
+    fun load(): PaykitEnrollmentState?
+    suspend fun save(state: PaykitEnrollmentState)
+    suspend fun delete()
+}
+
+/**
+ * The enrollment of [identity]. One naming another identity, or none, was left by a sign-out that could not drop it:
+ * it is deleted, so [identity] never opens that App ID or its store.
+ */
+suspend fun PaykitEnrollmentStateStore.loadFor(identity: String): PaykitEnrollmentState? {
+    val state = load() ?: return null
+    if (state.identity?.let { PubkyPublicKeyFormat.matches(it, identity) } == true) return state
+    delete()
+    return null
+}
+
+class KeychainPaykitEnrollmentStateStore(
+    private val keychain: Keychain,
+    private val json: Json,
+) : PaykitEnrollmentStateStore {
+    override fun load(): PaykitEnrollmentState? = keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        ?.let { json.decodeFromString<PaykitEnrollmentState>(it) }
+
+    override suspend fun save(state: PaykitEnrollmentState) =
+        keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))
+
+    override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+}
+
+/** The enrollment calls of Paykit's `WalletEnrollment` and `WalletHost`, so the resume logic runs against fakes. */
+interface PaykitEnrollmentSteps<W> {
+    suspend fun begin(reference: ByteArray): EnrollmentInfo
+
+    @Suppress("LongParameterList")
+    suspend fun prepare(
+        reference: ByteArray,
+        clientId: String,
+        clientKey: ByteArray,
+        capabilities: String,
+        authSecret: ByteArray,
+    ): EnrollmentRequest
+
+    @Suppress("LongParameterList")
+    suspend fun approveOwn(
+        identitySecret: ByteArray,
+        dispatchOrigin: String,
+        signedRequest: ByteArray,
+        clientId: String,
+        clientKey: ByteArray,
+        capabilities: String,
+        authSecret: ByteArray,
+    ): SelfEnrollmentApproval
+
+    suspend fun restoreOwnSigner(identitySecret: ByteArray)
+    suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
+    suspend fun complete(reference: ByteArray): W
+
+    /** Shuts down a wallet [complete] opened that enrollment can't hand back. */
+    suspend fun close(wallet: W)
+}
+
+class PaykitSdkEnrollmentSteps(
+    private val enrollment: WalletEnrollment,
+    private val host: WalletHost,
+) : PaykitEnrollmentSteps<NativeWallet> {
+    override suspend fun begin(reference: ByteArray) = enrollment.beginEnrollment(reference)
+
+    override suspend fun prepare(
+        reference: ByteArray,
+        clientId: String,
+        clientKey: ByteArray,
+        capabilities: String,
+        authSecret: ByteArray,
+    ) = enrollment.prepareEnrollment(reference, clientId, clientKey, capabilities, authSecret, WalletScopes(pay = true))
+
+    override suspend fun approveOwn(
+        identitySecret: ByteArray,
+        dispatchOrigin: String,
+        signedRequest: ByteArray,
+        clientId: String,
+        clientKey: ByteArray,
+        capabilities: String,
+        authSecret: ByteArray,
+    ) = host.approveOwnEnrollment(
+        identitySecret,
+        dispatchOrigin,
+        signedRequest,
+        clientId,
+        clientKey,
+        capabilities,
+        authSecret,
+    )
+
+    override suspend fun restoreOwnSigner(identitySecret: ByteArray) = host.restoreOwnSigner(identitySecret)
+
+    override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) =
+        enrollment.acceptApproval(reference, identity, claim)
+
+    override suspend fun complete(reference: ByteArray) = host.completeEnrollment(reference)
+
+    override suspend fun close(wallet: NativeWallet) = wallet.shutdown()
+}
+
+/**
+ * Self-enrollment with the user's identity key (Paykit FFI README, "Enroll with the user's identity key"). Pay only,
+ * with no extensions, so `paykit_prune` is never requested. Every step is idempotent for the same reference and auth
+ * values, so a kill at any step resumes by running the steps again.
+ */
+class PaykitEnrollmentFlow<W>(
+    private val steps: PaykitEnrollmentSteps<W>,
+    private val stateStore: PaykitEnrollmentStateStore,
+    private val clientId: String,
+    private val random: (Int) -> ByteArray = PaykitEnrollmentState::secureRandom,
+) {
+    /**
+     * Enrolls [identity], whose key is [identitySecret]. [confirmSignerTakeover] asks the user whether this device
+     * takes over signing; only a yes restores the signer.
+     */
+    suspend fun enroll(
+        identity: String,
+        identitySecret: ByteArray,
+        dispatchOrigin: String,
+        confirmSignerTakeover: suspend () -> Boolean,
+    ): W {
+        val state = stateStore.loadFor(identity)
+            ?: PaykitEnrollmentState.fresh(identity, random).also { stateStore.save(it) }
+        val reference = state.reference.fromHex()
+        val clientKey = state.clientKey.fromHex()
+        val authSecret = state.authSecret.fromHex()
+
+        val info = steps.begin(reference)
+        val capabilities = "${info.appRecordPath}:rw"
+        val request = steps.prepare(reference, clientId, clientKey, capabilities, authSecret)
+        val approve = suspend {
+            steps.approveOwn(
+                identitySecret = identitySecret,
+                dispatchOrigin = dispatchOrigin,
+                signedRequest = request.signedRequest,
+                clientId = clientId,
+                clientKey = clientKey,
+                capabilities = capabilities,
+                authSecret = authSecret,
+            )
+        }
+        val approval = runSuspendCatching { approve() }.getOrElse {
+            if (it !is WalletException.SignerRestoreRequired || !confirmSignerTakeover()) throw it
+            steps.restoreOwnSigner(identitySecret)
+            approve()
+        }
+        steps.accept(reference, approval.identity, approval.claim)
+        val wallet = steps.complete(reference)
+        // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
+        runCatching { stateStore.save(state.installed(info.appId)) }.onFailure {
+            withContext(NonCancellable) { runSuspendCatching { steps.close(wallet) } }
+            throw it
+        }
+        return wallet
+    }
+}

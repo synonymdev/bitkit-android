@@ -1,6 +1,9 @@
 package to.bitkit.usecases
 
+import android.content.Context
+import androidx.datastore.dataStoreFile
 import com.google.firebase.messaging.FirebaseMessaging
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.sync.Mutex
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
@@ -14,19 +17,15 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.PaykitReceiptRepo
-import to.bitkit.repositories.PaykitUsdtPaymentRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
-import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -35,6 +34,7 @@ import javax.inject.Singleton
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val backupRepo: BackupRepo,
     private val keychain: Keychain,
     private val coreService: CoreService,
@@ -48,15 +48,11 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
-    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
-    private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
+    private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
     private val migrationService: MigrationService,
-    private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
-    private val paykitUsdtPaymentRepo: PaykitUsdtPaymentRepo,
-    private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
@@ -74,12 +70,11 @@ class WipeWalletUseCase @Inject constructor(
         val result = try {
             runSuspendCatching {
                 connectionRecovery.withIdentityChange {
-                    paykitSdkService.withWalletWipe {
-                        stopNode().getOrThrow()
-                        cleanupRemote()
-                        wipeLocal(walletIndex, resetWalletState).getOrThrow()
-                        onSuccess()
-                    }
+                    stopNode().getOrThrow()
+                    cleanupRemote()
+                    // Until the keychain wipe, a Paykit start could still sign in and open on the old identity.
+                    paykitWalletService.tearingDown { wipeLocal(walletIndex, resetWalletState) }.getOrThrow()
+                    onSuccess()
                 }
             }
         } finally {
@@ -101,9 +96,8 @@ class WipeWalletUseCase @Inject constructor(
     }
 
     private suspend fun cleanupRemote() {
-        step("remove Paykit published endpoints") { privatePaykitRepo.get().removePublishedEndpointsForCleanup(TAG) }
-        step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
-        step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
+        // While the Pubky session can still delete them: a contact still on Paykit v0.1 would pay them after the wipe.
+        step("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
         step("unregister wake device") { wakeRepo.unregister() }
         // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
         // because the phone's wallet went.
@@ -112,15 +106,14 @@ class WipeWalletUseCase @Inject constructor(
 
     private suspend fun wipeLocal(walletIndex: Int, resetWalletState: () -> Unit): Result<Unit> {
         lightningRepo.wipeStorage(walletIndex).onFailure { return Result.failure(it) }
-        pubkySwapsRouteRepo.resetForWipe()
         step("clear post-migration sync flag") { migrationService.setNeedsPostMigrationSync(false) }
         step("clear migration data") { migrationService.cleanupAfterMigration() }
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
+        step("wipe Paykit wallet") { paykitWalletService.wipe() }
+        step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
-        if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
-        step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         step("delete FCM token") { firebaseMessaging.deleteToken() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }
@@ -145,6 +138,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** Paykit v0.1 stores nothing reads any more, kept for the history until a wipe, as master's wipe cleared. */
+        internal val PAYKIT_LEGACY_FILES = listOf("private_paykit_cache.json", "paykit_outbound_delivery.json")
     }
 }
 

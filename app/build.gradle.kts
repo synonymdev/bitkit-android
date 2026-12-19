@@ -575,7 +575,7 @@ dependencies {
     implementation(libs.vss.client)
     if (localBitkitCoreAar == null) nativeDebugSymbols(libs.bitkit.core.nativeDebugSymbolsArtifact())
     nativeDebugSymbols(libs.ldk.node.android.nativeDebugSymbolsArtifact())
-    nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())
+    // No Paykit line: 0.2.0-rc1 publishes no native-debug-symbols archive. Add it back once one does.
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase
     implementation(platform(libs.firebase.bom))

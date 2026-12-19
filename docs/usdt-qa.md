@@ -2,7 +2,7 @@
 
 The journey environment does not provide funded Arbitrum or cross-network accounts, controlled USDT provider/RPC/bundler responses, encrypted VSS outages, or a subscription billing clock. These checks require the named external setup. Record the build, configuration, actual transaction evidence, and whether evidence came from a fixture or a live service. Wallet resets and transfers require the owner’s authorization.
 
-The drivable wallet navigation and request/subscription UI paths are in `journeys/usdt-wallet-navigation.xml` and `journeys/paykit-quoted-usdt.xml`. The manual checks below are specifications, not evidence of execution.
+The drivable wallet navigation paths are in `journeys/usdt-wallet-navigation.xml`. The manual checks below are specifications, not evidence of execution.
 
 Enable USDT through its introduction or Settings before starting payment checks. The opt-in, disable safeguards and disabled-link paths are covered by `journeys/usdt-opt-in.xml`.
 

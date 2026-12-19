@@ -4,7 +4,6 @@ package to.bitkit.viewmodels
 
 import android.content.Context
 import android.content.Intent
-import android.icu.text.ListFormatter
 import android.net.Uri
 import android.nfc.NfcAdapter
 import androidx.annotation.StringRes
@@ -14,7 +13,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,17 +27,12 @@ import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.LnurlWithdrawData
 import com.synonym.bitkitcore.OnChainInvoice
 import com.synonym.bitkitcore.PaykitEndpoint
-import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
-import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.ServiceRouteLeg
 import com.synonym.bitkitcore.SortDirection
-import com.synonym.bitkitcore.UsdtQuote
-import com.synonym.paykit.PaymentConversion
-import com.synonym.paykit.PaymentRequestLifecycleState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -54,7 +47,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -73,27 +65,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
@@ -102,7 +88,6 @@ import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.Txid
-import to.bitkit.App
 import to.bitkit.BuildConfig
 import to.bitkit.R
 import to.bitkit.data.CacheStore
@@ -127,7 +112,6 @@ import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
-import to.bitkit.ext.isPaykitError
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
@@ -147,7 +131,6 @@ import to.bitkit.ext.watchUntil
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.FeeRate
-import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwWallet
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.NewTransactionSheetDetails
@@ -158,7 +141,6 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAmountError
 import to.bitkit.models.PaykitAsset
-import to.bitkit.models.PaykitRequestPayment
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyContactLink
@@ -187,17 +169,13 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.CurrencyRepo
-import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletRepo
-import to.bitkit.repositories.IncomingPaykitPaymentRequestFailureReason
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
-import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.NodeEventUpdate
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
@@ -208,77 +186,35 @@ import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.OnchainSendReviewEndedError
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
-import to.bitkit.repositories.PaykitAllowanceEntry
-import to.bitkit.repositories.PaykitAllowanceError
-import to.bitkit.repositories.PaykitAllowanceEvent
-import to.bitkit.repositories.PaykitAllowanceRepo
-import to.bitkit.repositories.PaykitOnchainPaymentProofResolution
-import to.bitkit.repositories.PaykitPaymentProofKind
-import to.bitkit.repositories.PaykitPaymentProofRepo
-import to.bitkit.repositories.PaykitPaymentRequest
-import to.bitkit.repositories.PaykitPaymentRequestCreation
-import to.bitkit.repositories.PaykitPaymentRequestDiagnostics
-import to.bitkit.repositories.PaykitPaymentRequestDraft
-import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.repositories.PaykitPaymentRequestId
-import to.bitkit.repositories.PaykitPaymentRequestRefreshMode
-import to.bitkit.repositories.PaykitPaymentRequestRepo
-import to.bitkit.repositories.PaykitPaymentRequestTarget
-import to.bitkit.repositories.PaykitReceiptRepo
-import to.bitkit.repositories.PaykitRouteRepo
-import to.bitkit.repositories.PaykitSparkWithdrawalRelease
-import to.bitkit.repositories.PaykitSubscription
-import to.bitkit.repositories.PaykitSubscriptionDraft
-import to.bitkit.repositories.PaykitSubscriptionId
-import to.bitkit.repositories.PaykitUsdtPaymentRepo
-import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentNotification
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.repositories.PreActivityMetadataRepo
-import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitPaymentContext
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PubkySignIn
-import to.bitkit.repositories.PubkySwapClaimTimeoutException
-import to.bitkit.repositories.PubkySwapsRouteRepo
-import to.bitkit.repositories.PublicPaykitPaymentResult
-import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.QuickPayPaymentFailedError
 import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
 import to.bitkit.repositories.SparkExitRepo
-import to.bitkit.repositories.SparkWithdrawalOutcome
-import to.bitkit.repositories.SparkWithdrawalSettlement
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
-import to.bitkit.repositories.incomingPaymentRequestFailureReason
-import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
-import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PubkyService
 import to.bitkit.services.SparkError
-import to.bitkit.ui.ID_NOTIFICATION_SKIPPED
-import to.bitkit.ui.MainActivity
 import to.bitkit.ui.Routes
-import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
-import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
-import to.bitkit.ui.pushNotification
-import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
@@ -290,31 +226,24 @@ import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.usecases.FormatMoneyValue
-import to.bitkit.usecases.KeepContactPaymentsOnUseCase
-import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ClipboardPromptValidator
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
-import to.bitkit.utils.ServiceError
-import to.bitkit.utils.isStoppedAtSubmission
 import to.bitkit.utils.jsonLogOf
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.AppUpdateTimedSheet
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
 import to.bitkit.utils.timedsheets.sheets.HighBalanceTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
-import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -322,7 +251,6 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
-import kotlin.time.TimeSource
 
 @OptIn(ExperimentalTime::class)
 @HiltViewModel
@@ -355,25 +283,10 @@ class AppViewModel @Inject constructor(
     private val coreService: CoreService,
     private val nodeServiceFgState: NodeServiceFgState,
     private val pubkyRepo: PubkyRepo,
-    private val publicPaykitRepo: PublicPaykitRepo,
-    private val privatePaykitRepo: PrivatePaykitRepo,
-    private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
-    private val keepContactPaymentsOn: KeepContactPaymentsOnUseCase,
-    private val paykitPaymentRequestRepo: PaykitPaymentRequestRepo,
-    private val paykitAllowanceRepo: PaykitAllowanceRepo,
-    private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
-    private val paykitPaymentRequestDiagnostics: PaykitPaymentRequestDiagnostics,
-    private val refreshContactPaykitLink: RefreshContactPaykitLinkUseCase,
     private val usdtRepo: UsdtRepo,
-    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
-    private val paykitRouteRepo: PaykitRouteRepo,
-    val paykitUsdtPayments: PaykitUsdtPaymentRepo,
-    private val paykitReceiptRepo: PaykitReceiptRepo,
     private val samRockRepo: SamRockRepo,
     private val appUpdateSheet: AppUpdateTimedSheet,
     private val backupSheet: BackupTimedSheet,
-    private val notificationsSheet: NotificationsTimedSheet,
     private val quickPaySheet: QuickPayTimedSheet,
     private val nfcSheet: NfcTimedSheet,
     private val usdtSheet: UsdtTimedSheet,
@@ -384,7 +297,6 @@ class AppViewModel @Inject constructor(
     private val formatMoneyValue: FormatMoneyValue,
     private val widgetsRepo: WidgetsRepo,
     private val wakeRepo: WakeRepo,
-    private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
@@ -508,6 +420,7 @@ class AppViewModel @Inject constructor(
     private var fundingSourceSwitchPending = false
     private var onchainSendRefreshJob: Job? = null
     private var sendStateGeneration = 0L
+    private var paykitAmountConversion = PaykitAmountConversion()
 
     /** Bumped only when a new send starts, unlike [sendStateGeneration], which edits within one send also bump. */
     @Volatile
@@ -525,7 +438,6 @@ class AppViewModel @Inject constructor(
     val isSendSwipeRunning = _isSendSwipeRunning.asStateFlow()
 
     fun setSendEvent(event: SendEvent) {
-        if ((currentSheet.value as? Sheet.Send)?.preparingRequest != null) return
         if (preparedFeeReview != null && event.changesReviewedSend()) return
         when (event) {
             SendEvent.AmountContinue -> {
@@ -562,51 +474,10 @@ class AppViewModel @Inject constructor(
     private val _transactionSheet = MutableStateFlow(NewTransactionSheetDetails.EMPTY)
     val transactionSheet = _transactionSheet.asStateFlow()
 
-    /** Pending requests, without those an allowance is paying now or this wallet already paid. */
-    val pendingPaymentRequests: StateFlow<List<PaykitPaymentRequest>> = combine(
-        paykitPaymentRequestRepo.pendingRequests,
-        paykitAllowanceRepo.pendingFilterVersion,
-        paykitAllowanceRepo.handlingRequestIds,
-    ) { requests, _, handling ->
-        requests.filterNot { it.id in handling || paykitAllowanceRepo.hasSentPayment(it) }
-    }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    /** Every pending request, those [pendingPaymentRequests] hides included, for a request's status line. */
-    val allPendingPaymentRequests = paykitPaymentRequestRepo.pendingRequests
-
-    val paymentRequestHistory = paykitPaymentRequestRepo.paymentRequestHistory
-
-    /**
-     * History rows for the requests list, without the pending requests [pendingPaymentRequests] hides, so none lists as
-     * unavailable. Details still look a request up in [paymentRequestHistory].
-     */
-    val listedPaymentRequestHistory: StateFlow<List<PaykitPaymentRequest>> = combine(
-        paykitPaymentRequestRepo.paymentRequestHistory,
-        paykitPaymentRequestRepo.pendingRequests,
-        pendingPaymentRequests,
-    ) { history, pending, shown ->
-        val hiddenIds = pending.mapTo(mutableSetOf()) { it.id } - shown.mapTo(mutableSetOf()) { it.id }
-        history.filterNot { it.id in hiddenIds }
-    }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val eligiblePaymentRequestTargets = paykitPaymentRequestRepo.eligibleTargets
-    val eligiblePaymentRequestTargetsStatus = paykitPaymentRequestRepo.eligibleTargetsStatus
-    val isCreatingPaymentRequest = paykitPaymentRequestRepo.isCreatingRequest
-    private val _rejectingPaymentRequestIds = MutableStateFlow<Set<PaykitPaymentRequestId>>(emptySet())
-    val rejectingPaymentRequestIds = _rejectingPaymentRequestIds.asStateFlow()
-    private val _isAcceptingSubscription = MutableStateFlow(false)
-    val isAcceptingSubscription = _isAcceptingSubscription.asStateFlow()
-    private val _isRetryingInitialSubscriptionPayment = MutableStateFlow(false)
-    val isRetryingInitialSubscriptionPayment = _isRetryingInitialSubscriptionPayment.asStateFlow()
-    val subscriptions = paykitPaymentRequestRepo.subscriptions
-    val pubkyContacts = pubkyRepo.contacts
     val pubkyPublicKey = pubkyRepo.publicKey
-    val pubkyContactsLoadVersion = pubkyRepo.contactsLoadVersion
     private var sheetTransitionJob: Job? = null
     private var isUsdtIntroPresented = false
     private var transitionSheet: Sheet? = null
-    private var paymentRequestSheetTransitionJob: Job? = null
     private var queuedPairingCodeRequestId: Long? = null
     private var receiveSheetContext: ReceiveSheetContext? = null
 
@@ -639,19 +510,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private data class SubscriptionNotificationTarget(
-        val identity: String,
-        val requestId: PaykitPaymentRequestId,
-    )
-
     private val processedPaymentsLock = Any()
     private val processedPayments = mutableSetOf<String>()
-    private val contactPaymentContextLock = Any()
-
-    /** The Paykit router was asked for this payment's way on Continue or a request's confirm, so a switch reroutes. */
-    @Volatile
-    private var paykitRouteDecided = false
-    private var activeContactPaymentContext: ContactPaymentContext? = null
     val usdtWallet = usdtRepo.state
     val isUsdtEnabled = usdtPreferences.enabled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val isUsdtVisible = usdtPreferences.visible.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -702,55 +562,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    var isPaykitUsdtBusy by mutableStateOf(false)
-        private set
-
-    fun updatePaykitUsdtBusy(busy: Boolean) { isPaykitUsdtBusy = busy }
-
-    val paykitReceivingMethods = combine(
-        settingsStore.data,
-        lightningRepo.lightningState,
-        usdtRepo.state,
-    ) { settings, _, _ ->
-        paykitPaymentRequestRepo.acceptedPaymentEndpointIdentifiers(settings)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    private var paykitPaymentTerms: PaykitRequestPayment? = null
-    private var paykitReviewedAmount: PaykitAmount? = null
-    private var paykitAmountConversion = PaykitAmountConversion()
-    private val pendingContactPaymentContexts = mutableMapOf<String, ContactPaymentContext>()
-    private val _requestedPaymentRequestId = MutableStateFlow<PaykitPaymentRequestId?>(null)
-    private val expiredFeedbackRequestIds = mutableSetOf<PaykitPaymentRequestId>()
-    val requestedPaymentRequestId = _requestedPaymentRequestId.asStateFlow()
-    private val paymentRequestPreparation = MutableStateFlow<PaymentRequestPreparation?>(null)
-    private val dismissedPreparingRequestIds = mutableSetOf<PaykitPaymentRequestId>()
-    private var requestedPaymentRequest: PaykitPaymentRequest? = null
-    private var shouldRestorePaymentRequestSheet = false
-    private var preparedContactPaymentContext: ContactPaymentContext? = null
-    private var privatePaykitAppRegistrationIdentity: String? = null
-    private var requestedPaymentRequestIdentity: String? = null
-    private var deferredSubscriptionNotification: SubscriptionNotificationTarget? = null
-    private var requestedPaymentRequestTags: ImmutableList<String> = persistentListOf()
-    private var uncertainOnchainPaymentRequestId: PaykitPaymentRequestId? = null
-
-    /** The address and amount of the uncertain Spark withdrawal to a contact a pending screen waits on. */
-    @Volatile
-    private var uncertainSparkWithdrawal: Pair<String, ULong>? = null
-
-    /** The swap whose hold payment went out for a send, which may still pay the contact, so that send pays once. */
-    @Volatile
-    private var committedSwap: CommittedSwap? = null
-
-    /** The swap behind each hold payment still out, so a hold that fails gives the contact's list back. */
-    private val swapIdsByHoldHash = ConcurrentHashMap<String, String>()
-    private var isPresentingPaymentRequest = false
-    private val isPaymentRequestPollingStopped = MutableStateFlow(false)
-    private var isPaymentRequestOverlayVisible = false
-    private var paymentRequestPresentationGeneration = 0L
-    private var activePaymentRequestPresentationGeneration: Long? = null
-    private var paymentRequestIdentity: String? = null
-    private var isPaymentRequestIdentityActivating = false
-    private var isSubmittingPaymentRequest = false
     private var isSoftwarePaymentSubmissionActive = false
 
     // The confirmed send that holds the submission guard; dismissing that send releases the guard for the next one.
@@ -763,19 +574,10 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isSendReviewVisible = true
     private val activePaymentSubmissions = mutableSetOf<Any>()
-    private var paykitPaymentRequestPollingJob: Job? = null
-    private var paykitSessionRestoreRetryJob: Job? = null
-    private var paykitContactsRefreshJob: Job? = null
-    private var keepContactPaymentsOnJob: Job? = null
-    private var shopContactImportJob: Job? = null
-    private val paymentRequestPresentationRetryAttempts = mutableMapOf<PaykitPaymentRequestId, Int>()
-    private val paymentRequestPresentationRetryJobs = mutableMapOf<PaykitPaymentRequestId, Job>()
-    private val paymentRequestPresentationCompletionJobs = mutableMapOf<PaykitPaymentRequestId, Job>()
     private val timedSheetManager = timedSheetManagerProvider(viewModelScope).apply {
         registerSheet(appUpdateSheet)
         registerSheet(usdtSheet)
         registerSheet(backupSheet)
-        registerSheet(notificationsSheet)
         // Registered before QuickPay at the same priority: the NFC sheet includes the QuickPay toggle.
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
@@ -819,11 +621,6 @@ class AppViewModel @Inject constructor(
 
     /** [lockGeneration] when the scan now holding [scanMutex] started, or null outside a scan. */
     private var scanLockGeneration: Long? = null
-    private var lastPrivatePaykitContactKeys: Set<String> = emptySet()
-    private val isPaykitEnabled = settingsStore.isPaykitEnabled
-        .map { PaykitFeatureFlags.isUiEnabled(it) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     fun setShowForgotPin(value: Boolean) {
         _showForgotPinSheet.value = value
     }
@@ -832,7 +629,6 @@ class AppViewModel @Inject constructor(
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
-            clearPaymentRequestPreparation()
             return
         }
 
@@ -901,10 +697,6 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
                 updateCanSwitchWallet()
-                if (isPaykitEnabled.value) {
-                    refreshPublicPaykitEndpointsIfEnabled()
-                    refreshPrivatePaykitEndpointsIfEnabled("USDT availability", requeueActive = true)
-                }
             }
         }
         viewModelScope.launch {
@@ -1005,11 +797,6 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            pubkyRepo.sessionRestorationNeedsUpdate.collect {
-                if (it && App.currentActivity?.value is MainActivity) showPaykitUpdatePrompt()
-            }
-        }
-        viewModelScope.launch {
             pubkyRepo.adoptedSourceLost.collect { lost ->
                 if (lost) {
                     ToastEventBus.send(
@@ -1021,33 +808,10 @@ class AppViewModel @Inject constructor(
                 }
             }
         }
-        viewModelScope.launch {
-            pubkyRepo.contactImportFailure.collect { error ->
-                if (error != null) {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.common__error),
-                        description = error.message,
-                    )
-                    pubkyRepo.clearContactImportFailure()
-                }
-            }
-        }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
-        observeLightningUsableChannels()
-        observeSparkReady()
-        observePublicPaykitEndpoints()
-        observePublicPaykitInvoiceExpiry()
-        observePrivatePaykitContacts()
-        observePaykitPaymentRequestConnectivity()
-        observeSavedContactsLoadFailure()
-        observeIncomingPaykitPaymentRequests()
-        observePaykitOnchainPaymentResolution()
-        observePaykitSparkWithdrawalReleases()
-        observeSparkWithdrawalSettlements()
-        observePaykitAllowanceEvents()
+        observePubkySessionConnectivity()
         observeSendEvents()
         viewModelScope.launch {
             checkCriticalAppUpdate()
@@ -1128,650 +892,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun observeLightningUsableChannels() {
-        viewModelScope.launch {
-            var hadUsableChannels = false
-            lightningRepo.lightningState
-                .map { state -> state.channels.any { it.isUsable } }
-                .distinctUntilChanged()
-                .collect { hasUsableChannels ->
-                    if (hasUsableChannels && !hadUsableChannels) {
-                        refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-                            reason = "channel usable",
-                            forceRefreshLightning = true,
-                        )
-                    }
-                    hadUsableChannels = hasUsableChannels
-                }
-        }
-    }
-
-    private fun observeSparkReady() {
-        viewModelScope.launch {
-            lightningRepo.isSparkReady.filter { it }.collect {
-                refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-                    reason = "spark ready",
-                    forceRefreshLightning = true,
-                )
-            }
-        }
-    }
-
-    @OptIn(FlowPreview::class)
-    private fun observePublicPaykitEndpoints() {
-        viewModelScope.launch {
-            walletRepo.walletState
-                .map { it.onchainAddress }
-                .distinctUntilChanged()
-                .combine(isPaymentRequestPollingStopped) { address, stopped -> address.takeUnless { stopped } }
-                .combine(privatePaykitRepo.isProfileDeletionInProgress) { address, deleting ->
-                    address.takeUnless { deleting }
-                }
-                .debounce(PUBLIC_PAYKIT_SYNC_DEBOUNCE)
-                .collect { address ->
-                    if (address != null && !isPaymentRequestPollingStopped.value) {
-                        refreshPublicPaykitEndpointsIfEnabled()
-                    }
-                }
-        }
-    }
-
-    private fun observePublicPaykitInvoiceExpiry() {
-        viewModelScope.launch {
-            settingsStore.data
-                .map { it.sharesPublicPaykitEndpoints to it.publicPaykitBolt11ExpiresAtMillis }
-                .distinctUntilChanged()
-                .collectLatest { (sharesPublicPaykitEndpoints, expiresAtMillis) ->
-                    if (!sharesPublicPaykitEndpoints || expiresAtMillis <= 0) return@collectLatest
-
-                    val refreshAtMillis = expiresAtMillis - PUBLIC_PAYKIT_BOLT11_REFRESH_WINDOW.inWholeMilliseconds
-                    val delayMillis = (refreshAtMillis - System.currentTimeMillis()).coerceAtLeast(0)
-                    delay(delayMillis.milliseconds)
-                    if (!isPaymentRequestPollingStopped.value) refreshPublicPaykitEndpointsIfEnabled()
-                }
-        }
-    }
-
-    fun refreshPrivatePaykitEndpoints() {
-        viewModelScope.launch { refreshPrivatePaykitEndpointsIfEnabled("foreground") }
-    }
-
     fun checkAdoptedPubkySource() {
         viewModelScope.launch { pubkyRepo.checkAdoptedSource() }
     }
 
-    private suspend fun refreshPublicPaykitEndpointsIfEnabled(
-        forceRefreshLightning: Boolean = false,
-        canPublish: (() -> Boolean)? = null,
-    ) {
-        if (canPublish != null && !canPublish()) return
-        val signIn = pubkyRepo.currentSignIn()
-        val restorationGuard = if (forceRefreshLightning && signIn == null) pubkyRepo.savedIdentityGuard() else null
-        val settings = settingsStore.data.first()
-        if (!isPaykitEnabled.value || !settings.sharesPublicPaykitEndpoints) return
-        if (forceRefreshLightning) {
-            publicPaykitRepo.requestLightningRefresh(signIn, restorationGuard)
-        }
-        if (privatePaykitRepo.isProfileDeletionInProgress.value) return
-
-        pubkyRepo.isRestoringSession.first { !it }
-        val restoredSignIn = signIn ?: pubkyRepo.currentSignIn()
-        val admission = canPublish ?: publicPaykitPublicationAdmission(restoredSignIn)
-
-        publicPaykitRepo.syncCurrentPublishedEndpoints(
-            canPublish = admission,
-        )
-            .onFailure { Logger.warn("Failed to refresh public Paykit endpoints", it, context = TAG) }
-    }
-
-    private fun publicPaykitPublicationAdmission(signIn: PubkySignIn? = pubkyRepo.currentSignIn()): () -> Boolean {
-        return {
-            signIn != null && pubkyRepo.isCurrent(signIn) && !privatePaykitRepo.isProfileDeletionInProgress.value
-        }
-    }
-
-    private fun observePrivatePaykitContacts() {
-        viewModelScope.launch {
-            combine(
-                pubkyRepo.publicKey,
-                pubkyRepo.contacts,
-                pubkyRepo.contactsLoadVersion,
-                combine(
-                    settingsStore.isPaykitEnabled.map { PaykitFeatureFlags.isUiEnabled(it) },
-                    settingsStore.areAllowancesEnabled,
-                ) { isPaykitEnabled, areAllowancesEnabled -> isPaykitEnabled to areAllowancesEnabled },
-                privatePaykitRepo.isProfileDeletionInProgress,
-            ) { publicKey, contacts, contactsLoadVersion, (isPaykitEnabled, areAllowancesEnabled), deleting ->
-                PaykitContactSyncState(
-                    publicKey = publicKey,
-                    contactKeys = contacts.map { it.publicKey }.toSet(),
-                    contactsLoaded = contactsLoadVersion > 0L,
-                    isPaykitEnabled = isPaykitEnabled,
-                    areAllowancesEnabled = areAllowancesEnabled,
-                ).takeUnless { deleting }
-            }
-                .distinctUntilChanged()
-                .filterNotNull()
-                .collect(::synchronizePaykitContacts)
-        }
-        // The sync above collects sequentially, so turning allowances off in Dev Settings stops them here at once.
-        viewModelScope.launch {
-            settingsStore.areAllowancesEnabled
-                .distinctUntilChanged()
-                .filter { !it }
-                .collect { paykitAllowanceRepo.pause() }
-        }
-    }
-
-    private suspend fun areAllowancesEnabled() = settingsStore.areAllowancesEnabled.first()
-
-    private suspend fun synchronizePaykitContacts(state: PaykitContactSyncState) {
-        if (!state.isPaykitEnabled || state.publicKey == null) {
-            isPaymentRequestIdentityActivating = true
-            lastPrivatePaykitContactKeys = emptySet()
-            resetPaykitPresentationState(
-                dismissActiveRequest = paymentRequestIdentity != null,
-                preserveRequestedPaymentRequest = paymentRequestIdentity == null,
-            )
-            paymentRequestIdentity = null
-            paykitAllowanceRepo.deactivate()
-            try {
-                paykitPaymentRequestRepo.clear()
-            } finally {
-                val remainsUnavailable = !isPaykitEnabled.value || pubkyRepo.publicKey.value == null
-                if (remainsUnavailable) isPaymentRequestIdentityActivating = false
-            }
-            return
-        }
-
-        val signIn = pubkyRepo.currentSignIn()
-        if (signIn == null || !PubkyPublicKeyFormat.matches(signIn.publicKey, state.publicKey)) return
-        val isStillCurrent = { isCurrentPaykitContactSync(state, signIn) }
-        val identityChanged = !PubkyPublicKeyFormat.matches(paymentRequestIdentity, state.publicKey)
-        if (identityChanged) {
-            resetPaykitPresentationState(
-                dismissActiveRequest = paymentRequestIdentity != null,
-                preserveRequestedPaymentRequest = paymentRequestIdentity == null,
-            )
-        }
-
-        isPaymentRequestIdentityActivating = true
-        val requestRefresh = try {
-            paykitPaymentRequestRepo.activate(state.publicKey)
-            if (!isStillCurrent()) return
-            if (state.areAllowancesEnabled && areAllowancesEnabled()) {
-                paykitAllowanceRepo.activate(state.publicKey) { areAllowancesEnabled() && isStillCurrent() }
-            }
-            // Allowances may have turned off while this activated, before the activation took effect.
-            if (!state.areAllowancesEnabled || !areAllowancesEnabled()) paykitAllowanceRepo.pause(state.publicKey)
-            if (!pubkyRepo.isCurrent(signIn)) return
-            paymentRequestIdentity = state.publicKey
-            refreshPrivateOnlyPaykitApp("contact sync", onlyIfNeeded = !identityChanged)
-            if (!state.contactsLoaded || !synchronizeSavedPaykitContacts(state.contactKeys, isStillCurrent)) return
-            if (isPaymentRequestPollingStopped.value) return
-            val result = refreshIncomingPaykitPaymentRequests(
-                forceFresh = true,
-                refreshPriority = Priority.Background,
-                onlyWhileActive = true,
-            )
-            if (!isPaymentRequestPollingStopped.value) refreshPaymentRequestTargets(force = true)
-            result
-        } finally {
-            if (PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, state.publicKey)) {
-                isPaymentRequestIdentityActivating = false
-            }
-        }
-        requestRefresh.onSuccess { presentNextIncomingPaykitPaymentRequest() }
-    }
-
-    private fun isCurrentPaykitContactSync(state: PaykitContactSyncState, signIn: PubkySignIn): Boolean =
-        pubkyRepo.isCurrent(signIn) && isPaykitEnabled.value && !privatePaykitRepo.isProfileDeletionInProgress.value &&
-            (pubkyRepo.contactsLoadVersion.value > 0L) == state.contactsLoaded &&
-            pubkyRepo.contacts.value.map { it.publicKey }.toSet() == state.contactKeys
-
-    private suspend fun synchronizeSavedPaykitContacts(
-        contactKeys: Set<String>,
-        isStillCurrent: () -> Boolean,
-    ): Boolean {
-        if (!isStillCurrent()) return false
-        val removedKeys = lastPrivatePaykitContactKeys - contactKeys
-        if (removedKeys.isNotEmpty()) {
-            privatePaykitRepo.removeSavedContacts(removedKeys, isStillCurrent)
-                .onFailure { Logger.warn("Failed to remove private Paykit contacts", it, context = TAG) }
-        }
-        if (!isStillCurrent()) return false
-        privatePaykitRepo.scheduleSavedContactPreparation(contactKeys, isStillCurrent)
-            .onFailure { Logger.warn("Failed to prepare private Paykit contacts", it, context = TAG) }
-        if (!isStillCurrent()) return false
-        privatePaykitRepo.pruneUnsavedContactState(contactKeys, isStillCurrent)
-            .onFailure { Logger.warn("Failed to prune private Paykit contact state", it, context = TAG) }
-        if (!isStillCurrent()) return false
-        lastPrivatePaykitContactKeys = contactKeys
-        return true
-    }
-
-    private suspend fun refreshPrivatePaykitEndpointsIfEnabled(
-        reason: String,
-        forceRefreshLightning: Boolean = false,
-        requeueActive: Boolean = false,
-    ) {
-        val signIn = if (forceRefreshLightning) pubkyRepo.currentSignIn() else null
-        val isStillCurrent = signIn?.let { { pubkyRepo.isCurrent(it) } }
-        if (privatePaykitRepo.isProfileDeletionInProgress.value) {
-            if (forceRefreshLightning && isPaykitEnabled.value && signIn != null) {
-                privatePaykitRepo.refreshKnownSavedContactEndpoints(
-                    reason,
-                    forceRefreshLightning = true,
-                    isStillCurrent = isStillCurrent,
-                )
-            }
-            return
-        }
-        val contactKeys = pubkyRepo.contacts.value.map { it.publicKey }
-        retryPendingPaykitEndpointRemoval(contactKeys, reason)
-
-        if (!isPaykitEnabled.value) return
-        if (privatePaykitRepo.isProfileDeletionInProgress.value) {
-            if (forceRefreshLightning && signIn != null) {
-                privatePaykitRepo.refreshKnownSavedContactEndpoints(
-                    reason,
-                    forceRefreshLightning = true,
-                    isStillCurrent = isStillCurrent,
-                )
-            }
-            return
-        }
-
-        refreshPrivateOnlyPaykitApp(reason)
-        privatePaykitRepo.reconcileReservedReceiveIndexes()
-            .onFailure {
-                Logger.warn("Failed to reconcile private Paykit receive indexes for '$reason'", it, context = TAG)
-            }
-        privatePaykitRepo.refreshKnownSavedContactEndpoints(
-            reason,
-            forceRefreshLightning = forceRefreshLightning,
-            requeueActive = requeueActive,
-            isStillCurrent = isStillCurrent,
-        )
-        if (isPaymentRequestPollingStopped.value) return
-        refreshIncomingPaykitPaymentRequests(
-            forceFresh = true,
-            refreshPriority = Priority.Background,
-            onlyWhileActive = true,
-        )
-        if (!isPaymentRequestPollingStopped.value) refreshPaymentRequestTargets(force = true)
-    }
-
-    private fun observeSavedContactsLoadFailure() {
-        viewModelScope.launch {
-            pubkyRepo.contactsLoadCompletionVersion
-                .filter { it > 0L && pubkyRepo.contactsLoadVersion.value == 0L }
-                .collect { paykitPaymentRequestRepo.markEligibleTargetsUnknown() }
-        }
-    }
-
-    private fun observePaykitPaymentRequestConnectivity() {
-        viewModelScope.launch {
-            isOnline
-                .drop(1)
-                .filter { it == ConnectivityState.CONNECTED }
-                .collect {
-                    pubkyRepo.restoreSessionIfNeeded()
-                    if (paykitPaymentRequestPollingJob?.isActive == true) {
-                        paykitPaymentRequestPollingJob?.cancel()
-                        paykitPaymentRequestPollingJob = null
-                        startPaykitPaymentRequestPolling()
-                    }
-                    refreshPrivatePaykitEndpointsIfEnabled("network restored")
-                }
-        }
-    }
-
-    private val _resolvedHardwarePayments = MutableStateFlow<
-        ImmutableMap<Pair<String, String>, PaykitOnchainPaymentProofResolution>
-        >(persistentMapOf())
-    val resolvedHardwarePayments = _resolvedHardwarePayments.asStateFlow()
-
-    fun resolvedHardwarePaymentFor(walletId: String, transactionId: String): PaykitOnchainPaymentProofResolution? =
-        _resolvedHardwarePayments.value[walletId to transactionId.lowercase()]?.takeIf {
-            PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, it.identity)
-        }
-
-    fun consumeResolvedHardwarePayment(resolution: PaykitOnchainPaymentProofResolution) {
-        val key = resolution.walletId to resolution.transactionId.lowercase()
-        _resolvedHardwarePayments.update { current ->
-            if (current[key] == resolution) (current - key).toImmutableMap() else current
-        }
-    }
-
-    private fun observePaykitOnchainPaymentResolution() {
-        viewModelScope.launch {
-            combine(paykitPaymentProofRepo.onchainPaymentResolutions, pubkyRepo.publicKey) { resolutions, _ ->
-                resolutions
-            }.collect { resolutions ->
-                resolutions.forEach(::handlePaykitOnchainPaymentResolution)
-            }
-        }
-    }
-
-    private fun observeSparkWithdrawalSettlements() {
-        viewModelScope.launch {
-            lightningRepo.sparkWithdrawalSettlements.collect(::handleSparkWithdrawalSettlement)
-        }
-    }
-
-    private fun handleSparkWithdrawalSettlement(settlement: SparkWithdrawalSettlement) {
-        if (uncertainSparkWithdrawal != (settlement.address to settlement.amountSats)) return
-        uncertainSparkWithdrawal = null
-        if (_currentSheet.value !is Sheet.Send) return
-        val txid = settlement.txid
-        if (txid != null) {
-            onSendSuccess(sparkWithdrawalSent(txid, settlement.amountSats))
-            return
-        }
-        setSendEffect(SendEffect.NavigateToError(SparkError.WithdrawalNotSent().toSendFailureDetails(context)))
-    }
-
-    private fun sparkWithdrawalSent(txid: String, amountSats: ULong) = NewTransactionSheetDetails(
-        type = NewTransactionSheetType.ONCHAIN,
-        direction = NewTransactionSheetDirection.SENT,
-        paymentHashOrTxId = txid,
-        sats = amountSats.toLong(),
-    )
-
-    private fun observePaykitSparkWithdrawalReleases() {
-        viewModelScope.launch {
-            combine(paykitPaymentProofRepo.sparkWithdrawalReleases, pubkyRepo.publicKey) { releases, _ ->
-                releases
-            }.collect { releases ->
-                releases.forEach(::handlePaykitSparkWithdrawalRelease)
-            }
-        }
-    }
-
-    private fun handlePaykitSparkWithdrawalRelease(release: PaykitSparkWithdrawalRelease) {
-        if (!PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, release.identity)) return
-        paykitPaymentProofRepo.consumeSparkWithdrawalRelease(release)
-        if (uncertainOnchainPaymentRequestId != release.requestId || _currentSheet.value !is Sheet.Send) return
-        uncertainOnchainPaymentRequestId = null
-        // Spark never sent it and its proof is released, so the request can be tried again.
-        setSendEffect(
-            SendEffect.NavigateToError(SparkError.WithdrawalNotSent().toSendFailureDetails(context)),
-        )
-    }
-
-    private fun handlePaykitOnchainPaymentResolution(resolution: PaykitOnchainPaymentProofResolution) {
-        if (!PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, resolution.identity)) return
-        if (resolution.walletId != WalletScope.default) {
-            _resolvedHardwarePayments.update {
-                (it + ((resolution.walletId to resolution.transactionId.lowercase()) to resolution)).toImmutableMap()
-            }
-        }
-        paykitPaymentProofRepo.consumeOnchainPaymentResolution(resolution)
-        val resolvesCurrentPayment = uncertainOnchainPaymentRequestId == resolution.requestId
-        if (!resolvesCurrentPayment) {
-            synchronizeResolvedPaykitOnchainPayment(resolution, updateSendDetails = false)
-            return
-        }
-        uncertainOnchainPaymentRequestId = null
-        if (
-            _currentSheet.value !is Sheet.Send ||
-            _sendUiState.value.incomingPaymentRequestId != resolution.requestId
-        ) {
-            synchronizeResolvedPaykitOnchainPayment(resolution, updateSendDetails = false)
-            return
-        }
-        onSendSuccess(
-            NewTransactionSheetDetails(
-                type = NewTransactionSheetType.ONCHAIN,
-                direction = NewTransactionSheetDirection.SENT,
-                paymentHashOrTxId = resolution.transactionId,
-                sats = resolution.amountSats?.toLong() ?: _sendUiState.value.amount.toLong(),
-                activityWalletId = resolution.walletId,
-                isLoadingDetails = true,
-            )
-        )
-        synchronizeResolvedPaykitOnchainPayment(resolution, updateSendDetails = true)
-    }
-
-    private fun synchronizeResolvedPaykitOnchainPayment(
-        resolution: PaykitOnchainPaymentProofResolution,
-        updateSendDetails: Boolean,
-    ) {
-        viewModelScope.launch {
-            if (resolution.walletId == WalletScope.default) {
-                lightningRepo.sync()
-                activityRepo.syncActivities(requireFresh = true)
-            }
-            activityRepo.setContact(
-                contactPublicKey = resolution.requestId.counterparty,
-                forPaymentId = resolution.transactionId,
-                syncLdkPayments = false,
-                walletId = resolution.walletId,
-            ).onFailure {
-                Logger.warn("Failed to associate a resolved Paykit payment with its contact", it, context = TAG)
-            }
-            if (updateSendDetails) {
-                _successSendUiState.update { it.copy(isLoadingDetails = false) }
-            }
-        }
-    }
-
-    private suspend fun refreshIncomingPaykitPaymentRequests(
-        mode: PaykitPaymentRequestRefreshMode = PaykitPaymentRequestRefreshMode.FULL,
-        forceFresh: Boolean = false,
-        messagePriority: Priority = Priority.Background,
-        refreshPriority: Priority? = null,
-        onlyWhileActive: Boolean = false,
-        reconcileProofs: Boolean = mode == PaykitPaymentRequestRefreshMode.FULL,
-    ): Result<Unit> {
-        if (!isPaykitEnabled.value || pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) {
-            return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        }
-        if (privatePaykitRepo.isProfileDeletionInProgress.value ||
-            onlyWhileActive && isPaymentRequestPollingStopped.value
-        ) {
-            return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        }
-        if (onlyWhileActive && reconcileProofs) {
-            val signIn = pubkyRepo.currentSignIn()
-                ?: return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-            paykitPaymentRequestRepo.isPaymentSubmissionActive.first { !it }
-            currentCoroutineContext().ensureActive()
-            if (!pubkyRepo.isCurrent(signIn) || !isPaykitEnabled.value || !walletRepo.walletExists() ||
-                isPaymentRequestPollingStopped.value || privatePaykitRepo.isProfileDeletionInProgress.value
-            ) {
-                return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-            }
-        }
-        if (reconcileProofs) paykitPaymentProofRepo.reconcile()
-        if (privatePaykitRepo.isProfileDeletionInProgress.value ||
-            onlyWhileActive && isPaymentRequestPollingStopped.value
-        ) {
-            return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        }
-        // New requests and an allowance's acceptance can arrive in one intake: requests an allowance may cover are
-        // held from presentation until the allowances are refreshed too.
-        val releaseCoverage = paykitAllowanceRepo.beginCoverageUpdate()
-        val result = try {
-            val refreshed = if (forceFresh && refreshPriority != null) {
-                paykitPaymentRequestRepo.refreshAfterStateChange(mode, refreshPriority)
-            } else if (forceFresh) {
-                paykitPaymentRequestRepo.refreshAfterStateChange(mode)
-            } else {
-                paykitPaymentRequestRepo.refresh(mode, messagePriority)
-            }
-            refreshed.onSuccess {
-                activityRepo.backfillPaykitContacts()
-                clearHandledSubscriptionNotification()
-                if (mode == PaykitPaymentRequestRefreshMode.FULL) {
-                    reconcilePaykitUsdt()
-                    paykitReceiptRepo.reconcile()
-                }
-                paykitAllowanceRepo.refresh()
-            }
-        } finally {
-            releaseCoverage()
-        }
-        return result.onSuccess {
-            paykitAllowanceRepo.acceptOffersFromAllowers(
-                canAnnounce = { !privatePaykitRepo.isProfileDeletionInProgress.value },
-                canContinue = { !(onlyWhileActive && isPaymentRequestPollingStopped.value) },
-            )
-            if (processAllowanceRequests()) refreshRequestsUnderCoverageHold()
-            presentNextIncomingPaykitPaymentRequest()
-        }
-    }
-
-    private suspend fun refreshRequestsUnderCoverageHold() {
-        // An intake after automatic payments can bring an allowance change too, so it runs under the coverage hold.
-        val releaseCoverage = paykitAllowanceRepo.beginCoverageUpdate()
-        try {
-            paykitPaymentRequestRepo.refresh().onSuccess { paykitAllowanceRepo.refresh() }
-        } finally {
-            releaseCoverage()
-        }
-    }
-
-    /** Automatic payments hold background Paykit work back like a manual payment submission does. */
-    private suspend fun processAllowanceRequests(): Boolean {
-        if (!areAllowancesEnabled()) return false
-        val finishSubmission = beginPaymentSubmission()
-        return try {
-            // A request whose manual sheet is open or being prepared is the user's to pay, never the allowance's.
-            val manualIds = setOfNotNull(
-                paymentRequestPreparation.value?.request?.id,
-                activeContactPaymentContext?.incomingPaymentRequest?.id,
-            )
-            paykitAllowanceRepo.processIncomingRequests(
-                paykitPaymentRequestRepo.pendingRequests.value.filterNot { it.id in manualIds },
-            )
-        } finally {
-            finishSubmission()
-        }
-    }
-
-    private fun observePaykitAllowanceEvents() {
-        viewModelScope.launch {
-            paykitAllowanceRepo.events.collect(::handlePaykitAllowanceEvent)
-        }
-        viewModelScope.launch {
-            // Announced here rather than by the refresh that accepted them, which polling may cancel.
-            paykitAllowanceRepo.offersToAnnounce.filter { it.isNotEmpty() }.collect { offers ->
-                announceAcceptedAllowanceOffers(offers)
-                paykitAllowanceRepo.markOffersAnnounced(offers)
-            }
-        }
-        viewModelScope.launch {
-            // A request held while allowances updated is presented once they settle, whether or not the refresh
-            // succeeded, including one the user tapped.
-            paykitAllowanceRepo.isUpdatingFlow.drop(1).filter { !it }.collect {
-                val isCurrent = PubkyPublicKeyFormat.matches(paymentRequestIdentity, pubkyRepo.publicKey.value)
-                if (isPaykitEnabled.value && isCurrent) presentNextIncomingPaykitPaymentRequest()
-            }
-        }
-    }
-
-    private fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
-        when (event) {
-            is PaykitAllowanceEvent.PaidAutomatically -> notifyAllowanceEvent(
-                type = Toast.ToastType.LIGHTNING,
-                title = context.getString(R.string.subscriptions__allowance_executed_title),
-                description = context.getString(R.string.subscriptions__allowance_executed_description)
-                    .replace("{amount}", allowanceFiatAmount(event.amountSats))
-                    .replace("{name}", allowanceContactName(event.counterparty)),
-                testTag = "AllowancePaidToast",
-            )
-
-            is PaykitAllowanceEvent.LimitReached -> {
-                // Unlocked in the foreground, the request sheet already shows the request.
-                if (App.currentActivity?.value != null && _isAuthenticated.value) return
-                notifyAllowanceEvent(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.subscriptions__allowance_limit_title),
-                    description = context.getString(R.string.subscriptions__allowance_limit_description)
-                        .replace("{amount}", allowanceFiatAmount(event.amountSats))
-                        .replace("{name}", allowanceContactName(event.counterparty)),
-                    testTag = "AllowanceLimitToast",
-                )
-            }
-
-            PaykitAllowanceEvent.LedgerChanged -> Unit
-        }
-    }
-
-    private fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowanceEntry>) {
-        // Several offers accepted in one refresh are announced together, so no toast replaces another.
-        val description = allowanceOffersAcceptedDescription(
-            names = offers.map { it.counterparty }.distinct().map(::allowanceContactName),
-            single = context.getString(R.string.subscriptions__allowance_offer_accepted_description),
-            several = context.getString(R.string.subscriptions__allowance_offers_accepted_description),
-            formatNames = { ListFormatter.getInstance().format(it) },
-        ) ?: return
-        notifyAllowanceEvent(
-            type = Toast.ToastType.SUCCESS,
-            title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
-            description = description,
-            testTag = "AllowanceOfferAcceptedToast",
-        )
-    }
-
-    /**
-     * Allowance events post a system notification when allowed, as on iOS: the request sheet that opens right after a
-     * limit is reached would cover an in-app toast. When notifications are off they fall back to a toast.
-     */
-    private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
-        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
-            context.pushNotification(title, description) != ID_NOTIFICATION_SKIPPED
-        if (isPosted) return
-        toast(type = type, title = title, description = description, testTag = testTag)
-    }
-
-    private fun allowanceFiatAmount(sats: ULong): String =
-        currencyRepo.convertSatsToFiat(sats.toLong()).getOrNull()?.let { "${it.symbol}${it.formatted}" }
-            ?: "$sats sats"
-
-    private fun allowanceContactName(publicKey: String): String =
-        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-            ?.name
-            ?.takeIf { it.isNotBlank() }
-            ?: PubkyPublicKeyFormat.display(publicKey)
-
-    private suspend fun clearHandledSubscriptionNotification() {
-        val requestId = requestedPaymentRequestId.value ?: return
-        val identity = requestedPaymentRequestIdentity ?: return
-        val generation = paymentRequestPresentationGeneration
-        if (!paykitPaymentRequestRepo.isSubscriptionNotificationHandled(requestId, identity)) return
-        if (!requestedPaymentRequestTargetsCurrentIdentity()) return
-        if (generation != paymentRequestPresentationGeneration || requestedPaymentRequestId.value != requestId ||
-            requestedPaymentRequestIdentity != identity
-        ) {
-            return
-        }
-        invalidatePaymentRequestPresentation()
-        clearRequestedPaymentRequest()
-    }
-
-    private suspend fun refreshPaymentRequestTargets(force: Boolean = false) {
-        if (privatePaykitRepo.isProfileDeletionInProgress.value) return
-        if (!isPaykitEnabled.value || pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) return
-        // An empty list read before the saved contacts load is not "no contacts"; the load triggers this again.
-        if (pubkyRepo.contactsLoadVersion.value == 0L) {
-            val didContactsLoadFail = pubkyRepo.contactsLoadCompletionVersion.value > 0L &&
-                !pubkyRepo.isLoadingContacts.value
-            if (didContactsLoadFail) paykitPaymentRequestRepo.markEligibleTargetsUnknown()
-            return
-        }
-        paykitPaymentRequestRepo.refreshEligibleTargets(
-            savedPublicKeys = pubkyRepo.contacts.value.map { it.publicKey },
-            force = force,
-        )
-    }
-
-    private fun isAutomaticPaykitWorkPaused(): Boolean =
-        isPaymentRequestPollingStopped.value || privatePaykitRepo.isProfileDeletionInProgress.value
-
     private val _isSparkExitRequested = MutableStateFlow(false)
+    private val isInBackground = MutableStateFlow(false)
 
     /** An emergency exit notification was tapped; kept until the UI opens the exit, so a cold start keeps it. */
     val isSparkExitRequested = _isSparkExitRequested.asStateFlow()
@@ -1801,248 +927,14 @@ class AppViewModel @Inject constructor(
     fun stopSparkExitDriving() = sparkExitRepo.onAppBackgrounded()
 
     /** Keeps the wake registration in step and tells the gateway the app is open, so it holds back fallback alerts. */
-    fun startWakePresence() = wakeRepo.onAppForeground()
-
-    fun stopWakePresence() = wakeRepo.onAppBackground()
-
-    fun startPaykitPaymentRequestPolling() {
-        privatePaykitRepo.setContactPreparationActive(true)
-        isPaymentRequestPollingStopped.update { false }
-        if (paykitPaymentRequestPollingJob?.isActive == true) return
-
-        startPaykitSessionRestoreRetries()
-        startPaykitContactsRefresh()
-        startKeepContactPaymentsOn()
-        paykitPaymentRequestPollingJob = viewModelScope.launch {
-            if (!isAutomaticPaykitWorkPaused() && isOnline.value == ConnectivityState.CONNECTED) {
-                pubkyRepo.republishIdentityIfNeeded()
-            }
-            refreshIncomingPaykitPaymentRequests(messagePriority = Priority.Background, onlyWhileActive = true)
-            refreshPaymentRequestTargets()
-            var maintenanceIntervalIndex = 0
-            var nextMaintenance = timeSource.markNow() + PAYKIT_MAINTENANCE_INTERVALS.first()
-            while (true) {
-                delay(PAYKIT_PAYMENT_REQUEST_REFRESH_INTERVAL)
-                if (isOnline.value != ConnectivityState.CONNECTED || isAutomaticPaykitWorkPaused()) continue
-                val refreshMaintenance = nextMaintenance.hasPassedNow()
-                if (refreshMaintenance) {
-                    maintenanceIntervalIndex =
-                        (maintenanceIntervalIndex + 1).coerceAtMost(PAYKIT_MAINTENANCE_INTERVALS.lastIndex)
-                    nextMaintenance = timeSource.markNow() + PAYKIT_MAINTENANCE_INTERVALS[maintenanceIntervalIndex]
-                    refreshPaykitMaintenance()
-                }
-                val refreshIdentity = pubkyRepo.publicKey.value
-                startShopContactImport()
-                refreshIncomingPaykitPaymentRequests(
-                    if (refreshMaintenance) {
-                        PaykitPaymentRequestRefreshMode.FULL
-                    } else {
-                        PaykitPaymentRequestRefreshMode.INBOX
-                    },
-                    messagePriority = Priority.Background,
-                    onlyWhileActive = true,
-                )
-                if (refreshMaintenance) {
-                    refreshIdlePaykitContactEndpoints(refreshIdentity)
-                    refreshPaymentRequestTargets(force = true)
-                }
-            }
-        }
+    fun startWakePresence() {
+        isInBackground.update { false }
+        wakeRepo.onAppForeground()
     }
 
-    private suspend fun refreshPaykitMaintenance() {
-        if (isPaykitEnabled.value && walletRepo.walletExists()) pubkyRepo.restoreSessionIfNeeded()
-        if (isAutomaticPaykitWorkPaused()) return
-        pubkyRepo.republishIdentityIfNeeded()
-        retryPendingPaykitEndpointRemoval(
-            contactKeys = pubkyRepo.contacts.value.map { it.publicKey },
-            reason = "payment request polling",
-        )
-    }
-
-    /** Payments are always on while a profile exists; turns either mode back on once per foreground. */
-    private fun startKeepContactPaymentsOn() {
-        if (keepContactPaymentsOnJob?.isActive == true) return
-        keepContactPaymentsOnJob = viewModelScope.launch {
-            isOnline.first { it == ConnectivityState.CONNECTED }
-            keepContactPaymentsOn()
-        }
-    }
-
-    private fun startPaykitContactsRefresh() {
-        if (paykitContactsRefreshJob?.isActive == true) return
-        paykitContactsRefreshJob = viewModelScope.launch {
-            pubkyRepo.awaitInitialization()
-            combine(isOnline, isPaykitEnabled, pubkyRepo.publicKey, privatePaykitRepo.isProfileDeletionInProgress) {
-                    connectivity, enabled, publicKey, deleting ->
-                publicKey.takeIf { connectivity == ConnectivityState.CONNECTED && enabled && !deleting }
-            }.distinctUntilChanged().collectLatest { publicKey ->
-                shopContactImportJob?.cancel()
-                shopContactImportJob = null
-                if (publicKey != null && walletRepo.walletExists()) {
-                    startShopContactImport()
-                    pubkyRepo.refreshContacts()
-                }
-            }
-        }
-    }
-
-    private fun startPaykitSessionRestoreRetries() {
-        if (paykitSessionRestoreRetryJob?.isActive == true) return
-        paykitSessionRestoreRetryJob = viewModelScope.launch {
-            combine(isOnline, isPaykitEnabled) { connectivity, enabled ->
-                connectivity == ConnectivityState.CONNECTED && enabled
-            }.distinctUntilChanged().collectLatest { shouldRetry ->
-                if (shouldRetry && walletRepo.walletExists()) pubkyRepo.retryDeferredSessionRestoration()
-            }
-        }
-    }
-
-    private fun startShopContactImport() {
-        if (shopContactImportJob?.isActive == true || isAutomaticPaykitWorkPaused()) return
-        if (!isPaykitEnabled.value || isOnline.value != ConnectivityState.CONNECTED) return
-        if (pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) return
-        shopContactImportJob = viewModelScope.launch {
-            pubkyRepo.importShopContacts()
-        }
-    }
-
-    private suspend fun refreshIdlePaykitContactEndpoints(expectedIdentity: String?) {
-        currentCoroutineContext().ensureActive()
-        if (expectedIdentity == null) return
-        if (!PubkyPublicKeyFormat.matches(expectedIdentity, pubkyRepo.publicKey.value)) return
-        if (!isPaykitEnabled.value || isOnline.value != ConnectivityState.CONNECTED ||
-            isPaymentRequestPresentationBlocked()
-        ) {
-            return
-        }
-        privatePaykitRepo.refreshKnownSavedContactEndpoints("payment request polling")
-    }
-
-    fun synchronizeSubscriptionNotifications(enabled: Boolean) {
-        paykitPaymentRequestRepo.synchronizeSubscriptionNotifications(enabled)
-    }
-
-    fun onPaykitSubscriptionNotificationTapped(
-        payerIdentity: String?,
-        requestId: PaykitPaymentRequestId? = null,
-    ) {
-        if (payerIdentity != null && requestId != null) {
-            val currentIdentity = pubkyRepo.publicKey.value
-            if (currentIdentity != null && !PubkyPublicKeyFormat.matches(currentIdentity, payerIdentity)) return
-            invalidatePaymentRequestPresentation()
-            deferredSubscriptionNotification = null
-            _requestedPaymentRequestId.update { requestId }
-            requestedPaymentRequest = null
-            shouldRestorePaymentRequestSheet = false
-            requestedPaymentRequestIdentity = payerIdentity
-            requestedPaymentRequestTags = persistentListOf()
-        }
-        viewModelScope.launch {
-            val hasIdentity = pubkyRepo.publicKey.value != null ||
-                runSuspendCatching { pubkyRepo.hasIdentity() }.getOrDefault(true)
-            val canPresent = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first()) &&
-                walletRepo.walletExists() && hasIdentity
-            if (!canPresent) {
-                if (requestedPaymentRequestId.value == requestId && requestedPaymentRequestIdentity == payerIdentity) {
-                    invalidatePaymentRequestPresentation()
-                    clearRequestedPaymentRequest()
-                }
-                return@launch
-            }
-            refreshIncomingPaykitPaymentRequests(PaykitPaymentRequestRefreshMode.STORED)
-        }
-    }
-
-    fun stopPaykitPaymentRequestPolling() {
-        shopContactImportJob?.cancel()
-        shopContactImportJob = null
-        paykitContactsRefreshJob?.cancel()
-        paykitContactsRefreshJob = null
-        privatePaykitRepo.setContactPreparationActive(false)
-        isPaymentRequestPollingStopped.update { true }
-        paykitSessionRestoreRetryJob?.cancel()
-        paykitSessionRestoreRetryJob = null
-        clearPaymentRequestPreparation()
-        paykitPaymentRequestPollingJob?.cancel()
-        paykitPaymentRequestPollingJob = null
-        clearPaymentRequestPresentationRetries()
-    }
-
-    private fun observeIncomingPaykitPaymentRequests() {
-        viewModelScope.launch {
-            combine(paymentRequestPreparation, pubkyRepo.publicKey, paykitPaymentRequestRepo.pendingRequests) {
-                    preparation, identity, pending ->
-                preparation?.takeUnless {
-                    PubkyPublicKeyFormat.matches(it.identity, identity) && it.request in pending
-                }
-            }.filterNotNull().collect(::clearPaymentRequestPreparation)
-        }
-        observePaymentProofChanges()
-        viewModelScope.launch {
-            var previousSheet: Sheet? = null
-            currentSheet.collect { sheet ->
-                val wasPreparingRequest = (previousSheet as? Sheet.Send)?.preparingRequest != null
-                previousSheet = sheet
-                if (sheet != null && sheet !== paymentRequestPreparation.value?.sheet) clearPaymentRequestPreparation()
-                if (sheet == null && !wasPreparingRequest) {
-                    presentNextIncomingPaykitPaymentRequest()
-                }
-            }
-        }
-        viewModelScope.launch {
-            paykitPaymentRequestRepo.pendingRequests.drop(1).collect(::onPendingPaykitRequestsChanged)
-        }
-        viewModelScope.launch {
-            paykitPaymentRequestRepo.expiredProposals.collect(::toastExpiredPaymentRequests)
-        }
-    }
-
-    private suspend fun onPendingPaykitRequestsChanged(requests: List<PaykitPaymentRequest>) {
-        retainPaymentRequestPresentationState(requests)
-        val activeRequest = activeIncomingPaymentRequest()
-        val isProtected = isSubmittingPaymentRequest || uncertainOnchainPaymentRequestId == activeRequest?.id ||
-            isPreparedContactPayment(synchronized(contactPaymentContextLock) { activeContactPaymentContext })
-        if (activeRequest != null && !isProtected) {
-            if (currentSheet.value is Sheet.Send && requests.none { it.id == activeRequest.id }) hideSheet()
-        }
-        if (
-            isPaykitEnabled.value && paymentRequestIdentity != null &&
-            PubkyPublicKeyFormat.matches(paymentRequestIdentity, pubkyRepo.publicKey.value)
-        ) {
-            presentNextIncomingPaykitPaymentRequest()
-        }
-    }
-
-    private fun observePaymentProofChanges() {
-        viewModelScope.launch {
-            var changeVersion = 0L
-            merge(
-                paykitPaymentProofRepo.paymentRequestStateChanges(pubkyRepo.publicKey),
-                paykitUsdtPayments.paymentRequestStateVersion.drop(1).map { Unit },
-            )
-                .map { ++changeVersion }
-                .combine(paykitPaymentRequestRepo.isPaymentSubmissionActive) { version, active ->
-                    version.takeUnless { active }
-                }
-                .combine(isPaymentRequestPollingStopped) { version, stopped ->
-                    version.takeUnless { stopped }
-                }
-                .combine(privatePaykitRepo.isProfileDeletionInProgress) { version, deleting ->
-                    version.takeUnless { deleting }
-                }
-                .filterNotNull()
-                .distinctUntilChanged()
-                .collect {
-                    refreshIncomingPaykitPaymentRequests(
-                        PaykitPaymentRequestRefreshMode.STORED,
-                        forceFresh = true,
-                        refreshPriority = Priority.Background,
-                        onlyWhileActive = true,
-                        reconcileProofs = true,
-                    )
-                }
-        }
+    fun stopWakePresence() {
+        isInBackground.update { true }
+        wakeRepo.onAppBackground()
     }
 
     fun onSheetVisible(sheet: Sheet?) {
@@ -2052,786 +944,11 @@ class AppViewModel @Inject constructor(
             }
             return
         }
-        if (sheet is Sheet.Subscription && sheet.route is SubscriptionRoute.Review) {
-            subscription(sheet.route.id)?.let { subscription ->
-                viewModelScope.launch {
-                    paykitPaymentRequestRepo.markSubscriptionProposalPresented(subscription)
-                }
-            }
-            return
-        }
-        if (sheet !is Sheet.Send || sheet !== currentSheet.value || sheet.preparingRequest != null) return
-        val request = activeIncomingPaymentRequest() ?: return
-        val isListed = paykitPaymentRequestRepo.pendingRequest(request.id) != null
-        if (!isListed || paykitPaymentRequestRepo.isExpired(request)) return
-        completePaymentRequestPresentation(request)
-        paymentRequestPresentationGeneration++
-        clearRequestedPaymentRequest(restoreDeferredReminder = false)
-        clearPaymentRequestPresentationRetry(request.id)
-    }
-
-    private suspend fun presentNextIncomingPaykitPaymentRequest() {
-        val walletGeneration = connectionRecovery.currentGeneration()
-        if (!canPrepareSend(walletGeneration)) return
-        val preparation = paymentRequestPreparation.value
-        if (isPresentingPaymentRequest || isPaymentRequestPresentationBlocked(preparation)) return
-        if (preparation == null && requestedPaymentRequestId.value == null) {
-            paykitAllowanceRepo.proposalForPresentation()?.let {
-                showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
-                return
-            }
-            paykitPaymentRequestRepo.automaticSubscriptionProposals().firstOrNull()?.let {
-                showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.id)))
-                return
-            }
-        }
-        val candidates = paymentRequestsForPresentation(preparation) ?: return
-        if (finishRequestedAutomaticPayment(candidates)) return
-        val requests = candidates
-            .filterNot { paykitAllowanceRepo.keepsOffPending(it) || isAllowancePending(it) }
-            .takeIf { it.isNotEmpty() }
-            ?: return
-        val generation = paymentRequestPresentationGeneration
-        isPresentingPaymentRequest = true
-        activePaymentRequestPresentationGeneration = generation
-        var stopped = false
-        try {
-            for (request in requests) {
-                // Checked right before the sheet shows: an allowance refresh may have started since the filter ran.
-                if (!canPrepareSend(walletGeneration)) return
-                if (!isAllowancePending(request) &&
-                    presentIncomingPaymentRequestOrStop(request, generation, walletGeneration)
-                ) {
-                    stopped = true
-                    break
-                }
-            }
-        } finally {
-            isPresentingPaymentRequest = false
-            activePaymentRequestPresentationGeneration = null
-        }
-
-        if (isPaymentRequestPresentationBlocked()) return
-        if (
-            stopped && generation != paymentRequestPresentationGeneration ||
-            paymentRequestsForPresentation()
-                ?.filterNot { paykitAllowanceRepo.keepsOffPending(it) || isAllowancePending(it) }
-                ?.any { next -> requests.none { it.id == next.id } } == true
-        ) {
-            presentNextIncomingPaykitPaymentRequest()
-        }
-    }
-
-    /** A request an allowance may cover is held while the allowance state is updating, so it is never paid twice. */
-    private fun isAllowancePending(request: PaykitPaymentRequest): Boolean =
-        paykitAllowanceRepo.isUpdating && paykitAllowanceRepo.mayCover(request)
-
-    /** A manual retry of a failed automatic invoice reuses its hash; a pending manual payment owns it then. */
-    private fun isAutomaticAllowancePayment(paymentHash: String): Boolean =
-        !pendingPaymentRepo.isPending(paymentHash) && paykitAllowanceRepo.isAutomaticPayment(paymentHash)
-
-    /**
-     * A request the user opened while an allowance pays it, or that this wallet already paid, is released,
-     * so it never holds other requests back.
-     */
-    private suspend fun finishRequestedAutomaticPayment(candidates: List<PaykitPaymentRequest>): Boolean {
-        val requestedId = requestedPaymentRequestId.value ?: return false
-        val request = candidates.singleOrNull { it.id == requestedId } ?: return false
-        if (!paykitAllowanceRepo.keepsOffPending(request)) return false
-        // An automatic payment the node may still fail reads as in progress; any other payment is "already paid".
-        val isPaid = paykitAllowanceRepo.hasSentPayment(request) && !paykitAllowanceRepo.isPayingAutomatically(request)
-        val restorePaymentRequestSheet = shouldRestorePaymentRequestSheet
-        clearRequestedPaymentRequest()
-        toast(
-            type = Toast.ToastType.INFO,
-            title = context.getString(
-                if (isPaid) {
-                    R.string.subscriptions__allowance_request_already_paid
-                } else {
-                    R.string.subscriptions__allowance_payment_in_progress
-                },
-            ),
-            testTag = if (isPaid) "AllowanceRequestPaidToast" else "AllowancePaymentInProgressToast",
-        )
-        if (restorePaymentRequestSheet) showSheet(Sheet.PaymentRequests)
-        return true
-    }
-
-    private fun paymentRequestsForPresentation(preparation: PaymentRequestPreparation?): List<PaykitPaymentRequest>? =
-        paymentRequestsForPresentation()
-            ?.filter { preparation == null || it.id == preparation.request.id }
-            ?.takeIf { it.isNotEmpty() }
-
-    private fun paymentRequestsForPresentation(): List<PaykitPaymentRequest>? {
-        val requestedId = requestedPaymentRequestId.value
-        return if (requestedId == null) {
-            paykitPaymentRequestRepo.automaticPendingRequests().filter { request ->
-                val isCompleting = synchronized(contactPaymentContextLock) {
-                    request.id in paymentRequestPresentationCompletionJobs
-                }
-                !paykitPaymentRequestRepo.isProcessing(request) &&
-                    request.id !in dismissedPreparingRequestIds &&
-                    !isCompleting &&
-                    paymentRequestPresentationRetryJobs[request.id]?.isActive != true
-            }.takeIf { it.isNotEmpty() }
-        } else {
-            when {
-                !requestedPaymentRequestTargetsCurrentIdentity() -> {
-                    invalidatePaymentRequestPresentation()
-                    clearRequestedPaymentRequest()
-                    null
-                }
-                paymentRequestPresentationRetryJobs[requestedId]?.isActive == true -> null
-                else -> {
-                    val request = paykitPaymentRequestRepo.pendingRequest(requestedId)
-                    if (request != null) {
-                        requestedPaymentRequest = request
-                        listOf(request)
-                    } else {
-                        if (requestedPaymentRequestIdentity != null) return null
-                        requestedPaymentRequest?.takeIf { it.id == requestedId }?.let {
-                            if (paykitPaymentRequestRepo.isExpired(it)) {
-                                finishExpiredPaymentRequestPresentation(it)
-                            } else {
-                                finishUnavailablePaymentRequestPresentation(it)
-                            }
-                        } ?: run {
-                            invalidatePaymentRequestPresentation()
-                            clearRequestedPaymentRequest()
-                        }
-                        null
-                    }
-                }
-            }
-        }
-    }
-
-    private fun requestedPaymentRequestTargetsCurrentIdentity(): Boolean {
-        val requestedIdentity = requestedPaymentRequestIdentity ?: return true
-        val currentIdentity = pubkyRepo.publicKey.value ?: return false
-        return PubkyPublicKeyFormat.matches(currentIdentity, requestedIdentity)
-    }
-
-    private fun subscriptionNotificationToDefer(): SubscriptionNotificationTarget? {
-        val presentationInProgress = isPresentingPaymentRequest || isSubmittingPaymentRequest ||
-            paymentRequestPreparation.value != null
-        val paymentInProgress = hasActiveContactPaymentContext() || isScanPendingOrActive() ||
-            paymentRequestSheetTransitionJob?.isActive == true
-        if (presentationInProgress || paymentInProgress) return null
-        val identity = requestedPaymentRequestIdentity ?: return null
-        val requestId = requestedPaymentRequestId.value ?: return null
-        if (!PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value) ||
-            paykitPaymentRequestRepo.pendingRequest(requestId) != null
-        ) {
-            return null
-        }
-        return SubscriptionNotificationTarget(identity, requestId)
-    }
-
-    private suspend fun presentIncomingPaymentRequestOrStop(
-        request: PaykitPaymentRequest,
-        generation: Long,
-        walletGeneration: Long?,
-    ): Boolean {
-        val preparation = paymentRequestPreparation.value?.takeIf {
-            it.request == request && it.generation == generation && ownsPaymentRequestPreparation(it)
-        } ?: paymentRequestIdentity?.takeIf {
-            request.billingPeriod == null && !paykitPaymentRequestRepo.isExpired(request) &&
-                PubkyPublicKeyFormat.matches(it, pubkyRepo.publicKey.value)
-        }?.let {
-            PaymentRequestPreparation(request, it, generation)
-        }
-        paymentRequestPreparation.update { preparation }
-        try {
-            if (preparation != null) {
-                if (currentSheet.value !== preparation.sheet) {
-                    showSheet(preparation.sheet) { canPrepareSend(walletGeneration) }
-                    sheetTransitionJob?.join()
-                }
-                if (!ownsPaymentRequestPreparation(preparation)) return true
-            }
-            if (!canPrepareSend(walletGeneration)) return true
-            if (reopenRetainedHardwarePayment(request, generation, preparation, walletGeneration)) return true
-            val started = timeSource.markNow()
-            val presentationResult = privatePaykitRepo.beginPaymentRequest(request)
-            if (!canPrepareSend(walletGeneration)) return true
-            paykitPaymentRequestRepo.syncPaymentProofs()
-            if (!canPrepareSend(walletGeneration)) return true
-            val resolvedAfter = started.elapsedNow()
-            val result = finishIncomingPaymentRequestPreparation(
-                request,
-                generation,
-                preparation,
-                presentationResult,
-                walletGeneration,
-            )
-            Logger.debug(
-                "Paykit request preparation: resolveMs=${resolvedAfter.inWholeMilliseconds} " +
-                    "dispatchMs=${(started.elapsedNow() - resolvedAfter).inWholeMilliseconds}",
-                context = TAG,
-            )
-            return result
-        } finally {
-            if (scheduledScan?.contactPaymentContext?.incomingPaymentRequest?.id != request.id &&
-                paymentRequestPresentationRetryJobs[request.id]?.isActive != true
-            ) {
-                finishPaymentRequestPreparation(preparation)
-            }
-        }
-    }
-
-    private suspend fun reopenRetainedHardwarePayment(
-        request: PaykitPaymentRequest,
-        generation: Long,
-        preparation: PaymentRequestPreparation?,
-        walletGeneration: Long?,
-    ): Boolean {
-        if (!canPrepareSend(walletGeneration)) return true
-        val retained = runSuspendCatching { paykitPaymentProofRepo.retainedHardwareOnchainRequest(request) }
-        if (!canPrepareSend(walletGeneration)) return true
-        retained.exceptionOrNull()?.let {
-            toast(it)
-            return true
-        }
-        if (!canPrepareSend(walletGeneration)) return true
-        val proof = retained.getOrNull() ?: return false
-        val identity = proof.identity
-        if (!isCurrentPaymentRequestPresentation(request, generation, preparation) ||
-            !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-        ) {
-            return true
-        }
-        val permission = paykitPaymentRequestRepo.ensurePaymentAllowed(request)
-        if (!canPrepareSend(walletGeneration)) return true
-        permission.exceptionOrNull()?.let {
-            toast(it)
-            return true
-        }
-        val originalTerms = runCatching { proof.onchainPaymentTerms(request) }.getOrElse {
-            toast(it)
-            return true
-        }
-        if (!resetSendState(
-                isPaymentRequest = true,
-                paymentRequestNote = request.note,
-                isMerchantPaymentRequest = request.isMerchantRequest,
-                hardwareWalletId = proof.onchainWalletId,
-                incomingPaymentRequestId = request.id,
-                selectedTags = requestedPaymentRequestTags,
-                walletGeneration = walletGeneration,
-            )
-        ) {
-            return true
-        }
-        if (!isCurrentPaymentRequestPresentation(request, generation, preparation) ||
-            !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-        ) {
-            return true
-        }
-        paykitPaymentTerms = originalTerms
-        paykitReviewedAmount = originalTerms.amount
-        // The retained receipt authorizes only reopening the same signed payment, not preparing another spend.
-        setActiveContactPaymentContext(
-            ContactPaymentContext(publicKey = request.counterparty, incomingPaymentRequest = request),
-        )
-        _sendUiState.update {
-            it.copy(
-                contactPaymentProfile = activeContactPaymentProfile(),
-                address = requireNotNull(proof.onchainAddress),
-                addressInput = requireNotNull(proof.onchainAddress),
-                isAddressInputValid = true,
-                amount = requireNotNull(proof.onchainAmountSats),
-                payMethod = SendMethod.ONCHAIN,
-            ).withLockedRetainedFee(
-                feeRate = requireNotNull(proof.hardwareFeeRate),
-                miningFeeSats = requireNotNull(proof.hardwareMiningFeeSats),
-            )
-        }
-        preparation?.let { paymentRequestPreparation.compareAndSet(it, null) }
-        showSheet(
-            Sheet.Send(SendRoute.Confirm, hardwareWalletId = proof.onchainWalletId)
-        ) { canPrepareSend(walletGeneration) }
-        return true
-    }
-
-    private fun finishIncomingPaymentRequestPreparation(
-        request: PaykitPaymentRequest,
-        generation: Long,
-        preparation: PaymentRequestPreparation?,
-        presentationResult: Result<PublicPaykitPaymentResult>,
-        walletGeneration: Long?,
-    ): Boolean {
-        if (!isCurrentPaymentRequestPresentation(request, generation, preparation) ||
-            isPaymentRequestPresentationBlocked(preparation)
-        ) {
-            return true
-        }
-        val error = presentationResult.exceptionOrNull()
-        if (error is PaykitPaymentRequestError.RequestExpired) {
-            finishExpiredPaymentRequestPresentation(request)
-            return false
-        }
-        if (error != null) paykitPaymentRequestDiagnostics.logPresentationFailure(request.counterparty, error)
-        if (!paykitPaymentRequestRepo.isPending(request)) {
-            if (requestedPaymentRequestId.value == request.id && requestedPaymentRequestIdentity == null) {
-                invalidatePaymentRequestPresentation()
-                clearRequestedPaymentRequest()
-            }
-            return false
-        }
-        val result = presentationResult.getOrNull()
-        if (result !is PublicPaykitPaymentResult.Opened) {
-            if (result == PublicPaykitPaymentResult.PrivateLinkPending) {
-                finishPrivateLinkPendingPaymentRequestPresentation(request)
-            } else if (result == PublicPaykitPaymentResult.NotOpened) {
-                finishUnavailablePaymentRequestPresentation(
-                    request,
-                    IncomingPaykitPaymentRequestFailureReason.EndpointNotPayable,
-                )
-            } else if (
-                result != PublicPaykitPaymentResult.WaitingForUpdatedPaymentList &&
-                requestedPaymentRequestId.value == request.id
-            ) {
-                finishFailedRequestedPaymentRequestPresentation(
-                    request = request,
-                    reason = result?.incomingPaymentRequestFailureReason
-                        ?: IncomingPaykitPaymentRequestFailureReason.ResolutionFailed,
-                )
-            } else {
-                deferPaymentRequestPresentation(
-                    request = request,
-                    reason = result?.incomingPaymentRequestFailureReason
-                        ?: IncomingPaykitPaymentRequestFailureReason.ResolutionFailed,
-                )
-            }
-            return preparation != null && paymentRequestPresentationRetryJobs[request.id]?.isActive == true
-        }
-        openContactPayment(
-            paymentRequest = result.paymentRequest,
-            publicKey = request.counterparty,
-            privatePaymentContext = result.privatePaymentContext,
-            incomingPaymentRequest = request,
-            selectedTags = requestedPaymentRequestTags.takeIf { requestedPaymentRequestId.value == request.id }
-                ?: persistentListOf(),
-            endpoints = result.endpoints,
-            walletGeneration = walletGeneration,
-        )
-        return true
-    }
-
-    private fun finishFailedRequestedPaymentRequestPresentation(
-        request: PaykitPaymentRequest,
-        reason: IncomingPaykitPaymentRequestFailureReason,
-    ) {
-        paykitPaymentRequestDiagnostics.logPresentationRejection(request.counterparty, reason)
-        val restorePaymentRequestSheet = shouldRestorePaymentRequestSheet
-        paymentRequestPresentationGeneration++
-        clearRequestedPaymentRequest()
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__payment_request),
-            description = context.getString(R.string.slashtags__error_pay_waiting_msg),
-            testTag = "PaymentRequestWaitingForDetailsToast",
-        )
-        if (restorePaymentRequestSheet) showSheet(Sheet.PaymentRequests)
-        completePaymentRequestPresentation(request)
-    }
-
-    private fun finishPrivateLinkPendingPaymentRequestPresentation(request: PaykitPaymentRequest) {
-        paykitPaymentRequestDiagnostics.logPresentationRejection(
-            request.counterparty,
-            IncomingPaykitPaymentRequestFailureReason.PaymentDetailsPending,
-        )
-        val isRequested = requestedPaymentRequestId.value == request.id
-        val restorePaymentRequestSheet = isRequested && shouldRestorePaymentRequestSheet
-        if (isRequested) {
-            paymentRequestPresentationGeneration++
-            clearRequestedPaymentRequest()
-        }
-        clearPaymentRequestPresentationRetry(request.id)
-        if (paymentRequestPreparation.value?.request?.id == request.id) {
-            dismissedPreparingRequestIds.add(request.id)
-        }
-        if (!isRequested) return
-        finishPaymentRequestPreparation(paymentRequestPreparation.value)
-        toast(
-            type = Toast.ToastType.INFO,
-            title = context.getString(R.string.wallet__payment_request),
-            description = context.getString(R.string.slashtags__error_pay_waiting_msg),
-        )
-        if (restorePaymentRequestSheet && currentSheet.value == null) showSheet(Sheet.PaymentRequests)
-    }
-
-    private fun isCurrentPaymentRequestPresentation(
-        request: PaykitPaymentRequest,
-        generation: Long,
-        preparation: PaymentRequestPreparation?,
-    ): Boolean {
-        if (preparation != null && !ownsPaymentRequestPreparation(preparation)) return false
-        return activePaymentRequestPresentationGeneration == generation &&
-            paymentRequestPresentationGeneration == generation &&
-            !paykitPaymentRequestRepo.isProcessing(request) &&
-            (requestedPaymentRequestId.value?.let { it == request.id } ?: true)
-    }
-
-    private fun deferPaymentRequestPresentation(
-        request: PaykitPaymentRequest,
-        reason: IncomingPaykitPaymentRequestFailureReason,
-    ) {
-        paykitPaymentRequestDiagnostics.logPresentationRejection(request.counterparty, reason)
-        val attempt = paymentRequestPresentationRetryAttempts[request.id] ?: 0
-        val retryDelay = PAYKIT_PAYMENT_REQUEST_PRESENTATION_RETRY_DELAYS.getOrNull(attempt)
-            ?: if (requestedPaymentRequestId.value == request.id) {
-                Logger.warn(
-                    "Stopped retrying requested incoming Paykit payment request after " +
-                        "'${attempt + 1}' presentation attempts",
-                    context = TAG,
-                )
-                val restorePaymentRequestSheet = shouldRestorePaymentRequestSheet
-                paymentRequestPresentationGeneration++
-                clearRequestedPaymentRequest()
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.wallet__payment_request),
-                    description = context.getString(R.string.wallet__payment_request_unavailable),
-                    testTag = "PaymentRequestUnavailableToast",
-                )
-                if (restorePaymentRequestSheet) showSheet(Sheet.PaymentRequests)
-                completePaymentRequestPresentation(request)
-                return
-            } else {
-                PAYKIT_PAYMENT_REQUEST_PRESENTATION_RETRY_INTERVAL
-            }
-        paymentRequestPresentationRetryAttempts[request.id] =
-            (attempt + 1).coerceAtMost(PAYKIT_PAYMENT_REQUEST_PRESENTATION_RETRY_DELAYS.size)
-        if (attempt == 0 && requestedPaymentRequestId.value == request.id) {
-            toast(
-                type = Toast.ToastType.INFO,
-                title = context.getString(R.string.wallet__payment_request),
-                description = context.getString(R.string.wallet__payment_request_waiting_for_details),
-            )
-        }
-        paymentRequestPresentationRetryJobs.remove(request.id)?.cancel()
-        paymentRequestPresentationRetryJobs[request.id] = viewModelScope.launch {
-            delay(retryDelay)
-            paymentRequestPresentationRetryJobs.remove(request.id)
-            presentNextIncomingPaykitPaymentRequest()
-        }
-    }
-
-    private fun toastExpiredPaymentRequests(expired: List<PaykitPaymentRequest>) {
-        if (!isPaykitEnabled.value) return
-        // The opened request and the one being paid get their own feedback.
-        val handledIds = setOfNotNull(requestedPaymentRequestId.value, activeIncomingPaymentRequest()?.id)
-        val newlyExpired = expired.filter { it.id !in handledIds && it.id !in expiredFeedbackRequestIds }
-        if (newlyExpired.isEmpty()) return
-        // A refresh that started before the expiry can restore a request, so toast each one once.
-        expiredFeedbackRequestIds += newlyExpired.map { it.id }
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__payment_request),
-            description = context.getString(R.string.wallet__payment_request_expired),
-            testTag = "PaymentRequestExpiredToast",
-        )
-    }
-
-    private fun finishExpiredPaymentRequestPresentation(request: PaykitPaymentRequest) {
-        paykitPaymentRequestDiagnostics.logPresentationRejection(
-            request.counterparty,
-            IncomingPaykitPaymentRequestFailureReason.RequestExpired,
-        )
-        val restorePaymentRequestSheet =
-            requestedPaymentRequestId.value == request.id && shouldRestorePaymentRequestSheet
-        val showExpiredToast = requestedPaymentRequestId.value == request.id
-        if (requestedPaymentRequestId.value == request.id) {
-            val hideExpiredRequestSendSheet = invalidatePaymentRequestPresentation(requestId = request.id)
-            clearRequestedPaymentRequest()
-            if (hideExpiredRequestSendSheet) hideSheet()
-        }
-        clearPaymentRequestPresentationRetry(request.id)
-        if (!showExpiredToast) return
-        expiredFeedbackRequestIds += request.id
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__payment_request),
-            description = context.getString(R.string.wallet__payment_request_expired),
-            testTag = "PaymentRequestExpiredToast",
-        )
-        if (restorePaymentRequestSheet && currentSheet.value == null) showSheet(Sheet.PaymentRequests)
-    }
-
-    private fun finishUnavailablePaymentRequestPresentation(
-        request: PaykitPaymentRequest,
-        reason: IncomingPaykitPaymentRequestFailureReason = IncomingPaykitPaymentRequestFailureReason.ResolutionFailed,
-    ) {
-        paykitPaymentRequestDiagnostics.logPresentationRejection(request.counterparty, reason)
-        val endpointNotPayable = reason == IncomingPaykitPaymentRequestFailureReason.EndpointNotPayable
-        val restorePaymentRequestSheet =
-            requestedPaymentRequestId.value == request.id && shouldRestorePaymentRequestSheet
-        val showUnavailableToast = requestedPaymentRequestId.value == request.id || endpointNotPayable
-        if (endpointNotPayable) dismissedPreparingRequestIds.add(request.id)
-        if (requestedPaymentRequestId.value == request.id) {
-            invalidatePaymentRequestPresentation()
-            clearRequestedPaymentRequest()
-        }
-        clearPaymentRequestPresentationRetry(request.id)
-        if (!showUnavailableToast) return
-        finishPaymentRequestPreparation(paymentRequestPreparation.value)
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__payment_request),
-            description = context.getString(R.string.wallet__payment_request_unavailable),
-            testTag = "PaymentRequestUnavailableToast",
-        )
-        if (restorePaymentRequestSheet && currentSheet.value == null) showSheet(Sheet.PaymentRequests)
-    }
-
-    private fun retainPaymentRequestPresentationState(requests: List<PaykitPaymentRequest>) {
-        val requestIds = requests.mapTo(mutableSetOf()) { it.id }
-        dismissedPreparingRequestIds.retainAll(requestIds)
-        paymentRequestPresentationRetryAttempts.keys.retainAll(requestIds)
-        paymentRequestPresentationRetryJobs.keys.filter { it !in requestIds }.forEach {
-            paymentRequestPresentationRetryJobs.remove(it)?.cancel()
-        }
-        if (requestedPaymentRequestIdentity != null) return
-        val requestedRequest = requestedPaymentRequest
-        if (requestedRequest != null && requestedRequest.id !in requestIds) {
-            if (paykitPaymentRequestRepo.isExpired(requestedRequest)) {
-                finishExpiredPaymentRequestPresentation(requestedRequest)
-                return
-            }
-            finishUnavailablePaymentRequestPresentation(requestedRequest)
-        } else if (requestedPaymentRequestId.value?.let { it !in requestIds } == true) {
-            invalidatePaymentRequestPresentation()
-            clearRequestedPaymentRequest()
-        }
-    }
-
-    private fun clearPaymentRequestPresentationRetry(requestId: PaykitPaymentRequestId) {
-        paymentRequestPresentationRetryAttempts.remove(requestId)
-        paymentRequestPresentationRetryJobs.remove(requestId)?.cancel()
-    }
-
-    private fun clearPaymentRequestPresentationRetries() {
-        paymentRequestPresentationRetryJobs.values.forEach { it.cancel() }
-        paymentRequestPresentationRetryJobs.clear()
-        paymentRequestPresentationRetryAttempts.clear()
-    }
-
-    private fun completePaymentRequestPresentation(request: PaykitPaymentRequest) {
-        synchronized(contactPaymentContextLock) {
-            if (request.id in paymentRequestPresentationCompletionJobs) return
-            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                paykitPaymentRequestRepo.markPresented(request)
-            }
-            paymentRequestPresentationCompletionJobs[request.id] = job
-            job.invokeOnCompletion {
-                synchronized(contactPaymentContextLock) {
-                    paymentRequestPresentationCompletionJobs.remove(request.id, job)
-                }
-            }
-            job.start()
-        }
-    }
-
-    private fun resetPaykitPresentationState(
-        dismissActiveRequest: Boolean,
-        preserveRequestedPaymentRequest: Boolean,
-    ) {
-        _sendUiState.update { it.copy(resolvedHardwarePaymentTxId = null) }
-        dismissedPreparingRequestIds.clear()
-        invalidatePaymentRequestPresentation(dismissActiveRequest)
-        clearPaymentRequestPresentationRetries()
-        val completions = synchronized(contactPaymentContextLock) {
-            paymentRequestPresentationCompletionJobs.values.toList().also {
-                paymentRequestPresentationCompletionJobs.clear()
-            }
-        }
-        completions.forEach { it.cancel() }
-        if (!preserveRequestedPaymentRequest) {
-            deferredSubscriptionNotification = null
-            clearRequestedPaymentRequest()
-        }
-        paymentRequestSheetTransitionJob?.cancel()
-        paymentRequestSheetTransitionJob = null
-    }
-
-    private fun clearRequestedPaymentRequest(restoreDeferredReminder: Boolean = true) {
-        _requestedPaymentRequestId.update { null }
-        requestedPaymentRequest = null
-        shouldRestorePaymentRequestSheet = false
-        requestedPaymentRequestIdentity = null
-        requestedPaymentRequestTags = persistentListOf()
-        if (restoreDeferredReminder) restoreDeferredSubscriptionNotification()
-    }
-
-    private fun restoreDeferredSubscriptionNotification() {
-        if (requestedPaymentRequestId.value != null) return
-        val reminder = deferredSubscriptionNotification?.takeIf {
-            PubkyPublicKeyFormat.matches(it.identity, pubkyRepo.publicKey.value)
-        }
-        deferredSubscriptionNotification = null
-        _requestedPaymentRequestId.update { reminder?.requestId }
-        requestedPaymentRequestIdentity = reminder?.identity
-    }
-
-    fun setPaymentRequestOverlayVisible(visible: Boolean) {
-        if (isPaymentRequestOverlayVisible == visible) return
-        isPaymentRequestOverlayVisible = visible
-        if (visible) {
-            clearPaymentRequestPreparation()
-        } else {
-            viewModelScope.launch { presentNextIncomingPaykitPaymentRequest() }
-        }
-    }
-
-    private fun clearPaymentRequestPreparation() {
-        clearPaymentRequestPreparation(paymentRequestPreparation.value)
-    }
-
-    private fun ownsPaymentRequestPreparation(preparation: PaymentRequestPreparation): Boolean {
-        if (paymentRequestPreparation.value !== preparation || currentSheet.value !== preparation.sheet) return false
-        if (preparation.generation != paymentRequestPresentationGeneration || !_isAuthenticated.value) return false
-        return PubkyPublicKeyFormat.matches(preparation.identity, pubkyRepo.publicKey.value) &&
-            paykitPaymentRequestRepo.pendingRequest(preparation.request.id) == preparation.request
-    }
-
-    private fun finishPaymentRequestPreparation(preparation: PaymentRequestPreparation?) {
-        if (preparation == null || !paymentRequestPreparation.compareAndSet(preparation, null)) return
-        _currentSheet.update { if (it === preparation.sheet) null else it }
-    }
-
-    private fun clearPaymentRequestPreparation(preparation: PaymentRequestPreparation?) {
-        if (preparation == null || !paymentRequestPreparation.compareAndSet(preparation, null)) return
-        paymentRequestPresentationGeneration++
-        scheduledScan?.takeIf { it.contactPaymentContext?.incomingPaymentRequest?.id == preparation.request.id }
-            ?.job?.cancel()
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext?.incomingPaymentRequest?.id == preparation.request.id) {
-                activeContactPaymentContext = null
-                preparedContactPaymentContext = null
-            }
-        }
-        _currentSheet.update { if (it === preparation.sheet) null else it }
-    }
-
-    private fun invalidatePaymentRequestPresentation(
-        dismissActiveRequest: Boolean = false,
-        requestId: PaykitPaymentRequestId? = null,
-    ): Boolean {
-        clearPaymentRequestPreparation()
-        fun targetsRequest(context: ContactPaymentContext?): Boolean {
-            val scanRequestId = context?.incomingPaymentRequest?.id ?: return false
-            return requestId == null || scanRequestId == requestId
-        }
-
-        paymentRequestPresentationGeneration++
-        scheduledScan
-            ?.takeIf { targetsRequest(it.contactPaymentContext) }
-            ?.job
-            ?.cancel()
-        synchronized(deferredScanLock) {
-            if (targetsRequest(deferredScan?.contactPaymentContext)) {
-                val admission = deferredScan?.admission
-                deferredScan = null
-                admission?.cancel()
-            }
-            if (targetsRequest(scanAfterPubkyAuth?.contactPaymentContext)) {
-                val admission = scanAfterPubkyAuth?.admission
-                scanAfterPubkyAuth = null
-                admission?.cancel()
-            }
-        }
-        val shouldHideRequestSendSheet = if (requestId != null) {
-            synchronized(contactPaymentContextLock) {
-                val ownsActiveContext = activeContactPaymentContext?.incomingPaymentRequest?.id == requestId
-                if (ownsActiveContext) {
-                    activeContactPaymentContext = null
-                }
-                if (preparedContactPaymentContext?.incomingPaymentRequest?.id == requestId) {
-                    preparedContactPaymentContext = null
-                }
-                ownsActiveContext && currentSheet.value is Sheet.Send
-            }
-        } else {
-            false
-        }
-        if (dismissActiveRequest && activeIncomingPaymentRequest() != null) {
-            if (currentSheet.value is Sheet.Send) {
-                hideSheet(shouldFlushDeferredScan = false)
-            } else {
-                clearActiveContactPaymentContext()
-            }
-        }
-        return shouldHideRequestSendSheet
-    }
-
-    private suspend fun refreshPrivateOnlyPaykitApp(reason: String, onlyIfNeeded: Boolean = false) {
-        val signIn = pubkyRepo.currentSignIn() ?: return
-        val isStillCurrent = publicPaykitPublicationAdmission(signIn)
-        val settings = settingsStore.data.first()
-        if (!isStillCurrent()) return
-        if (!settings.sharesPrivatePaykitEndpoints || settings.sharesPublicPaykitEndpoints) return
-        val identity = signIn.publicKey
-        if (onlyIfNeeded && PubkyPublicKeyFormat.matches(privatePaykitAppRegistrationIdentity, identity)) return
-        privatePaykitAppRegistrationIdentity = null
-
-        val canSync: suspend () -> Boolean = {
-            val current = settingsStore.data.first()
-            isStillCurrent() && current.sharesPrivatePaykitEndpoints && !current.sharesPublicPaykitEndpoints
-        }
-        publicPaykitRepo.syncPaykitApp(priority = Priority.Background, canSync = canSync)
-            .onSuccess {
-                if (canSync()) {
-                    privatePaykitAppRegistrationIdentity = identity
-                }
-            }
-            .onFailure {
-                Logger.warn("Failed to refresh private Paykit app registration for '$reason'", it, context = TAG)
-            }
-    }
-
-    private suspend fun retryPendingPaykitEndpointRemoval(contactKeys: Collection<String>, reason: String) {
-        val signIn = pubkyRepo.currentSignIn()
-        val isStillCurrent = publicPaykitPublicationAdmission(signIn)
-        if (!isStillCurrent()) return
-        contactPaymentSettingsRepo.reconcilePendingEndpoints {
-            privatePaykitRepo.retryPendingEndpointRemoval(contactKeys, isStillCurrent)
-                .onFailure {
-                    Logger.warn("Failed to retry private Paykit endpoint removal for '$reason'", it, context = TAG)
-                }
-
-            val settings = settingsStore.data.first()
-            if (!isStillCurrent()) return@reconcilePendingEndpoints
-            if (settings.publicPaykitCleanupPending ||
-                settings.sharesPublicPaykitEndpoints && publicPaykitRepo.hasPendingLightningRefresh
-            ) {
-                val reconciliationResult = if (settings.sharesPublicPaykitEndpoints) {
-                    publicPaykitRepo.syncCurrentPublishedEndpoints(canPublish = isStillCurrent)
-                } else {
-                    publicPaykitRepo.syncPublishedEndpoints(
-                        publish = false,
-                        appSyncPriority = Priority.Ordered,
-                        isStillCurrent = isStillCurrent,
-                    )
-                }
-                reconciliationResult
-                    .onFailure {
-                        Logger.warn("Failed to reconcile public Paykit state for '$reason'", it, context = TAG)
-                    }
-            }
-        }
     }
 
     private fun handleLdkEvent(update: NodeEventUpdate) {
         val event = update.event
         if (!walletRepo.walletExists()) return
-        val isStoredIdentityCurrent = pubkyRepo.storedIdentityGuard()
-        val signIn = pubkyRepo.currentSignIn()
-        val isPaykitIdentityCurrent = {
-            isStoredIdentityCurrent() && (signIn == null || pubkyRepo.isCurrent(signIn))
-        }
-        val publicPaykitAdmission = publicPaykitPublicationAdmission(signIn)
         val walletGeneration = connectionRecovery.currentGeneration()
         Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
 
@@ -2846,33 +963,21 @@ class AppViewModel @Inject constructor(
                     is Event.ChannelClosed -> handleChannelClosed(event)
                     is Event.ChannelPending -> handleChannelPending()
                     is Event.ChannelReady -> handleChannelReady()
-                    is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(
-                        event,
-                        publicPaykitAdmission,
-                    )
+                    is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(event)
                     is Event.OnchainTransactionEvicted -> handleOnchainTransactionEvicted(event)
-                    is Event.OnchainTransactionReceived -> handleOnchainTransactionReceived(
-                        event,
-                        receiveSheetToClose,
-                        publicPaykitAdmission,
-                    )
+                    is Event.OnchainTransactionReceived -> handleOnchainTransactionReceived(event, receiveSheetToClose)
                     is Event.OnchainTransactionReorged -> handleOnchainTransactionReorged(event)
                     is Event.OnchainTransactionReplaced -> handleOnchainTransactionReplaced(event)
                     is Event.PaymentClaimable -> Unit
                     is Event.PaymentFailed -> handlePaymentFailed(event)
                     is Event.PaymentForwarded -> Unit
-                    is Event.PaymentReceived -> handlePaymentReceived(
-                        event,
-                        receiveSheetToClose,
-                        walletGeneration,
-                        isPaykitIdentityCurrent,
-                    )
+                    is Event.PaymentReceived -> handlePaymentReceived(event, receiveSheetToClose, walletGeneration)
                     is Event.PaymentSuccessful -> handlePaymentSuccessful(event)
                     is Event.ProbeFailed -> Unit
                     is Event.ProbeSuccessful -> Unit
                     is Event.SpliceFailed -> Unit
                     is Event.SplicePending -> Unit
-                    is Event.SyncCompleted -> handleSyncCompleted(event, publicPaykitAdmission)
+                    is Event.SyncCompleted -> handleSyncCompleted(event)
                     is Event.SyncProgress -> Unit
                 }
             }.onFailure { e ->
@@ -2887,25 +992,7 @@ class AppViewModel @Inject constructor(
         transferRepo.syncTransferStates()
     }
 
-    private suspend fun handleChannelReady() {
-        refreshPaykitEndpointsAfterChannelAvailabilityChanged("channel ready")
-        notifyChannelReady()
-        delay(PAYKIT_CHANNEL_USABILITY_REFRESH_DELAY_MS)
-        refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-            reason = "channel ready delayed",
-            forceRefreshLightning = true,
-        )
-    }
-
-    private suspend fun refreshPaykitEndpointsAfterChannelAvailabilityChanged(
-        reason: String,
-        forceRefreshLightning: Boolean = false,
-    ) {
-        transferRepo.syncTransferStates()
-        walletRepo.syncBalances()
-        refreshPublicPaykitEndpointsIfEnabled(forceRefreshLightning = forceRefreshLightning)
-        refreshPrivatePaykitEndpointsIfEnabled(reason, forceRefreshLightning = forceRefreshLightning)
-    }
+    private suspend fun handleChannelReady() = notifyChannelReady()
 
     private suspend fun handleChannelPending() = transferRepo.syncTransferStates()
 
@@ -2920,8 +1007,6 @@ class AppViewModel @Inject constructor(
         }
         transferRepo.syncTransferStates()
         walletRepo.syncBalances()
-        refreshPublicPaykitEndpointsIfEnabled()
-        refreshPrivatePaykitEndpointsIfEnabled("channel closed")
     }
 
     private suspend fun createTransferForCounterpartyClose(channelId: String, isForceClose: Boolean) {
@@ -2969,10 +1054,7 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun handleSyncCompleted(event: Event.SyncCompleted, canPublish: () -> Boolean) {
-        val onActivitiesSynced: suspend () -> Unit = {
-            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
-        }
+    private suspend fun handleSyncCompleted(event: Event.SyncCompleted) {
         // Recorded before suspending, so a node restart that follows clears it.
         recordOnchainSync(event)
         val settings = settingsStore.data.first()
@@ -2997,24 +1079,15 @@ class AppViewModel @Inject constructor(
                 settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
                 delay(POST_RESTORE_PRUNE_DELAY_MS)
                 lightningRepo.pruneEmptyAddressTypesAfterRestore()
-                walletRepo.debounceSyncByEvent(onActivitiesSynced)
+                walletRepo.debounceSyncByEvent()
             }
 
             !isShowingLoading && !needsPostMigrationSync && !isCompletingMigration -> {
                 retryPendingMigrationData()
-                walletRepo.debounceSyncByEvent(onActivitiesSynced)
+                walletRepo.debounceSyncByEvent()
             }
             else -> Unit
         }
-
-        privatePaykitRepo.reconcileReceivedPayments()
-            .onFailure {
-                Logger.warn("Failed to reconcile private Paykit invoices", it, context = TAG)
-            }
-        privatePaykitRepo.handleOnchainActivity()
-            .onFailure {
-                Logger.warn("Failed to reconcile private Paykit on-chain activity", it, context = TAG)
-            }
     }
 
     private fun isOnchainSync(event: Event.SyncCompleted) =
@@ -3221,13 +1294,9 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private suspend fun handleOnchainTransactionConfirmed(
-        event: Event.OnchainTransactionConfirmed,
-        canPublish: () -> Boolean,
-    ) {
+    private suspend fun handleOnchainTransactionConfirmed(event: Event.OnchainTransactionConfirmed) {
         activityRepo.handleOnchainTransactionConfirmed(event.txid, event.details)
         notifyPaymentReceived(event)
-        schedulePublicPaykitRefreshAfterActivitySync(canPublish)
     }
 
     private suspend fun handleOnchainTransactionEvicted(event: Event.OnchainTransactionEvicted) {
@@ -3240,46 +1309,13 @@ class AppViewModel @Inject constructor(
     private suspend fun handleOnchainTransactionReceived(
         event: Event.OnchainTransactionReceived,
         receiveSheetToClose: ReceiveSheetContext?,
-        canPublish: () -> Boolean,
     ) {
         closeSettledReceiveSheet(receiveSheetToClose)
-        val addresses = event.details.outputs.mapNotNull { it.scriptpubkeyAddress }
         notifyPaymentReceived(event)
-        privatePaykitRepo.handleOnchainActivity(addresses)
-            .onFailure {
-                Logger.warn("Failed to rotate private Paykit address for '${event.txid}'", it, context = TAG)
-            }
-        schedulePublicPaykitRefreshAfterActivitySync(canPublish)
-    }
-
-    private suspend fun schedulePublicPaykitRefreshAfterActivitySync(canPublish: () -> Boolean) {
-        if (!canPublish() || !isPaykitEnabled.value || !settingsStore.data.first().sharesPublicPaykitEndpoints) return
-        walletRepo.debounceSyncByEvent {
-            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
-        }
-    }
-
-    private suspend fun refreshPublicPaykitAddressAfterActivitySync(canPublish: () -> Boolean) {
-        if (!canPublish() || !isPaykitEnabled.value) return
-        val settings = settingsStore.data.first()
-        if (!settings.sharesPublicPaykitEndpoints) return
-        val signIn = pubkyRepo.currentSignIn() ?: return
-        if (!settings.publicPaykitCleanupPending && !publicPaykitRepo.hasPendingLightningRefresh) {
-            if (!PublicPaykitRepo.isOnchainPaymentOptionEnabled(settings)) return
-            val needsRotation = privatePaykitAddressReservationRepo.needsPublicAddressRotation(signIn.publicKey)
-                .onFailure { Logger.warn("Failed to check public Paykit address rotation", it, context = TAG) }
-                .getOrDefault(false)
-            if (!needsRotation) return
-        }
-        refreshPublicPaykitEndpointsIfEnabled(canPublish = canPublish)
     }
 
     private suspend fun handleOnchainTransactionReorged(event: Event.OnchainTransactionReorged) {
         activityRepo.handleOnchainTransactionReorged(event.txid)
-        privatePaykitRepo.handleOnchainActivity()
-            .onFailure {
-                Logger.warn("Failed to refresh private Paykit after reorg", it, context = TAG)
-            }
         notifyTransactionUnconfirmed()
     }
 
@@ -3293,10 +1329,6 @@ class AppViewModel @Inject constructor(
 
         activityRepo.handleOnchainTransactionReplaced(event.txid, event.conflicts)
         walletRepo.syncBalances()
-        privatePaykitRepo.handleOnchainActivity()
-            .onFailure {
-                Logger.warn("Failed to refresh private Paykit after replacement", it, context = TAG)
-            }
         if (!shouldSuppressReplacedToast) {
             notifyTransactionReplaced(event)
         }
@@ -3311,16 +1343,8 @@ class AppViewModel @Inject constructor(
         )
         val paymentHash = event.paymentHash ?: outcome.invoicePaymentHash ?: event.paymentId
         if (paymentHash != null) {
-            viewModelScope.launch {
-                paykitPaymentProofRepo.failLightningPayment(paymentHash)
-                refreshIncomingPaykitPaymentRequests()
-            }
             refreshPaymentActivity(paymentHash)
-            // A failed automatic Allowance payment falls back to the request's manual flow without a send error.
-            if (isAutomaticAllowancePayment(paymentHash)) return
             if (pendingPaymentRepo.isPending(paymentHash)) {
-                releaseFailedSwapHold(paymentHash)
-                clearPendingContactPaymentContext(paymentHash)
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
                 if (shouldNotifyPendingResolution(paymentHash)) {
                     notifyPendingPaymentFailed()
@@ -3370,51 +1394,15 @@ class AppViewModel @Inject constructor(
         event: Event.PaymentReceived,
         receiveSheetToClose: ReceiveSheetContext?,
         walletGeneration: Long?,
-        isIdentityCurrent: () -> Boolean,
     ) {
         val isWalletCurrent = { connectionRecovery.isCurrentGeneration(walletGeneration) }
         if (!isWalletCurrent()) return
         closeSettledReceiveSheet(receiveSheetToClose)
         activityRepo.notifyPaymentActivityChanged()
 
-        val shouldReconcileReceipts = runSuspendCatching { presentPaymentReceived(event, isWalletCurrent) }
+        runSuspendCatching { presentPaymentReceived(event, isWalletCurrent) }
             .onFailure {
                 Logger.warn("Failed to present Lightning receipt for '${event.paymentHash}'", it, context = TAG)
-            }
-            .getOrDefault(false)
-
-        val isPaykitSessionCurrent = { isWalletCurrent() && isIdentityCurrent() }
-        refreshPaykitAfterLightningReceive(event.paymentHash, isPaykitSessionCurrent)
-        if (shouldReconcileReceipts) reconcilePaykitReceipts(isPaykitSessionCurrent)
-    }
-
-    private suspend fun refreshPaykitAfterLightningReceive(
-        paymentHash: String,
-        isSessionCurrent: () -> Boolean,
-    ) {
-        if (!isSessionCurrent()) return
-        privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(paymentHash)?.let { publicKey ->
-            if (!isSessionCurrent()) return
-            activityRepo.setContact(
-                contactPublicKey = publicKey,
-                forPaymentId = paymentHash,
-                syncLdkPayments = false,
-            )
-        }
-        if (!isSessionCurrent()) return
-        if (pubkyRepo.currentSignIn() == null) pubkyRepo.isRestoringSession.first { !it }
-        if (!isSessionCurrent()) return
-        publicPaykitRepo.refreshPublishedBolt11ForPayment(
-            paymentHash,
-            canPublish = publicPaykitPublicationAdmission(),
-            isStillCurrent = isSessionCurrent,
-        ).onFailure {
-            Logger.warn("Failed to refresh public Paykit invoice for '$paymentHash'", it, context = TAG)
-        }
-        if (!isSessionCurrent()) return
-        privatePaykitRepo.handleReceivedPayment(paymentHash)
-            .onFailure {
-                Logger.warn("Failed to rotate private Paykit invoice for '$paymentHash'", it, context = TAG)
             }
     }
 
@@ -3426,10 +1414,6 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
-        viewModelScope.launch {
-            paykitPaymentProofRepo.completeLightningPayment(paymentHash, event.paymentPreimage)
-            refreshIncomingPaykitPaymentRequests()
-        }
         val isQuickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,
@@ -3437,13 +1421,10 @@ class AppViewModel @Inject constructor(
             feePaidMsat = event.feePaidMsat,
         ).wasQuickPay
         refreshPaymentActivity(paymentHash)
-        // An automatic Allowance payment settles headlessly; the allowance repo posts its notice and contact tag.
-        if (isAutomaticAllowancePayment(paymentHash)) return
         if (!pendingPaymentRepo.isPending(paymentHash)) {
             notifyPaymentSentOnLightning(event)
             return
         }
-        syncContactForActivity(paymentHash)
         val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, isQuickPay, event.feePaidMsat)
         pendingPaymentRepo.resolve(
             PendingPaymentResolution.Success(
@@ -3510,7 +1491,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun notifyPaymentReceived(event: Event) {
-        if (presentPaymentReceived(event)) reconcilePaykitReceipts()
+        presentPaymentReceived(event)
     }
 
     private suspend fun presentPaymentReceived(event: Event, canPresent: () -> Boolean = { true }): Boolean {
@@ -3576,13 +1557,6 @@ class AppViewModel @Inject constructor(
             } finally {
                 deferredLightningReceiptIds.remove(receiptKey)
             }
-        }
-    }
-
-    private fun reconcilePaykitReceipts(canReconcile: () -> Boolean = { true }) {
-        if (!isPaykitEnabled.value) return
-        viewModelScope.launch {
-            if (canReconcile()) paykitReceiptRepo.reconcile()
         }
     }
 
@@ -3714,8 +1688,6 @@ class AppViewModel @Inject constructor(
                             }
                         }
                         SendEvent.SwipeToPay -> onSwipeToPay()
-                        SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
-                        SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
                         is SendEvent.ConfirmAmountWarning -> onConfirmAmountWarning(it.warning)
                         SendEvent.DismissAmountWarning -> onDismissAmountWarning()
                         is SendEvent.EstimateMaxRoutingFee -> estimateMaxAmountRoutingFee(it)
@@ -3727,13 +1699,7 @@ class AppViewModel @Inject constructor(
                         SendEvent.Contacts -> {
                             cancelSendVisitScan()
                             hasLeftSendRecipient = true
-                            setSendEffect(
-                                if (isPaykitEnabled.value) {
-                                    SendEffect.NavigateToContacts
-                                } else {
-                                    SendEffect.NavigateToComingSoon
-                                },
-                            )
+                            setSendEffect(SendEffect.NavigateToComingSoon)
                         }
                     }
                 } catch (_: CancellationException) {
@@ -3762,7 +1728,6 @@ class AppViewModel @Inject constructor(
     private fun onEnterManuallyClick() {
         cancelSendVisitScan()
         hasLeftSendRecipient = true
-        clearActiveContactPaymentContext()
         resetAddressInput()
         setSendEffect(SendEffect.NavigateToAddress)
     }
@@ -3773,12 +1738,6 @@ class AppViewModel @Inject constructor(
         // Quotes Amount sent while Confirm opened, or for a limit that changed meanwhile, were dropped: it asks again
         // with the limit it shows now, even when its quote keys are unchanged after a quick Back
         _sendUiState.update { it.copy(maxQuoteRequest = it.maxQuoteRequest + 1) }
-    }
-
-    /** Back from the contact picker drops the contact payment it started, so it cannot reach QuickPay later. */
-    fun onContactPickerBack() {
-        clearActiveContactPaymentContext()
-        cancelSendVisitScan()
     }
 
     /** Back from manual entry drops the request its Continue was preparing, so it cannot open Amount later. */
@@ -3821,12 +1780,7 @@ class AppViewModel @Inject constructor(
 
         if (PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)) return
 
-        if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) {
-            if (isPaykitEnabled.value) {
-                _sendUiState.update { it.copy(isAddressInputValid = true) }
-            }
-            return
-        }
+        if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) return
 
         // Start debounced validation
         addressValidationJob = viewModelScope.launch {
@@ -4144,7 +2098,6 @@ class AppViewModel @Inject constructor(
         data: String,
         startDelay: Duration = Duration.ZERO,
         routePubkyKeys: Boolean = false,
-        contactPaymentContext: ContactPaymentContext? = null,
         preserveUntilComplete: Boolean = false,
         allowPubkyAuth: Boolean = isMainScanner,
         suppressQuickPay: Boolean = false,
@@ -4152,23 +2105,15 @@ class AppViewModel @Inject constructor(
         receiptAdmission: Deferred<Boolean>? = null,
     ): Job? {
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return null
-        if (contactPaymentContext == null &&
-            isUsdtPaymentInput(data.trim()) && hasActiveUsdtSend()
-        ) {
-            return null
-        }
+        if (isUsdtPaymentInput(data.trim()) && hasActiveUsdtSend()) return null
         val admission = receiptAdmission ?: viewModelScope.async(start = CoroutineStart.LAZY) {
             isWalletReadyForSend(walletGeneration)
-        }
-        val previousPreparation = paymentRequestPreparation.value?.takeUnless {
-            it.request.id == contactPaymentContext?.incomingPaymentRequest?.id
         }
         val deferrable = DeferredScan(
             source = source,
             data = data,
             startDelay = startDelay,
             routePubkyKeys = routePubkyKeys,
-            contactPaymentContext = contactPaymentContext,
             allowPubkyAuth = allowPubkyAuth,
             suppressQuickPay = suppressQuickPay,
             walletGeneration = walletGeneration,
@@ -4195,11 +2140,10 @@ class AppViewModel @Inject constructor(
 
         val normalized = data.removeLightningSchemes()
         val scheduled = scheduledScan
-        val scanId = scanLogId(data, contactPaymentContext ?: scheduled?.contactPaymentContext)
+        val scanId = scanLogId(data)
         val isSameActiveScan = walletGeneration == scheduled?.walletGeneration &&
             normalized == scheduled?.normalizedInput &&
-            scheduled.job.isActive &&
-            (scheduled.contactPaymentContext == contactPaymentContext || contactPaymentContext == null)
+            scheduled.job.isActive
         if (isSameActiveScan) {
             Logger.info("Skipping duplicate scan from '${source.label}': '$scanId'", context = TAG)
             if (receiptAdmission == null) admission.cancel()
@@ -4222,20 +2166,17 @@ class AppViewModel @Inject constructor(
         val lockAtStart = lockGeneration
         val nextJob = viewModelScope.launch(isRunningScan.asContextElement(true), start = CoroutineStart.LAZY) {
             if (!admission.await() || !canPrepareSend(walletGeneration)) return@launch
-            clearPaymentRequestPreparation(previousPreparation)
             scanMutex.withLock {
                 try {
                     if (!canPrepareSend(walletGeneration)) return@withLock
                     if (!awaitPubkyDeeplinkInitialization(source, data, allowPubkyAuth)) return@withLock
                     if (!canPrepareSend(walletGeneration)) return@withLock
                     if (deferLockedScan(deferrable)) return@withLock
-                    prepareContactPaymentContextForScan(normalized, allowPubkyAuth, contactPaymentContext)
                     if (startDelay > Duration.ZERO) delay(startDelay)
                     scanLockGeneration = lockAtStart
                     handleScan(
                         data,
                         routePubkyKeys,
-                        contactPaymentContext,
                         allowPubkyAuth,
                         suppressQuickPay,
                         walletGeneration
@@ -4249,7 +2190,6 @@ class AppViewModel @Inject constructor(
         val nextScheduledScan = ScheduledScan(
             job = nextJob,
             normalizedInput = normalized,
-            contactPaymentContext = contactPaymentContext,
             mustComplete = preserveUntilComplete,
             walletGeneration = walletGeneration,
         )
@@ -4258,7 +2198,7 @@ class AppViewModel @Inject constructor(
         nextJob.invokeOnCompletion {
             admission.cancel()
             if (scheduledScan === nextScheduledScan) scheduledScan = null
-            if (nextJob.isCancelled) return@invokeOnCompletion clearCancelledContactContext(contactPaymentContext)
+            if (nextJob.isCancelled) return@invokeOnCompletion
             viewModelScope.launch {
                 flushDeferredScan()
                 retryUsdtIntro()
@@ -4274,11 +2214,7 @@ class AppViewModel @Inject constructor(
         return nextJob
     }
 
-    private fun hasActiveUsdtSend(): Boolean = usdtRepo.isSendPresented ||
-        (
-            currentSheet.value is Sheet.Send && _sendUiState.value.usdtRecipient != null &&
-                hasActiveContactPaymentContext()
-            )
+    private fun hasActiveUsdtSend(): Boolean = usdtRepo.isSendPresented
 
     private suspend fun awaitPubkyDeeplinkInitialization(
         source: ScanSource,
@@ -4300,7 +2236,7 @@ class AppViewModel @Inject constructor(
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
-                awaitContactDataForDeeplink(isContactLink)
+                true
             } ?: false
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
@@ -4340,6 +2276,9 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    private suspend fun isPaykitUiEnabledFromSettings() =
+        PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+
     private suspend fun showPubkyAuthWaitToastIfRestoring() {
         if (pubkyRepo.publicKey.value != null) return
         if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return
@@ -4362,14 +2301,6 @@ class AppViewModel @Inject constructor(
         toastManager.dismiss(waitToast)
     }
 
-    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean): Boolean {
-        if (!isContactLink || pubkyRepo.publicKey.value == null) return true
-        return pubkyRepo.refreshContacts()
-    }
-
-    private suspend fun isPaykitUiEnabledFromSettings() =
-        PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
-
     private fun deferLockedScan(scan: DeferredScan): Boolean {
         if (_isAuthenticated.value) return false
 
@@ -4387,8 +2318,7 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    private fun scanLogId(data: String, contactPaymentContext: ContactPaymentContext? = null): String {
-        if (contactPaymentContext?.incomingPaymentRequest != null) return "incoming payment request target"
+    private fun scanLogId(data: String): String {
         val scanLogInput = data.removeLightningSchemes().sanitizedQrLogValue()
         return if (scanLogInput.length > SCAN_LOG_ID_MAX_LENGTH) {
             "${scanLogInput.take(SCAN_LOG_ID_AFFIX_LENGTH)}…${scanLogInput.takeLast(SCAN_LOG_ID_AFFIX_LENGTH)}"
@@ -4398,7 +2328,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun enqueueDeferredScan(scan: DeferredScan) {
-        val scanId = scanLogId(scan.data, scan.contactPaymentContext)
+        val scanId = scanLogId(scan.data)
         val normalized = scan.data.removeLightningSchemes()
         synchronized(deferredScanLock) {
             val queued = deferredScan
@@ -4436,7 +2366,7 @@ class AppViewModel @Inject constructor(
             if (queued != null) {
                 Logger.warn(
                     "Replacing deferred scan from '${queued.source.label}': " +
-                        "'${scanLogId(queued.data, queued.contactPaymentContext)}'",
+                        "'${scanLogId(queued.data)}'",
                     context = TAG,
                 )
             }
@@ -4448,7 +2378,6 @@ class AppViewModel @Inject constructor(
 
     private fun DeferredScan.mergeDuplicate(scan: DeferredScan, scanId: String): DeferredScan {
         val suppressQuickPay = scan.suppressQuickPay || this.suppressQuickPay
-        if (scan.contactPaymentContext != null) return scan.copy(suppressQuickPay = suppressQuickPay)
         Logger.info("Skipping duplicate queued scan from '${scan.source.label}': '$scanId'", context = TAG)
         return copy(suppressQuickPay = suppressQuickPay)
     }
@@ -4462,15 +2391,6 @@ class AppViewModel @Inject constructor(
         return hasDeferredScan()
     }
 
-    private fun isPaymentRequestPresentationBlocked(preparation: PaymentRequestPreparation? = null) =
-        isPaymentRequestIdentityActivating || isPaymentRequestPollingStopped.value || isPaymentRequestOverlayVisible ||
-            !_isAuthenticated.value ||
-            (currentSheet.value != null && currentSheet.value !== preparation?.sheet) ||
-            sheetTransitionJob?.isActive == true ||
-            paymentRequestSheetTransitionJob?.isActive == true ||
-            hasActiveContactPaymentContext() ||
-            isScanPendingOrActive()
-
     private fun flushDeferredScan() {
         if (!_isAuthenticated.value) return
         if (scheduledScan?.job?.isActive == true) return
@@ -4479,17 +2399,13 @@ class AppViewModel @Inject constructor(
 
         val pending = synchronized(deferredScanLock) {
             deferredScan?.also { deferredScan = null } ?: scanAfterPubkyAuth.also { scanAfterPubkyAuth = null }
-        } ?: run {
-            viewModelScope.launch { presentNextIncomingPaykitPaymentRequest() }
-            return
-        }
+        } ?: return
 
         launchScan(
             source = pending.source,
             data = pending.data,
             startDelay = pending.startDelay,
             routePubkyKeys = pending.routePubkyKeys,
-            contactPaymentContext = pending.contactPaymentContext,
             preserveUntilComplete = true,
             allowPubkyAuth = pending.allowPubkyAuth,
             suppressQuickPay = pending.suppressQuickPay,
@@ -4512,7 +2428,6 @@ class AppViewModel @Inject constructor(
             Logger.info("Ignoring nearby read while another request is preparing", context = TAG)
             return
         }
-        clearActiveContactPaymentContext()
         val job = launchScan(
             source = ScanSource.ADDRESS_CONTINUE,
             data = data,
@@ -4527,404 +2442,15 @@ class AppViewModel @Inject constructor(
     }
 
     fun onUsdtAmountChange(value: String) {
-        if (activeIncomingPaymentRequest() != null) return
         _sendUiState.update { it.copy(paykitAmount = value, isAmountInputValid = validUsdtAmount(value)) }
-    }
-
-    suspend fun refreshPaykitRequestAmount() {
-        val original = activeIncomingPaymentRequest() ?: return
-        val request = paykitPaymentRequestRepo.pendingRequests.value.firstOrNull { it.id == original.id } ?: original
-        if (request != original) {
-            synchronized(contactPaymentContextLock) {
-                activeContactPaymentContext?.takeIf { it.incomingPaymentRequest?.id == original.id }?.let {
-                    activeContactPaymentContext = it.copy(incomingPaymentRequest = request)
-                }
-            }
-        }
-        val target = if (_sendUiState.value.paykitUsesUsdt) PaykitAsset.USDT else PaykitAsset.BTC
-        val converted = runCatching {
-            request.payment(_sendUiState.value.paykitMethod(), Clock.System.now())
-                .takeIf { it.isValid(Clock.System.now()) }?.amount
-        }.getOrNull()
-        _sendUiState.update { state ->
-            val sats = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else state.amount
-            val tokenAmount = if (target == PaykitAsset.USDT) converted?.inputValue.orEmpty() else state.paykitAmount
-            state.copy(
-                paykitRateUnavailable = converted == null,
-                amount = sats,
-                paykitAmount = tokenAmount,
-                isAmountInputValid = converted != null && if (state.paykitUsesUsdt) {
-                    validUsdtAmount(tokenAmount)
-                } else {
-                    validateAmount(sats)
-                }
-            )
-        }
     }
 
     private fun validUsdtAmount(value: String): Boolean = runCatching {
         PaykitAmount.parseInput(PaykitAsset.USDT, value).atomic <= (usdtRepo.state.value.balance ?: 0u)
     }.getOrDefault(false)
 
-    suspend fun sendPaykitUsdt(quote: UsdtQuote) {
-        val current = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-            ?.takeUnless { isSubmittingPaymentRequest || isSoftwarePaymentSubmissionActive }
-            ?: throw PaykitPaymentRequestError.RequestUnavailable
-        isSubmittingPaymentRequest = true
-        isSoftwarePaymentSubmissionActive = true
-        val finishSubmission = beginPaymentSubmission()
-        val reviewedAmount = paykitReviewedAmount
-        val paymentTerms = paykitPaymentTerms
-        try {
-            paykitUsdtPayments.prepare(current, quote, reviewedAmount, paymentTerms).getOrThrow()
-            if (synchronized(contactPaymentContextLock) { activeContactPaymentContext } != current ||
-                !prepareContactPayment(current) ||
-                synchronized(contactPaymentContextLock) { activeContactPaymentContext } != current
-            ) {
-                throw PaykitPaymentRequestError.RequestUnavailable
-            }
-            paykitUsdtPayments.send(
-                quote,
-                submissionDeadline = current.incomingPaymentRequest?.submissionDeadline(paymentTerms),
-            ) { authorizeUsdtExecution(current, reviewedAmount, paymentTerms) }.getOrThrow()
-        } finally {
-            finishSubmission()
-            isSubmittingPaymentRequest = false
-            isSoftwarePaymentSubmissionActive = false
-        }
-    }
-
-    private suspend fun authorizeUsdtExecution(
-        current: ContactPaymentContext,
-        reviewedAmount: PaykitAmount?,
-        paymentTerms: PaykitRequestPayment?,
-    ) {
-        current.incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
-        if (synchronized(contactPaymentContextLock) { activeContactPaymentContext } != current ||
-            paykitReviewedAmount != reviewedAmount || paykitPaymentTerms != paymentTerms
-        ) {
-            throw PaykitPaymentRequestError.RequestUnavailable
-        }
-        current.incomingPaymentRequest?.let { request ->
-            val now = Clock.System.now()
-            val terms = request.payment(MethodId.UsdtArbitrum, now, paymentTerms?.quoteId)
-            if (terms != paymentTerms || !terms.isValid(now) || terms.amount != reviewedAmount) {
-                throw PaykitPaymentRequestError.RequestUnavailable
-            }
-        }
-    }
-
-    suspend fun reconcilePaykitUsdt() {
-        if (!Env.isUsdtEnabled || (!isUsdtEnabled.value && !usdtRepo.hasStoredWallet())) return
-        val previousReceipts = paykitUsdtPayments.receipts.value
-        paykitUsdtPayments.reconcile().onSuccess {
-            if (previousReceipts != paykitUsdtPayments.receipts.value) {
-                paykitPaymentRequestRepo.refreshAfterStateChange(PaykitPaymentRequestRefreshMode.STORED)
-            }
-        }.onFailure {
-            Logger.warn("Failed to reconcile Paykit USDT payments", it, context = TAG)
-        }
-    }
-
-    private fun needsUsdtEnable(hasUsdt: Boolean, resumesPayment: Boolean, usdtOnly: Boolean) =
-        hasUsdt && !isUsdtEnabled.value && !resumesPayment && usdtOnly
-
-    private fun enableUsdtForContactPayment(
-        payment: ContactPaymentContext,
-        fromMainScanner: Boolean,
-        walletGeneration: Long?,
-    ) {
-        requestUsdtEnable(onCancel = { cancelUsdtContactPayment(payment) }) {
-            if (canPrepareSend(walletGeneration) &&
-                synchronized(contactPaymentContextLock) { activeContactPaymentContext } == payment
-            ) {
-                openPaykitEndpoints(payment, fromMainScanner, walletGeneration)
-            }
-        }
-    }
-
-    private fun cancelUsdtContactPayment(payment: ContactPaymentContext) {
-        if (synchronized(contactPaymentContextLock) { activeContactPaymentContext } != payment) return
-        clearActiveContactPaymentContext(retryIncomingRequest = false)
-        _sendUiState.update { it.copy(isLoading = false) }
-        _currentSheet.update { sheet ->
-            val review = (sheet as? Sheet.Subscription)?.route as? SubscriptionRoute.Review
-            val request = payment.incomingPaymentRequest
-            if (payment.isInitialSubscriptionPayment && request != null &&
-                review?.id == PaykitSubscriptionId(request.paymentRequestId, request.counterparty)
-            ) {
-                null
-            } else {
-                sheet
-            }
-        }
-    }
-
-    private suspend fun openPaykitEndpoints(
-        payment: ContactPaymentContext,
-        fromMainScanner: Boolean,
-        walletGeneration: Long?,
-    ) {
-        requireCurrentPaymentPreparation(walletGeneration)
-        val bitcoinEndpoints = payment.endpoints.filter { it.methodId != MethodId.UsdtArbitrum }
-        val decoded = bitcoinEndpoints.map {
-            coreService.decode(it.paymentRequest).also { requireCurrentPaymentPreparation(walletGeneration) }
-        }
-        val onchainEndpoint = bitcoinEndpoints.zip(decoded).lastOrNull { it.second is Scanner.OnChain }
-        val address = (onchainEndpoint?.second as? Scanner.OnChain)?.invoice?.address.orEmpty()
-        val invoice = decoded.filterIsInstance<Scanner.Lightning>().lastOrNull()?.invoice
-        val lnurl = decoded.filterIsInstance<Scanner.LnurlPay>().lastOrNull()?.let { LnurlParams.LnurlPay(it.data) }
-        val usdtEndpoint = payment.endpoints.firstOrNull { it.methodId == MethodId.UsdtArbitrum }
-        val resumesUsdtPayment = payment.incomingPaymentRequest?.let { paykitUsdtPayments.hasBinding(it.id) } == true
-        if (needsUsdtEnable(usdtEndpoint != null, resumesUsdtPayment, decoded.isEmpty())) {
-            enableUsdtForContactPayment(payment, fromMainScanner, walletGeneration)
-            return
-        }
-        val recipient = usdtEndpoint?.value?.takeIf { isUsdtEnabled.value || resumesUsdtPayment }
-        val hasBitcoinEndpoint = address.isNotEmpty() || invoice != null || lnurl != null
-        val canUseLightning = canFundPaykitLightning(invoice, lnurl)
-        requireCurrentPaymentPreparation(walletGeneration)
-        val canUseOnchain = address.isNotEmpty() &&
-            walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        val useUsdt = recipient != null && prefersUsdt(payment, hasBitcoinEndpoint, canUseLightning || canUseOnchain)
-        // The Spark leg stays offered beside USDT, so switching such a contact to Spending can still route through it.
-        val offersSparkLeg = offersSparkLeg(payment, address)
-        paykitRouteDecided = false
-        val route = PaykitRouteUi(
-            endpoints = payment.endpoints.filter { it.methodId != MethodId.UsdtArbitrum }
-                .map { PaykitEndpoint(methodId = it.methodId.rawValue, value = it.value) }
-                .toImmutableList(),
-            offersSparkLeg = offersSparkLeg,
-            invoice = invoice,
-            lnurl = lnurl,
-        ).takeIf { it.endpoints.isNotEmpty() }
-        // Without a Spark leg, a Pubky Swaps provider can pay it from Spending: the router weighs swaps after service
-        // legs.
-        val swapRoute = if (offersSparkLeg) {
-            null
-        } else {
-            paykitSwapRoute(
-                payment = payment,
-                methodId = onchainEndpoint?.first?.methodId,
-                address = address,
-                canPayDirectly = canUseLightning || canUseOnchain || useUsdt,
-            )
-        }
-        val payMethod = if (swapRoute != null || offersSparkLeg && !canUseOnchain) {
-            SendMethod.LIGHTNING
-        } else {
-            paykitBitcoinMethod(canUseLightning, address, invoice, lnurl)
-        }
-        _sendUiState.update {
-            it.copy(
-                address = address, addressInput = address, isAddressInputValid = address.isNotEmpty(),
-                decodedInvoice = invoice, lnurl = lnurl, paykitUsesUsdt = useUsdt, usdtRecipient = recipient,
-                amount = invoice?.amountSatoshis?.takeIf { payMethod == SendMethod.LIGHTNING } ?: 0u,
-                paykitAmount = "",
-                payMethod = payMethod,
-                paykitRoute = route,
-                paykitSwapRoute = swapRoute,
-            )
-        }
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
-        requireCurrentPaymentPreparation(walletGeneration)
-        _sendUiState.update {
-            it.copy(
-                isAmountInputValid = if (it.paykitUsesUsdt) {
-                    validUsdtAmount(
-                        it.paykitAmount
-                    )
-                } else {
-                    validateAmount(it.amount)
-                }
-            )
-        }
-        refreshPaykitRequestAmount()
-        requireCurrentPaymentPreparation(walletGeneration)
-        updateCanSwitchWallet()
-        val initialPayment = payment.initialUsdtSubscriptionPayment(Clock.System.now())?.takeIf { useUsdt }
-        if (initialPayment != null) {
-            paykitReviewedAmount = initialPayment.amount
-            paykitPaymentTerms = initialPayment
-            _sendUiState.update { it.copy(requiresAmountReview = false) }
-            navigateToSendRoute(
-                fromMainScanner,
-                SendRoute.UsdtReview,
-                SendEffect.NavigateToUsdtReview,
-                walletGeneration
-            )
-        } else if (!openPaykitRequestConfirmation(fromMainScanner, walletGeneration)) {
-            navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
-        }
-    }
-
-    fun takeInitialUsdtSubscriptionAuthorization(): Boolean {
-        val state = _sendUiState.value
-        if (!state.initialSubscriptionPaymentAutoStartPending || !state.paykitUsesUsdt) return false
-        _sendUiState.update { it.copy(initialSubscriptionPaymentAutoStartPending = false) }
-        val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-            ?.initialUsdtSubscriptionPayment(Clock.System.now()) ?: return false
-        return state.shouldAutomaticallyPay && payment == paykitPaymentTerms && payment.amount == paykitReviewedAmount
-    }
-
-    /**
-     * A request's amount is fixed, so it opens on the confirm step of its preselected asset.
-     * Amount is the fallback when those terms cannot be bound.
-     */
-    private suspend fun openPaykitRequestConfirmation(
-        fromMainScanner: Boolean,
-        walletGeneration: Long? = connectionRecovery.currentGeneration(),
-    ): Boolean {
-        if (activeIncomingPaymentRequest() == null) return false
-        if (_sendUiState.value.paykitUsesUsdt) {
-            if (!bindUsdtRequestTerms()) return false
-            requireCurrentPaymentPreparation(walletGeneration)
-            navigateToSendRoute(
-                fromMainScanner,
-                SendRoute.UsdtReview,
-                SendEffect.NavigateToUsdtReview,
-                walletGeneration
-            )
-            return true
-        }
-        _sendUiState.value.paykitRoute?.takeIf { _sendUiState.value.routesPaykitPayment }?.let {
-            preferSparkWhenSavingsShort(it)
-            val outcome = routePaykitPayment(it)
-            if (outcome == PaykitRouteOutcome.Refused || outcome == PaykitRouteOutcome.Stale) return false
-            // Validity was set against the source before routing; the route may have moved the payment to Spark.
-            _sendUiState.update { state -> state.copy(isAmountInputValid = validateAmount(state.amount)) }
-        }
-        if (!bindBitcoinRequestTerms()) return false
-        requireCurrentPaymentPreparation(walletGeneration)
-        navigateToSendRoute(fromMainScanner, SendRoute.Confirm, SendEffect.NavigateToConfirm, walletGeneration)
-        refreshOnchainSendIfNeeded(walletGeneration)
-        estimateLightningRoutingFeesIfNeeded(walletGeneration)
-        return true
-    }
-
-    /**
-     * A request skips the amount step, so its source is picked here: Savings only when it covers the amount with its
-     * fee, else Spending, where the router can take the Spark leg.
-     */
-    private fun preferSparkWhenSavingsShort(route: PaykitRouteUi) {
-        val state = _sendUiState.value
-        if (!route.offersSparkLeg || state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null) return
-        if (walletRepo.balanceState.value.maxSendOnchainSats >= state.amount) return
-        _sendUiState.update { it.copy(payMethod = SendMethod.LIGHTNING) }
-    }
-
-    private suspend fun bindUsdtRequestTerms(): Boolean {
-        if (!_sendUiState.value.paykitUsesUsdt || !_sendUiState.value.isAmountInputValid) return false
-        paykitPaymentTerms = null
-        paykitReviewedAmount = null
-        reviewPaykitAmount(navigateToUsdtReview = false)
-        return paykitReviewedAmount != null
-    }
-
-    /** Switching asset on a request's confirm step opens the other asset's confirm step in place of Amount. */
-    private suspend fun switchPaykitRequestAsset(previous: SendUiState, wasReviewed: Boolean): Boolean {
-        val current = _sendUiState.value
-        if (!wasReviewed || activeIncomingPaymentRequest() == null ||
-            previous.paykitUsesUsdt == current.paykitUsesUsdt
-        ) {
-            return false
-        }
-        paykitPaymentTerms = null
-        paykitReviewedAmount = null
-        val route = when {
-            current.paykitUsesUsdt -> SendRoute.UsdtReview.takeIf { bindUsdtRequestTerms() }
-            bindBitcoinRequestTerms() -> SendRoute.Confirm
-            else -> null
-        }
-        if (route == null) {
-            setSendEffect(SendEffect.NavigateToAmount)
-            return true
-        }
-        setSendEffect(SendEffect.ShowPaykitConfirmation(route))
-        if (route == SendRoute.Confirm) {
-            refreshOnchainSendIfNeeded()
-            estimateLightningRoutingFeesIfNeeded()
-        }
-        return true
-    }
-
-    private suspend fun bindBitcoinRequestTerms(): Boolean {
-        val state = _sendUiState.value
-        if (state.paykitUsesUsdt) return false
-        val lnurl = state.lnurl as? LnurlParams.LnurlPay
-        if (state.payMethod == SendMethod.LIGHTNING && lnurl != null && state.routedPaykitRoute?.serviceLeg == null &&
-            !lnurl.accepts(state.amount)
-        ) {
-            return false
-        }
-        return reviewPaykitAmount()
-    }
-
-    private fun prefersUsdt(
-        payment: ContactPaymentContext,
-        hasBitcoinEndpoint: Boolean,
-        canUseBitcoin: Boolean,
-    ): Boolean {
-        val request = payment.incomingPaymentRequest
-        if (!hasBitcoinEndpoint || request?.let { paykitUsdtPayments.hasBinding(it.id) } == true) return true
-        val balance = usdtRepo.state.value.balance ?: 0u
-        if (request != null && request.amount.asset != PaykitAsset.BTC) {
-            val now = Clock.System.now()
-            val quoted = runCatching { request.payment(MethodId.UsdtArbitrum, now) }.getOrNull()
-            return quoted != null && quoted.isValid(now) && balance >= quoted.amount.atomic
-        }
-        return !canUseBitcoin && balance > 0u
-    }
-
-    /**
-     * A contact whose only reachable endpoint is on-chain, paid from spending when savings cannot cover it: bitkit-core
-     * routes it through a Pubky Swaps provider. Incoming requests keep their own proof flow and are never swap-routed.
-     */
-    private fun paykitSwapRoute(
-        payment: ContactPaymentContext,
-        methodId: MethodId?,
-        address: String,
-        canPayDirectly: Boolean,
-    ): PaykitSwapRouteUi? {
-        if (!pubkySwapsRouteRepo.isEnabled || canPayDirectly || address.isEmpty()) return null
-        if (payment.incomingPaymentRequest != null) return null
-        if (walletRepo.balanceState.value.maxSendLightningSats == 0uL) return null
-        if (methodId?.isOnchain != true) return null
-        return PaykitSwapRouteUi(endpoint = PaykitEndpoint(methodId = methodId.rawValue, value = address))
-    }
-
-    /**
-     * Offered whatever Lightning can pay when the payment opens: an amount entered later can pass Lightning's limit,
-     * and the router still prefers a direct payment that works.
-     */
-    private fun offersSparkLeg(payment: ContactPaymentContext, address: String): Boolean {
-        if (!paykitRouteRepo.canRouteThroughSpark || address.isEmpty()) return false
-        return payment.endpoints.any { it.methodId.isOnchain }
-    }
-
-    private fun canFundPaykitLightning(invoice: LightningInvoice?, lnurl: LnurlParams.LnurlPay?): Boolean {
-        if (invoice == null && lnurl == null) return false
-        val amount = invoice?.amountSatoshis?.coerceAtLeast(1u) ?: lnurl?.data?.minSendableSat() ?: 1u
-        return amount <= walletRepo.balanceState.value.maxSendLightningSats && lightningRepo.canSend(amount)
-    }
-
-    private fun paykitBitcoinMethod(
-        canUseLightning: Boolean,
-        address: String,
-        invoice: LightningInvoice?,
-        lnurl: LnurlParams.LnurlPay?,
-    ): SendMethod {
-        val hasLightningEndpoint = invoice != null || lnurl != null
-        return if (canUseLightning || (address.isEmpty() && hasLightningEndpoint)) {
-            SendMethod.LIGHTNING
-        } else {
-            SendMethod.ONCHAIN
-        }
-    }
-
     private suspend fun onAmountChange(amount: ULong) {
         if (_sendUiState.value.paykitUsesUsdt || !_sendUiState.value.isAmountEditable) return
-        paykitRouteDecided = false
         _sendUiState.update {
             // A quote is for the amount it was made for, so a new amount needs a new quote.
             val staleQuote = it.paykitSwapRoute?.quote?.let { quote -> quote.deliveredSat != amount } == true
@@ -4981,9 +2507,7 @@ class AppViewModel @Inject constructor(
                 onchainFeeUi = it.onchainFeeUi.copy(isLoading = true),
             )
         }
-        if (!reviewPaykitMethodChange(previous)) {
-            setSendEffect(SendEffect.PopBack(SendRoute.Confirm))
-        }
+        setSendEffect(SendEffect.PopBack(SendRoute.Confirm))
         val generation = sendStateGeneration
         val walletGeneration = connectionRecovery.currentGeneration()
         refreshOnchainSendIfNeeded(walletGeneration) {
@@ -4998,8 +2522,7 @@ class AppViewModel @Inject constructor(
             }
             // A scanned amount or a payment request's amount is the payee's, so it never follows the
             // send-max amount, even when it equals what the wallet can spend.
-            val wasHardwareMax = activeIncomingPaymentRequest() == null &&
-                previous.hardwareWalletId != null && previous.fixedOnchainAmount == null &&
+            val wasHardwareMax = previous.hardwareWalletId != null && previous.fixedOnchainAmount == null &&
                 previous.amount > 0uL &&
                 previous.amount == previous.hardwareAvailableSats
             val hardwareAvailableSats = previous.hardwareWalletId?.let { walletId ->
@@ -5042,29 +2565,13 @@ class AppViewModel @Inject constructor(
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment) return
         val nextSource = nextFundingSource(current, requested) ?: return
-        val canReviewInPlace = canRebindBitcoinRequestTerms(current, nextSource)
-        val wasReviewed = paykitReviewedAmount != null
         val target = if (nextSource == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
         val converted = try {
             paymentAmountForSource(current, nextSource)
         } catch (_: PaykitAmountError.RateUnavailable) {
-            if (wasReviewed && !canReviewInPlace) {
-                // The reviewed quote is still payable, so keep its confirmation and its fee refresh running.
-                toast(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.wallet__payment_request_rate_unavailable),
-                    testTag = "PaykitRateUnavailableToast",
-                )
-                return
-            }
             ++sendStateGeneration
             cancelOnchainSendRefresh()
             _sendUiState.update { it.copy(paykitRateUnavailable = true) }
-            if (canReviewInPlace) {
-                paykitPaymentTerms = null
-                paykitReviewedAmount = null
-                setSendEffect(SendEffect.NavigateToAmount)
-            }
             return
         } catch (_: PaykitAmountError) {
             ++sendStateGeneration
@@ -5102,69 +2609,13 @@ class AppViewModel @Inject constructor(
             )
         }
         updateCanSwitchWallet()
-        // A source switch on Confirm asks the router again, for a request (no amount step) or a route already decided.
-        // A swap route pays its own quote, so the router never adds a Spark leg beside it.
-        val reroutes = activeIncomingPaymentRequest() != null || paykitRouteDecided
-        if (_sendUiState.value.paykitSwapRoute == null && reroutes) {
-            _sendUiState.value.paykitRoute?.takeIf { _sendUiState.value.routesPaykitPayment }?.let {
-                // A refused route leaves no leg or invoice to pay, and a picked LNURL past its limits can't be paid;
-                // switching the source again recomputes validity.
-                val outcome = routePaykitPayment(it)
-                val routed = _sendUiState.value
-                val lnurl = routed.lnurl as? LnurlParams.LnurlPay
-                val isPastLnurlLimits = outcome == PaykitRouteOutcome.Direct && lnurl != null &&
-                    routed.payMethod == SendMethod.LIGHTNING && !lnurl.accepts(routed.amount)
-                if (outcome == PaykitRouteOutcome.Refused || isPastLnurlLimits) {
-                    _sendUiState.update { state -> state.copy(isAmountInputValid = false) }
-                }
-            }
-        }
-        reviewFundingSourceChange(current, canReviewInPlace, wasReviewed)
     }
-
-    private suspend fun reviewFundingSourceChange(
-        previous: SendUiState,
-        rebindBitcoinTerms: Boolean,
-        wasReviewed: Boolean,
-    ) {
-        if (switchPaykitRequestAsset(previous, wasReviewed)) return
-        if (rebindBitcoinTerms && previous.paykitMethod() != _sendUiState.value.paykitMethod()) {
-            paykitPaymentTerms = null
-            paykitReviewedAmount = null
-            if (bindBitcoinRequestTerms()) return
-        }
-        reviewPaykitMethodChange(previous)
-    }
-
-    private fun canRebindBitcoinRequestTerms(state: SendUiState, source: SendFundingSource): Boolean =
-        paykitPaymentTerms != null && paykitReviewedAmount != null && !state.paykitUsesUsdt &&
-            source != SendFundingSource.Usdt
 
     private fun nextFundingSource(current: SendUiState, requested: SendFundingSource?): SendFundingSource? {
-        val includesUsdt = requested != null || activeIncomingPaymentRequest() != null
-        val sources = availableFundingSources(current).filter { includesUsdt || it != SendFundingSource.Usdt }
+        val sources = availableFundingSources(current).filter { requested != null || it != SendFundingSource.Usdt }
         if (sources.isEmpty() || requested != null && requested !in sources) return null
         val selected = current.selectedFundingSource()
-        val priced = sources.filter { it == selected || hasPaymentRate(current, it) }.takeIf { it.size > 1 } ?: sources
-        return (requested ?: priced.nextAfter(selected)).takeUnless { it == selected }
-    }
-
-    private fun hasPaymentRate(current: SendUiState, source: SendFundingSource): Boolean {
-        val request = activeIncomingPaymentRequest() ?: return true
-        return runCatching { request.payment(current.paykitMethod(source), Clock.System.now()) }
-            .exceptionOrNull() !is PaykitAmountError.RateUnavailable
-    }
-
-    private fun reviewPaykitMethodChange(previous: SendUiState): Boolean {
-        if (previous.paykitMethod() == _sendUiState.value.paykitMethod() ||
-            activeIncomingPaymentRequest()?.pricing?.conversion == null
-        ) {
-            return false
-        }
-        paykitPaymentTerms = null
-        paykitReviewedAmount = null
-        setSendEffect(SendEffect.NavigateToAmount)
-        return true
+        return (requested ?: sources.nextAfter(selected)).takeUnless { it == selected }
     }
 
     private fun paymentAmountForSource(current: SendUiState, source: SendFundingSource): PaykitAmount? {
@@ -5177,19 +2628,16 @@ class AppViewModel @Inject constructor(
             // An amount typed on Spending must not replace the payee's on-chain amount.
             current.fixedOnchainAmount?.let { return PaykitAmount(PaykitAsset.BTC, it) }
         }
-        val input = activeIncomingPaymentRequest()?.amount ?: if (current.paykitUsesUsdt) {
+        val input = if (current.paykitUsesUsdt) {
             runCatching { PaykitAmount.parseInput(PaykitAsset.USDT, current.paykitAmount) }.getOrNull()
         } else {
             PaykitAmount(PaykitAsset.BTC, current.amount)
         }
-        return activeIncomingPaymentRequest()?.payment(current.paykitMethod(source), Clock.System.now())?.amount
-            ?: paykitAmountConversion.convert(input, target, currencyRepo.currencyState.value.paykitRate, nowMillis())
+        return paykitAmountConversion.convert(input, target, currencyRepo.currencyState.value.paykitRate, nowMillis())
     }
 
     private fun fixedContactLightningAmount(state: SendUiState): ULong? =
-        state.decodedInvoice?.amountSatoshis?.takeIf {
-            it > 0u && state.lnurl == null && activeIncomingPaymentRequest() == null
-        }
+        state.decodedInvoice?.amountSatoshis?.takeIf { it > 0u && state.lnurl == null }
 
     private suspend fun selectFundingSource(nextSource: SendFundingSource, current: SendUiState) {
         when (nextSource) {
@@ -5339,13 +2787,12 @@ class AppViewModel @Inject constructor(
                     confirmedWarnings = persistentListOf(),
                 )
             }
-            if (reviewPaykitMethodChange(previous)) return@launch
             estimateLightningRoutingFeesIfNeeded()
         }
     }
 
     private suspend fun onAmountContinue() {
-        if (_sendUiState.value.isLoading || !reviewPaykitAmount()) return
+        if (_sendUiState.value.isLoading) return
         if (!isAmountlessInvoiceWithinLimit()) return
         _sendUiState.update {
             it.copy(
@@ -5360,13 +2807,6 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.NavigateToWithdrawConfirm)
             return
         }
-        if (!routePaykitPaymentOnContinue()) return
-        _sendUiState.value.activePaykitSwapRoute?.let {
-            if (quotePaykitSwapRoute(it)) setSendEffect(SendEffect.NavigateToConfirm)
-            return
-        }
-        // The route can restore an LNURL a BOLT11 pick cleared, so its limits are read after routing. An on-chain
-        // pick keeps the contact's LNURL in state, and its limits never apply to that payment.
         val payLnurl = _sendUiState.value.lnurl
         if (payLnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING &&
             !validateLnurlAmount(payLnurl, _sendUiState.value.amount)
@@ -5398,108 +2838,6 @@ class AppViewModel @Inject constructor(
         return !state.isAmountlessLightningInvoice || (!state.awaitsSparkMaxFee && validateAmount(state.amount))
     }
 
-    /**
-     * Asks the router first: a swap route alone is quoted on its own, but next to a Spark leg the swap covers only
-     * what Spark can't pay, so a smaller amount entered later goes back to Spark. False when Continue stops here.
-     */
-    private suspend fun routePaykitPaymentOnContinue(): Boolean {
-        val state = _sendUiState.value
-        // A Spark leg pays the on-chain endpoint, so the unselected LNURL's limits never apply to it.
-        val route = state.paykitRoute
-            ?.takeIf { state.routesPaykitPayment && (state.activePaykitSwapRoute == null || it.offersSparkLeg) }
-            ?: return true
-        val swapFallback = if (route.offersSparkLeg && state.payMethod == SendMethod.LIGHTNING) {
-            paykitSwapRouteFallback(route, state.address)
-        } else {
-            null
-        }
-        return when (routePaykitPayment(route, hasSwapFallback = swapFallback != null)) {
-            PaykitRouteOutcome.Leg -> {
-                _sendUiState.update { it.copy(paykitSwapRoute = null) }
-                setSendEffect(SendEffect.NavigateToConfirm)
-                false
-            }
-            PaykitRouteOutcome.Refused, PaykitRouteOutcome.Stale -> false
-            PaykitRouteOutcome.Direct -> {
-                _sendUiState.update { it.copy(paykitSwapRoute = null) }
-                true
-            }
-            PaykitRouteOutcome.SwapFallback -> {
-                _sendUiState.update { it.copy(paykitSwapRoute = swapFallback) }
-                true
-            }
-        }
-    }
-
-    /** The Pubky Swaps route that pays an on-chain contact from Spending when Spark can't, or null when no swap can. */
-    private fun paykitSwapRouteFallback(route: PaykitRouteUi, address: String): PaykitSwapRouteUi? {
-        val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext } ?: return null
-        val methodId = route.endpoints.lastOrNull { it.isOnchain() }?.methodId
-            ?.let { MethodId.fromRawValue(it) }
-        val canPayFromSavings = walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        return paykitSwapRoute(payment, methodId, address, canPayDirectly = canPayFromSavings)
-    }
-
-    private suspend fun quotePaykitSwapRoute(route: PaykitSwapRouteUi): Boolean {
-        val generation = sendStateGeneration
-        val walletGeneration = connectionRecovery.currentGeneration()
-        val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        _sendUiState.update { it.copy(isLoading = true) }
-        val balances = walletRepo.balanceState.value
-        val result = pubkySwapsRouteRepo.route(
-            amountSats = _sendUiState.value.amount,
-            endpoints = listOf(route.endpoint),
-            lightningSpendableSats = maxSendableLightningSats(),
-            onchainSpendableSats = balances.maxSendOnchainSats,
-        )
-        _sendUiState.update { it.copy(isLoading = false) }
-        if (
-            generation != sendStateGeneration || !connectionRecovery.isCurrentGeneration(walletGeneration) ||
-            synchronized(contactPaymentContextLock) { activeContactPaymentContext } != payment
-        ) {
-            return false
-        }
-        val paykitRoute = result.getOrElse {
-            Logger.error("Failed to route Paykit payment through Pubky Swaps", it, context = TAG)
-            toast(it)
-            return false
-        }
-        val quote = when (paykitRoute) {
-            is PaykitRoute.Swap -> paykitRoute.quote
-            is PaykitRoute.None -> {
-                toast(AppError(paykitRoute.reason))
-                return false
-            }
-            // No service legs are passed in yet, so the router cannot pick one.
-            is PaykitRoute.Service -> {
-                Logger.error("Unexpected service route '${paykitRoute.leg.service}'", context = TAG)
-                toast(AppError(context.getString(R.string.common__error_body)))
-                return false
-            }
-            // Savings now covers the payment, so it goes on-chain directly.
-            is PaykitRoute.Direct -> {
-                _sendUiState.update { it.copy(paykitSwapRoute = null) }
-                selectFundingSource(SendFundingSource.Savings, _sendUiState.value)
-                _sendUiState.update { it.copy(isAmountInputValid = validateAmount(it.amount, SendMethod.ONCHAIN)) }
-                updateCanSwitchWallet()
-                toast(AppError(context.getString(R.string.common__error_body)))
-                return false
-            }
-        }
-        _sendUiState.update {
-            it.copy(
-                // A new quote replaces the committed one, so its hold payment is no longer this send's.
-                paykitSwapRoute = route.copy(
-                    quote = quote,
-                    providerName = pubkySwapsRouteRepo.providerContact(quote.providerPubky)?.name,
-                    holdPaymentHash = null,
-                ),
-                lightningFeeSats = quote.totalFeeSat.toLong(),
-            )
-        }
-        return true
-    }
-
     /** Shows [lnurl]'s too-low or too-high toast when [amount] is outside its limits; true when it accepts it. */
     private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, amount: ULong): Boolean {
         val minSendable = lnurl.data.minSendableSat()
@@ -5523,208 +2861,6 @@ class AppViewModel @Inject constructor(
             return false
         }
         return true
-    }
-
-    /**
-     * Asks bitkit-core's router how to pay the contact from the selected source: Spending offers every endpoint but an
-     * LNURL whose limits refuse the amount, and a Spark leg to on-chain ones; Savings only the on-chain endpoints.
-     * Direct pays the endpoint it names.
-     */
-    private suspend fun routePaykitPayment(route: PaykitRouteUi, hasSwapFallback: Boolean = false): PaykitRouteOutcome {
-        val state = _sendUiState.value
-        val generation = sendStateGeneration
-        val contact = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        val fromSpending = state.payMethod == SendMethod.LIGHTNING
-        // The same capacity Amount accepted the amount against, Spark's live balance included.
-        val lightningSpendable = if (fromSpending) spendingCapacitySats(state.amount) else 0uL
-        val onchainSpendable = if (fromSpending) 0uL else walletRepo.balanceState.value.maxSendOnchainSats
-        _sendUiState.update { it.copy(isLoading = true) }
-        // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
-        val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
-        val isLnurlOverLimit = isLnurlOverNodeLimit(route, fromSpending, state.amount)
-        val skipsLnurl = refusingLnurl != null || isLnurlOverLimit
-        val endpoints = routeEndpoints(route, fromSpending, skipsLnurl)
-        val result = paykitRouteRepo.route(
-            amountSats = state.amount,
-            endpoints = endpoints,
-            lightningSpendableSats = lightningSpendable,
-            onchainSpendableSats = onchainSpendable,
-            quoteServiceLegs = fromSpending && route.offersSparkLeg,
-        )
-        // A dismissed or replaced payment's route must never land on the one that followed it.
-        if (generation != sendStateGeneration ||
-            synchronized(contactPaymentContextLock) { activeContactPaymentContext } !== contact
-        ) {
-            return PaykitRouteOutcome.Stale
-        }
-        // An amount a rate refresh wrote, or a source picked, while the router answered needs a new route.
-        val current = _sendUiState.value
-        if (current.amount != state.amount || current.payMethod != state.payMethod) {
-            paykitRouteDecided = false
-            _sendUiState.update { it.copy(isLoading = false) }
-            return PaykitRouteOutcome.Stale
-        }
-        _sendUiState.update { it.copy(isLoading = false) }
-        // Spark could reach the contact, but not with the withdrawal fee on top, so no route pays for want of balance.
-        val isLegOverBalance = result.exceptionOrNull() is SparkError.WithdrawalOverBalance
-        // Only a Spark leg could pay, and Spark takes one contact withdrawal at a time.
-        val settling = result.exceptionOrNull() as? SparkError.WithdrawalPending
-        val isLegSettling = settling != null
-        // A swap pays from Spending, so only a withdrawal still settling to this contact, or to an unknown one, keeps
-        // the payment from a swap that could pay the contact a second time.
-        val isSettlingHere = settling != null && (
-            settling.address == null || settling.address in route.endpoints.map { it.value } ||
-                settling.contact == contact?.publicKey
-            )
-        val picked = if (isLegOverBalance || isLegSettling) {
-            PaykitRoute.None(result.exceptionOrNull()?.message.orEmpty())
-        } else {
-            result.getOrElse {
-                Logger.error("Failed to route Paykit payment", it, context = TAG)
-                toast(it)
-                return PaykitRouteOutcome.Refused
-            }
-        }
-        // Once the router answered, even with no route, every later source switch asks it again: a stale source
-        // must never fall through to a payment the router never picked.
-        paykitRouteDecided = true
-        return when (picked) {
-            is PaykitRoute.Direct -> {
-                payDirectEndpoint(route, picked.endpoint)
-                PaykitRouteOutcome.Direct
-            }
-            is PaykitRoute.Service -> {
-                _sendUiState.update {
-                    it.copy(
-                        paykitRoute = route.copy(serviceLeg = picked.leg),
-                        lightningFeeSats = (picked.leg.debitSat - picked.leg.deliveredSat).toLong(),
-                    )
-                }
-                _sendUiState.update { it.copy(isAmountInputValid = validateAmount(it.amount)) }
-                PaykitRouteOutcome.Leg
-            }
-            // The app never offers Pubky Swaps providers, so a Swap route can't come back; it pays nothing either.
-            is PaykitRoute.None, is PaykitRoute.Swap -> {
-                val reason = (picked as? PaykitRoute.None)?.reason ?: "Swap routes are unsupported"
-                Logger.warn("Found no Paykit route: '$reason'", context = TAG)
-                _sendUiState.update { it.copy(paykitRoute = route.copy(serviceLeg = null)) }
-                // A Spark balance too small for the amount and fee, or no route at all, leaves the payment to a swap
-                // provider when one can carry it: its quote follows, so nothing shows here.
-                if (hasSwapFallback && !isSettlingHere) return PaykitRouteOutcome.SwapFallback
-                // The router's reason is English for the log: the app tells a short balance from an unusable contact.
-                val isAmountShort = state.amount > lightningSpendable.safe() + onchainSpendable.safe()
-                // The router never saw an LNURL whose limits refuse the amount, so its limit says why.
-                if (!isAmountShort && refusingLnurl != null) {
-                    validateLnurlAmount(refusingLnurl, state.amount)
-                    return PaykitRouteOutcome.Refused
-                }
-                // The node's limit says why only when it dropped the contact's last endpoint, an LNURL.
-                val isBalanceShort = isAmountShort || isLegOverBalance || (isLnurlOverLimit && endpoints.isEmpty())
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(
-                        if (isBalanceShort) {
-                            R.string.wallet__send_amount_exceeded__title
-                        } else {
-                            R.string.wallet__send_paykit_no_route__title
-                        }
-                    ),
-                    description = context.getString(
-                        when {
-                            isBalanceShort -> R.string.wallet__send_amount_exceeded__description
-                            isLegSettling -> R.string.wallet__send_paykit_withdrawal_settling__description
-                            else -> R.string.wallet__send_paykit_no_route__description
-                        }
-                    ),
-                    testTag = when {
-                        isBalanceShort -> "PaykitRouteBalanceToast"
-                        isLegSettling -> "PaykitRouteSettlingToast"
-                        else -> "PaykitRouteNoneToast"
-                    },
-                )
-                PaykitRouteOutcome.Refused
-            }
-        }
-    }
-
-    private fun payDirectEndpoint(route: PaykitRouteUi, endpoint: PaykitEndpoint) {
-        _sendUiState.update {
-            when {
-                endpoint.isOnchain() -> it.copy(
-                    payMethod = SendMethod.ONCHAIN,
-                    address = endpoint.value,
-                    paykitRoute = route.copy(serviceLeg = null),
-                )
-                // An earlier pick cleared the other Lightning endpoint, so the picked one comes back from the route.
-                endpoint.methodId == MethodId.Lnurl.rawValue -> it.copy(
-                    payMethod = SendMethod.LIGHTNING,
-                    decodedInvoice = null,
-                    lnurl = route.lnurl ?: it.lnurl,
-                    // No invoice to estimate yet, so an earlier Spark leg's withdrawal fee would stay on Confirm.
-                    lightningFeeSats = null,
-                    paykitRoute = route.copy(serviceLeg = null),
-                )
-                else -> it.copy(
-                    payMethod = SendMethod.LIGHTNING,
-                    decodedInvoice = route.invoice ?: it.decodedInvoice,
-                    lnurl = null,
-                    lightningFeeSats = null,
-                    paykitRoute = route.copy(serviceLeg = null),
-                )
-            }
-        }
-    }
-
-    private suspend fun reviewPaykitAmount(navigateToUsdtReview: Boolean = true): Boolean {
-        val paykit = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        if (paykit == null || paykit.endpoints.isEmpty()) return true
-        val current = _sendUiState.value
-        var terms: PaykitRequestPayment? = null
-        val payment = try {
-            val amount = enteredPaykitAmount(current)
-            terms = paykit.incomingPaymentRequest?.payment(current.paykitMethod(), Clock.System.now())
-            if (terms?.isValid(Clock.System.now()) == false) throw PaykitAmountError.RateUnavailable
-            terms?.amount ?: amount
-        } catch (_: PaykitAmountError.RateUnavailable) {
-            _sendUiState.update { it.copy(paykitRateUnavailable = true, isAmountInputValid = false) }
-            return false
-        } catch (_: PaykitAmountError) {
-            _sendUiState.update { it.copy(paykitRateUnavailable = false, isAmountInputValid = false) }
-            return false
-        }
-        paykit.incomingPaymentRequest?.let {
-            val expected = payment
-            val displayed = enteredPaykitAmount(current)
-            if (expected != displayed) {
-                _sendUiState.update { state ->
-                    state.copy(
-                        amount = if (payment.asset == PaykitAsset.BTC) expected.atomic else state.amount,
-                        paykitAmount = if (payment.asset == PaykitAsset.USDT) {
-                            expected.inputValue
-                        } else {
-                            state.paykitAmount
-                        },
-                        paykitRateUnavailable = false,
-                        isAmountInputValid = if (payment.asset == PaykitAsset.USDT) {
-                            validUsdtAmount(expected.value)
-                        } else {
-                            validateAmount(expected.atomic)
-                        },
-                    )
-                }
-                return false
-            }
-        }
-        paykitReviewedAmount = payment
-        paykitPaymentTerms = terms
-        if (current.paykitUsesUsdt && navigateToUsdtReview) setSendEffect(SendEffect.NavigateToUsdtReview)
-        return !current.paykitUsesUsdt
-    }
-
-    private fun enteredPaykitAmount(current: SendUiState): PaykitAmount = if (current.paykitUsesUsdt) {
-        PaykitAmount.parseInput(PaykitAsset.USDT, current.paykitAmount)
-    } else {
-        PaykitAmount(PaykitAsset.BTC, current.amount)
     }
 
     private suspend fun prepareHardwareSendFee(): Boolean {
@@ -5845,7 +2981,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun retainedRetry(walletId: String, address: String): HwRetainedSend? {
-        if (_sendUiState.value.incomingPaymentRequestId != null || activeIncomingPaymentRequest() != null) return null
+        if (_sendUiState.value.incomingPaymentRequestId != null) return null
         val record = hwRetainedSendRepo.record(walletId).getOrElse {
             Logger.warn("Failed to read retained hardware send for '$walletId'", it, context = TAG)
             return null
@@ -5889,23 +3025,12 @@ class AppViewModel @Inject constructor(
         return max.safe() - fee.safe()
     }
 
-    private fun routeEndpoints(route: PaykitRouteUi, fromSpending: Boolean, skipsLnurl: Boolean) = when {
-        !fromSpending -> route.endpoints.filter { it.isOnchain() }
-        skipsLnurl -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
-        else -> route.endpoints
-    }
-
-    private fun isLnurlOverNodeLimit(route: PaykitRouteUi, fromSpending: Boolean, amount: ULong) =
-        fromSpending && amount > maxSendableLightningSats() &&
-            route.endpoints.any { it.methodId == MethodId.Lnurl.rawValue }
-
     private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val cached = maxSendableLightningSats(fee)
         return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
     }
 
     private fun onPasteClick() {
-        clearActiveContactPaymentContext()
         val data = context.getClipboardText()?.trim()
         if (data.isNullOrBlank()) {
             toast(
@@ -5919,7 +3044,6 @@ class AppViewModel @Inject constructor(
     }
 
     private fun onScanClick() {
-        clearActiveContactPaymentContext()
         setSendEffect(SendEffect.NavigateToScan)
     }
 
@@ -5927,7 +3051,6 @@ class AppViewModel @Inject constructor(
         data: String,
         startDelay: Duration = Duration.ZERO,
         routePubkyKeys: Boolean = false,
-        contactPaymentContext: ContactPaymentContext? = null,
         allowPubkyAuth: Boolean = isMainScanner,
         suppressQuickPay: Boolean = false,
         fromSendScanner: Boolean = false,
@@ -5937,7 +3060,6 @@ class AppViewModel @Inject constructor(
             data = data,
             startDelay = startDelay,
             routePubkyKeys = routePubkyKeys,
-            contactPaymentContext = contactPaymentContext,
             allowPubkyAuth = allowPubkyAuth,
             suppressQuickPay = suppressQuickPay,
         )
@@ -5945,106 +3067,30 @@ class AppViewModel @Inject constructor(
         if (fromSendScanner) job?.let { sendVisitScanJob = it }
     }
 
-    fun openContactPayment(
-        paymentRequest: String,
-        publicKey: String,
-        privatePaymentContext: PrivatePaykitPaymentContext? = null,
-        incomingPaymentRequest: PaykitPaymentRequest? = null,
-        isInitialSubscriptionPayment: Boolean = false,
-        selectedTags: ImmutableList<String> = persistentListOf(),
-        endpoints: List<Endpoint> = emptyList(),
-        walletGeneration: Long? = connectionRecovery.currentGeneration(),
-        fromSendVisit: Boolean = false,
-    ): Job? {
-        val context = ContactPaymentContext(
-            publicKey = publicKey,
-            privatePaymentContext = privatePaymentContext,
-            incomingPaymentRequest = incomingPaymentRequest,
-            isInitialSubscriptionPayment = isInitialSubscriptionPayment,
-            selectedTags = selectedTags,
-            endpoints = endpoints,
-        )
-        return launchScan(
-            source = ScanSource.SCAN_RESULT,
-            data = paymentRequest,
-            contactPaymentContext = context,
-            allowPubkyAuth = false,
-            walletGeneration = walletGeneration,
-        ).also { job ->
-            // A contact picked in Send belongs to that visit: closing Send cancels it, so it cannot reach QuickPay
-            // in a later visit without the contact's confirmation
-            if (fromSendVisit) job?.let { sendVisitScanJob = it }
-        }
-    }
-
-    fun preserveContactPaymentContext(paymentHash: String) {
-        synchronized(contactPaymentContextLock) {
-            val context = activeContactPaymentContext
-            if (context != null) {
-                pendingContactPaymentContexts[paymentHash] = context
-                activeContactPaymentContext = null
-            }
-        }
-    }
-
     private suspend fun handleScan(
         result: String,
         routePubkyKeys: Boolean,
-        contactPaymentContext: ContactPaymentContext?,
         allowPubkyAuth: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
     ) = withContext(bgDispatcher) {
         if (!canPrepareSend(walletGeneration)) {
-            clearCancelledContactContext(contactPaymentContext)
             return@withContext
         }
-        if (rejectPubkyAuthScan(result, allowPubkyAuth, contactPaymentContext)) return@withContext
+        if (rejectPubkyAuthScan(result, allowPubkyAuth)) return@withContext
 
         val input = normalizedScanInput(result, routePubkyKeys) ?: return@withContext
 
-        if (contactPaymentContext == null && isUsdtPaymentInput(input.trim())) {
+        if (isUsdtPaymentInput(input.trim())) {
             handleUsdtPaymentInput(input.trim(), walletGeneration)
             return@withContext
         }
 
-        val contactPaymentProfile = activeContactPaymentProfile()
-        val incomingPaymentRequest = activeIncomingPaymentRequest()
-        val isPaymentRequest = incomingPaymentRequest != null
         // always reset state on new scan
-        if (!resetSendState(
-                contactPaymentProfile = contactPaymentProfile,
-                isPaymentRequest = isPaymentRequest,
-                paymentRequestNote = incomingPaymentRequest?.note,
-                isMerchantPaymentRequest = incomingPaymentRequest?.isMerchantRequest == true,
-                isSubscriptionPayment = incomingPaymentRequest?.billingPeriod != null,
-                isInitialSubscriptionPayment = synchronized(contactPaymentContextLock) {
-                    activeContactPaymentContext?.isInitialSubscriptionPayment == true
-                },
-                incomingPaymentRequestId = incomingPaymentRequest?.id,
-                selectedTags = synchronized(contactPaymentContextLock) {
-                    activeContactPaymentContext?.selectedTags ?: persistentListOf()
-                },
-                walletGeneration = walletGeneration,
-            )
-        ) {
-            clearCancelledContactContext(contactPaymentContext)
-            return@withContext
-        }
+        if (!resetSendState(walletGeneration = walletGeneration)) return@withContext
         resetQuickPay()
 
         val fromMainScanner = isMainScanner
-        if (
-            contactPaymentContext != null &&
-            (
-                requiresPaykitAssetSelection(contactPaymentContext) ||
-                    requiresPaykitServiceRoute(contactPaymentContext) ||
-                    requiresPaykitSwapRoute(contactPaymentContext)
-                )
-        ) {
-            openPaykitContactPayment(contactPaymentContext, fromMainScanner, suppressQuickPay, walletGeneration)
-            return@withContext
-        }
 
         SamRockSetupRequest.parse(input)?.let {
             handleSamRockSetup(it)
@@ -6057,9 +3103,6 @@ class AppViewModel @Inject constructor(
         }
 
         if (PubkyAuthRequest.isProtocolUrl(input)) {
-            clearActiveContactPaymentContext(
-                failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-            )
             if (isPaykitUiEnabledFromSettings()) {
                 handlePubkyAuth(input)
             } else {
@@ -6073,45 +3116,19 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
-        if (routePubkyKeys && isPaykitUiEnabledFromSettings()) {
-            val route = resolvePastedPubkyRoute(
-                input = input,
-                ownPublicKey = pubkyRepo.publicKey.value,
-                contacts = pubkyRepo.contacts.value,
-                isPaykitEnabled = true,
-            )
-
-            if (route != null) {
-                clearActiveContactPaymentContext(
-                    failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-                )
-                if (currentSheet.value is Sheet.Send) hideSheet()
-                mainScreenEffect(MainScreenEffect.Navigate(route))
-                if (route is Routes.ContactDetail) {
-                    refreshContactPaykitLink(route.publicKey)
-                }
-                return@withContext
-            }
-        }
-
         val scan = runSuspendCatching {
             check(!isRefusedScan(input)) { "Refused address-less request" }
             coreService.decode(input)
         }
             .onFailure {
-                if (isPaymentRequest) {
-                    Logger.error("Failed to decode incoming Paykit payment request target", context = TAG)
-                } else {
-                    val safeLogInput = SamRockSetupRequest.sanitizedDescription(input) ?: input
-                    Logger.error("Failed to decode scan data: '$safeLogInput'", it, context = TAG)
-                }
+                val safeLogInput = SamRockSetupRequest.sanitizedDescription(input) ?: input
+                Logger.error("Failed to decode scan data: '$safeLogInput'", it, context = TAG)
             }
-            .onSuccess { logDecodedScan(it, isPaymentRequest) }
+            .onSuccess { Logger.info("Handling decoded scan data: $it", context = TAG) }
             .getOrNull()
 
         currentCoroutineContext().ensureActive()
         if (!canPrepareSend(walletGeneration)) {
-            clearCancelledContactContext(contactPaymentContext)
             return@withContext
         }
         handleDecodedScan(scan, input, fromMainScanner, suppressQuickPay, walletGeneration)
@@ -6158,35 +3175,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun requiresPaykitSwapRoute(payment: ContactPaymentContext): Boolean {
-        if (!pubkySwapsRouteRepo.isEnabled || payment.incomingPaymentRequest != null) return false
-        if (payment.endpoints.isEmpty() || !payment.endpoints.all { it.methodId.isOnchain }) return false
-        val balances = walletRepo.balanceState.value
-        return balances.maxSendOnchainSats <= Defaults.dustLimit.toULong() && balances.maxSendLightningSats > 0uL
-    }
-
-    /** Any on-chain endpoint lets Spark pay an amount the contact's Lightning endpoints or Savings can't. */
-    private fun requiresPaykitServiceRoute(payment: ContactPaymentContext): Boolean {
-        if (!paykitRouteRepo.canRouteThroughSpark) return false
-        return payment.endpoints.any { it.methodId.isOnchain }
-    }
-
-    private fun requiresPaykitAssetSelection(payment: ContactPaymentContext): Boolean =
-        payment.endpoints.isNotEmpty() && (
-            payment.endpoints.any { it.methodId == MethodId.UsdtArbitrum } ||
-                payment.incomingPaymentRequest?.let {
-                    it.amount.asset != PaykitAsset.BTC || it.pricing.conversion != null
-                } == true
-            )
-
-    private fun logDecodedScan(scan: Scanner, isPaymentRequest: Boolean) {
-        if (isPaymentRequest) {
-            Logger.info("Decoded incoming Paykit payment request target", context = TAG)
-        } else {
-            Logger.info("Handling decoded scan data: $scan", context = TAG)
-        }
-    }
-
     private suspend fun handleDecodedScan(
         scan: Scanner?,
         input: String,
@@ -6221,19 +3209,9 @@ class AppViewModel @Inject constructor(
             is Scanner.LnurlChannel -> handleNonPaymentScan { onScanLnurlChannel(scan.data) }
             is Scanner.NodeId -> handleNonPaymentScan { onScanNodeId(scan) }
             else -> {
-                val hasIncomingPaymentRequest = clearIncomingPaymentRequestTarget()
-                val logMessage = if (hasIncomingPaymentRequest) {
-                    "Received unhandled incoming Paykit payment request target"
-                } else if (scan == null) {
-                    "Failed to decode scan data"
-                } else {
-                    "Received unhandled scan data '$scan'"
-                }
-                Logger.warn(
-                    logMessage,
-                    context = TAG,
-                )
-                if (hasIncomingPaymentRequest) return
+                val logMessage =
+                    if (scan == null) "Failed to decode scan data" else "Received unhandled scan data '$scan'"
+                Logger.warn(logMessage, context = TAG)
                 if (scan == null && input.trim().startsWith("bitcoin:", ignoreCase = true)) {
                     toast(
                         type = Toast.ToastType.ERROR,
@@ -6253,10 +3231,6 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handleSamRockSetup(setup: SamRockSetupRequest) {
-        clearActiveContactPaymentContext(
-            failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-        )
-
         if (!setup.requestsBitcoinOnchain) {
             hideSheet()
             toast(
@@ -6272,9 +3246,6 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handleInvalidSamRockSetup(input: String) {
-        clearActiveContactPaymentContext(
-            failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-        )
         hideSheet()
         val descriptionRes = when {
             SamRockSetupRequest.isPublicHttpProtocolUrl(input) -> R.string.btcpay__unsupported_http_text
@@ -6289,71 +3260,12 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handleNonPaymentScan(action: suspend () -> Unit) {
-        clearActiveContactPaymentContext(
-            failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-        )
         action()
-    }
-
-    fun clearActiveContactPaymentContext(retryIncomingRequest: Boolean = true) =
-        clearActiveContactPaymentContext(
-            failureReason = IncomingPaykitPaymentRequestFailureReason.ResolutionFailed,
-            retryIncomingRequest = retryIncomingRequest,
-        )
-
-    private fun clearIncomingPaymentRequestTarget(
-        failureReason: IncomingPaykitPaymentRequestFailureReason =
-            IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-    ): Boolean {
-        val hasIncomingPaymentRequest = activeIncomingPaymentRequest() != null
-        val shouldHideSheet = !hasIncomingPaymentRequest ||
-            currentSheet.value is Sheet.Send && paymentRequestPreparation.value == null
-        clearActiveContactPaymentContext(failureReason = failureReason)
-        if (shouldHideSheet) hideSheet()
-        return hasIncomingPaymentRequest
-    }
-
-    private fun clearActiveContactPaymentContext(
-        failureReason: IncomingPaykitPaymentRequestFailureReason,
-        retryIncomingRequest: Boolean = true,
-    ) {
-        isSubmittingPaymentRequest = false
-        uncertainOnchainPaymentRequestId = null
-        // A closed send never takes a late Spark settlement onto the next one.
-        uncertainSparkWithdrawal = null
-        val interruptedRequest = synchronized(contactPaymentContextLock) {
-            val request = activeContactPaymentContext?.incomingPaymentRequest
-            if (request != null && !retryIncomingRequest) completePaymentRequestPresentation(request)
-            activeContactPaymentContext = null
-            preparedContactPaymentContext = null
-            request
-        }
-        if (interruptedRequest == null) return
-        paymentRequestPreparation.value?.takeIf { it.request.id == interruptedRequest.id }?.let {
-            finishPaymentRequestPreparation(it)
-        }
-
-        if (!retryIncomingRequest) {
-            paymentRequestPresentationGeneration++
-            if (requestedPaymentRequestId.value == interruptedRequest.id) {
-                clearRequestedPaymentRequest()
-            }
-            clearPaymentRequestPresentationRetry(interruptedRequest.id)
-            return
-        }
-
-        if (
-            requestedPaymentRequestId.value == interruptedRequest.id ||
-            paykitPaymentRequestRepo.automaticPendingRequests().any { it.id == interruptedRequest.id }
-        ) {
-            deferPaymentRequestPresentation(interruptedRequest, failureReason)
-        }
     }
 
     private suspend fun rejectPubkyAuthScan(
         input: String,
         allowPubkyAuth: Boolean,
-        contactPaymentContext: ContactPaymentContext?,
     ): Boolean {
         val unwrappedInput = input.removeLightningSchemes()
         if (!PubkyAuthRequest.isProtocolUrl(unwrappedInput)) return false
@@ -6363,77 +3275,7 @@ class AppViewModel @Inject constructor(
             title = context.getString(R.string.other__qr_error_header),
             description = context.getString(R.string.other__qr_error_text),
         )
-        clearRejectedContactPaymentContext(contactPaymentContext)
         return true
-    }
-
-    private suspend fun clearRejectedContactPaymentContext(context: ContactPaymentContext?) {
-        if (context == null) return
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext != context) return
-            activeContactPaymentContext = null
-            preparedContactPaymentContext = null
-        }
-        context.incomingPaymentRequest?.let { markIncomingPaymentRequestPresented(it) }
-    }
-
-    private suspend fun markIncomingPaymentRequestPresented(request: PaykitPaymentRequest) {
-        paymentRequestPresentationGeneration++
-        if (requestedPaymentRequestId.value == request.id) {
-            clearRequestedPaymentRequest()
-        }
-        clearPaymentRequestPresentationRetry(request.id)
-        paykitPaymentRequestRepo.markPresented(request)
-    }
-
-    private fun clearCancelledContactContext(context: ContactPaymentContext?) {
-        if (context == null) return
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext !== context) return
-            activeContactPaymentContext = null
-            preparedContactPaymentContext = null
-        }
-    }
-
-    private fun setActiveContactPaymentContext(context: ContactPaymentContext?) {
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext != context) preparedContactPaymentContext = null
-            activeContactPaymentContext = context
-        }
-    }
-
-    private fun prepareContactPaymentContextForScan(
-        input: String,
-        allowPubkyAuth: Boolean,
-        context: ContactPaymentContext?,
-    ) {
-        val preservesExistingContext = PubkyAuthRequest.isProtocolUrl(input) && !allowPubkyAuth && context == null
-        if (!preservesExistingContext) setActiveContactPaymentContext(context)
-    }
-
-    private fun clearPendingContactPaymentContext(paymentHash: String) {
-        synchronized(contactPaymentContextLock) {
-            pendingContactPaymentContexts.remove(paymentHash)
-        }
-    }
-
-    private fun hasActiveContactPaymentContext() = synchronized(contactPaymentContextLock) {
-        activeContactPaymentContext != null
-    }
-
-    private fun activeContactPaymentPublicKey() = synchronized(contactPaymentContextLock) {
-        activeContactPaymentContext?.publicKey
-    }
-
-    private fun activeIncomingPaymentRequest() = synchronized(contactPaymentContextLock) {
-        activeContactPaymentContext?.incomingPaymentRequest
-    }
-
-    private fun activeContactPaymentProfile(): PubkyProfile? {
-        val publicKey = activeContactPaymentPublicKey() ?: return null
-        return pubkyRepo.contacts.value.firstOrNull {
-            PubkyPublicKeyFormat.matches(it.publicKey, publicKey)
-        } ?: PubkyProfile.placeholder(publicKey)
     }
 
     @Suppress("CyclomaticComplexMethod")
@@ -6448,7 +3290,6 @@ class AppViewModel @Inject constructor(
         val validation = runSuspendCatching { coreService.validateBitcoinAddress(invoice.address) }
         requireCurrentPaymentPreparation(walletGeneration)
         val validatedAddress = validation.getOrElse {
-            if (clearIncomingPaymentRequestTarget()) return
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.other__scan_err_decoding),
@@ -6459,7 +3300,6 @@ class AppViewModel @Inject constructor(
         }
 
         if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toLdkNetwork(), Env.network)) {
-            if (clearIncomingPaymentRequestTarget()) return
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.other__scan_err_decoding),
@@ -6481,24 +3321,15 @@ class AppViewModel @Inject constructor(
             invoice.amountSatoshis,
         )
 
-        val incomingPaymentRequest = activeIncomingPaymentRequest()
         val lnInvoice = if (hardwareWalletId == null) {
-            extractViableLightningInvoice(invoice.params, walletGeneration)?.takeIf {
-                incomingPaymentRequest?.acceptsLightningInvoiceAmountSats(it.amountSatoshis) != false
-            }
+            extractViableLightningInvoice(invoice.params, walletGeneration)
         } else {
             null
         }
-        var amount = incomingPaymentRequest?.payment(
-            if (lnInvoice != null) MethodId.Bolt11 else PublicPaykitRepo.onchainMethodId(invoice.address),
-            Clock.System.now()
-        )?.amount?.atomic ?: lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
-        // Before the send state changes, so a request left during this wait leaves the current review as it was.
-        // A request below the on-chain minimum is refused on its amount alone, without that wait.
-        val isBelowRequestMinimum = incomingPaymentRequest != null && amount <= Defaults.dustLimit.toULong()
-        val isBelowUriMinimum = incomingPaymentRequest == null && lnInvoice == null &&
-            amount in 1uL..Defaults.dustLimit.toULong()
-        if (lnInvoice == null && !isBelowRequestMinimum && !isBelowUriMinimum) {
+        val amount = lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
+        // A request below the on-chain minimum is refused on its amount alone, without waiting for the live max.
+        val isBelowUriMinimum = lnInvoice == null && amount in 1uL..Defaults.dustLimit.toULong()
+        if (lnInvoice == null && !isBelowUriMinimum) {
             maxSendOnchain = liveMaxSendOnchain(
                 cachedMax = maxSendOnchain,
                 amountSats = invoice.amountSatoshis,
@@ -6522,79 +3353,10 @@ class AppViewModel @Inject constructor(
                 },
                 hardwareWalletId = hardwareWalletId,
                 hardwareAvailableSats = selectedMaxSendOnchain.takeIf { hardwareWalletId != null } ?: 0uL,
-                fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL && incomingPaymentRequest == null },
+                fixedOnchainAmount = invoice.amountSatoshis.takeIf { it > 0uL },
             )
         }
         updateCanSwitchWallet()
-
-        if (incomingPaymentRequest != null) {
-            if (lnInvoice != null) {
-                waitForUsableChannels(walletGeneration)
-                val onchainAmount = incomingPaymentRequest.payment(
-                    PublicPaykitRepo.onchainMethodId(invoice.address),
-                    Clock.System.now()
-                ).amount.atomic
-                if (!lightningRepo.canSend(amount) && onchainAmount <= maxSendOnchain) {
-                    amount = onchainAmount
-                    _sendUiState.update { it.copy(payMethod = SendMethod.ONCHAIN, amount = onchainAmount) }
-                }
-            }
-            if (_sendUiState.value.payMethod == SendMethod.ONCHAIN && amount <= Defaults.dustLimit.toULong()) {
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.wallet__lnurl_pay__error_min__title),
-                    description = context.getString(R.string.wallet__lnurl_pay__error_min__description)
-                        .replace("{amount}", formatMoneyValue(Defaults.dustLimit.toULong().safe() + 1uL.safe())),
-                    testTag = "PaymentRequestAmountTooLowToast",
-                )
-                clearActiveContactPaymentContext(retryIncomingRequest = false)
-                return
-            }
-            if (
-                !validateAmount(amount) &&
-                _sendUiState.value.payMethod == SendMethod.ONCHAIN &&
-                _sendUiState.value.hardwareWalletId == null
-            ) {
-                selectHardwareFundingSourceForAmount(amount, walletGeneration)
-            }
-            if (!validateAmount(amount)) {
-                val isLightning = _sendUiState.value.payMethod == SendMethod.LIGHTNING
-                val maxSendable = if (isLightning) {
-                    walletRepo.balanceState.value.maxSendLightningSats
-                } else {
-                    maxSendOnchain
-                }
-                val shortfall = amount.safe() - maxSendable.safe()
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending
-                        } else {
-                            R.string.other__pay_insufficient_savings
-                        }
-                    ),
-                    description = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending_amount_description
-                        } else {
-                            R.string.other__pay_insufficient_savings_amount_description
-                        }
-                    ).replace(
-                        "{amount}",
-                        formatMoneyValue(shortfall),
-                    ),
-                )
-                clearActiveContactPaymentContext(retryIncomingRequest = false)
-                return
-            }
-
-            _sendUiState.update { it.copy(isAmountInputValid = validateAmount(amount)) }
-            navigateToSendRoute(fromMainScanner, SendRoute.Confirm, SendEffect.NavigateToConfirm, walletGeneration)
-            refreshOnchainSendIfNeeded(walletGeneration)
-            estimateLightningRoutingFeesIfNeeded(walletGeneration)
-            return
-        }
 
         val lnAmountSats = lnInvoice?.amountSatoshis ?: 0u
         if (lnAmountSats > 0u) {
@@ -6628,7 +3390,6 @@ class AppViewModel @Inject constructor(
                     description = context.getString(R.string.other__pay_self_invoice_description),
                     testTag = "SelfPaymentToast",
                 )
-                clearActiveContactPaymentContext()
                 return
             }
             toast(
@@ -6637,7 +3398,6 @@ class AppViewModel @Inject constructor(
                 description = context.getString(R.string.other__pay_insufficient_savings_description),
                 testTag = "InsufficientSavingsToast",
             )
-            clearActiveContactPaymentContext()
             return
         }
 
@@ -6655,7 +3415,6 @@ class AppViewModel @Inject constructor(
                     .replace("{amount}", formatMoneyValue(shortfall)),
                 testTag = "InsufficientSavingsToast",
             )
-            clearActiveContactPaymentContext()
             return
         }
 
@@ -6681,7 +3440,7 @@ class AppViewModel @Inject constructor(
         fromMainScanner: Boolean,
         walletGeneration: Long?,
     ): Boolean {
-        if (_sendUiState.value.payMethod != SendMethod.ONCHAIN || hasActiveContactPaymentContext()) return false
+        if (_sendUiState.value.payMethod != SendMethod.ONCHAIN) return false
         if (amount <= Defaults.dustLimit.toULong()) {
             toast(
                 type = Toast.ToastType.ERROR,
@@ -6705,7 +3464,6 @@ class AppViewModel @Inject constructor(
                 description = context.getString(R.string.other__pay_insufficient_savings_description),
                 testTag = "InsufficientSavingsToast",
             )
-            clearActiveContactPaymentContext()
             return true
         }
         if (!validateAmount(amount)) return false
@@ -6806,40 +3564,10 @@ class AppViewModel @Inject constructor(
         if (hardwareWalletId == null) maxOf(selectedMax, maximumHardwareFundingBalanceSats()) else selectedMax
 
     private fun rejectHardwarePaymentTarget() {
-        if (activeIncomingPaymentRequest() == null) {
-            toast(
-                type = Toast.ToastType.WARNING,
-                title = context.getString(R.string.hardware__send_onchain_only_title),
-                description = context.getString(hardwareOnchainOnlyTextRes()),
-            )
-        }
-        clearActiveContactPaymentContext(
-            failureReason = IncomingPaykitPaymentRequestFailureReason.PaymentTargetNotRoutable,
-        )
-    }
-
-    private suspend fun openPaykitContactPayment(
-        payment: ContactPaymentContext,
-        fromMainScanner: Boolean,
-        suppressQuickPay: Boolean,
-        walletGeneration: Long?,
-    ) {
-        requireCurrentPaymentPreparation(walletGeneration)
-        if (activeHardwareWalletId == null) {
-            openPaykitEndpoints(payment, fromMainScanner, walletGeneration)
-            return
-        }
-        val endpoint = payment.endpoints.firstOrNull { it.methodId.isOnchain }
-        if (endpoint == null) {
-            rejectHardwarePaymentTarget()
-            return
-        }
-        handleDecodedScan(
-            coreService.decode(endpoint.paymentRequest),
-            endpoint.paymentRequest,
-            fromMainScanner,
-            suppressQuickPay,
-            walletGeneration,
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.hardware__send_onchain_only_title),
+            description = context.getString(hardwareOnchainOnlyTextRes()),
         )
     }
 
@@ -6877,10 +3605,6 @@ class AppViewModel @Inject constructor(
             state.hardwareWalletId?.let { add(SendFundingSource.Hardware(it)) }
             return@buildList
         }
-        if (activeIncomingPaymentRequest()?.let { paykitUsdtPayments.hasBinding(it.id) } == true) {
-            if (state.usdtRecipient != null) add(SendFundingSource.Usdt)
-            return@buildList
-        }
         if (state.usdtRecipient != null) add(SendFundingSource.Usdt)
         if (
             state.isUnified || state.decodedInvoice != null || state.lnurl is LnurlParams.LnurlPay ||
@@ -6900,22 +3624,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun SendUiState.paykitMethod(
-        source: SendFundingSource = selectedFundingSource(),
-    ): MethodId = when (source) {
-        SendFundingSource.Usdt -> MethodId.UsdtArbitrum
-        SendFundingSource.Spending -> routedPaykitRoute?.serviceLeg?.let { MethodId.fromRawValue(it.endpoint.methodId) }
-            ?: when {
-                lnurl is LnurlParams.LnurlPay -> MethodId.Lnurl
-                // With no Lightning payment to make, Spending funds the Spark leg to the on-chain endpoint, so it takes
-                // that endpoint's price before the router picks the leg.
-                decodedInvoice == null && paykitRoute?.offersSparkLeg == true && address.isNotEmpty() ->
-                    PublicPaykitRepo.onchainMethodId(address)
-                else -> MethodId.Bolt11
-            }
-        SendFundingSource.Savings, is SendFundingSource.Hardware -> PublicPaykitRepo.onchainMethodId(address)
-    }
-
     private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
         paykitUsesUsdt -> SendFundingSource.Usdt
         hardwareWalletId != null -> SendFundingSource.Hardware(hardwareWalletId)
@@ -6932,7 +3640,6 @@ class AppViewModel @Inject constructor(
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
         if (invoice.isExpired) {
-            if (clearIncomingPaymentRequestTarget()) return
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.other__scan_err_decoding),
@@ -6949,17 +3656,7 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        val incomingPaymentRequest = activeIncomingPaymentRequest()
-        if (incomingPaymentRequest?.acceptsLightningInvoiceAmountSats(invoice.amountSatoshis) == false) {
-            rejectMismatchedPaymentRequest()
-            return
-        }
-
-        val amount = incomingPaymentRequest?.let {
-            runCatching {
-                it.payment(MethodId.Bolt11, Clock.System.now()).amount.atomic
-            }.getOrNull()
-        } ?: invoice.amountSatoshis
+        val amount = invoice.amountSatoshis
 
         // Checked before QuickPay, which pays without review. An open QuickPay payment of this invoice already holds
         // its share of the balance, so it may reopen without it.
@@ -6988,7 +3685,6 @@ class AppViewModel @Inject constructor(
                     .replace("{amount}", formatMoneyValue(shortfall)),
                 testTag = "InsufficientSpendingToast",
             )
-            clearActiveContactPaymentContext(retryIncomingRequest = false)
             hideSheet()
             return
         }
@@ -7023,7 +3719,6 @@ class AppViewModel @Inject constructor(
             description = context.getString(R.string.other__pay_self_invoice_description),
             testTag = "SelfPaymentToast",
         )
-        clearActiveContactPaymentContext(retryIncomingRequest = false)
         hideSheet()
     }
 
@@ -7038,38 +3733,18 @@ class AppViewModel @Inject constructor(
 
         val isFixed = data.isFixedAmount()
         val displaySats = data.minSendableSat()
-        val incomingAmount = activeIncomingPaymentRequest()?.let {
-            runCatching {
-                it.payment(MethodId.Lnurl, Clock.System.now()).amount.atomic
-            }.getOrNull()
-        }
-        if (incomingAmount != null && incomingAmount !in displaySats..data.maxSendableSat()) {
-            if (clearIncomingPaymentRequestTarget()) return
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__lnurl_pay_error),
-                description = context.getString(R.string.other__scan__error__generic),
-            )
-            clearActiveContactPaymentContext(
-                failureReason = IncomingPaykitPaymentRequestFailureReason.InvalidPaymentTarget,
-            )
-            return
-        }
-        val paymentAmount = incomingAmount ?: displaySats
-
-        waitForUsableChannels(walletGeneration, paymentAmount.coerceAtLeast(1u))
-        if (!lightningRepo.canSend(paymentAmount.coerceAtLeast(1u))) {
+        waitForUsableChannels(walletGeneration, displaySats.coerceAtLeast(1u))
+        if (!lightningRepo.canSend(displaySats.coerceAtLeast(1u))) {
             toast(
                 type = Toast.ToastType.WARNING,
                 title = context.getString(R.string.other__lnurl_pay_error),
                 description = context.getString(R.string.other__lnurl_pay_error_no_capacity),
             )
-            clearActiveContactPaymentContext(retryIncomingRequest = false)
             hideSheet()
             return
         }
 
-        val initialAmount = incomingAmount ?: if (isFixed) displaySats else 0u
+        val initialAmount = if (isFixed) displaySats else 0u
 
         _sendUiState.update {
             it.copy(
@@ -7080,7 +3755,7 @@ class AppViewModel @Inject constructor(
             )
         }
 
-        if (isFixed || incomingAmount != null) {
+        if (isFixed) {
             Logger.info("Found fixed amount '$displaySats' sats in lnurlPay, proceeding with payment", context = TAG)
 
             val quickPayHandled = handleQuickPayIfApplicable(
@@ -7156,16 +3831,6 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ) {
         if (!canPrepareSend(walletGeneration)) return
-        val preparation = paymentRequestPreparation.value
-        if (preparation != null) {
-            if (!ownsPaymentRequestPreparation(preparation)) return
-            if (activeIncomingPaymentRequest()?.id != preparation.request.id) return
-            if (!paymentRequestPreparation.compareAndSet(preparation, null)) return
-            _currentSheet.update {
-                if (it === preparation.sheet) preparation.sheet.copy(route = route, preparingRequest = null) else it
-            }
-            return
-        }
         if (fromMainScanner) {
             showSheet(Sheet.Send(route)) { canPrepareSend(walletGeneration) }
             return
@@ -7255,7 +3920,6 @@ class AppViewModel @Inject constructor(
             )
             return false
         }
-        if (hasActiveContactPaymentContext()) return false
         val invoiceHash = invoice?.paymentHash?.toHex()?.takeIf { it.isNotBlank() }
         val open = invoiceHash != null && quickPayRepo.hasOpen(invoiceHash)
         val canApply = open || canApplyQuickPay(amountSats)
@@ -7315,7 +3979,6 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun canApplyQuickPay(amountSats: ULong): Boolean {
-        if (hasActiveContactPaymentContext()) return false
         return quickPayRepo.canApply(amountSats).getOrDefault(false)
     }
 
@@ -7366,44 +4029,6 @@ class AppViewModel @Inject constructor(
 
     private fun refreshSendSwipeRunning() = synchronized(sendSwipeRuns) {
         _isSendSwipeRunning.update { sendSwipeRuns.containsKey(sendSession) }
-    }
-
-    private fun onStartInitialSubscriptionPayment() {
-        val state = _sendUiState.value
-        if (!state.initialSubscriptionPaymentAutoStartPending) return
-        _sendUiState.update { it.copy(initialSubscriptionPaymentAutoStartPending = false) }
-        if (!state.shouldAutomaticallyPay) return
-        val generation = sendStateGeneration
-        viewModelScope.launch {
-            val isFeeKnown = awaitAutomaticOnchainFee()
-            if (generation != sendStateGeneration) return@launch
-            if (!isFeeKnown) {
-                _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
-                return@launch
-            }
-            val current = _sendUiState.value
-            if (current.payMethod == SendMethod.ONCHAIN && current.selectedUtxos == null) {
-                _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
-            }
-            onSwipeToPay()
-        }
-    }
-
-    private suspend fun awaitAutomaticOnchainFee(): Boolean {
-        if (_sendUiState.value.payMethod != SendMethod.ONCHAIN) return true
-        while (true) {
-            val job = onchainSendRefreshJob?.takeIf { it.isActive } ?: break
-            job.join()
-        }
-        val state = _sendUiState.value
-        if (state.onchainFeeUi.sats == null) return false
-        return state.selectedUtxos != null || !settingsStore.data.first().coinSelectAuto
-    }
-
-    private fun onCancelInitialSubscriptionPayment() {
-        if (!_sendUiState.value.isInitialSubscriptionPayment) return
-        val contactPaymentContext = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        handlePaymentPreparationFailure(PaykitPaymentRequestError.RequestUnavailable, contactPaymentContext)
     }
 
     private suspend fun handleSanityChecks(amountSats: ULong, preparedFeeSats: ULong? = null) {
@@ -7498,26 +4123,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun proceedWithPayment(contactPaymentContext: ContactPaymentContext?) {
+    private suspend fun proceedWithPayment() {
         val reviewedOnchainFeeSats = _sendUiState.value.onchainFeeUi.sats?.toULong() ?: 0uL
         val session = sendSession
         val generation = sendStateGeneration
         delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
 
-        if (showCommittedSwap()) return
-        if (!validateIncomingPaymentRequest(contactPaymentContext)) return
-        _sendUiState.value.activePaykitSwapRoute?.let { route ->
-            if (route.quote?.deliveredSat == _sendUiState.value.amount) return@let
-            // The route must be quoted for the confirmed amount before it is committed.
-            _sendUiState.update {
-                it.copy(paykitSwapRoute = route.copy(quote = null, providerName = null), lightningFeeSats = 0)
-            }
-            setSendEffect(SendEffect.NavigateToAmount)
-            return
-        }
         // Paying again an invoice already paid sends nothing: its earlier send of the same invoice is the receipt, with
         // the amount it paid. A repeat nothing backs, as with another invoice sharing the payment hash, is refused.
-        val repeat = lightningRepeat(contactPaymentContext)
+        val repeat = lightningRepeat()
         // A swipe from a send the user left neither pays nor shows a receipt or a refusal.
         if (generation != sendStateGeneration) return
         if (repeat != null) {
@@ -7535,68 +4149,14 @@ class AppViewModel @Inject constructor(
                     sats = earlierSentSats.toLong(),
                 ),
                 allowDuplicateHash = true,
-                syncContact = false,
             )
-            return
-        }
-
-        val incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
-        val proofPreparation = preparePaymentProof(incomingPaymentRequest)
-        if (proofPreparation.isFailure) {
-            if (incomingPaymentRequest != null && _sendUiState.value.payMethod == SendMethod.ONCHAIN) {
-                val previous = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
-                    ?.takeIf { it.requestId == incomingPaymentRequest.id }
-                if (previous != null) {
-                    val txid = previous.txid
-                    if (previous.hasPositiveEvidence && txid != null) {
-                        onSendSuccess(
-                            NewTransactionSheetDetails(
-                                type = NewTransactionSheetType.ONCHAIN,
-                                direction = NewTransactionSheetDirection.SENT,
-                                paymentHashOrTxId = txid,
-                                sats = previous.amountSats.toLong(),
-                                isLoadingDetails = false,
-                            )
-                        )
-                    } else {
-                        showUnresolvedOnchainSend(txid, previous.amountSats, requestId = previous.requestId)
-                    }
-                    return
-                }
-            }
-            handlePaymentPreparationFailure(requireNotNull(proofPreparation.exceptionOrNull()), contactPaymentContext)
-            return
-        }
-        val preparedPaymentProofRequest = proofPreparation.getOrNull()
-
-        contactPaymentContext?.incomingPaymentRequest?.takeIf {
-            !it.requiresAcceptance || requiresPrivatePaymentListConsumption(contactPaymentContext)
-        }?.let { request ->
-            paykitPaymentRequestRepo.claimForPayment(request).onFailure {
-                cancelPaymentProofPreparation(preparedPaymentProofRequest)
-                handlePaymentPreparationFailure(it, contactPaymentContext)
-                return
-            }
-        }
-        consumePrivatePaymentListIfNeeded(contactPaymentContext).onFailure {
-            cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return
-        }
-
-        acceptIncomingPaymentRequestIfNeeded(contactPaymentContext).onFailure {
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
             return
         }
 
         val amount = _sendUiState.value.amount
 
         val lnurl = _sendUiState.value.lnurl
-        // An on-chain payment, from Savings or a Spark leg, fetches no invoice from the unselected LNURL.
-        val isLnurlPay = lnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING &&
-            _sendUiState.value.routedPaykitRoute?.serviceLeg == null && _sendUiState.value.activePaykitSwapRoute == null
+        val isLnurlPay = lnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING
 
         if (isLnurlPay) {
             val amountMsats = lnurl.data.callbackAmountMsats(amount)
@@ -7609,175 +4169,44 @@ class AppViewModel @Inject constructor(
                     it.copy(decodedInvoice = invoice)
                 }
             }.onFailure {
-                releasePrivatePaymentListIfNeeded(contactPaymentContext)
-                cancelPaymentProofPreparation(preparedPaymentProofRequest)
                 val message = getLnurlInvoiceFetchErrorMessage(it)
-                val error = AppError(message, it)
-                if (incomingPaymentRequest != null) {
-                    setSendEffect(
-                        SendEffect.NavigateToError(
-                            error.toSendFailureDetails(
-                                context,
-                                _sendUiState.value.currentLightningPaymentRequest(),
-                            ),
-                        ),
-                    )
-                } else {
-                    handlePaymentPreparationFailure(error, contactPaymentContext)
-                }
+                handlePaymentPreparationFailure(AppError(message, it))
                 return
             }
         }
 
-        val allowanceAttemptId = beginManualAllowancePayment(
-            preparedPaymentProofRequest,
-            contactPaymentContext,
-        ).getOrElse {
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return
-        }
-
-        _sendUiState.value.activePaykitSwapRoute?.quote?.let {
-            proceedWithSwapRoutedPayment(it, contactPaymentContext, allowanceAttemptId)
-            return
-        }
-
-        _sendUiState.value.routedPaykitRoute?.serviceLeg?.let {
-            proceedWithServiceRoutedPayment(
-                leg = it,
-                incomingPaymentRequest = incomingPaymentRequest,
-                preparedPaymentProofRequest = preparedPaymentProofRequest,
-                contactPaymentContext = contactPaymentContext,
-                allowanceAttemptId = allowanceAttemptId,
-            )
-            return
-        }
-
         when (_sendUiState.value.payMethod) {
             SendMethod.ONCHAIN -> proceedWithOnchainPayment(
-                incomingPaymentRequest,
-                preparedPaymentProofRequest,
-                contactPaymentContext,
                 amount,
-                allowanceAttemptId,
                 reviewedOnchainFeeSats,
                 session,
             )
 
             SendMethod.LIGHTNING -> proceedWithLightningPayment(
-                incomingPaymentRequest,
-                preparedPaymentProofRequest,
-                contactPaymentContext,
                 amount,
-                allowanceAttemptId,
             )
         }
     }
 
-    /**
-     * Reports a manual payment of an incoming request to the allowance ledger, so an allowance never pays the same
-     * request again. Only a payment the ledger already holds stops this one; any other ledger failure is logged.
-     */
-    private suspend fun beginManualAllowancePayment(
-        request: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
-    ): Result<String?> {
-        if (request == null) return Result.success(null)
-        val endpointIdentifier = paymentProofPreparation(contactPaymentContext).endpointIdentifier
-        val paymentHash = _sendUiState.value.decodedInvoice
-            ?.takeIf { _sendUiState.value.payMethod == SendMethod.LIGHTNING }
-            ?.takeIf { _sendUiState.value.routedPaykitRoute?.serviceLeg == null }
-            ?.paymentHash?.toHex()
-        return paykitAllowanceRepo.beginManualPayment(request, endpointIdentifier, paymentHash)
-            .recoverCatching {
-                if (it is PaykitAllowanceError.PaymentAlreadyRecorded) throw it
-                Logger.warn("Failed to report a manual payment to the allowance ledger", it, context = TAG)
-                null
-            }
-    }
-
-    private fun finishManualAllowancePayment(attemptId: String?, succeeded: Boolean?, transactionId: String? = null) {
-        if (attemptId == null) return
-        viewModelScope.launch { paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId) }
-    }
-
     private suspend fun proceedWithOnchainPayment(
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
         amount: ULong,
-        allowanceAttemptId: String?,
         reviewedFeeSats: ULong,
         session: Long,
     ) {
-        val originalPayer = preparedPaymentProofRequest?.let {
-            paykitPaymentProofRepo.captureOriginalOnchainPayer(it).getOrElse { error ->
-                releasePrivatePaymentListIfNeeded(contactPaymentContext)
-                cancelPaymentProofPreparation(preparedPaymentProofRequest)
-                finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-                handlePaymentPreparationFailure(error, contactPaymentContext)
-                return
-            }
-        }
         val address = _sendUiState.value.address
         val tags = _sendUiState.value.selectedTags
-        val proofPreparation = incomingPaymentRequest?.let { paymentProofPreparation(contactPaymentContext) }
-        var proofRequest = preparedPaymentProofRequest
-        var paymentProofStarted = false
         var sendAttempted = false
         sendOnchain(
             address = address,
             amount = amount,
             tags = tags,
-            requestId = incomingPaymentRequest?.id,
-            payerIdentity = originalPayer,
-            contactPublicKey = contactPaymentContext?.publicKey,
-            paymentDeadlineAt = incomingPaymentRequest?.submissionDeadline(paykitPaymentTerms),
-            beforeSendAttempt = {
-                if (preparedPaymentProofRequest != null) {
-                    markOnchainPaymentStarted(
-                        incomingPaymentRequest,
-                        address,
-                        contactPaymentContext = contactPaymentContext,
-                    ).getOrThrow()
-                    paymentProofStarted = true
-                    paykitPaymentProofRepo.verifyOriginalOnchainPayer(
-                        preparedPaymentProofRequest,
-                        requireNotNull(originalPayer),
-                    ).getOrThrow()
-                }
-                incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
-                sendAttempted = true
-            },
+            beforeSendAttempt = { sendAttempted = true },
             approvedMiningFeeSats = reviewedFeeSats,
-            reviewHigherFee = { receipt ->
-                reviewPreparedFee(receipt, session)
-                // The request and its payer are checked again, since the renewed approval can come much later.
-                if (preparedPaymentProofRequest != null) {
-                    paykitPaymentProofRepo.verifyOriginalOnchainPayer(
-                        preparedPaymentProofRequest,
-                        requireNotNull(originalPayer),
-                    ).getOrThrow()
-                }
-                incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
-            },
-            recheckBeforeSubmission = {
-                incomingPaymentRequest?.let { paykitPaymentRequestRepo.ensurePaymentAllowed(it).getOrThrow() }
-            },
+            reviewHigherFee = { reviewPreparedFee(it, session) },
         ).onSuccess { outcome ->
-            proofRequest = null
             when (outcome) {
                 is OnchainSendOutcome.Accepted -> {
                     Logger.info("Accepted on-chain send '${outcome.txid}'", context = TAG)
-                    completeOnchainPaymentProofInBackground(
-                        incomingPaymentRequest,
-                        outcome.txid,
-                        proofPreparation,
-                        outcome
-                    )
-                    finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = outcome.txid)
                     onSendSuccess(
                         NewTransactionSheetDetails(
                             type = NewTransactionSheetType.ONCHAIN,
@@ -7787,10 +4216,8 @@ class AppViewModel @Inject constructor(
                             isLoadingDetails = true,
                         )
                     )
-                    if (incomingPaymentRequest == null) {
-                        withContext(NonCancellable) {
-                            lightningRepo.completeAcceptedOrdinaryFollowup(outcome.txid)
-                        }
+                    withContext(NonCancellable) {
+                        lightningRepo.completeAcceptedOrdinaryFollowup(outcome.txid)
                     }
                     lightningRepo.sync()
                     activityRepo.syncActivities()
@@ -7798,7 +4225,6 @@ class AppViewModel @Inject constructor(
                 }
 
                 is OnchainSendOutcome.Rejected -> {
-                    finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
                     toast(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.wallet__error_sending_title),
@@ -7807,142 +4233,70 @@ class AppViewModel @Inject constructor(
                     showUnresolvedOnchainSend(
                         outcome.txid,
                         amount,
-                        incomingPaymentRequest,
                         refusalReason = outcome.reason
                     )
                 }
 
                 is OnchainSendOutcome.Unknown -> {
-                    finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
-                    showUnresolvedOnchainSend(outcome.txid, amount, incomingPaymentRequest)
+                    showUnresolvedOnchainSend(outcome.txid, amount)
                 }
             }
         }.onFailure { error ->
             handleOnchainPaymentFailure(
                 error = error,
                 sendAttempted = sendAttempted,
-                paymentProofStarted = paymentProofStarted,
-                incomingPaymentRequest = incomingPaymentRequest,
-                preparedPaymentProofRequest = proofRequest,
-                contactPaymentContext = contactPaymentContext,
-                allowanceAttemptId = allowanceAttemptId,
                 session = session,
             )
         }
     }
 
-    private fun isUnsentBlockedRequest(
-        sendAttempted: Boolean,
-        previous: OnchainSendAttempt?,
-        request: PaykitPaymentRequest?,
-    ): Boolean = !sendAttempted && previous != null && request != null && previous.requestId != request.id
-
     private suspend fun handleOnchainPaymentFailure(
         error: Throwable,
         sendAttempted: Boolean,
-        paymentProofStarted: Boolean,
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
         session: Long,
-        allowanceAttemptId: String? = null,
     ) {
         val amount = _sendUiState.value.amount
         val unresolved = error is OnchainSendPendingError || error is OnchainSendBlockedError ||
             error is OnchainSendAttemptUnreadableError ||
             (sendAttempted && error !is OnchainSendNotDispatchedError)
-        if (unresolved) {
-            Logger.warn("On-chain payment outcome is uncertain after send started", error, context = TAG)
-            val previous = (error as? OnchainSendBlockedError)?.attempt
-            val unsentRequest = isUnsentBlockedRequest(sendAttempted, previous, incomingPaymentRequest)
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = if (unsentRequest) false else null)
-            if (!sendAttempted) releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            if (!paymentProofStarted) cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            if (previous != null &&
-                (incomingPaymentRequest == null || previous.requestId != incomingPaymentRequest.id)
-            ) {
-                clearCancelledContactContext(contactPaymentContext)
-            }
-            val priorAccepted = previous?.takeIf {
-                it.hasPositiveEvidence && it.txid != null && !it.isTransfer &&
-                    incomingPaymentRequest != null && it.requestId == incomingPaymentRequest.id
-            }
-            if (priorAccepted != null) {
-                val txid = requireNotNull(priorAccepted.txid)
-                onSendSuccess(
-                    NewTransactionSheetDetails(
-                        type = NewTransactionSheetType.ONCHAIN,
-                        direction = NewTransactionSheetDirection.SENT,
-                        paymentHashOrTxId = txid,
-                        sats = priorAccepted.amountSats.toLong(),
-                        isLoadingDetails = false,
-                    )
-                )
-                return
-            }
-            if (previous != null && previous.hasPositiveEvidence && previous.txid != null &&
-                !previous.isTransfer && previous.requestId == null
-            ) {
-                // Finish the earlier payment, but this blocked confirmation did not send the new payment.
-                runSuspendCatching { lightningRepo.completeAcceptedOrdinaryFollowup(previous.txid) }
-                    .onFailure { Logger.warn("Failed to finish earlier ordinary send locally", it, context = TAG) }
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.wallet__error_sending_title),
-                    description = context.getString(R.string.wallet__send_pending__blocked_new_send),
-                )
-                hideSheet()
-                return
-            }
-            previous?.refusalReason?.let {
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.wallet__error_sending_title),
-                    description = it,
-                )
-            }
-            val unresolvedRequestId = if (previous != null) previous.requestId else incomingPaymentRequest?.id
-            if (previous != null) {
-                _sendUiState.update {
-                    it.copy(
-                        incomingPaymentRequestId = unresolvedRequestId,
-                        isPaymentRequest = unresolvedRequestId != null,
-                        address = previous.address,
-                        amount = previous.amountSats,
-                    )
-                }
-            }
-            uncertainOnchainPaymentRequestId = unresolvedRequestId
-            paykitPaymentProofRepo.onchainPaymentResolutions.value
-                .firstOrNull {
-                    it.requestId == unresolvedRequestId &&
-                        PubkyPublicKeyFormat.matches(pubkyRepo.publicKey.value, it.identity)
-                }
-                ?.let {
-                    handlePaykitOnchainPaymentResolution(it)
-                    return
-                }
-            showUnresolvedOnchainSend(
-                txid = (error as? OnchainSendPendingError)?.txid ?: previous?.txid,
-                amount = previous?.amountSats ?: amount,
-                requestId = unresolvedRequestId,
-                refusalReason = previous?.refusalReason,
-            )
+        if (!unresolved) {
+            showOnchainPaymentFailure(error, session)
             return
         }
-        if (paymentProofStarted) {
-            incomingPaymentRequest?.let { paykitPaymentProofRepo.failOnchainPayment(it) }
+        Logger.warn("On-chain payment outcome is uncertain after send started", error, context = TAG)
+        val previous = (error as? OnchainSendBlockedError)?.attempt
+        if (previous != null && previous.hasPositiveEvidence && previous.txid != null && !previous.isTransfer) {
+            // Finish the earlier payment, but this blocked confirmation did not send the new payment.
+            runSuspendCatching { lightningRepo.completeAcceptedOrdinaryFollowup(previous.txid) }
+                .onFailure { Logger.warn("Failed to finish earlier ordinary send locally", it, context = TAG) }
+            toast(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.wallet__error_sending_title),
+                description = context.getString(R.string.wallet__send_pending__blocked_new_send),
+            )
+            hideSheet()
+            return
         }
-        finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-        releasePrivatePaymentListIfNeeded(contactPaymentContext)
-        cancelPaymentProofPreparation(preparedPaymentProofRequest)
-        if (error is OnchainSendNotDispatchedError) paykitPaymentProofRepo.reconcile()
-        showOnchainPaymentFailure(error, contactPaymentContext, session)
+        previous?.refusalReason?.let {
+            toast(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.wallet__error_sending_title),
+                description = it,
+            )
+        }
+        if (previous != null) {
+            _sendUiState.update { it.copy(address = previous.address, amount = previous.amountSats) }
+        }
+        showUnresolvedOnchainSend(
+            txid = (error as? OnchainSendPendingError)?.txid ?: previous?.txid,
+            amount = previous?.amountSats ?: amount,
+            requestId = previous?.requestId,
+            refusalReason = previous?.refusalReason,
+        )
     }
 
     private fun showOnchainPaymentFailure(
         error: Throwable,
-        contactPaymentContext: ContactPaymentContext?,
         session: Long,
     ) {
         val cancelled = error.cause as? PreparedFeeReviewCancelledError
@@ -7957,16 +4311,12 @@ class AppViewModel @Inject constructor(
             return
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
-        if (contactPaymentContext?.isInitialSubscriptionPayment == true) {
-            setSendEffect(SendEffect.NavigateToError(error.toSendFailureDetails(context, _sendUiState.value.address)))
-        } else {
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.wallet__error_sending_title),
-                description = error.message ?: context.getString(R.string.common__error_body),
-            )
-            hideSheet()
-        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__error_sending_title),
+            description = error.message ?: context.getString(R.string.common__error_body),
+        )
+        hideSheet()
     }
 
     /**
@@ -8045,8 +4395,8 @@ class AppViewModel @Inject constructor(
     private fun toastFeeChangedNotSent() {
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             // A review can end while the app is in the background, where its toast would expire unseen.
-            if (isPaymentRequestPollingStopped.value) {
-                isPaymentRequestPollingStopped.first { !it }
+            if (isInBackground.value) {
+                isInBackground.first { !it }
                 _isAuthenticated.first { it }
             }
             toast(
@@ -8074,23 +4424,12 @@ class AppViewModel @Inject constructor(
                 IllegalStateException(context.getString(R.string.lightning__transfer_unavailable__nav_title))
             )
         }
-        val request = original.requestId?.let { id ->
-            (paykitPaymentRequestRepo.pendingRequests.value + paykitPaymentRequestRepo.paymentRequestHistory.value)
-                .firstOrNull { it.id == id }
-        }
-        if (original.requestId != null && request == null) {
-            return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        }
-        val paymentDeadline = request?.let {
-            paykitPaymentProofRepo.authorizeOnchainRecovery(it, original).getOrElse { error ->
-                return Result.failure(error)
-            }
-        }
+        // Nothing pays a Paykit request again while Paykit is off.
+        if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val result = lightningRepo.retryOriginalOnchainSend(
             original.attemptId,
             original.walletId,
             feeRateSatsPerVByte,
-            paymentDeadlineAt = paymentDeadline,
             approvePrepared = { receipt ->
                 val fee = requireNotNull(receipt.miningFeeSats)
                 check(fee <= Long.MAX_VALUE.toULong())
@@ -8108,27 +4447,11 @@ class AppViewModel @Inject constructor(
             )
             // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
             sparkExitRepo.authorizePayAgain(attempt)
-            if (request != null) {
-                val currentRequest =
-                    (
-                        paykitPaymentRequestRepo.pendingRequests.value +
-                            paykitPaymentRequestRepo.paymentRequestHistory.value
-                        )
-                        .firstOrNull { it.id == attempt.requestId }
-                        ?: throw PaykitPaymentRequestError.RequestUnavailable
-                check(currentRequest.paymentDeadlineAt == request.paymentDeadlineAt)
-                paykitPaymentRequestRepo.ensurePaymentAllowed(currentRequest).getOrThrow()
-                paykitPaymentProofRepo.authorizeOnchainRecovery(currentRequest, attempt).getOrThrow()
-            }
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {
                 val winner = lightningRepo.currentOnchainSendAttempt() ?: return@runSuspendCatching
-                if (request != null) {
-                    paykitPaymentProofRepo.completeRecoveredOnchainPayment(request, winner)
-                } else {
-                    lightningRepo.completeAcceptedOrdinaryFollowup(requireNotNull(winner.txid))
-                }
+                lightningRepo.completeAcceptedOrdinaryFollowup(requireNotNull(winner.txid))
             }.onFailure { Logger.warn("Failed to finish original recovered send locally", it, context = TAG) }
         }
         return result
@@ -8181,11 +4504,9 @@ class AppViewModel @Inject constructor(
     private fun showUnresolvedOnchainSend(
         txid: String?,
         amount: ULong,
-        request: PaykitPaymentRequest? = null,
-        requestId: PaykitPaymentRequestId? = request?.id,
+        requestId: PaykitPaymentRequestId? = null,
         refusalReason: String? = null,
     ) {
-        uncertainOnchainPaymentRequestId = requestId
         setSendEffect(
             SendEffect.NavigateToPending(
                 paymentHash = txid ?: requestId?.paymentRequestId.orEmpty(),
@@ -8197,442 +4518,16 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private suspend fun proceedWithSwapRoutedPayment(
-        quote: PubkySwapRouteQuote,
-        contactPaymentContext: ContactPaymentContext?,
-        allowanceAttemptId: String?,
-    ) {
-        val sendGeneration = sendStateGeneration
-        val session = sendSession
-        // A payment edited from Amount in the same sheet holds a fresh quote or none, so the result is no longer its.
-        val isSendCurrent = {
-            sendGeneration == sendStateGeneration &&
-                _sendUiState.value.paykitSwapRoute?.quote?.quoteId == quote.quoteId
-        }
-        // Read before the commit: a commit returning after dismissal must not take the next send's tags or address.
-        val tags = _sendUiState.value.selectedTags
-        val address = _sendUiState.value.address
-        val payment = pubkySwapsRouteRepo.commit(quote.quoteId).getOrElse {
-            failSwapRoutedPayment(it, contactPaymentContext, allowanceAttemptId, isSendCurrent())
-            return
-        }
-        Logger.info("Committed Pubky Swaps route '${payment.swapId}' to '${payment.destinationAddress}'", context = TAG)
-        val holdPaymentHash = runSuspendCatching {
-            requireNotNull((coreService.decode(payment.invoice) as? Scanner.Lightning)?.invoice) {
-                "Swap hold invoice is not a Lightning invoice"
-            }.paymentHash.toHex()
-        }.getOrElse {
-            // No hold payment goes out, so the provider never funds the swap.
-            pubkySwapsRouteRepo.dropFailedSwap(payment.swapId)
-            failSwapRoutedPayment(it, contactPaymentContext, allowanceAttemptId, isSendCurrent())
-            return
-        }
-        // A failed hold payment closes the send through the node's failure event, like a regular Lightning send.
-        if (isSendCurrent()) {
-            _sendUiState.update {
-                it.copy(paykitSwapRoute = it.paykitSwapRoute?.copy(holdPaymentHash = holdPaymentHash))
-            }
-        }
-        val tagsSaved = saveSwapRouteTags(holdPaymentHash, tags, address)
-        // Recorded before the payment goes out, so a hold failing at any point stops the swap.
-        pubkySwapsRouteRepo.watchHold(payment.swapId, holdPaymentHash)
-        val holdFailure = viewModelScope.async(start = CoroutineStart.UNDISPATCHED) {
-            lightningRepo.nodeEvents.watchUntil {
-                when (it) {
-                    is Event.PaymentFailed if it.paymentHash == holdPaymentHash -> WatchResult.Complete(it.reason)
-                    else -> WatchResult.Continue()
-                }
-            }
-        }
-        contactPaymentContext?.let {
-            synchronized(contactPaymentContextLock) { pendingContactPaymentContexts[holdPaymentHash] = it }
-        }
-        committedSwap = CommittedSwap(session, holdPaymentHash, payment.deliveredSat)
-        swapIdsByHoldHash[holdPaymentHash] = payment.swapId
-        // The hold invoice settles only after the claim reveals the preimage, so its payment stays pending.
-        lightningRepo.payInvoice(payment.invoice).onFailure {
-            // Spark may have sent it, so an unknown outcome waits on the claim like a sent hold payment.
-            if (it is PaymentPendingException) return@onFailure
-            holdFailure.cancel()
-            swapIdsByHoldHash.remove(holdPaymentHash)
-            pubkySwapsRouteRepo.dropFailedSwap(payment.swapId)
-            clearCommittedSwap(holdPaymentHash)
-            clearPendingContactPaymentContext(holdPaymentHash)
-            if (tagsSaved) preActivityMetadataRepo.deletePreActivityMetadata(holdPaymentHash)
-            failSwapRoutedPayment(it, contactPaymentContext, allowanceAttemptId, isSendCurrent())
-            return
-        }
-        // The provider settles the hold payment once it sees the claim, so the send waits on it as a pending Lightning
-        // payment. Pending has no way back to Amount, where a fresh quote could pay the contact a second time.
-        // A hold payment that failed before payInvoice returned already opened the error screen through its event.
-        val holdFailedEarly = holdFailure.isCompleted
-        if (!holdFailedEarly) pendingPaymentRepo.track(holdPaymentHash)
-        if (!holdFailedEarly && isSendCurrent()) {
-            synchronized(contactPaymentContextLock) { activeContactPaymentContext = null }
-            setSendEffect(
-                SendEffect.NavigateToPending(
-                    paymentHash = holdPaymentHash,
-                    amount = payment.deliveredSat.toLong(),
-                    // The provider consumed the committed quote, so a retry re-quotes from the amount.
-                    retryRoute = SendRetryRoute.Amount,
-                ),
-            )
-        }
-        // The claim wait can take minutes, so it runs outside this send's submission: other sends, backups and
-        // Paykit's background work go on meanwhile.
-        viewModelScope.launch {
-            finishSwapRoutedPayment(
-                SwapRoutedPayment(
-                    payment = payment,
-                    holdPaymentHash = holdPaymentHash,
-                    tagsSaved = tagsSaved,
-                    contactPaymentContext = contactPaymentContext,
-                    allowanceAttemptId = allowanceAttemptId,
-                    sendSession = session,
-                ),
-                holdFailure,
-                isSendCurrent,
-            )
-        }
-    }
-
-    private suspend fun finishSwapRoutedPayment(
-        swap: SwapRoutedPayment,
-        holdFailure: Deferred<PaymentFailureReason?>,
-        isSendCurrent: () -> Boolean,
-    ) {
-        val payment = swap.payment
-        val holdPaymentHash = swap.holdPaymentHash
-        // The send itself finishes on the hold payment's own events; this drives the swap to its claim.
-        val claim = try {
-            awaitSwapClaim(payment, holdFailure)
-        } finally {
-            holdFailure.cancel()
-        }
-        claim.onSuccess {
-            swapIdsByHoldHash.remove(holdPaymentHash)
-            finishManualAllowancePayment(swap.allowanceAttemptId, succeeded = true)
-            Logger.info("Claimed Pubky Swaps route '${payment.swapId}' in '$it'", context = TAG)
-        }.onFailure {
-            if (it is PubkySwapClaimTimeoutException) {
-                // The provider may still settle the hold payment, so the send stays pending on it.
-                Logger.warn("Pubky Swaps route '${payment.swapId}' outcome unknown", it, context = TAG)
-                return
-            }
-            // A failed hold payment keeps its hash on the send: its own failure handler may still be on its way to
-            // the error screen and finds the send by that hash.
-            clearSwapRouteQuote(isSendCurrent(), keepHoldPaymentHash = it is LightningPaymentFailedError)
-            clearCommittedSwap(holdPaymentHash)
-            swapIdsByHoldHash.remove(holdPaymentHash)
-            finishManualAllowancePayment(swap.allowanceAttemptId, succeeded = false)
-            clearPendingContactPaymentContext(holdPaymentHash)
-            releaseSwapPrivatePaymentList(swap.contactPaymentContext)
-            if (swap.tagsSaved) preActivityMetadataRepo.deletePreActivityMetadata(holdPaymentHash)
-            if (it is LightningPaymentFailedError) {
-                restoreSwapContact(swap)
-                return
-            }
-            // A failed swap never reveals the preimage, so its hold payment cannot settle and a retry is safe.
-            Logger.error("Failed Pubky Swaps route '${payment.swapId}'", it, context = TAG)
-            pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(holdPaymentHash))
-            if (shouldNotifyPendingResolution(holdPaymentHash)) notifyPendingPaymentFailed()
-        }
-    }
-
-    private fun restoreSwapContact(swap: SwapRoutedPayment) {
-        if (swap.sendSession != sendSession) return
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext == null) activeContactPaymentContext = swap.contactPaymentContext
-        }
-    }
-
-    /** A swap that failed before its hold payment went out moved no funds, so the send retries from the amount. */
-    private suspend fun failSwapRoutedPayment(
-        error: Throwable,
-        contactPaymentContext: ContactPaymentContext?,
-        allowanceAttemptId: String?,
-        isCurrent: Boolean,
-    ) {
-        clearSwapRouteQuote(isCurrent)
-        releaseSwapPrivatePaymentList(contactPaymentContext)
-        finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-        if (!isCurrent) {
-            handlePaymentPreparationFailure(error, contactPaymentContext, isSendCurrent = false)
-            return
-        }
-        setSendEffect(
-            SendEffect.NavigateToError(
-                failure = error.toSendFailureDetails(context, paymentRequest = null),
-                retryRoute = SendRetryRoute.Amount,
-            ),
-        )
-        if (contactPaymentContext?.incomingPaymentRequest != null) {
-            viewModelScope.launch {
-                refreshIncomingPaykitPaymentRequests(PaykitPaymentRequestRefreshMode.STORED, forceFresh = true)
-            }
-        }
-    }
-
-    private fun showCommittedSwap(): Boolean {
-        val swap = committedSwap?.takeIf { it.sendSession == sendSession } ?: return false
-        setSendEffect(
-            SendEffect.NavigateToPending(
-                paymentHash = swap.holdPaymentHash,
-                amount = swap.deliveredSat.toLong(),
-                retryRoute = SendRetryRoute.Amount,
-            ),
-        )
-        return true
-    }
-
-    private suspend fun releaseSwapPrivatePaymentList(context: ContactPaymentContext?) {
-        val privatePaymentContext = context?.privatePaymentContext ?: return
-        privatePaykitRepo.releasePrivatePaymentList(context.publicKey, privatePaymentContext)
-    }
-
-    private fun clearCommittedSwap(holdPaymentHash: String) {
-        if (committedSwap?.holdPaymentHash == holdPaymentHash) committedSwap = null
-    }
-
-    private fun releaseFailedSwapHold(paymentHash: String) {
-        // A failed hold payment paid the contact's list nothing; the swaps repo stops the swap itself.
-        swapIdsByHoldHash.remove(paymentHash)?.let {
-            val context = synchronized(contactPaymentContextLock) { pendingContactPaymentContexts[paymentHash] }
-            viewModelScope.launch { releaseSwapPrivatePaymentList(context) }
-        }
-        val swap = committedSwap?.takeIf { it.holdPaymentHash == paymentHash } ?: return
-        committedSwap = null
-        if (swap.sendSession != sendSession) return
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext == null) {
-                activeContactPaymentContext = pendingContactPaymentContexts[paymentHash]
-            }
-        }
-    }
-
-    private fun clearSwapRouteQuote(isSendCurrent: Boolean, keepHoldPaymentHash: Boolean = false) {
-        if (!isSendCurrent) return
-        _sendUiState.update {
-            val route = it.paykitSwapRoute
-            it.copy(
-                paykitSwapRoute = route?.copy(
-                    quote = null,
-                    providerName = null,
-                    holdPaymentHash = route.holdPaymentHash.takeIf { keepHoldPaymentHash },
-                ),
-                lightningFeeSats = 0,
-            )
-        }
-    }
-
-    private suspend fun awaitSwapClaim(
-        payment: PubkySwapRoutePayment,
-        holdFailure: Deferred<PaymentFailureReason?>,
-    ): Result<String> = coroutineScope {
-        val claim = async { pubkySwapsRouteRepo.awaitClaim(payment.swapId, holdFailure = holdFailure) }
-        select {
-            claim.onAwait { it }
-            holdFailure.onAwait {
-                Result.failure(LightningPaymentFailedError(reason = it, paymentRequest = payment.invoice))
-            }
-        }.also { claim.cancel() }
-    }
-
-    private suspend fun saveSwapRouteTags(paymentHash: String, tags: List<String>, address: String): Boolean {
-        if (tags.isEmpty()) return false
-        return preActivityMetadataRepo.savePreActivityMetadata(
-            id = paymentHash,
-            paymentHash = paymentHash,
-            address = address,
-            isReceive = false,
-            tags = tags,
-        ).isSuccess
-    }
-
-    private suspend fun proceedWithServiceRoutedPayment(
-        leg: ServiceRouteLeg,
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
-        allowanceAttemptId: String?,
-    ) {
-        uncertainSparkWithdrawal = null
-        var earlierTxids: Set<String>? = null
-        var authorizationError: Throwable? = null
-        val txid = paykitRouteRepo.payServiceLeg(
-            leg,
-            contactPaymentContext?.publicKey,
-            _sendUiState.value.selectedTags,
-            incomingPaymentRequest?.submissionDeadline(paykitPaymentTerms),
-            recheckBeforeSend = {
-                authorizationError = incomingPaymentRequest?.let {
-                    paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
-                }
-                authorizationError == null
-            },
-        ) {
-            val earlier = lightningRepo.sparkWithdrawalTxidsTo(leg.endpoint.value)
-            startSparkOnchainProof(
-                leg = leg,
-                incomingPaymentRequest = incomingPaymentRequest,
-                preparedPaymentProofRequest = preparedPaymentProofRequest,
-                contactPaymentContext = contactPaymentContext,
-                earlierTxids = earlier,
-            ).getOrThrow()
-            earlierTxids = earlier
-            true
-        }.getOrElse {
-            handleServiceLegFailure(
-                error = it,
-                authorizationError = authorizationError,
-                leg = leg,
-                earlierTxids = earlierTxids,
-                incomingPaymentRequest = incomingPaymentRequest,
-                preparedPaymentProofRequest = preparedPaymentProofRequest,
-                contactPaymentContext = contactPaymentContext,
-                allowanceAttemptId = allowanceAttemptId,
-            )
-            return
-        }
-        incomingPaymentRequest?.let { request ->
-            // The journaled withdrawal and Spark's payment list let a later reconcile finish a proof that fails here.
-            viewModelScope.launch { paykitPaymentProofRepo.completeSparkOnchainPayment(request, txid) }
-        }
-        finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = txid)
-        Logger.info("Paid Paykit contact through '${leg.service}' in '$txid'", context = TAG)
-        onSendSuccess(
-            NewTransactionSheetDetails(
-                type = NewTransactionSheetType.ONCHAIN,
-                direction = NewTransactionSheetDirection.SENT,
-                paymentHashOrTxId = txid,
-                sats = leg.deliveredSat.toLong(),
-            ),
-        )
-    }
-
-    /**
-     * Only a withdrawal Spark shows never sent is a definite failure: it releases the started proof, the private list
-     * and the allowance attempt. Once a send was attempted and Spark can't tell yet, they stay, as on-chain.
-     */
-    @Suppress("LongParameterList")
-    private suspend fun handleServiceLegFailure(
-        error: Throwable,
-        authorizationError: Throwable?,
-        leg: ServiceRouteLeg,
-        earlierTxids: Set<String>?,
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
-        allowanceAttemptId: String?,
-    ) {
-        // Spark refuses a send past its deadline, or one its balance can't cover, before it sends and clears its
-        // journal, so no listing is needed.
-        if (error is ServiceError.PaymentDeadlineExpired || error is SparkError.SendRefused ||
-            error is ServiceError.PaymentStoppedAtSubmission
-        ) {
-            incomingPaymentRequest?.let { paykitPaymentProofRepo.releaseRefusedSparkOnchainProof(it) }
-            // A request refused at its last check shows why, as a refusal up front does.
-            val shown = authorizationError ?: error
-            failServiceLegBeforeSend(shown, preparedPaymentProofRequest, contactPaymentContext, allowanceAttemptId)
-            return
-        }
-        incomingPaymentRequest?.let { paykitPaymentProofRepo.releaseUnsentSparkOnchainProof(it) }
-        // Registered before the outcome is read, so a journal that closes meanwhile still reaches this send.
-        val attempt = leg.endpoint.value to leg.deliveredSat
-        if (incomingPaymentRequest == null && earlierTxids != null) uncertainSparkWithdrawal = attempt
-        val outcome = earlierTxids?.let {
-            runSuspendCatching { lightningRepo.sparkWithdrawalOutcome(leg.endpoint.value, leg.deliveredSat, it) }
-                .onFailure { Logger.warn("Failed to read a Spark withdrawal outcome", it, context = TAG) }
-                .getOrDefault(SparkWithdrawalOutcome.Unknown)
-        }
-        if (incomingPaymentRequest == null && earlierTxids != null && uncertainSparkWithdrawal != attempt) {
-            Logger.info("Settled a Spark withdrawal while its outcome was read", context = TAG)
-            return
-        }
-        if (outcome == SparkWithdrawalOutcome.Unsent || outcome is SparkWithdrawalOutcome.Sent) {
-            uncertainSparkWithdrawal = null
-        }
-        if (outcome is SparkWithdrawalOutcome.Sent) {
-            // Spark already lists it, so the send succeeded: its proof's resolution may have gone by already.
-            incomingPaymentRequest?.let { request ->
-                viewModelScope.launch { paykitPaymentProofRepo.completeSparkOnchainPayment(request, outcome.txid) }
-            }
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = outcome.txid)
-            onSendSuccess(sparkWithdrawalSent(outcome.txid, leg.deliveredSat))
-            return
-        }
-        if (outcome != null && outcome != SparkWithdrawalOutcome.Unsent) {
-            Logger.warn("Left a Spark withdrawal with an uncertain send result to Spark", error, context = TAG)
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = null)
-            showUnresolvedOnchainSend(null, leg.deliveredSat, incomingPaymentRequest)
-            return
-        }
-        failServiceLegBeforeSend(error, preparedPaymentProofRequest, contactPaymentContext, allowanceAttemptId)
-    }
-
-    private suspend fun failServiceLegBeforeSend(
-        error: Throwable,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
-        allowanceAttemptId: String?,
-    ) {
-        releasePrivatePaymentListIfNeeded(contactPaymentContext)
-        cancelPaymentProofPreparation(preparedPaymentProofRequest)
-        finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-        handlePaymentPreparationFailure(error, contactPaymentContext)
-    }
-
-    /**
-     * Runs once the Spark withdrawal is prepared, right before it sends: checks the request may still be paid, then
-     * marks its on-chain proof started for the leg's address and checks the original payer.
-     */
-    private suspend fun startSparkOnchainProof(
-        leg: ServiceRouteLeg,
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
-        earlierTxids: Set<String>,
-    ): Result<Unit> = runSuspendCatching {
-        val request = incomingPaymentRequest ?: return@runSuspendCatching
-        paykitPaymentRequestRepo.ensurePaymentAllowed(request).getOrThrow()
-        val prepared = preparedPaymentProofRequest
-        if (prepared != null) {
-            val originalPayer = paykitPaymentProofRepo.captureOriginalOnchainPayer(prepared).getOrThrow()
-            val privateContext = contactPaymentContext?.privatePaymentContext
-            paykitPaymentProofRepo.markSparkOnchainPaymentStarted(
-                request = request,
-                address = leg.endpoint.value,
-                amountSats = leg.deliveredSat,
-                privatePaymentListVersion = privateContext?.paymentListVersion,
-                previousPrivatePaymentListVersion = privateContext?.previousPaymentListVersion,
-                earlierWithdrawalTxids = earlierTxids,
-            ).getOrThrow()
-            paykitPaymentProofRepo.verifyOriginalOnchainPayer(prepared, originalPayer).getOrThrow()
-        }
-    }
-
     private suspend fun proceedWithLightningPayment(
-        incomingPaymentRequest: PaykitPaymentRequest?,
-        preparedPaymentProofRequest: PaykitPaymentRequest?,
-        contactPaymentContext: ContactPaymentContext?,
         amount: ULong,
-        allowanceAttemptId: String?,
     ) {
         val decodedInvoice = requireNotNull(_sendUiState.value.decodedInvoice)
         val paymentAmount = if (decodedInvoice.amountSatoshis > 0uL) null else amount
         val displayAmountSats = decodedInvoice.amountSatoshis.takeIf { it > 0uL } ?: amount
-        var proofRequest = preparedPaymentProofRequest
         var createdMetadataPaymentId: String? = null
         val paymentHash = decodedInvoice.paymentHash.toHex()
         // Paying again an invoice already paid this session shows its success again, so the swipe ends.
         val wasPaidBefore = synchronized(processedPaymentsLock) { paymentHash in processedPayments }
-        associateLightningPaymentProof(incomingPaymentRequest, paymentHash).onFailure {
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(proofRequest)
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return
-        }
 
         val tags = _sendUiState.value.selectedTags
         if (tags.isNotEmpty()) {
@@ -8648,40 +4543,8 @@ class AppViewModel @Inject constructor(
         }
 
         val lnurlComment = savePendingLnurlComment(decodedInvoice, paymentHash)
-        // The node's payment events settle this attempt by hash, like an automatic one.
-        allowanceAttemptId?.let { paykitAllowanceRepo.manualLightningPaymentSent(it, paymentHash) }
-
-        var authorizationError: Throwable? = null
-        // A request's authorization has no side effects, so it is checked again right before submission.
-        val result = sendLightning(
-            decodedInvoice.bolt11,
-            paymentAmount,
-            incomingPaymentRequest?.submissionDeadline(paykitPaymentTerms),
-            rechecksAtSubmission = incomingPaymentRequest != null,
-        ) {
-            authorizationError = incomingPaymentRequest?.let {
-                paykitPaymentRequestRepo.ensurePaymentAllowed(it).exceptionOrNull()
-            }
-            authorizationError == null
-        }
-        // A refusal ends the request only when nothing left: a Spark resend refused after an earlier try stays pending.
-        val sentNothing = result.exceptionOrNull()?.let { error ->
-            generateSequence(error) { it.cause }.any { it is PaymentAbortedBeforeSend } ||
-                error.isStoppedAtSubmission()
-        } == true
-        authorizationError?.takeIf { sentNothing }?.let {
-            allowanceAttemptId?.let { paykitAllowanceRepo.manualLightningPaymentRefused(it) }
-            paykitPaymentProofRepo.failLightningPayment(paymentHash, incomingPaymentRequest?.id)
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(proofRequest)
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
-            createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
-            lnurlComment?.let { activityRepo.clearPendingLightningMessage(paymentHash) }
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return
-        }
+        val result = sendLightning(decodedInvoice.bolt11, paymentAmount) { true }
         result.onSuccess { actualPaymentHash ->
-            proofRequest = null
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
@@ -8696,13 +4559,10 @@ class AppViewModel @Inject constructor(
             )
             lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
         }.onFailure { error ->
-            if (!clearFailedLightningPayment(paymentHash, error, incomingPaymentRequest?.id)) {
-                val pendingHash = (error as? PaymentPendingException)?.paymentHash ?: paymentHash
-                proofRequest = null
+            if (error is PaymentPendingException) {
+                val pendingHash = error.paymentHash
                 Logger.info("Lightning payment pending", context = TAG)
                 pendingPaymentRepo.track(pendingHash)
-                preserveContactPaymentContext(pendingHash)
-                if (incomingPaymentRequest != null) refreshIncomingPaykitPaymentRequests()
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
                 val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
                 setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
@@ -8710,9 +4570,6 @@ class AppViewModel @Inject constructor(
                 resolveSettledPendingSend(pendingHash)
                 return@onFailure
             }
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            cancelPaymentProofPreparation(proofRequest)
-            finishManualAllowancePayment(allowanceAttemptId, succeeded = false)
             createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
             lnurlComment?.let { activityRepo.clearPendingLightningMessage(paymentHash) }
             Logger.error("Error sending lightning payment", error, context = TAG)
@@ -8738,11 +4595,9 @@ class AppViewModel @Inject constructor(
 
     private class LightningRepeat(val paymentHash: String, val bolt11: String, val earlierSentSats: ULong?)
 
-    private suspend fun lightningRepeat(contactPaymentContext: ContactPaymentContext?): LightningRepeat? {
-        if (contactPaymentContext != null) return null
+    private suspend fun lightningRepeat(): LightningRepeat? {
         val state = _sendUiState.value
         if (state.payMethod != SendMethod.LIGHTNING || state.lnurl is LnurlParams.LnurlPay) return null
-        if (state.routedPaykitRoute?.serviceLeg != null || state.activePaykitSwapRoute != null) return null
         val invoice = state.decodedInvoice ?: return null
         val paymentHash = invoice.paymentHash.toHex()
         // A send recorded without its invoice ("No invoice", "migrated:<id>") cannot tell which invoice it paid.
@@ -8772,13 +4627,10 @@ class AppViewModel @Inject constructor(
         when (event) {
             is Event.PaymentSuccessful if event.paymentHash == paymentHash -> {
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
-                syncContactForActivity(paymentHash, isPendingOnly = true)
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null))
             }
 
             is Event.PaymentFailed if event.paymentHash == paymentHash -> {
-                releaseFailedSwapHold(paymentHash)
-                clearPendingContactPaymentContext(paymentHash)
                 pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
             }
 
@@ -8792,216 +4644,6 @@ class AppViewModel @Inject constructor(
         if (!invoice.description.isNullOrEmpty()) return null
         activityRepo.savePendingLightningMessage(paymentHash, state.comment)
         return state.comment
-    }
-
-    private suspend fun clearFailedLightningPayment(
-        paymentHash: String,
-        error: Throwable,
-        requestId: PaykitPaymentRequestId?,
-    ): Boolean = when (error) {
-        is PaymentPendingException -> false
-        else if requestId == null -> true
-        else if error is LightningPaymentFailedError -> {
-            paykitPaymentProofRepo.failLightningPayment(paymentHash, requestId)
-            true
-        }
-        else -> paykitPaymentProofRepo.failLightningPayment(paymentHash, error, requestId)
-    }
-
-    private suspend fun prepareContactPayment(
-        contactPaymentContext: ContactPaymentContext?,
-        beforePrivateConsumption: (suspend () -> Result<Unit>)? = null,
-    ): Boolean {
-        if (isPreparedContactPayment(contactPaymentContext)) return true
-        if (!validateIncomingPaymentRequest(contactPaymentContext)) return false
-
-        contactPaymentContext?.incomingPaymentRequest?.takeIf {
-            beforePrivateConsumption != null || !it.requiresAcceptance ||
-                requiresPrivatePaymentListConsumption(contactPaymentContext)
-        }?.let { request ->
-            paykitPaymentRequestRepo.claimForPayment(request).onFailure {
-                handlePaymentPreparationFailure(it, contactPaymentContext)
-                return false
-            }
-        }
-        beforePrivateConsumption?.invoke()?.onFailure {
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return false
-        }
-        consumePrivatePaymentListIfNeeded(contactPaymentContext).onFailure {
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return false
-        }
-        acceptIncomingPaymentRequestIfNeeded(contactPaymentContext).onFailure {
-            releasePrivatePaymentListIfNeeded(contactPaymentContext)
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return false
-        }
-        synchronized(contactPaymentContextLock) {
-            if (activeContactPaymentContext == contactPaymentContext) {
-                preparedContactPaymentContext = contactPaymentContext
-            }
-        }
-        return true
-    }
-
-    private fun isPreparedContactPayment(contactPaymentContext: ContactPaymentContext?): Boolean =
-        contactPaymentContext != null &&
-            synchronized(contactPaymentContextLock) { preparedContactPaymentContext == contactPaymentContext }
-
-    private suspend fun preparePaymentProof(request: PaykitPaymentRequest?): Result<PaykitPaymentRequest?> {
-        if (request == null) return Result.success(null)
-        val preparation = runSuspendCatching { paymentProofPreparation() }.getOrElse { return Result.failure(it) }
-        return paykitPaymentProofRepo.prepare(
-            request = request,
-            paymentEndpointIdentifier = preparation.endpointIdentifier,
-            paymentAppId = preparation.appId,
-            kind = preparation.kind,
-            paymentTerms = paykitPaymentTerms,
-        ).map { request }
-    }
-
-    private suspend fun associateLightningPaymentProof(
-        request: PaykitPaymentRequest?,
-        paymentHash: String,
-    ): Result<Unit> = runSuspendCatching {
-        if (request == null) return@runSuspendCatching
-        val preparation = paymentProofPreparation()
-        paykitPaymentProofRepo.associateLightningPayment(
-            request = request,
-            paymentHash = paymentHash,
-            paymentEndpointIdentifier = preparation.endpointIdentifier,
-            paymentAppId = preparation.appId,
-        ).getOrThrow()
-    }
-
-    private fun completeOnchainPaymentProofInBackground(
-        request: PaykitPaymentRequest?,
-        txId: String,
-        preparation: PaymentProofPreparation?,
-        acceptedOutcome: OnchainSendOutcome.Accepted? = null,
-    ) {
-        val paymentRequest = request ?: return
-        if (preparation == null) return
-        val quoteId = paykitPaymentTerms?.quoteId
-        viewModelScope.launch {
-            runSuspendCatching {
-                paykitPaymentProofRepo.completeOnchainPayment(
-                    request = paymentRequest,
-                    txid = txId,
-                    paymentEndpointIdentifier = preparation.endpointIdentifier,
-                    paymentAppId = preparation.appId,
-                    acceptedOutcome = acceptedOutcome,
-                    conversionQuoteId = quoteId,
-                )
-                if (paymentRequest.billingPeriod != null) refreshIncomingPaykitPaymentRequests()
-            }.onFailure {
-                Logger.warn("Deferred on-chain Paykit proof completion for reconciliation", context = TAG)
-            }
-        }
-    }
-
-    private suspend fun markOnchainPaymentStarted(
-        request: PaykitPaymentRequest?,
-        address: String,
-        walletId: String = WalletScope.default,
-        contactPaymentContext: ContactPaymentContext? = null,
-    ): Result<Unit> = request?.let {
-        val privateContext = contactPaymentContext?.privatePaymentContext
-        paykitPaymentProofRepo.markOnchainPaymentStarted(
-            it, address, _sendUiState.value.amount, walletId,
-            privatePaymentListVersion = privateContext?.paymentListVersion,
-            previousPrivatePaymentListVersion = privateContext?.previousPaymentListVersion,
-        )
-    } ?: Result.success(Unit)
-
-    private suspend fun cancelPaymentProofPreparation(request: PaykitPaymentRequest?) {
-        request?.let { paykitPaymentProofRepo.cancelPreparation(it) }
-    }
-
-    private fun paymentProofPreparation(
-        contactPaymentContext: ContactPaymentContext? = synchronized(contactPaymentContextLock) {
-            activeContactPaymentContext
-        },
-    ): PaymentProofPreparation {
-        val methodId = _sendUiState.value.paykitMethod()
-        val appId = contactPaymentContext?.privatePaymentContext?.paymentAppsByEndpoint?.get(methodId.rawValue)
-            ?: throw PaykitPaymentRequestError.RequestUnavailable
-        return PaymentProofPreparation(
-            endpointIdentifier = methodId.rawValue,
-            appId = appId,
-            kind = if (methodId.isOnchain) PaykitPaymentProofKind.Onchain else PaykitPaymentProofKind.Lightning,
-        )
-    }
-
-    private suspend fun hasMismatchedIncomingPaymentRequest(contactPaymentContext: ContactPaymentContext?): Boolean {
-        val incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest ?: return false
-        if (_sendUiState.value.paykitUsesUsdt) {
-            return runCatching {
-                val terms = incomingPaymentRequest.payment(
-                    MethodId.UsdtArbitrum,
-                    Clock.System.now(),
-                    paykitPaymentTerms?.quoteId
-                )
-                terms != paykitPaymentTerms || !terms.isValid(Clock.System.now()) ||
-                    terms.amount != paykitReviewedAmount
-            }.getOrDefault(true)
-        }
-        if (!incomingPaymentRequest.acceptsPaymentAmount(
-                _sendUiState.value.amount,
-                _sendUiState.value.paykitMethod(),
-                paykitPaymentTerms,
-                Clock.System.now()
-            )
-        ) {
-            return true
-        }
-        return _sendUiState.value.payMethod == SendMethod.LIGHTNING &&
-            _sendUiState.value.decodedInvoice?.let { !incomingPaymentRequest.acceptsLightningInvoice(it) } == true
-    }
-
-    private suspend fun PaykitPaymentRequest.acceptsLightningInvoice(invoice: LightningInvoice): Boolean =
-        withContext(bgDispatcher) {
-            val amountMsats = runCatching { Bolt11Invoice.fromStr(invoice.bolt11).amountMilliSatoshis() }
-                .getOrElse { return@withContext false }
-            acceptsLightningInvoiceAmountMsats(amountMsats, paykitPaymentTerms, Clock.System.now())
-        }
-
-    private suspend fun validateIncomingPaymentRequest(
-        contactPaymentContext: ContactPaymentContext?,
-    ): Boolean {
-        if (!_sendUiState.value.paykitUsesUsdt &&
-            contactPaymentContext?.incomingPaymentRequest?.let { paykitUsdtPayments.hasBinding(it.id) } == true
-        ) {
-            rejectMismatchedPaymentRequest()
-            return false
-        }
-        val incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
-        val state = _sendUiState.value
-        val missingRequest = state.isPaymentRequest && incomingPaymentRequest == null
-        val invoiceAmountMismatch = state.fixedLightningAmount?.let { it != state.amount } == true
-        if (missingRequest || invoiceAmountMismatch || hasMismatchedIncomingPaymentRequest(contactPaymentContext)) {
-            rejectMismatchedPaymentRequest()
-            return false
-        }
-        if (incomingPaymentRequest != null) paykitPaymentRequestRepo.syncPaymentProofs()
-        if (incomingPaymentRequest != null && !paykitPaymentRequestRepo.isPending(incomingPaymentRequest)) {
-            toast(PaykitPaymentRequestError.RequestUnavailable)
-            hideSheet()
-            return false
-        }
-        return true
-    }
-
-    private fun rejectMismatchedPaymentRequest() {
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__toast_payment_failed_title),
-            description = context.getString(R.string.wallet__payment_request_mismatch),
-            testTag = "PaymentFailedToast",
-        )
-        clearIncomingPaymentRequestTarget()
     }
 
     private fun getLnurlInvoiceFetchErrorMessage(error: Throwable): String = when (error) {
@@ -9149,8 +4791,7 @@ class AppViewModel @Inject constructor(
         speed = _sendUiState.value.speed,
         utxosToSpend = _sendUiState.value.selectedUtxos,
         feeRates = _sendUiState.value.feeRates,
-        isMaxAmount = activeIncomingPaymentRequest() == null && _sendUiState.value.payMethod == SendMethod.ONCHAIN &&
-            _sendUiState.value.isMaxAmount,
+        isMaxAmount = _sendUiState.value.payMethod == SendMethod.ONCHAIN && _sendUiState.value.isMaxAmount,
         tags = tags,
         requestId = requestId,
         payerIdentity = payerIdentity,
@@ -9375,8 +5016,6 @@ class AppViewModel @Inject constructor(
         val generation = sendStateGeneration
         val state = _sendUiState.value
         if (state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null) return
-        // a payment request fixes the amount, so it is never lowered to the max or sent as a drain
-        if (activeIncomingPaymentRequest() != null) return
         if (state.amount == 0uL || state.address.isEmpty()) return
 
         val max = lightningRepo.estimateMaxSendOnchain(
@@ -9617,15 +5256,7 @@ class AppViewModel @Inject constructor(
     }
 
     suspend fun resetSendState(
-        contactPaymentProfile: PubkyProfile? = null,
-        isPaymentRequest: Boolean = false,
-        paymentRequestNote: String? = null,
-        isMerchantPaymentRequest: Boolean = false,
         hardwareWalletId: String? = activeHardwareWalletId,
-        isSubscriptionPayment: Boolean = false,
-        isInitialSubscriptionPayment: Boolean = false,
-        incomingPaymentRequestId: PaykitPaymentRequestId? = null,
-        selectedTags: ImmutableList<String> = persistentListOf(),
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ): Boolean {
         if (!canPrepareSend(walletGeneration)) return false
@@ -9641,30 +5272,18 @@ class AppViewModel @Inject constructor(
         refreshSendSwipeRunning()
         cancelPreparedFeeReview()
         addressValidationJob?.cancel()
-        paykitReviewedAmount = null
         paykitAmountConversion = PaykitAmountConversion()
-        paykitPaymentTerms = null
         _sendUiState.update {
             SendUiState(
                 speed = speed,
                 feeRates = rates,
                 onchainFeeUi = OnchainFeeUi(rate = FeeRate.fromSpeed(speed)),
-                contactPaymentProfile = contactPaymentProfile,
-                isPaymentRequest = isPaymentRequest,
-                paymentRequestNote = paymentRequestNote,
-                isMerchantPaymentRequest = isMerchantPaymentRequest,
                 hardwareWalletId = hardwareWalletId,
                 hardwareWalletName = hardwareWalletId?.let { walletId ->
                     hwWalletRepo.wallets.value.find { it.id == walletId }?.name
                 },
                 hardwareAvailableSats = hardwareAvailableSats,
                 isFundingSourceLoading = it.isFundingSourceLoading,
-                isSubscriptionPayment = isSubscriptionPayment,
-                isInitialSubscriptionPayment = isInitialSubscriptionPayment,
-                initialSubscriptionPaymentAutoStartPending = isInitialSubscriptionPayment,
-                requiresAmountReview = activeIncomingPaymentRequest()?.pricing?.conversion != null,
-                incomingPaymentRequestId = incomingPaymentRequestId,
-                selectedTags = selectedTags,
             )
         }
         return true
@@ -9677,11 +5296,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun canPrepareSend(walletGeneration: Long?): Boolean {
         val generation = sendStateGeneration
-        val preparation = paymentRequestPreparation.value
-        val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        return isWalletReadyForSend(walletGeneration) &&
-            generation == sendStateGeneration && preparation === paymentRequestPreparation.value &&
-            synchronized(contactPaymentContextLock) { activeContactPaymentContext } == payment
+        return isWalletReadyForSend(walletGeneration) && generation == sendStateGeneration
     }
 
     private suspend fun isWalletReadyForSend(walletGeneration: Long?): Boolean {
@@ -9743,13 +5358,6 @@ class AppViewModel @Inject constructor(
     private fun updateTransactionSheet(details: NewTransactionSheetDetails) {
         timedSheetManager.cancelPendingCheck()
         _transactionSheet.update { details }
-    }
-
-    /** Receipt status by the payment's hash, txid or USDT transfer id, lowercase. */
-    val paykitReceiptStatuses get() = paykitReceiptRepo.statuses
-
-    fun retryPaykitReceipt(paymentId: String) = viewModelScope.launch(bgDispatcher) {
-        paykitReceiptRepo.retry(paymentId)
     }
 
     fun hideNewTransactionSheet() {
@@ -9864,10 +5472,9 @@ class AppViewModel @Inject constructor(
         val nextJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (!canPresent()) return@launch
             timedSheetManager.cancelPendingCheck()
-            if (sheetType !== paymentRequestPreparation.value?.sheet) clearPaymentRequestPreparation()
             val replacedReceive = receiveSheetContext?.takeIf { _currentSheet.value === it.sheet }
             receiveSheetContext = null
-            if (_currentSheet.value != null && !replacesSubscriptionReview(sheetType)) {
+            if (_currentSheet.value != null) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
@@ -9894,29 +5501,9 @@ class AppViewModel @Inject constructor(
     private fun isPubkyAuthSheetShownOrPending() = _currentSheet.value is Sheet.PubkyAuth ||
         (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.PubkyAuth)
 
-    private fun replacesSubscriptionReview(sheet: Sheet): Boolean {
-        if (sheet !is Sheet.Send || !_sendUiState.value.isInitialSubscriptionPayment) return false
-        val review = (_currentSheet.value as? Sheet.Subscription)?.route as? SubscriptionRoute.Review ?: return false
-        val requestId = _sendUiState.value.incomingPaymentRequestId ?: return false
-        return review.id == PaykitSubscriptionId(requestId.paymentRequestId, requestId.counterparty)
-    }
-
     fun hideSheet() = hideSheet(shouldFlushDeferredScan = true)
 
     private fun hideSheet(shouldFlushDeferredScan: Boolean) {
-        if (
-            shouldFlushDeferredScan &&
-            _currentSheet.value == null &&
-            paymentRequestSheetTransitionJob?.isActive == true
-        ) {
-            return
-        }
-        paymentRequestPreparation.value?.takeIf { currentSheet.value === it.sheet }?.let {
-            dismissedPreparingRequestIds.add(it.request.id)
-            clearPaymentRequestPreparation(it)
-            if (requestedPaymentRequestId.value == it.request.id) clearRequestedPaymentRequest()
-            clearPaymentRequestPresentationRetry(it.request.id)
-        }
         if (_currentSheet.value is Sheet.Send) {
             // A read still preparing belongs to this Send visit: it must not reopen a sheet or reach QuickPay.
             // A scan that closes Send itself keeps running, and no later visit may cancel it.
@@ -9930,7 +5517,6 @@ class AppViewModel @Inject constructor(
             cancelPreparedFeeReview()
             // A payment still running for the dismissed send, like a slow swap commit, must not block the next.
             if (confirmedPaymentSubmission != null) releaseConfirmedPaymentSubmission()
-            cancelHardwarePaymentRequestIfNeeded()
             resetQuickPay()
             quickPayRepo.detachAll()
         }
@@ -9938,7 +5524,6 @@ class AppViewModel @Inject constructor(
         receiveSheetContext = null
         sheetTransitionJob?.cancel()
         sheetTransitionJob = null
-        clearActiveContactPaymentContext()
         when {
             currentSheet.value is Sheet.TimedSheet -> {
                 // Only dismiss if manager still has a sheet (user initiated)
@@ -9952,7 +5537,6 @@ class AppViewModel @Inject constructor(
 
             else -> _currentSheet.update { null }
         }
-        restoreDeferredSubscriptionNotification()
         showQueuedPairingCodeSheet()
         if (shouldFlushDeferredScan) flushDeferredScan()
     }
@@ -9989,12 +5573,7 @@ class AppViewModel @Inject constructor(
 
     fun toast(error: Throwable) {
         if (error.isHwUserCancellation()) return
-        val description = if (error.isPaykitError()) {
-            Logger.error("Paykit error shown as toast", error, context = TAG)
-            context.getString(R.string.other__try_again)
-        } else {
-            error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.common__error_body)
-        }
+        val description = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.common__error_body)
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.common__error),
@@ -10141,21 +5720,11 @@ class AppViewModel @Inject constructor(
             if (review.isSwiped) review.answer.complete(true)
             return
         }
-        if (
-            isSubmittingPaymentRequest || isSoftwarePaymentSubmissionActive ||
-            !_sendUiState.value.isHardwareReviewReady
-        ) {
+        if (isSoftwarePaymentSubmissionActive || !_sendUiState.value.isHardwareReviewReady) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
             return
         }
 
-        val contactPaymentContext = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        if (_sendUiState.value.isPaymentRequest && contactPaymentContext?.incomingPaymentRequest == null) {
-            rejectMismatchedPaymentRequest()
-            return
-        }
-
-        isSubmittingPaymentRequest = contactPaymentContext?.incomingPaymentRequest != null
         if (_sendUiState.value.hardwareWalletId != null) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
             setSendEffect(SendEffect.NavigateToHardwareSign)
@@ -10167,7 +5736,7 @@ class AppViewModel @Inject constructor(
             val finishSubmission = beginPaymentSubmission()
             try {
                 _sendUiState.update { it.copy(shouldConfirmPay = false) }
-                whileSendSwipeRuns { proceedWithPayment(contactPaymentContext) }
+                whileSendSwipeRuns { proceedWithPayment() }
             } finally {
                 finishSubmission()
                 if (confirmedPaymentSubmission === submission) releaseConfirmedPaymentSubmission()
@@ -10177,213 +5746,24 @@ class AppViewModel @Inject constructor(
 
     private fun releaseConfirmedPaymentSubmission() {
         confirmedPaymentSubmission = null
-        isSubmittingPaymentRequest = false
         isSoftwarePaymentSubmissionActive = false
     }
 
-    override fun onCleared() {
-        isSubmittingPaymentRequest = false
-    }
-
     fun beginHardwarePaymentSubmission(): () -> Unit = beginPaymentSubmission()
-
-    fun beginPaymentReview(): () -> Unit = paykitPaymentRequestRepo.beginPaymentReview()
 
     private fun beginPaymentSubmission(): () -> Unit {
         val submission = Any()
         synchronized(activePaymentSubmissions) {
             activePaymentSubmissions.add(submission)
-            paykitPaymentRequestRepo.setPaymentSubmissionActive(true)
         }
         return {
             synchronized(activePaymentSubmissions) {
                 activePaymentSubmissions.remove(submission)
-                paykitPaymentRequestRepo.setPaymentSubmissionActive(activePaymentSubmissions.isNotEmpty())
             }
         }
     }
 
     fun hardwarePaymentIdentity(): String? = pubkyRepo.publicKey.value?.let(PubkyPublicKeyFormat::normalized)
-
-    suspend fun prepareHardwareContactPayment(
-        walletId: String? = _sendUiState.value.hardwareWalletId,
-        address: String = _sendUiState.value.address,
-        requestId: PaykitPaymentRequestId? = activeIncomingPaymentRequest()?.id,
-        identity: String? = hardwarePaymentIdentity(),
-        signedTx: HwFundingSignedTx? = null,
-    ): Boolean {
-        val contactPaymentContext = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        val incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
-        if (!validateHardwarePaymentRequest(incomingPaymentRequest, requestId, identity, signedTx)) return false
-        // A retry of the original signed transaction skips this hook in HwSendViewModel.
-        // A new Shop payment must consult the durable paymentStarted guard again.
-        if (incomingPaymentRequest == null && isPreparedContactPayment(contactPaymentContext)) return true
-        val proofPreparation = preparePaymentProof(incomingPaymentRequest)
-        val preparedPaymentProofRequest = proofPreparation.getOrElse {
-            handlePaymentPreparationFailure(it, contactPaymentContext)
-            return false
-        }
-        var proofStarted = false
-        if (!prepareContactPayment(contactPaymentContext) {
-                if (preparedPaymentProofRequest == null) {
-                    Result.success(Unit)
-                } else {
-                    // Persist the signed original receipt and cleanup boundary before consuming its endpoint.
-                    paykitPaymentProofRepo.markOnchainPaymentStarted(
-                        requireNotNull(incomingPaymentRequest),
-                        address,
-                        _sendUiState.value.amount,
-                        walletId ?: WalletScope.default,
-                        contactPaymentContext.privatePaymentContext?.paymentListVersion,
-                        signedTx,
-                        contactPaymentContext.privatePaymentContext?.previousPaymentListVersion,
-                    ).onSuccess { proofStarted = true }
-                }
-            }
-        ) {
-            if (proofStarted && incomingPaymentRequest != null && identity != null) {
-                paykitPaymentProofRepo.failHardwareOnchainPaymentBeforeDispatch(
-                    incomingPaymentRequest,
-                    walletId ?: WalletScope.default,
-                    identity,
-                    hasAttemptedBroadcast = false,
-                )
-            }
-            cancelPaymentProofPreparation(preparedPaymentProofRequest)
-            return false
-        }
-        return incomingPaymentRequest == null || PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-    }
-
-    private fun validateHardwarePaymentRequest(
-        request: PaykitPaymentRequest?,
-        requestId: PaykitPaymentRequestId?,
-        identity: String?,
-        signedTx: HwFundingSignedTx?,
-    ): Boolean {
-        if (request?.let { paykitUsdtPayments.hasBinding(it.id) } == true) {
-            rejectMismatchedPaymentRequest()
-            return false
-        }
-        if (request?.id != requestId) return false
-        if (request != null &&
-            (identity == null || !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value))
-        ) {
-            return false
-        }
-        return request == null || signedTx != null
-    }
-
-    val hardwarePaymentDeadlineAt: Instant?
-        get() = synchronized(contactPaymentContextLock) {
-            activeContactPaymentContext?.incomingPaymentRequest?.submissionDeadline(paykitPaymentTerms)
-        }
-
-    suspend fun onHardwarePaymentDeadlineExpired(
-        hasAttemptedBroadcast: Boolean,
-        requestId: PaykitPaymentRequestId? = activeIncomingPaymentRequest()?.id,
-        identity: String? = hardwarePaymentIdentity(),
-        walletId: String? = _sendUiState.value.hardwareWalletId,
-    ) {
-        val context = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        val request = context?.incomingPaymentRequest ?: return
-        if (request.id != requestId || identity == null || walletId == null ||
-            walletId != _sendUiState.value.hardwareWalletId ||
-            !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-        ) {
-            return
-        }
-        handleHardwarePaymentFailure(
-            PaykitPaymentRequestError.RequestExpired,
-            context,
-            request,
-            walletId,
-            identity,
-            hasAttemptedBroadcast
-        )
-    }
-
-    suspend fun authorizeHardwareContactPayment(
-        hasAttemptedBroadcast: Boolean,
-        requestId: PaykitPaymentRequestId? = activeIncomingPaymentRequest()?.id,
-        identity: String? = hardwarePaymentIdentity(),
-        walletId: String? = _sendUiState.value.hardwareWalletId,
-    ): Boolean {
-        val contactPaymentContext = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-        if (contactPaymentContext?.incomingPaymentRequest?.let { paykitUsdtPayments.hasBinding(it.id) } == true) {
-            rejectMismatchedPaymentRequest()
-            return false
-        }
-        if (contactPaymentContext?.incomingPaymentRequest?.id != requestId) return false
-        val request = contactPaymentContext?.incomingPaymentRequest ?: return true
-        if (identity == null || walletId == null) return false
-        if (walletId != _sendUiState.value.hardwareWalletId ||
-            !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-        ) {
-            return false
-        }
-        val error = paykitPaymentRequestRepo.ensurePaymentAllowed(request).exceptionOrNull()
-        if (walletId != _sendUiState.value.hardwareWalletId ||
-            !PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value) ||
-            synchronized(contactPaymentContextLock) { activeContactPaymentContext } != contactPaymentContext
-        ) {
-            return false
-        }
-        if (error == null) return true
-        return handleHardwarePaymentFailure(
-            error,
-            contactPaymentContext,
-            request,
-            walletId,
-            identity,
-            hasAttemptedBroadcast
-        )
-    }
-
-    private suspend fun handleHardwarePaymentFailure(
-        error: Throwable,
-        contactPaymentContext: ContactPaymentContext?,
-        request: PaykitPaymentRequest,
-        walletId: String,
-        identity: String,
-        hasAttemptedBroadcast: Boolean,
-    ): Boolean {
-        if (hasAttemptedBroadcast) {
-            toast(error)
-            return false
-        }
-
-        if (!paykitPaymentProofRepo.failHardwareOnchainPaymentBeforeDispatch(
-                request,
-                walletId,
-                identity,
-                hasAttemptedBroadcast,
-            )
-        ) {
-            toast(error)
-            return false
-        }
-        releasePrivatePaymentListIfNeeded(contactPaymentContext)
-        synchronized(contactPaymentContextLock) {
-            if (preparedContactPaymentContext == contactPaymentContext) preparedContactPaymentContext = null
-        }
-        isSubmittingPaymentRequest = false
-        handlePaymentPreparationFailure(error, contactPaymentContext)
-        return false
-    }
-
-    suspend fun completeHardwareContactPayment(
-        txId: String,
-        walletId: String,
-        requestId: PaykitPaymentRequestId?,
-        identity: String?,
-    ): Boolean {
-        if (requestId == null) return true
-        val completed = paykitPaymentProofRepo.completeHardwareOnchainPayment(requestId, walletId, txId, identity) &&
-            PubkyPublicKeyFormat.matches(identity, pubkyRepo.publicKey.value)
-        if (!completed) uncertainOnchainPaymentRequestId = requestId
-        return completed
-    }
 
     fun acknowledgeHardwarePaymentResolution(txId: String) {
         _sendUiState.update {
@@ -10436,49 +5816,18 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    fun onHardwareSignCancelled() {
-        cancelHardwarePaymentRequestIfNeeded()
-    }
-
-    private fun cancelHardwarePaymentRequestIfNeeded() {
-        val request = synchronized(contactPaymentContextLock) {
-            activeContactPaymentContext
-                ?.takeIf { it == preparedContactPaymentContext && _sendUiState.value.hardwareWalletId != null }
-                ?.incomingPaymentRequest
-        }
-        // A returned Core result may still lack a durable txid when its candidate save failed.
-        // Dismissing that uncertain original payment must not reopen its started proof for a new send.
-        if (request == null || uncertainOnchainPaymentRequestId == request.id) {
-            isSubmittingPaymentRequest = false
-            return
-        }
-
-        viewModelScope.launch {
-            try {
-                paykitPaymentProofRepo.cancelPreparation(request)
-            } finally {
-                isSubmittingPaymentRequest = false
-            }
-        }
-    }
-
     fun onSendSuccess(
         details: NewTransactionSheetDetails,
         allowDuplicateHash: Boolean = false,
-        walletId: String = WalletScope.default,
         navigate: Boolean = true,
-        syncContact: Boolean = true,
     ) {
         details.paymentHashOrTxId?.let {
             val isNewPayment = synchronized(processedPaymentsLock) {
                 processedPayments.add(it)
             }
-            when {
-                isNewPayment -> if (syncContact) syncContactForActivity(it, walletId)
-                !allowDuplicateHash -> {
-                    Logger.debug("Skipped duplicate processed payment '$it'", context = TAG)
-                    return
-                }
+            if (!isNewPayment && !allowDuplicateHash) {
+                Logger.debug("Skipped duplicate processed payment '$it'", context = TAG)
+                return
             }
         }
 
@@ -10486,457 +5835,12 @@ class AppViewModel @Inject constructor(
         if (navigate) setSendEffect(SendEffect.PaymentSuccess)
     }
 
-    private fun syncContactForActivity(
-        paymentHashOrTxId: String,
-        walletId: String = WalletScope.default,
-        isPendingOnly: Boolean = false,
-    ) {
-        val contactContext = synchronized(contactPaymentContextLock) {
-            val pendingContext = pendingContactPaymentContexts.remove(paymentHashOrTxId)
-            val context = pendingContext ?: activeContactPaymentContext.takeUnless { isPendingOnly }
-            if (pendingContext == null && context != null) {
-                activeContactPaymentContext = null
-            }
-            if (preparedContactPaymentContext == context) preparedContactPaymentContext = null
-            context
-        }
-        // A pending send settling later leaves the send under way alone.
-        if (!isPendingOnly) isSubmittingPaymentRequest = false
-        contactContext ?: return
-
-        viewModelScope.launch {
-            activityRepo.setContact(
-                contactPublicKey = contactContext.publicKey,
-                forPaymentId = paymentHashOrTxId,
-                syncLdkPayments = walletId == WalletScope.default,
-                walletId = walletId,
-            )
-        }
-    }
-
-    private fun requiresPrivatePaymentListConsumption(context: ContactPaymentContext?): Boolean =
-        !_sendUiState.value.paykitUsesUsdt && context?.privatePaymentContext?.paymentListVersion != null
-
-    private suspend fun consumePrivatePaymentListIfNeeded(context: ContactPaymentContext?): Result<Unit> {
-        context ?: return Result.success(Unit)
-        if (_sendUiState.value.paykitUsesUsdt) return Result.success(Unit)
-        val privatePaymentContext = context.privatePaymentContext ?: return Result.success(Unit)
-        return privatePaykitRepo.consumePrivatePaymentList(context.publicKey, privatePaymentContext)
-    }
-
-    private suspend fun releasePrivatePaymentListIfNeeded(context: ContactPaymentContext?) {
-        if (context?.incomingPaymentRequest == null) return
-        val privatePaymentContext = context.privatePaymentContext ?: return
-        privatePaykitRepo.releasePrivatePaymentList(context.publicKey, privatePaymentContext)
-    }
-
-    private suspend fun acceptIncomingPaymentRequestIfNeeded(context: ContactPaymentContext?): Result<Unit> {
-        val request = context?.incomingPaymentRequest ?: return Result.success(Unit)
-        return paykitPaymentRequestRepo.accept(request)
-    }
-
-    fun showPaymentRequests() {
-        showSheet(Sheet.PaymentRequests)
-        viewModelScope.launch { refreshPaymentRequestTargetsForPicker() }
-    }
-
-    fun showPaymentRequestRecipient() {
-        showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
-        viewModelScope.launch { refreshPaymentRequestTargetsForPicker() }
-    }
-
-    fun showSubscriptionCreator() {
-        showSheet(Sheet.CreateSubscription)
-        viewModelScope.launch { refreshPaymentRequestTargetsForPicker() }
-    }
-
-    /**
-     * Settles the recipient picker on open: no profile means no saved contacts, a stored profile that is not signed in
-     * (restoring, or its restore failed) cannot be checked, and saved contacts that are not loaded and not loading are
-     * loaded again, which retries a failed load.
-     */
-    private suspend fun refreshPaymentRequestTargetsForPicker() {
-        if (pubkyRepo.publicKey.value == null) {
-            // A stored profile whose session failed to restore is not "no profile": its contacts cannot be checked.
-            val hasStoredProfile = pubkyRepo.isRestoringSession.value ||
-                runSuspendCatching { pubkyRepo.hasIdentity() }.getOrDefault(true)
-            if (hasStoredProfile) {
-                paykitPaymentRequestRepo.markEligibleTargetsUnknown()
-            } else {
-                paykitPaymentRequestRepo.markNoEligibleTargets()
-            }
-            return
-        }
-        if (pubkyRepo.contactsLoadVersion.value == 0L) {
-            paykitPaymentRequestRepo.markEligibleTargetsLoading()
-            if (pubkyRepo.isLoadingContacts.value) {
-                pubkyRepo.isLoadingContacts.first { !it }
-            } else {
-                pubkyRepo.loadContacts()
-            }
-            // The load can also end cancelled, which marks no completion.
-            if (pubkyRepo.contactsLoadVersion.value == 0L) {
-                paykitPaymentRequestRepo.markEligibleTargetsUnknown()
-                return
-            }
-        }
-        refreshPaymentRequestTargets(force = true)
-    }
-
-    fun subscription(id: PaykitSubscriptionId): PaykitSubscription? =
-        paykitPaymentRequestRepo.subscriptions.value.firstOrNull { it.id == id }
-
-    fun subscriptionAcceptedAt(id: PaykitSubscriptionId) =
-        subscription(id)?.let(paykitPaymentRequestRepo::acceptedAt)
-
-    suspend fun acceptSubscriptionAndStartPayment(
-        displayedSubscription: PaykitSubscription,
-    ): Result<Boolean> {
-        val walletGeneration = connectionRecovery.currentGeneration()
-        if (!canPrepareSend(walletGeneration)) return Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        if (!_isAcceptingSubscription.compareAndSet(false, true)) {
-            return Result.failure<Boolean>(PaykitPaymentRequestError.OperationInProgress).onFailure(::toast)
-        }
-
-        return try {
-            runSuspendCatching {
-                val subscription = subscription(displayedSubscription.id)
-                    ?.takeIf { it == displayedSubscription }
-                    ?: throw PaykitPaymentRequestError.RequestUnavailable
-                val acceptance = paykitPaymentRequestRepo.accept(subscription)
-                if (!canPrepareSend(walletGeneration)) throw PaykitPaymentRequestError.RequestUnavailable
-                val acceptedDueRequest = acceptance.getOrThrow()
-                if (acceptedDueRequest == null) {
-                    val accepted = subscription(displayedSubscription.id)
-                    if (accepted?.lifecycleState != PaymentRequestLifecycleState.ACTIVE_RECURRING) {
-                        throw PaykitPaymentRequestError.RequestUnavailable
-                    }
-                    return@runSuspendCatching false
-                }
-
-                val resolution = privatePaykitRepo.beginPaymentRequestWaitingForUpdatedList(acceptedDueRequest)
-                    .getOrElse { error ->
-                        if (!showInitialSubscriptionPaymentFailure(acceptedDueRequest, error, walletGeneration)) {
-                            throw PaykitPaymentRequestError.RequestUnavailable
-                        }
-                        return@runSuspendCatching true
-                    }
-                if (!canPrepareSend(walletGeneration)) throw PaykitPaymentRequestError.RequestUnavailable
-                if (resolution !is PublicPaykitPaymentResult.Opened) {
-                    if (!showInitialSubscriptionPaymentFailure(
-                            acceptedDueRequest,
-                            PaykitPaymentRequestError.RequestUnavailable,
-                            walletGeneration,
-                        )
-                    ) {
-                        throw PaykitPaymentRequestError.RequestUnavailable
-                    }
-                    return@runSuspendCatching true
-                }
-                val scanJob = openContactPayment(
-                    paymentRequest = resolution.paymentRequest,
-                    publicKey = acceptedDueRequest.counterparty,
-                    privatePaymentContext = resolution.privatePaymentContext,
-                    incomingPaymentRequest = acceptedDueRequest,
-                    endpoints = resolution.endpoints,
-                    isInitialSubscriptionPayment = true,
-                    walletGeneration = walletGeneration,
-                )
-                scanJob?.join()
-                sheetTransitionJob?.join()
-                if (!canPrepareSend(walletGeneration)) throw PaykitPaymentRequestError.RequestUnavailable
-                if (_currentSheet.value !is Sheet.Send && !showUsdtEnablePrompt) {
-                    val paymentContext = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
-                    paykitPaymentRequestRepo.markPresented(acceptedDueRequest)
-                    if (!canPrepareSend(walletGeneration)) {
-                        clearCancelledContactContext(paymentContext)
-                        throw PaykitPaymentRequestError.RequestUnavailable
-                    }
-                    val error = PaykitPaymentRequestError.RequestUnavailable
-                    val failure = error.toSendFailureDetails(
-                        context,
-                        _sendUiState.value.currentLightningPaymentRequest()
-                    )
-                    showSheet(Sheet.Send(SendRoute.errorFromFailure(failure))) { canPrepareSend(walletGeneration) }
-                }
-                true
-            }.onFailure { if (canPrepareSend(walletGeneration)) toast(it) }
-        } finally {
-            _isAcceptingSubscription.update { false }
-        }
-    }
-
-    private suspend fun showInitialSubscriptionPaymentFailure(
-        request: PaykitPaymentRequest,
-        error: Throwable,
-        walletGeneration: Long?,
-    ): Boolean {
-        if (!canPrepareSend(walletGeneration)) return false
-        val paymentContext = ContactPaymentContext(
-            publicKey = request.counterparty,
-            incomingPaymentRequest = request,
-            isInitialSubscriptionPayment = true,
-        )
-        val profile = pubkyRepo.contacts.value.firstOrNull {
-            PubkyPublicKeyFormat.matches(it.publicKey, request.counterparty)
-        } ?: PubkyProfile.placeholder(request.counterparty)
-        if (!resetSendState(
-                contactPaymentProfile = profile,
-                isPaymentRequest = true,
-                isSubscriptionPayment = true,
-                isInitialSubscriptionPayment = true,
-                incomingPaymentRequestId = request.id,
-                walletGeneration = walletGeneration,
-            )
-        ) {
-            return false
-        }
-        setActiveContactPaymentContext(paymentContext)
-        _sendUiState.update { it.copy(requiresAmountReview = request.pricing.conversion != null) }
-        paykitPaymentRequestRepo.markPresented(request)
-        if (!canPrepareSend(walletGeneration)) {
-            clearCancelledContactContext(paymentContext)
-            return false
-        }
-        val failure = error.toSendFailureDetails(context, paymentRequest = null)
-        if (_currentSheet.value is Sheet.Send) {
-            setSendEffect(SendEffect.NavigateToError(failure)) { canPrepareSend(walletGeneration) }
-        } else {
-            showSheet(Sheet.Send(SendRoute.errorFromFailure(failure))) { canPrepareSend(walletGeneration) }
-        }
-        return true
-    }
-
-    suspend fun cancelSubscription(id: PaykitSubscriptionId): Result<Unit> = viewModelScope.async {
-        val subscription = subscription(id) ?: return@async Result.failure(PaykitPaymentRequestError.RequestUnavailable)
-        paykitPaymentRequestRepo.cancel(subscription)
-            .onFailure(::toast)
-    }.await()
-
-    fun createSubscription(
-        draft: PaykitSubscriptionDraft,
-        target: PaykitPaymentRequestTarget,
-        onCreated: (PaykitSubscription) -> Unit,
-    ) {
-        val sourceSheet = currentSheet.value.takeIf { it is Sheet.CreateSubscription }
-        viewModelScope.launch {
-            paykitPaymentRequestRepo.proposeSubscription(
-                draft = draft,
-                target = target,
-                savedPublicKeys = pubkyRepo.contacts.value.map { it.publicKey },
-            ).onSuccess { creation ->
-                val creatorIsCurrent = PubkyPublicKeyFormat.matches(
-                    creation.creatorIdentity,
-                    pubkyRepo.publicKey.value,
-                )
-                if (creation.wasPublishedToActiveState && creatorIsCurrent) {
-                    onCreated(creation.subscription)
-                } else {
-                    if (sourceSheet != null && currentSheet.value === sourceSheet) hideSheet()
-                    toast(
-                        type = Toast.ToastType.INFO,
-                        title = context.getString(R.string.subscriptions__title),
-                        description = context.getString(R.string.subscriptions__proposal_queued_description),
-                        testTag = "SubscriptionProposalQueuedToast",
-                    )
-                }
-            }.onFailure {
-                if (it is PaykitPaymentRequestError.SubscriptionTooLong) {
-                    toast(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.common__error),
-                        description = context.getString(R.string.subscriptions__content_too_long),
-                    )
-                } else {
-                    toast(it)
-                }
-            }
-        }
-    }
-
-    fun openIncomingPaymentRequest(id: PaykitPaymentRequestId) {
-        openIncomingPaymentRequestWithTags(id, emptyList())
-    }
-
-    fun openIncomingPaymentRequestWithTags(id: PaykitPaymentRequestId, tags: List<String>) {
-        val request = paykitPaymentRequestRepo.pendingRequest(id) ?: return
-        val reminder = subscriptionNotificationToDefer()
-        if (paykitPaymentRequestRepo.isProcessing(request) ||
-            (requestedPaymentRequestId.value != null && reminder == null)
-        ) {
-            toast(PaykitPaymentRequestError.OperationInProgress)
-            return
-        }
-        if (reminder != null) deferredSubscriptionNotification = reminder
-        dismissedPreparingRequestIds.remove(id)
-        invalidatePaymentRequestPresentation()
-        clearPaymentRequestPresentationRetry(id)
-        _requestedPaymentRequestId.update { id }
-        requestedPaymentRequestIdentity = null
-        requestedPaymentRequest = request
-        shouldRestorePaymentRequestSheet = _currentSheet.value is Sheet.PaymentRequests
-        requestedPaymentRequestTags = tags.filter(String::isNotBlank).distinct().toImmutableList()
-
-        if (
-            _currentSheet.value is Sheet.PaymentRequests ||
-            _currentSheet.value is Sheet.Subscription ||
-            _currentSheet.value is Sheet.Send
-        ) {
-            hideSheet(shouldFlushDeferredScan = false)
-            paymentRequestSheetTransitionJob?.cancel()
-            val job = viewModelScope.launch {
-                delay(SCREEN_TRANSITION_DELAY)
-                paymentRequestSheetTransitionJob = null
-                presentNextIncomingPaykitPaymentRequest()
-            }
-            paymentRequestSheetTransitionJob = job
-        } else {
-            viewModelScope.launch { presentNextIncomingPaykitPaymentRequest() }
-        }
-    }
-
-    fun retryIncomingPaymentRequest(id: PaykitPaymentRequestId) {
-        if (_sendUiState.value.isInitialSubscriptionPayment && _currentSheet.value is Sheet.Send) {
-            retryInitialSubscriptionPaymentInCurrentSheet(id, _sendUiState.value.selectedTags)
-            return
-        }
-        clearActiveContactPaymentContext()
-        viewModelScope.launch {
-            refreshIncomingPaykitPaymentRequests(forceFresh = true)
-            openIncomingPaymentRequestWithTags(id, _sendUiState.value.selectedTags)
-        }
-    }
-
-    private fun retryInitialSubscriptionPaymentInCurrentSheet(
-        id: PaykitPaymentRequestId,
-        tags: ImmutableList<String>,
-    ) {
-        val walletGeneration = connectionRecovery.currentGeneration()
-        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
-        if (!_isRetryingInitialSubscriptionPayment.compareAndSet(false, true)) {
-            toast(PaykitPaymentRequestError.OperationInProgress)
-            return
-        }
-        viewModelScope.launch {
-            try {
-                if (!canPrepareSend(walletGeneration)) return@launch
-                clearActiveContactPaymentContext()
-                refreshIncomingPaykitPaymentRequests(forceFresh = true)
-                if (!canPrepareSend(walletGeneration)) return@launch
-                val request = paykitPaymentRequestRepo.pendingRequest(id) ?: run {
-                    toast(PaykitPaymentRequestError.RequestUnavailable)
-                    return@launch
-                }
-                val resolution = privatePaykitRepo.beginPaymentRequestWaitingForUpdatedList(request).getOrElse {
-                    showInitialSubscriptionPaymentFailure(request, it, walletGeneration)
-                    return@launch
-                }
-                if (!canPrepareSend(walletGeneration)) return@launch
-                if (resolution !is PublicPaykitPaymentResult.Opened) {
-                    showInitialSubscriptionPaymentFailure(
-                        request,
-                        PaykitPaymentRequestError.RequestUnavailable,
-                        walletGeneration,
-                    )
-                    return@launch
-                }
-                val scanJob = openContactPayment(
-                    paymentRequest = resolution.paymentRequest,
-                    publicKey = request.counterparty,
-                    privatePaymentContext = resolution.privatePaymentContext,
-                    incomingPaymentRequest = request,
-                    endpoints = resolution.endpoints,
-                    isInitialSubscriptionPayment = true,
-                    selectedTags = tags,
-                    walletGeneration = walletGeneration,
-                )
-                scanJob?.join()
-            } finally {
-                _isRetryingInitialSubscriptionPayment.update { false }
-            }
-        }
-    }
-
-    suspend fun dismissIncomingPaymentRequest(request: PaykitPaymentRequest): Result<Unit> {
-        if (requestedPaymentRequestId.value == request.id || request.id in _rejectingPaymentRequestIds.value) {
-            return Result.failure<Unit>(PaykitPaymentRequestError.OperationInProgress).onFailure(::toast)
-        }
-        _rejectingPaymentRequestIds.update { it + request.id }
-        return try {
-            paykitPaymentRequestRepo.dismiss(request).onFailure(::toast)
-        } finally {
-            _rejectingPaymentRequestIds.update { it - request.id }
-        }
-    }
-
-    private suspend fun createPaymentRequest(
-        draft: PaykitPaymentRequestDraft,
-        target: PaykitPaymentRequestTarget,
-    ): Result<PaykitPaymentRequestCreation> = paykitPaymentRequestRepo.propose(
-        draft = draft,
-        target = target,
-        savedPublicKeys = pubkyRepo.contacts.value.map { it.publicKey },
-    )
-
-    fun createPaymentRequest(
-        draft: PaykitPaymentRequestDraft,
-        target: PaykitPaymentRequestTarget,
-        onCreated: (PaykitPaymentRequest) -> Unit,
-    ) {
-        val sourceReceiveSheet = currentSheet.value as? Sheet.Receive
-        viewModelScope.launch {
-            createPaymentRequest(draft, target)
-                .onSuccess { creation ->
-                    val creatorIsCurrent = PubkyPublicKeyFormat.matches(
-                        creation.creatorIdentity,
-                        pubkyRepo.publicKey.value,
-                    )
-                    if (creation.wasPublishedToActiveState && creatorIsCurrent) {
-                        onCreated(creation.request)
-                    } else {
-                        if (sourceReceiveSheet != null && currentSheet.value === sourceReceiveSheet) hideSheet()
-                        toast(
-                            type = Toast.ToastType.INFO,
-                            title = context.getString(R.string.wallet__payment_request),
-                            description = context.getString(R.string.wallet__payment_request_queued_description),
-                            testTag = "PaymentRequestQueuedToast",
-                        )
-                    }
-                }
-                .onFailure {
-                    if (it is PaykitPaymentRequestError.RequestTooLong) {
-                        toast(
-                            type = Toast.ToastType.ERROR,
-                            title = context.getString(R.string.common__error),
-                            description = context.getString(R.string.wallet__payment_request_note_too_long),
-                        )
-                    } else {
-                        toast(it)
-                    }
-                }
-        }
-    }
-
     private fun handlePaymentPreparationFailure(
         error: Throwable,
-        contactPaymentContext: ContactPaymentContext?,
         isSendCurrent: Boolean = true,
     ) {
-        if (isSendCurrent && contactPaymentContext?.isInitialSubscriptionPayment == true) {
-            setSendEffect(
-                SendEffect.NavigateToError(
-                    error.toSendFailureDetails(context, _sendUiState.value.currentLightningPaymentRequest())
-                )
-            )
-        } else {
-            toast(error)
-            if (isSendCurrent) hideSheet()
-        }
-        if (contactPaymentContext?.incomingPaymentRequest != null) {
-            viewModelScope.launch {
-                refreshIncomingPaykitPaymentRequests(PaykitPaymentRequestRefreshMode.STORED, forceFresh = true)
-            }
-        }
+        toast(error)
+        if (isSendCurrent) hideSheet()
     }
 
     fun handleDeeplinkIntent(intent: Intent) {
@@ -11029,12 +5933,6 @@ class AppViewModel @Inject constructor(
         sheet is Sheet.LnurlAuth ||
         sheet is Sheet.Pin ||
         sheet is Sheet.PubkyAuth
-
-    fun discardPendingPubkyImport() {
-        viewModelScope.launch {
-            pubkyRepo.discardPendingImport()
-        }
-    }
 
     private fun processDeeplink(
         uri: Uri,
@@ -11214,40 +6112,40 @@ class AppViewModel @Inject constructor(
     private fun canShowTimedSheet() = _isAuthenticated.value && !_showForgotPinSheet.value &&
         _currentSheet.value == null &&
         sheetTransitionJob?.isActive != true &&
-        paymentRequestSheetTransitionJob?.isActive != true &&
         _transactionSheet.value == NewTransactionSheetDetails.EMPTY &&
         !showUsdtEnablePrompt &&
         !isScanPendingOrActive() &&
         !_isCriticalUpdateRequired.value
 
-    fun onAppResumed() {
+    private fun observePubkySessionConnectivity() {
         viewModelScope.launch {
-            if (pubkyRepo.sessionRestorationNeedsUpdate.value) showPaykitUpdatePrompt()
-            if (isOnline.value == ConnectivityState.CONNECTED) pubkyRepo.restoreSessionIfNeeded()
+            isOnline
+                .drop(1)
+                .filter { it == ConnectivityState.CONNECTED }
+                .collect {
+                    pubkyRepo.restoreSessionIfNeeded()
+                    if (walletRepo.walletExists()) pubkyRepo.retryDeferredSessionRestoration()
+                    republishPubkyIdentity()
+                }
         }
     }
 
-    private fun showPaykitUpdatePrompt() {
-        pubkyRepo.clearSessionRestorationNeedsUpdate()
-        toastManager.enqueue(
-            Toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.common__error),
-                description = context.getString(R.string.profile__update_required),
-                autoHide = true,
-                interruptible = false,
-            )
-        )
+    private suspend fun republishPubkyIdentity() {
+        if (pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) return
+        pubkyRepo.republishIdentityIfNeeded()
+    }
+
+    fun onAppResumed() {
+        viewModelScope.launch {
+            if (isOnline.value != ConnectivityState.CONNECTED) return@launch
+            pubkyRepo.restoreSessionIfNeeded()
+            republishPubkyIdentity()
+        }
     }
 
     fun onHomeResumed() {
         checkTimedSheets()
         hwWalletRepo.onAppForegrounded()
-        viewModelScope.launch {
-            if (isPaymentRequestPollingStopped.value) return@launch
-            refreshIncomingPaykitPaymentRequests(onlyWhileActive = true)
-            if (!isPaymentRequestPollingStopped.value) refreshPaymentRequestTargets(force = true)
-        }
     }
 
     fun onLeftHome() = timedSheetManager.onHomeScreenExited()
@@ -11294,14 +6192,6 @@ class AppViewModel @Inject constructor(
         private const val AUTH_CHECK_INITIAL_DELAY_MS = 1000L
         private const val AUTH_CHECK_SPLASH_DELAY_MS = 500L
         private const val ADDRESS_VALIDATION_DEBOUNCE_MS = 1000L
-        private const val PAYKIT_CHANNEL_USABILITY_REFRESH_DELAY_MS = 5_000L
-        private val PAYKIT_PAYMENT_REQUEST_REFRESH_INTERVAL = 10.seconds
-
-        private val PAYKIT_MAINTENANCE_INTERVALS = listOf(30.seconds, 60.seconds)
-        private val PAYKIT_PAYMENT_REQUEST_PRESENTATION_RETRY_DELAYS = List(14) { 2.seconds }
-        private val PAYKIT_PAYMENT_REQUEST_PRESENTATION_RETRY_INTERVAL = 120.seconds
-        private val PUBLIC_PAYKIT_SYNC_DEBOUNCE = 1.seconds
-        private val PUBLIC_PAYKIT_BOLT11_REFRESH_WINDOW = 30.minutes
 
         /** Longest wait for the saved Pubky session before a sign-in link fails. */
         internal val PUBKY_AUTH_DEEPLINK_TIMEOUT = 60.seconds
@@ -11343,7 +6233,6 @@ private enum class ScanSource(val label: String) {
 private data class ScheduledScan(
     val job: Job,
     val normalizedInput: String,
-    val contactPaymentContext: ContactPaymentContext?,
     val mustComplete: Boolean,
     val walletGeneration: Long?,
 )
@@ -11353,7 +6242,6 @@ private data class DeferredScan(
     val data: String,
     val startDelay: Duration,
     val routePubkyKeys: Boolean,
-    val contactPaymentContext: ContactPaymentContext?,
     val allowPubkyAuth: Boolean,
     val suppressQuickPay: Boolean,
     val walletGeneration: Long?,
@@ -11516,13 +6404,6 @@ data class PaykitRouteUi(
     val lnurl: LnurlParams.LnurlPay? = null,
 )
 
-private enum class PaykitRouteOutcome { Direct, Leg, Refused, Stale, SwapFallback }
-
-private fun PaykitEndpoint.isOnchain(): Boolean = MethodId.fromRawValue(methodId)?.isOnchain == true
-
-private fun LnurlParams.LnurlPay.accepts(amount: ULong): Boolean =
-    amount in data.minSendableSat()..data.maxSendableSat()
-
 @Immutable
 data class OnchainFeeUi(
     val rate: FeeRate = FeeRate.fromSpeed(TransactionSpeed.default()),
@@ -11624,66 +6505,12 @@ data class SendFundingOption(
     val isConnected: Boolean = false,
 )
 
-data class ContactPaymentContext(
-    val publicKey: String,
-    val privatePaymentContext: PrivatePaykitPaymentContext? = null,
-    val incomingPaymentRequest: PaykitPaymentRequest? = null,
-    val isInitialSubscriptionPayment: Boolean = false,
-    val selectedTags: ImmutableList<String> = persistentListOf(),
-    val endpoints: List<Endpoint> = emptyList(),
-) {
-    fun initialUsdtSubscriptionPayment(at: Instant): PaykitRequestPayment? {
-        val request = incomingPaymentRequest ?: return null
-        if (!isInitialSubscriptionPayment || request.billingPeriod == null || request.isExpired(at)) return null
-        if (request.acceptedPaymentEndpointIdentifiers.toSet() != setOf(MethodId.UsdtArbitrum.rawValue) ||
-            endpoints.isEmpty() || endpoints.any { it.methodId != MethodId.UsdtArbitrum }
-        ) {
-            return null
-        }
-        val unchangedAmount = when (request.amount.asset) {
-            PaykitAsset.USDT -> request.pricing.conversion == null
-            PaykitAsset.USD -> {
-                val rates = (request.pricing.conversion as? PaymentConversion.Fixed)?.rates.orEmpty()
-                val rate = rates.firstOrNull { it.asset == "usdt-arbitrum" } ?: rates.firstOrNull { it.asset == "usdt" }
-                rate?.value?.toBigDecimalOrNull()?.compareTo(BigDecimal.ONE) == 0
-            }
-            else -> false
-        }
-        if (!unchangedAmount) return null
-        return runCatching { request.payment(MethodId.UsdtArbitrum, at) }.getOrNull()?.takeIf { it.isValid(at) }
-    }
-}
-
-private data class PaymentProofPreparation(
-    val endpointIdentifier: String,
-    val appId: String,
-    val kind: PaykitPaymentProofKind,
-)
-
-private data class PaymentRequestPreparation(
-    val request: PaykitPaymentRequest,
-    val identity: String,
-    val generation: Long,
-) {
-    val sheet = Sheet.Send(SendRoute.Confirm, preparingRequest = request)
-}
-
-private data class PaykitContactSyncState(
-    val publicKey: String?,
-    val contactKeys: Set<String>,
-    val contactsLoaded: Boolean,
-    val isPaykitEnabled: Boolean,
-    val areAllowancesEnabled: Boolean,
-)
-
 sealed class SendEffect {
     data class PopBack(val route: SendRoute) : SendEffect()
     data object NavigateToAddress : SendEffect()
     data object NavigateToAmount : SendEffect()
     data object NavigateToScan : SendEffect()
     data object NavigateToConfirm : SendEffect()
-    data object NavigateToUsdtReview : SendEffect()
-    data class ShowPaykitConfirmation(val route: SendRoute) : SendEffect()
     data object NavigateToHardwareSign : SendEffect()
     data object NavigateToWithdrawConfirm : SendEffect()
     data object NavigateToWithdrawError : SendEffect()
@@ -11691,7 +6518,6 @@ sealed class SendEffect {
     data object NavigateToQuickPay : SendEffect()
     data object NavigateToFee : SendEffect()
     data object NavigateToFeeCustom : SendEffect()
-    data object NavigateToContacts : SendEffect()
     data object NavigateToComingSoon : SendEffect()
     data object PaymentSuccess : SendEffect()
     data class NavigateToError(
@@ -11744,8 +6570,6 @@ sealed interface SendEvent {
     data class CommentChange(val value: String) : SendEvent
 
     data object SwipeToPay : SendEvent
-    data object StartInitialSubscriptionPayment : SendEvent
-    data object CancelInitialSubscriptionPayment : SendEvent
     data object SpeedAndFee : SendEvent
     data object PaymentMethodSwitch : SendEvent
     data class PaymentMethodSelect(val source: SendFundingSource) : SendEvent
@@ -11790,20 +6614,7 @@ private class PreparedFeeReviewCancelledError(val isNotified: Boolean = false, v
  */
 private val PREPARED_FEE_REVIEW_TIMEOUT = 2.minutes
 
-private data class SwapRoutedPayment(
-    val payment: PubkySwapRoutePayment,
-    val holdPaymentHash: String,
-    val tagsSaved: Boolean,
-    val contactPaymentContext: ContactPaymentContext?,
-    val allowanceAttemptId: String?,
-    val sendSession: Long,
-)
-
-private data class CommittedSwap(
-    val sendSession: Long,
-    val holdPaymentHash: String,
-    val deliveredSat: ULong,
-)
+private class PaykitRequestRetryUnavailableError : AppError("Paykit request payments are unavailable")
 
 private class LightningPaymentFailedError(
     val reason: PaymentFailureReason?,
@@ -11834,41 +6645,3 @@ data class QuickPayRequest(
     val lockGeneration: Long,
 )
 // endregion
-
-internal fun resolvePastedPubkyRoute(
-    input: String,
-    ownPublicKey: String?,
-    contacts: List<PubkyProfile>,
-    isPaykitEnabled: Boolean = true,
-): Routes? {
-    if (!isPaykitEnabled) return null
-
-    val normalizedKey = PubkyPublicKeyFormat.canonicalized(input) ?: return null
-
-    if (PubkyPublicKeyFormat.matches(normalizedKey, ownPublicKey)) {
-        return Routes.Profile
-    }
-
-    if (contacts.any { PubkyPublicKeyFormat.matches(it.publicKey, normalizedKey) }) {
-        return Routes.ContactDetail(normalizedKey)
-    }
-
-    return Routes.AddContact(normalizedKey)
-}
-
-/**
- * One "Allowance Added" description for every offer accepted at once, or null when there is none; [formatNames] joins
- * several names as the locale lists them.
- */
-internal fun allowanceOffersAcceptedDescription(
-    names: List<String>,
-    single: String,
-    several: String,
-    formatNames: (List<String>) -> String,
-): String? {
-    return when (names.size) {
-        0 -> null
-        1 -> single.replace("{name}", names.single())
-        else -> several.replace("{names}", formatNames(names))
-    }
-}

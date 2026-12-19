@@ -25,12 +25,17 @@ class NativeReleaseConfigTest {
     }
 
     @Test
-    fun `release build resolves Paykit symbol archive`() {
+    fun `release build skips Paykit symbol archive until Paykit publishes one`() {
         val buildFile = repoRoot.resolve("app/build.gradle.kts").readText()
+        val symbolsScript = repoRoot.resolve("scripts/create-native-debug-symbols.sh").readText()
 
-        assertTrue(
+        assertFalse(
             buildFile.contains("nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())"),
-            "Release builds must resolve the Paykit native debug symbols classifier.",
+            "Paykit 0.2.0-rc1 publishes no native debug symbols classifier, so release builds must not resolve one.",
+        )
+        assertFalse(
+            symbolsScript.contains("libpaykit.so"),
+            "Paykit 0.2.0-rc1 publishes no native debug symbols, so the release archive must not require libpaykit.so.",
         )
     }
 
@@ -113,7 +118,7 @@ class NativeReleaseConfigTest {
         )
         assertTrue(
             symbolsScript.contains(
-                """required_libs="libbitkitcore.so libldk_node.so libpaykit.so libvss_rust_client_ffi.so"""",
+                """required_libs="libbitkitcore.so libldk_node.so libvss_rust_client_ffi.so"""",
             ),
             "Native debug symbols script must validate release-critical native libraries.",
         )

@@ -1,7 +1,7 @@
 package to.bitkit.data.sharedpubky
 
+import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import to.bitkit.models.PubkyPublicKeyFormat
-import to.bitkit.services.PaykitSdkService
 
 private const val PUBKY_PREFIX = "pubky"
 private val SECRET_KEY_PATTERN = Regex("[0-9a-f]{64}")
@@ -34,7 +34,7 @@ object SharedPubkyContract {
     fun isValidSecret(
         secretKeyHex: String,
         pubky: String,
-        derivePublicKey: (String) -> String = PaykitSdkService::publicKeyFromSecret,
+        derivePublicKey: (String) -> String = ::pubkyPublicKeyFromSecret,
     ): Boolean = PubkyPublicKeyFormat.matches(pubkyFromSecret(secretKeyHex, derivePublicKey), pubky)
 
     internal fun pubkyFromSecret(

@@ -1,0 +1,175 @@
+package to.bitkit.data.paykit
+
+import android.database.sqlite.SQLiteDatabase
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.StoreWrite
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PaykitWalletStoreTest {
+    companion object {
+        private const val NAMESPACE = "paykit-test"
+    }
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val owner = byteArrayOf(1)
+    private val otherOwner = byteArrayOf(2)
+
+    @Test
+    fun `committed writes read back in key order`() {
+        val sut = newStore()
+        assertTrue(sut.acquire(NAMESPACE, owner))
+
+        assertTrue(
+            sut.commitIf(
+                NAMESPACE,
+                owner,
+                listOf(put("b/2", "two"), put("a/1", "one"), put("b/1", "one-b"), put("b/3", "three")),
+            ),
+        )
+
+        assertContentEquals("one".encodeToByteArray(), sut.get(NAMESPACE, key("a/1")))
+        assertNull(sut.get(NAMESPACE, key("a/2")))
+        assertNull(sut.get("other", key("a/1")))
+        val scanned = sut.scan(NAMESPACE, key("b/"), after = key("b/1"), limit = 1u)
+        assertEquals(listOf("b/2"), scanned.map { it.key.decodeToString() })
+        val all = sut.scan(NAMESPACE, key("b/"), null, 10u)
+        assertEquals(listOf("b/1", "b/2", "b/3"), all.map { it.key.decodeToString() })
+    }
+
+    @Test
+    fun `a scan without a start key includes the empty key`() {
+        val sut = newStore()
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(StoreWrite.Put(ByteArray(0), "root".encodeToByteArray()), put("a", "1")))
+
+        val all = sut.scan(NAMESPACE, ByteArray(0), null, 10u)
+        assertEquals(listOf("", "a"), all.map { it.key.decodeToString() })
+        assertEquals(listOf("a"), sut.scan(NAMESPACE, ByteArray(0), ByteArray(0), 10u).map { it.key.decodeToString() })
+    }
+
+    @Test
+    fun `deletes remove one key or a prefix`() {
+        val sut = newStore()
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a/1", "1"), put("a/2", "2"), put("b/1", "3")))
+
+        sut.commitIf(NAMESPACE, owner, listOf(StoreWrite.Delete(key("b/1")), StoreWrite.DeletePrefix(key("a/"))))
+
+        assertTrue(sut.scan(NAMESPACE, ByteArray(0), null, 10u).isEmpty())
+    }
+
+    @Test
+    fun `one writer per namespace across handles until it releases`() {
+        val sut = newStore()
+        val other = newStore()
+        assertTrue(sut.acquire(NAMESPACE, owner))
+
+        assertFalse(other.acquire(NAMESPACE, otherOwner))
+        assertFalse(sut.acquire(NAMESPACE, otherOwner))
+        assertFalse(sut.commitIf(NAMESPACE, otherOwner, listOf(put("a", "x"))))
+        assertNull(sut.get(NAMESPACE, key("a")))
+
+        sut.release(NAMESPACE, otherOwner)
+        assertFalse(other.acquire(NAMESPACE, otherOwner))
+        sut.release(NAMESPACE, owner)
+        assertTrue(other.acquire(NAMESPACE, otherOwner))
+    }
+
+    @Test
+    fun `a value that does not open with this device's key reads as corrupt`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+
+        val elsewhere = PaykitWalletStore(directory, FakeCipher(mask = 0x5A))
+
+        assertFailsWith<StorageException.Corrupt> { elsewhere.get(NAMESPACE, key("a")) }
+    }
+
+    @Test
+    fun `a value moved to another namespace reads as corrupt`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        SQLiteDatabase.openDatabase(File(directory, "paykit.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE entries SET namespace = 'other'")
+        }
+
+        assertFailsWith<StorageException.Corrupt> { newStore(directory).get("other", key("a")) }
+    }
+
+    @Test
+    fun `a Keystore that fails to open a value reads as unavailable, not corrupt`() {
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(tempFolder.newFolder(), cipher)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        cipher.openError = ProviderException("keystore busy")
+
+        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
+    }
+
+    @Test
+    fun `a namespace too long for a file name still gets one writer`() {
+        val sut = newStore()
+
+        assertTrue(sut.acquire("n".repeat(300), owner))
+    }
+
+    @Test
+    fun `delete removes the store and its key`() {
+        val cipher = FakeCipher()
+        val sut = PaykitWalletStore(tempFolder.newFolder(), cipher)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+        assertTrue(sut.exists)
+
+        sut.delete()
+
+        assertFalse(sut.exists)
+        assertTrue(cipher.forgotten)
+        assertNull(sut.get(NAMESPACE, key("a")))
+    }
+
+    private fun newStore(directory: File = tempFolder.root) = PaykitWalletStore(directory, FakeCipher())
+
+    private fun key(value: String) = value.encodeToByteArray()
+
+    private fun put(key: String, value: String) = StoreWrite.Put(key(key), value.encodeToByteArray())
+
+    private class FakeCipher(private val mask: Int = 0x33) : PaykitStoreCipher {
+        var forgotten = false
+
+        override fun seal(data: ByteArray) = byteArrayOf(mask.toByte()) + data.map { (it.toInt() xor mask).toByte() }
+
+        var openError: Throwable? = null
+
+        override fun open(data: ByteArray): ByteArray {
+            openError?.let { throw it }
+            if (data.first().toInt() != mask) throw AEADBadTagException()
+            return data.drop(1).map { (it.toInt() xor mask).toByte() }.toByteArray()
+        }
+
+        override fun forget() = run { forgotten = true }
+    }
+}

@@ -4,8 +4,10 @@ import com.synonym.bitkitcore.UsdtException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import to.bitkit.di.json
-import to.bitkit.models.PaykitUsdtStateBackup
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -13,8 +15,14 @@ import java.util.Locale
 data class UsdtRecoveryBackupV1(
     val version: Int,
     val usdtWallet: String,
-    val paykitUsdtState: PaykitUsdtStateBackup,
+    /** Paykit v0.1's USDT payments, now always empty: 3.2.0 reads the field as required, so it is still written. */
+    val paykitUsdtState: JsonObject = EMPTY_PAYKIT_USDT_STATE,
 )
+
+private val EMPTY_PAYKIT_USDT_STATE = buildJsonObject {
+    put("attempts", JsonArray(emptyList()))
+    put("receipts", JsonArray(emptyList()))
+}
 
 /**
  * Immutable encrypted VSS records preserve concurrent writers' signed operations. Retrying a lost
@@ -38,8 +46,8 @@ class UsdtRecoveryBackupStore(
         get = { key -> client.getObject(key).getOrThrow()?.value },
     )
 
-    suspend fun persist(snapshot: String, paymentState: PaykitUsdtStateBackup) {
-        val data = json.encodeToString(UsdtRecoveryBackupV1(1, snapshot, paymentState)).encodeToByteArray()
+    suspend fun persist(snapshot: String) {
+        val data = json.encodeToString(UsdtRecoveryBackupV1(1, snapshot)).encodeToByteArray()
         put(recoveryKey(data), data)
     }
 
@@ -53,19 +61,10 @@ class UsdtRecoveryBackupStore(
         }
     }
 
-    suspend fun restore(
-        legacyWallet: String?,
-        legacyPaymentState: PaykitUsdtStateBackup?,
-        restoreWallet: suspend (String) -> Unit,
-        restorePayments: suspend (PaykitUsdtStateBackup) -> Unit,
-    ) {
+    suspend fun restore(legacyWallet: String?, restoreWallet: suspend (String) -> Unit) {
         val records = snapshots()
         legacyWallet?.let { restoreWallet(it) }
-        legacyPaymentState?.let { restorePayments(it) }
-        for (record in records) {
-            restoreWallet(record.usdtWallet)
-            restorePayments(record.paykitUsdtState)
-        }
+        records.forEach { restoreWallet(it.usdtWallet) }
     }
 
     private fun recoveryKey(data: ByteArray) = VERSION_PREFIX + MessageDigest.getInstance("SHA-256").digest(data)

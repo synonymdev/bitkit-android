@@ -7,11 +7,9 @@ import androidx.datastore.dataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerialName
@@ -19,7 +17,6 @@ import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.SettingsSerializer
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
@@ -50,17 +47,13 @@ class SettingsStore @Inject constructor(
     private val localStore = context.localSettingsDataStore
 
     val data: Flow<SettingsData> = store.data
-    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
 
-    /** Only the Dev Settings switch stores a value, and it counts only while dev mode is on. */
-    val areAllowancesEnabled: Flow<Boolean> = combine(
-        store.data.map { it.isDevModeEnabled },
-        localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
-    ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
+    /** Always on: the Dev Settings switch is gone, so an off it stored on 3.2.0 no longer hides Pubky identity. */
+    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { true }
+
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
-    val subscriptionClockOffsetDays: Flow<Int> = localStore.data.map { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] ?: 0 }
 
     @Volatile
     var restoredMonitoredTypesFromBackup: Boolean = false
@@ -121,22 +114,10 @@ class SettingsStore @Inject constructor(
         return firstHide
     }
 
-    suspend fun setIsPaykitEnabled(value: Boolean) {
-        localStore.edit { it[PAYKIT_ENABLED_KEY] = value }
-    }
-
-    suspend fun setAreAllowancesEnabled(value: Boolean) {
-        localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
-    }
-
     internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
 
     suspend fun setPubkyProfileSetupPending(value: Boolean) {
         localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
-    }
-
-    suspend fun setSubscriptionClockOffsetDays(days: Int) {
-        localStore.edit { it[SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY] = days }
     }
 
     suspend fun addLastUsedTag(newTag: String) {
@@ -174,9 +155,7 @@ class SettingsStore @Inject constructor(
         private const val TAG = "SettingsStore"
         private const val MAX_LAST_USED_TAGS = 10
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
-        private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
-        private val SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY = intPreferencesKey("subscription_clock_offset_days")
     }
 }
 
@@ -370,10 +349,6 @@ fun SettingsData.hasPublicPaykitPublicationState(): Boolean =
         publicPaykitBolt11.isNotBlank() ||
         publicPaykitBolt11PaymentHash.isNotBlank() ||
         publicPaykitBolt11ExpiresAtMillis > 0L
-
-fun SettingsData.hasPaykitState(): Boolean =
-    hasPublicPaykitPublicationState() ||
-        sharesPrivatePaykitEndpoints
 
 fun SettingsData.paykitDisabled(markPublicCleanupPending: Boolean = false) = copy(
     hasConfirmedPublicPaykitEndpoints = false,

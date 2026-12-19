@@ -1,11 +1,9 @@
 package to.bitkit.ui.screens.profile
 
 import android.content.Context
-import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
@@ -22,7 +20,6 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
@@ -38,7 +35,6 @@ import kotlin.test.assertTrue
 class ProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val privatePaykitRepo: PrivatePaykitRepo = mock()
 
     @Test
     fun `saved public profile is shown without enabling edits while restoration waits`() = test {
@@ -85,20 +81,6 @@ class ProfileViewModelTest : BaseUnitTest() {
             sut.loadProfile()
             advanceUntilIdle()
             assertTrue(expectMostRecentItem().canEdit)
-        }
-    }
-
-    @Test
-    fun `profile shows the update reason while restoration needs an update`() = test {
-        val needsUpdate = MutableStateFlow(true)
-        val sut = createSut(publicKey = null, restorationNeedsUpdate = needsUpdate)
-        sut.uiState.test {
-            advanceUntilIdle()
-            assertTrue(expectMostRecentItem().needsUpdate)
-
-            needsUpdate.value = false
-            advanceUntilIdle()
-            assertFalse(expectMostRecentItem().needsUpdate)
         }
     }
 
@@ -248,57 +230,6 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `disconnect finishes private cleanup after the screen is closed`() = test {
-        val sut = createSut()
-        val forget = CompletableDeferred<Result<Boolean>>()
-        whenever(pubkyRepo.forgetUnrestoredIdentity()).doSuspendableAnswer { forget.await() }
-        advanceUntilIdle()
-
-        sut.signOut()
-        advanceUntilIdle()
-        sut.viewModelScope.cancel()
-        forget.complete(Result.success(true))
-        advanceUntilIdle()
-
-        verify(privatePaykitRepo).closeAndClear()
-        verify(pubkyRepo, never()).signOut()
-    }
-
-    @Test
-    fun `disconnect forgets unrestored identity without remote cleanup`() = test {
-        val sut = createSut()
-        whenever(pubkyRepo.forgetUnrestoredIdentity()).thenReturn(Result.success(true))
-        whenever(privatePaykitRepo.removePublishedEndpointsForCleanup(any()))
-            .thenReturn(Result.failure(AppError("No session")))
-        advanceUntilIdle()
-
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-            assertEquals(ProfileEffect.SignedOut, awaitItem())
-        }
-
-        assertFalse(sut.uiState.value.isSigningOut)
-        verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
-        verify(pubkyRepo, never()).signOut()
-        verify(privatePaykitRepo).closeAndClear()
-    }
-
-    @Test
-    fun `failed local disconnect preserves private state`() = test {
-        val sut = createSut()
-        whenever(pubkyRepo.forgetUnrestoredIdentity()).thenReturn(Result.failure(AppError("Storage failed")))
-        advanceUntilIdle()
-
-        sut.signOut()
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isSigningOut)
-        verify(privatePaykitRepo, never()).closeAndClear()
-        verify(pubkyRepo, never()).signOut()
-    }
-
-    @Test
     fun `profile retry stays loading until session and profile are available`() = test {
         val sut = createSut()
         advanceUntilIdle()
@@ -347,80 +278,6 @@ class ProfileViewModelTest : BaseUnitTest() {
 
         assertNull(sut.uiState.value.profile)
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), any(), any())
-    }
-
-    @Test
-    fun `signOut marks profile recovery before signing out`() = test {
-        whenever(pubkyRepo.signOut()).thenReturn(Result.success(Unit))
-        val sut = createSut()
-        advanceUntilIdle()
-
-        sut.effects.test {
-            sut.signOut()
-            advanceUntilIdle()
-
-            assertEquals(ProfileEffect.SignedOut, awaitItem())
-        }
-        inOrder(privatePaykitRepo, pubkyRepo).apply {
-            verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
-            verify(pubkyRepo).signOut()
-            verify(privatePaykitRepo).closeAndClear()
-        }
-    }
-
-    @Test
-    fun `signOut stops when private cleanup fails`() = test {
-        val sut = createSut()
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }
-            .thenReturn(Result.failure(ProfileTestAppError("cleanup failed")))
-        advanceUntilIdle()
-
-        sut.signOut()
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isSigningOut)
-        verify(pubkyRepo, never()).signOut()
-        verify(privatePaykitRepo, never()).closeAndClear()
-    }
-
-    @Test
-    fun `signOut preserves local Paykit state when Pubky sign out fails`() = test {
-        val sut = createSut()
-        whenever(pubkyRepo.signOut()).thenReturn(Result.failure(ProfileTestAppError("sign out failed")))
-        advanceUntilIdle()
-
-        sut.signOut()
-        advanceUntilIdle()
-
-        verify(privatePaykitRepo, never()).closeAndClear()
-    }
-
-    @Test
-    fun `addTag saves the updated profile and closes the sheet`() = test {
-        val profile = createProfile()
-        val sut = createSut(profile)
-        val editBase = ProfileEditBase(profile, "revision", tagsUnread = true)
-        whenever(pubkyRepo.profileEditBase()).thenReturn(editBase)
-        advanceUntilIdle()
-
-        sut.uiState.test {
-            var state = awaitItem()
-            while (state.profile == null) state = awaitItem()
-            sut.showAddTagSheet()
-            assertTrue(awaitItem().showAddTagSheet)
-
-            sut.addTag("Bitcoin")
-            assertFalse(awaitItem().showAddTagSheet)
-        }
-        advanceUntilIdle()
-        verify(pubkyRepo).saveProfile(
-            name = "Alice",
-            bio = "Builder",
-            links = listOf(PubkyProfileLink("Website", "https://example.com")),
-            tags = listOf("Founder", "Bitcoin"),
-            imageUrl = "https://example.com/avatar.png",
-            editBase = editBase,
-        )
     }
 
     @Test
@@ -533,7 +390,6 @@ class ProfileViewModelTest : BaseUnitTest() {
         isLoadingFlow: MutableStateFlow<Boolean> = MutableStateFlow(isLoading),
         isRestoringFlow: MutableStateFlow<Boolean> = MutableStateFlow(false),
         cachedProfile: PubkyCachedProfile? = null,
-        restorationNeedsUpdate: MutableStateFlow<Boolean> = MutableStateFlow(false),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
     ): ProfileViewModel {
@@ -546,19 +402,14 @@ class ProfileViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.isLoadingProfile).thenReturn(isLoadingFlow)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringFlow)
         whenever(pubkyRepo.cachedProfile).thenReturn(MutableStateFlow(cachedProfile))
-        whenever(pubkyRepo.restorationNeedsUpdate).thenReturn(restorationNeedsUpdate)
         whenever { pubkyRepo.restoreSessionIfNeeded() }.doSuspendableAnswer { onRestore() }
         whenever { pubkyRepo.loadProfile() }.thenAnswer { onLoadProfile() }
         whenever { pubkyRepo.signOut() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.saveProfile(any(), any(), any(), any(), any(), any()) }.thenReturn(Result.success(Unit))
-        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }
-            .thenReturn(Result.success(Unit))
-        whenever { privatePaykitRepo.closeAndClear() }.thenReturn(Result.success(Unit))
 
         return ProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            privatePaykitRepo = privatePaykitRepo,
         )
     }
 

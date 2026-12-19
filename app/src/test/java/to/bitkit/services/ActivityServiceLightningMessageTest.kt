@@ -171,7 +171,6 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         cacheStore = cacheStore,
         lightningService = lightningService,
         settingsStore = mock(),
-        privatePaykitContactResolver = mock(),
     )
 
     private fun sent(

@@ -1,0 +1,105 @@
+package to.bitkit.services.paykit
+
+import com.synonym.bitkitcore.PubkyException
+import com.synonym.bitkitcore.fetchPubkyFileBounded
+import com.synonym.bitkitcore.pubkyPublicKeyFromBytes
+import com.synonym.bitkitcore.pubkySessionDelete
+import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionPut
+import com.synonym.paykit.HomeserverException
+import com.synonym.paykit.WalletHomeserver
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyPublicKeyFormat
+
+/**
+ * Paykit v0.2's `WalletHomeserver` on the app's one Pubky grant session, read at each call and never restored here.
+ * The signed-in identity's files go through that session; other identities' `/pub/` files are read publicly by their
+ * `pubky://` address.
+ *
+ * Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
+ */
+class PaykitHomeserver(
+    private val sessionSecret: (publicKey: String) -> String?,
+) : WalletHomeserver {
+    companion object {
+        /** Largest file Paykit reads from a homeserver. */
+        const val MAX_READ_BYTES: ULong = 5_242_880uL
+
+        fun readError(error: Throwable): HomeserverException = when (error) {
+            is HomeserverException -> error
+            is PubkyException -> when (error) {
+                is PubkyException.Identity, is PubkyException.AuthFailed, is PubkyException.Refused ->
+                    HomeserverException.Refused()
+
+                // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
+                is PubkyException.InvalidInput if error.isOverReadLimit() ->
+                    HomeserverException.TooLarge(MAX_READ_BYTES)
+
+                is PubkyException.InvalidInput -> HomeserverException.Refused()
+                is PubkyException.ConcurrentUpdate, is PubkyException.FetchFailed,
+                is PubkyException.InvalidCapabilities, is PubkyException.KeyException,
+                is PubkyException.NoActiveFlow, is PubkyException.ProfileNotFound,
+                is PubkyException.ProfileParseFailed, is PubkyException.ResolutionFailed,
+                is PubkyException.SignupCodeRejected, is PubkyException.Transport,
+                is PubkyException.WriteFailed,
+                -> HomeserverException.Unavailable()
+            }
+
+            else -> HomeserverException.Unavailable()
+        }
+
+        /** Only a refusal proves the write did not take effect; anything else may have applied. */
+        fun writeError(error: Throwable): HomeserverException = when (error) {
+            is HomeserverException -> error
+            is PubkyException -> when (error) {
+                is PubkyException.Identity, is PubkyException.AuthFailed, is PubkyException.Refused ->
+                    HomeserverException.Refused()
+
+                is PubkyException.ConcurrentUpdate, is PubkyException.FetchFailed,
+                is PubkyException.InvalidCapabilities, is PubkyException.InvalidInput,
+                is PubkyException.KeyException, is PubkyException.NoActiveFlow,
+                is PubkyException.ProfileNotFound, is PubkyException.ProfileParseFailed,
+                is PubkyException.ResolutionFailed, is PubkyException.SignupCodeRejected,
+                is PubkyException.Transport, is PubkyException.WriteFailed,
+                -> HomeserverException.Timeout()
+            }
+
+            else -> HomeserverException.Timeout()
+        }
+
+        /** A delete the homeserver answered 404: the file is already gone, which is what the delete asked for. */
+        fun isMissingFile(error: Throwable): Boolean =
+            error is PubkyException.WriteFailed && "responded with an error: 404 " in error.reason
+
+        private fun PubkyException.InvalidInput.isOverReadLimit() = " exceeds " in reason && reason.endsWith(" bytes")
+
+        private fun publicKey(identity: ByteArray): String =
+            runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Refused() }
+    }
+
+    override suspend fun get(identity: ByteArray, path: String): ByteArray? {
+        val publicKey = publicKey(identity)
+        return runSuspendCatching {
+            sessionSecret(publicKey)?.let { return@runSuspendCatching pubkySessionGet(it, path, MAX_READ_BYTES) }
+            if (!path.startsWith("/pub/")) throw HomeserverException.Refused()
+            val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
+                ?: throw HomeserverException.Refused()
+            fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES)
+        }.getOrElse { throw readError(it) }
+    }
+
+    override suspend fun put(identity: ByteArray, path: String, bytes: ByteArray) {
+        val secret = ownSessionSecret(identity)
+        runSuspendCatching { pubkySessionPut(secret, path, bytes) }.onFailure { throw writeError(it) }
+    }
+
+    override suspend fun delete(identity: ByteArray, path: String) {
+        val secret = ownSessionSecret(identity)
+        runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
+            if (!isMissingFile(it)) throw writeError(it)
+        }
+    }
+
+    private fun ownSessionSecret(identity: ByteArray): String =
+        sessionSecret(publicKey(identity)) ?: throw HomeserverException.Refused()
+}

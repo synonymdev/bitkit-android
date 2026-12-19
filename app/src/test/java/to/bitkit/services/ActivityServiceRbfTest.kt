@@ -40,7 +40,7 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     private val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
     private val cache = mock<CacheStore>()
     private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock()) }
+    private val sut by lazy { ActivityService(mock(), cache, lightning, mock()) }
     private val genericWrites = mutableListOf<String>()
 
     @Test

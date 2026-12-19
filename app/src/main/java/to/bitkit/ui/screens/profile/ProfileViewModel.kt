@@ -29,7 +29,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -40,7 +39,6 @@ import kotlin.time.Duration.Companion.seconds
 class ProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
-    private val privatePaykitRepo: PrivatePaykitRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "ProfileViewModel"
@@ -68,9 +66,8 @@ class ProfileViewModel @Inject constructor(
         _isSigningOut,
         _showAddTagSheet,
         _copiedPublicKey,
-        pubkyRepo.restorationNeedsUpdate,
-    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, needsUpdate ->
-        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, needsUpdate)
+    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey ->
+        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey)
     }
 
     init {
@@ -93,7 +90,7 @@ class ProfileViewModel @Inject constructor(
             publicKey = pubkyRepo.publicKey.value,
             isLoading = pubkyRepo.isLoadingProfile.value || pubkyRepo.isRestoringSession.value || _isRefreshing.value,
             cachedProfile = pubkyRepo.cachedProfile.value,
-            controls = ProfileControls(needsUpdate = pubkyRepo.restorationNeedsUpdate.value),
+            controls = ProfileControls(),
         ),
     )
 
@@ -166,10 +163,8 @@ class ProfileViewModel @Inject constructor(
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
                         if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            privatePaykitRepo.removePublishedEndpointsForCleanup(TAG).getOrThrow()
                             pubkyRepo.signOut().getOrThrow()
                         }
-                        privatePaykitRepo.closeAndClear()
                     }
                 }
                 if (result.isSuccess) {
@@ -219,7 +214,6 @@ class ProfileViewModel @Inject constructor(
         isSigningOut = controls.isSigningOut,
         showAddTagSheet = controls.showAddTagSheet,
         copiedPublicKey = controls.copiedPublicKey,
-        needsUpdate = controls.needsUpdate,
     )
 
     private fun updateTags(
@@ -269,7 +263,6 @@ data class ProfileUiState(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
-    val needsUpdate: Boolean = false,
 )
 
 private data class ProfileControls(
@@ -277,7 +270,6 @@ private data class ProfileControls(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
-    val needsUpdate: Boolean = false,
 )
 
 sealed interface ProfileEffect {

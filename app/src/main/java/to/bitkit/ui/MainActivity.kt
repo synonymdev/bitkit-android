@@ -52,7 +52,6 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.nfc.NfcRepeatGuard
 import to.bitkit.repositories.HwWalletRepo
-import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
@@ -334,13 +333,6 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(EXTRA_SPARK_EXIT)
             appViewModel.onSparkExitNotificationTapped()
         }
-        if (intent.getBooleanExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE, false)) {
-            intent.removeExtra(EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE)
-            appViewModel.onPaykitSubscriptionNotificationTapped(
-                payerIdentity = intent.getStringExtra(EXTRA_PAYKIT_PAYER_IDENTITY),
-                requestId = intent.paykitPaymentRequestId(),
-            )
-        }
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             handleUsbAttachIntent(intent)
             return
@@ -355,18 +347,6 @@ class MainActivity : FragmentActivity() {
         if (ScreenDeepLinks.detachScreenUri(intent)) {
             setIntent(intent)
         }
-    }
-
-    private fun Intent.paykitPaymentRequestId(): PaykitPaymentRequestId? {
-        val requestId = getStringExtra(EXTRA_PAYKIT_PAYMENT_REQUEST_ID) ?: return null
-        val counterparty = getStringExtra(EXTRA_PAYKIT_COUNTERPARTY) ?: return null
-        val billingPeriodStartsAt = getStringExtra(EXTRA_PAYKIT_BILLING_PERIOD_STARTS_AT) ?: return null
-
-        return PaykitPaymentRequestId(
-            paymentRequestId = requestId,
-            counterparty = counterparty,
-            billingPeriodStartsAt = billingPeriodStartsAt,
-        )
     }
 
     /**
