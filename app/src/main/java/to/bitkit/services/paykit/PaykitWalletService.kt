@@ -293,6 +293,12 @@ class PaykitWalletService @Inject constructor(
     /** Whether the wallet is open, so its contacts can be read. */
     val isOpen: StateFlow<Boolean> = _isOpen.asStateFlow()
 
+    private val opens = AtomicLong(0L)
+    private val _openToken = MutableStateFlow(0L)
+
+    /** Names the open wallet: a new number at each open, 0 while closed. */
+    val openToken: StateFlow<Long> = _openToken.asStateFlow()
+
     /** Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. */
     suspend fun start(): Unit = start(takeoverConsent = null)
 
@@ -318,12 +324,13 @@ class PaykitWalletService @Inject constructor(
     /** How many starts are opening the wallet; while any is, its contacts are not read yet. */
     val startsInProgress: StateFlow<Int> = startsUnderway.asStateFlow()
 
-    // An open counts as a start until its contacts are read, so no screen shows none while Ring contacts move first.
-    private val contactsUnread = AtomicBoolean(false)
+    // The open that counts as a start until its contacts are read, 0 for none, so no screen shows none while Ring
+    // contacts move first.
+    private val unreadOpen = AtomicLong(0L)
 
-    /** Ends the start an open counts until [PubkyRepo] has read the contacts of the wallet it opened. */
-    fun markContactsRead() {
-        if (contactsUnread.compareAndSet(true, false)) startsUnderway.update { it - 1 }
+    /** Ends the start [open] counts until [PubkyRepo] has read its contacts; a closed or later open keeps its own. */
+    fun markContactsRead(open: Long) {
+        if (open != 0L && unreadOpen.compareAndSet(open, 0L)) startsUnderway.update { it - 1 }
     }
 
     @VisibleForTesting
@@ -457,11 +464,13 @@ class PaykitWalletService @Inject constructor(
         nativeWallet = wallet
         // Opened all the same, by the yes or by a start that needed none: nothing is left to ask.
         _signerTakeoverNeeded.update { false }
-        if (contactsUnread.compareAndSet(false, true)) startsUnderway.update { it + 1 }
+        val open = opens.incrementAndGet()
+        if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         _isOpen.update { true }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
         publicEndpoints.get().resume()
+        _openToken.update { open }
         feedJob = scope.launch {
             val watching = CompletableDeferred<Unit>()
             launch {
@@ -709,7 +718,8 @@ class PaykitWalletService @Inject constructor(
             val wallet = nativeWallet
             nativeWallet = null
             _isOpen.update { false }
-            markContactsRead()
+            _openToken.update { 0L }
+            if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
             requests.get().onReset()
             if (wallet != null) {
                 runSuspendCatching { wallet.shutdown() }
