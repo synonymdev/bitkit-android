@@ -481,17 +481,16 @@ class PubkyService @Inject constructor(
         failure?.let { throw it }
     }
 
+    // A missing directory lists as an empty page; a homeserver whose full page repeats the cursor ends the listing.
     private suspend fun listLegacyPaths(publicKey: String, directory: String): List<String> {
         val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
         val uri = "pubky://${rawKey.removePrefix("pubky")}$directory"
         val paths = mutableListOf<String>()
         var cursor: String? = null
         while (true) {
-            val page = runSuspendCatching { listPubkyDirectoryPage(uri, cursor, LEGACY_LIST_PAGE_SIZE) }.getOrElse {
-                if (it.message?.contains(" 404 ") == true) emptyList() else throw it
-            }
+            val page = listPubkyDirectoryPage(uri, cursor, LEGACY_LIST_PAGE_SIZE)
             page.mapTo(paths) { "/" + it.removePrefix("pubky://").substringAfter('/') }
-            if (page.size < LEGACY_LIST_PAGE_SIZE.toInt()) break
+            if (page.size < LEGACY_LIST_PAGE_SIZE.toInt() || page.last() == cursor) break
             cursor = page.last()
         }
         return paths.filter { it.startsWith(directory) }

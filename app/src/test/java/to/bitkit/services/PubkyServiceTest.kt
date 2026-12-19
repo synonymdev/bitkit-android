@@ -134,6 +134,43 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removing the Paykit v0_1 payment endpoints fails on any listing error and ends on a repeated cursor`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
+        val deleted = mutableListOf<String>()
+        // Core lists a missing directory as an empty page, so an error naming a 404 is still a failure.
+        var listingFails = true
+        val stuckPage = (1..100).map { "${LEGACY_ROOT}private/receipts/$it" }
+        var listings = 0
+
+        val results = ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                when (it.method.name.substringBefore('-')) {
+                    "listPubkyDirectoryPage" -> {
+                        if (listingFails) throw PubkyException.Transport("list Pubky directory: HTTP 404 relay page")
+                        listings++
+                        if (it.arguments[0] == LEGACY_ROOT) stuckPage else emptyList()
+                    }
+                    "pubkySessionDelete" -> {
+                        deleted += it.arguments[1] as String
+                        Unit
+                    }
+                    else -> null
+                }
+            }.use {
+                val failed = runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
+                listingFails = false
+                failed to runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
+            }
+        }
+
+        assertTrue(results.first.isFailure)
+        assertTrue(results.second.isSuccess)
+        // The flat folder twice (the second page repeats the first's last entry), then Bitkit's endpoints folder once.
+        assertEquals(3, listings)
+        assertTrue(deleted.isEmpty())
+    }
+
+    @Test
     fun `the session sign-out deletes no Paykit v0_1 payment endpoints`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
 
