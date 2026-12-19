@@ -77,6 +77,11 @@ class PaykitWalletStore internal constructor(
     private val writers = mutableMapOf<String, Writer>()
     private var openDatabase: SQLiteDatabase? = null
 
+    /** A host file kept next to the store, so it goes with the store when the store is deleted. */
+    fun file(name: String): File = File(directory, name)
+
+    private val filesLock = Any()
+
     /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
     val exists: Boolean get() = File(directory, DATABASE).exists()
 
@@ -162,13 +167,19 @@ class PaykitWalletStore internal constructor(
 
     /** Deletes the store and its key, for a wallet wipe or a store this installation did not enroll. */
     @Synchronized
-    fun delete() {
+    fun delete() = synchronized(filesLock) {
         writers.values.forEach { runCatching { it.lock.channel().close() } }
         writers.clear()
         openDatabase?.close()
         openDatabase = null
         directory.deleteRecursively()
         cipher.forget()
+    }
+
+    /** Writes a file next to the store under the lock its deletion takes, so no write lands in a deleted store. */
+    fun writeFile(block: () -> Unit) = synchronized(filesLock) {
+        check(exists) { "Failed to write next to a deleted Paykit store" }
+        block()
     }
 
     @Synchronized

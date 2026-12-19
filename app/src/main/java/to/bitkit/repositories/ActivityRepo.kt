@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -671,7 +672,8 @@ class ActivityRepo @Inject constructor(
         return getActivityByPaymentId(forPaymentId, walletId)
     }
 
-    private suspend fun getActivityByPaymentId(
+    /** The activity for [forPaymentId], a payment hash, activity ID or on-chain txid. */
+    suspend fun getActivityByPaymentId(
         forPaymentId: String,
         walletId: String = WalletScope.default,
     ): Activity? = coreService.activity.getActivity(forPaymentId, walletId)
@@ -690,6 +692,15 @@ class ActivityRepo @Inject constructor(
             cacheStore.setPendingLightningMessage(paymentHash, message)
         }.onFailure {
             Logger.error("Failed to save pending message for payment '$paymentHash'", it, context = TAG)
+        }
+    }
+
+    /** Keeps [note] for the payment of [invoice], whose description had no room for it, so its activity shows it. */
+    suspend fun keepRequestNote(invoice: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(Bolt11Invoice.fromStr(invoice).paymentHash(), note)
+        }.onFailure {
+            Logger.warn("Failed to keep the note of a payment request", it, context = TAG)
         }
     }
 

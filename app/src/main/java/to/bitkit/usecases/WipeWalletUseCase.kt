@@ -20,6 +20,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -27,6 +28,7 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -50,6 +52,7 @@ class WipeWalletUseCase @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
     private val pubkyStore: PubkyStore,
+    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
@@ -58,6 +61,7 @@ class WipeWalletUseCase @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
+    private val paymentRequestPresenter: Provider<PaymentRequestPresenter>,
 ) {
     private val wipeMutex = Mutex()
 
@@ -117,6 +121,10 @@ class WipeWalletUseCase @Inject constructor(
         step("clear Pubky store") { pubkyStore.clear() }
         step("wipe Paykit wallet") { paykitWalletService.wipe() }
         step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
+        // After the Paykit wallet stops, so no send starts a swap claim, and before the keychain and cache go.
+        pubkySwapsRouteRepo.resetForWipe()
+        // Before the keychain goes, so no request check under way saves the shown requests back after it.
+        paymentRequestPresenter.get().resetForWipe()
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
         step("delete FCM token") { firebaseMessaging.deleteToken() }

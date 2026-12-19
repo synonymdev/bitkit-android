@@ -13,7 +13,23 @@ off, Contacts and its screens show Coming Soon. Use identities created in Bitkit
 the import journeys, which need a Ring identity.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
-finding the contact once, without adding it again. It requires two disposable identities.
+finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.
+
+`contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
+first: while the contact has not saved this wallet back, the contact payment sheet offers the
+contact's public endpoints and pays one only on the user's pick, and the private list is paid once
+both sides have saved each other. It requires two disposable identities.
+
+`contact-pay-font-scale-recreation.xml` checks that the contact payment sheet survives the activity
+recreation a font-scale change causes, keeping its step and amount, and pays at most once. Android
+only: iOS does not recreate the screen on a Dynamic Type change.
+
+Both contact pay journeys need a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true on
+a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as in
+every release build today, Contact Detail shows no Pay and they do not apply.
+
+`save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint lookup
+is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest`).
 
 `delete-newly-saved-contact.xml` checks deletion directly from the saved contact and adding that
 contact again. Deleted contact screens must not remain in Back history.

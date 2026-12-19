@@ -2570,6 +2570,7 @@ class LightningRepo @Inject constructor(
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
+        onPrepared: suspend (Txid) -> Unit = {},
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -2653,6 +2654,8 @@ class LightningRepo @Inject constructor(
                         var isAuthorized = false
                         try {
                             recheckBeforeSubmission()
+                            // Its txid is known before it goes out, so a caller can find it after a crash.
+                            onPrepared(prepared.receipt.txid)
                             isAuthorized = true
                         } finally {
                             // A refused send frees its inputs and change now, not when its handle is collected.
@@ -3231,6 +3234,16 @@ class LightningRepo @Inject constructor(
         )
     }
 
+    /** The fee of sending [amountSats] to [address] at [satsPerVByte], with no fee rate fetch and no fallback. */
+    suspend fun calculateTotalFeeAtRate(
+        address: Address,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxosToSpend: List<SpendableUtxo>?,
+    ): Result<ULong> = withContext(bgDispatcher) {
+        runSuspendCatching { lightningService.calculateTotalFee(address, amountSats, satsPerVByte, utxosToSpend) }
+    }
+
     suspend fun calculateTotalFee(
         amountSats: ULong,
         address: Address? = null,
@@ -3573,6 +3586,9 @@ class LightningRepo @Inject constructor(
 
     /** Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. */
     suspend fun sparkLightningSend(paymentHash: String): SparkLightningSend = sparkRepo.lightningSend(paymentHash)
+
+    /** Spark's Lightning sends that may have paid, or null while Spark can't list them yet. */
+    suspend fun sparkLightningSends(): List<SparkSentLightning>? = sparkRepo.lightningSends()
 
     /** False while Spark is supported but its payment list is not complete yet, so a missing payment proves nothing. */
     fun canListSparkPayments(): Boolean = sparkRepo.canListPayments()

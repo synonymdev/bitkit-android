@@ -1,0 +1,267 @@
+package to.bitkit.services.paykit
+
+import android.content.Context
+import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentOutcome
+import dagger.Lazy
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import to.bitkit.R
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.Toast
+import to.bitkit.repositories.ActivityRepo
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
+ * have paid is kept as a check the request list and the activity show, and the user hears how a payment ended.
+ */
+@Singleton
+class PaykitAppOutcomeEffects internal constructor(
+    private val checks: PaykitPaymentChecks,
+    private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
+    private val notify: suspend (Notice) -> Unit,
+    private val swapHoldHash: (attemptId: String) -> String? = { null },
+) : PaykitOutcomeEffects {
+    companion object {
+        private const val TAG = "PaykitAppOutcomeEffects"
+
+        /** How long a paid payment's contact waits for its activity row, which Spark can record after the outcome. */
+        val ACTIVITY_WAIT = 10.seconds
+
+        /** The activity an attempt made, once its rail gave one. */
+        fun activity(attempt: PaykitMethodAttempt): Activity? = when (attempt.rail) {
+            PaykitMethodAttempt.Rail.LIGHTNING -> attempt.paymentHash?.let { Activity.Wallet(it) }
+            PaykitMethodAttempt.Rail.ONCHAIN -> attempt.txid?.let { Activity.Wallet(it) }
+            PaykitMethodAttempt.Rail.USDT -> attempt.usdtTransferId?.let { Activity.Usdt(it) }
+        }
+    }
+
+    enum class Notice { PAID, FAILED, NEEDS_CHECK }
+
+    /** Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer. */
+    sealed interface Activity {
+        data class Wallet(val id: String) : Activity
+        data class Usdt(val transferId: String) : Activity
+    }
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        activityRepo: ActivityRepo,
+        checks: PaykitPaymentChecks,
+        usdtContacts: PaykitUsdtContacts,
+        rails: Lazy<PaykitLivePaymentRails>,
+    ) : this(
+        checks = checks,
+        linkContact = { publicKey, activity ->
+            when (activity) {
+                is Activity.Wallet -> activityRepo.setContactOnceRecorded(publicKey, activity.id)
+                is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
+            }
+        },
+        notify = { notice ->
+            val (type, description, testTag) = when (notice) {
+                Notice.PAID -> Triple(
+                    Toast.ToastType.SUCCESS,
+                    R.string.wallet__payment_request_paid,
+                    "PaymentRequestPaidToast",
+                )
+
+                Notice.FAILED -> Triple(
+                    Toast.ToastType.ERROR,
+                    R.string.wallet__payment_request_failed,
+                    "PaymentRequestFailedToast",
+                )
+
+                Notice.NEEDS_CHECK -> Triple(
+                    Toast.ToastType.WARNING,
+                    R.string.wallet__payment_request_needs_check,
+                    "PaymentRequestNeedsCheckToast",
+                )
+            }
+            ToastEventBus.send(
+                type = type,
+                title = context.getString(R.string.wallet__payment_request),
+                description = context.getString(description),
+                testTag = testTag,
+            )
+        },
+        swapHoldHash = { rails.get().swapHoldHash(it) },
+    )
+
+    override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+        val attemptId = PaykitOutcomeRank.attemptId(outcome)
+        when (PaykitOutcomeRank.of(outcome)) {
+            PaykitOutcomeRank.PAID -> {
+                checks.clear(attemptId)
+                link(payment, attempt)
+                notify(Notice.PAID)
+            }
+
+            PaykitOutcomeRank.FAILED -> {
+                checks.clear(attemptId)
+                notify(Notice.FAILED)
+            }
+
+            PaykitOutcomeRank.NEEDS_CHECK -> {
+                // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
+                checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
+                notify(Notice.NEEDS_CHECK)
+            }
+
+            PaykitOutcomeRank.OPEN -> Unit
+        }
+    }
+
+    private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
+        // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
+        attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }
+            ?.let { runCatching { swapHoldHash(it.attemptId) }.getOrNull() }
+            ?.let { Activity.Wallet(it) }
+            ?: activity(attempt)
+
+    // A missing activity must not hold back the outcome: it is acknowledged either way, and only the link is lost.
+    private suspend fun link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+        val activity = attempt?.let(::activityOf) ?: return
+        val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
+        runSuspendCatching { linkContact(publicKey, activity) }.onFailure {
+            Logger.warn("Failed to link a Paykit payment to its contact", it, context = TAG)
+        }
+    }
+}
+
+/**
+ * A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
+ * 8.3), until a paid or failed outcome for the same attempt replaces it.
+ */
+@Serializable
+data class PaykitPaymentCheck(
+    val attemptId: String,
+    /** The request's hash, lowercase hex. */
+    val requestHash: String? = null,
+    /** The wallet activity: a payment hash or a txid. */
+    val activityId: String? = null,
+    val usdtTransferId: String? = null,
+) {
+    companion object {
+        fun of(attemptId: String, requestHash: ByteArray?, activity: PaykitAppOutcomeEffects.Activity?) =
+            PaykitPaymentCheck(
+                attemptId = attemptId,
+                requestHash = requestHash?.toHex(),
+                activityId = (activity as? PaykitAppOutcomeEffects.Activity.Wallet)?.id,
+                usdtTransferId = (activity as? PaykitAppOutcomeEffects.Activity.Usdt)?.transferId,
+            )
+    }
+
+    /** Whether this check is kept for [id], a payment hash, txid or USDT transfer ID. */
+    fun isFor(id: String): Boolean = activityId.equals(id, ignoreCase = true) || usdtTransferId == id
+}
+
+/**
+ * Links [paymentId]'s activity to [publicKey]. A Spark payment's row can be recorded only after Paykit reports the
+ * payment, so a link that finds no row waits up to [wait] for it and links it then.
+ */
+internal suspend fun ActivityRepo.setContactOnceRecorded(
+    publicKey: String,
+    paymentId: String,
+    wait: Duration = PaykitAppOutcomeEffects.ACTIVITY_WAIT,
+) {
+    setContact(publicKey, forPaymentId = paymentId).getOrThrow()
+    if (getActivityByPaymentId(paymentId) != null) return
+    withTimeoutOrNull(wait) {
+        activitiesChanged.first { runSuspendCatching { getActivityByPaymentId(paymentId) }.getOrNull() != null }
+    } ?: return
+    setContact(publicKey, forPaymentId = paymentId, syncLdkPayments = false).getOrThrow()
+}
+
+/** The payments to check, in a file next to the Paykit store so it goes with the store. */
+@Singleton
+class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<List<PaykitPaymentCheck>>) {
+    companion object {
+        const val FILE = "payment-checks.json"
+    }
+
+    @Inject
+    constructor(store: PaykitWalletStore) : this(
+        PaykitJsonFile(store.file(FILE), ListSerializer(PaykitPaymentCheck.serializer()), store = store) {
+            emptyList()
+        },
+    )
+
+    private val lock = Any()
+    private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyList())) }
+
+    /** The saved checks, read from the file on first collection and kept current by [save] and [clear]. */
+    val checks: Flow<List<PaykitPaymentCheck>> = flow { emitAll(state) }
+
+    fun all(): List<PaykitPaymentCheck> = synchronized(lock) { file.load() }
+
+    /** Saves [check], replacing one for its attempt. Throws when the file can't be written. */
+    fun save(check: PaykitPaymentCheck) = write { checks -> checks.filter { it.attemptId != check.attemptId } + check }
+
+    fun clear(attemptId: String) = write { checks -> checks.filter { it.attemptId != attemptId } }
+
+    /** Reads the file again once the store it lives in was deleted, so no other wallet's checks stay on screen. */
+    fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyList()) } }
+
+    private fun write(change: (List<PaykitPaymentCheck>) -> List<PaykitPaymentCheck>) = synchronized(lock) {
+        val current = file.load()
+        val changed = change(current)
+        if (changed != current) file.save(changed)
+        state.update { changed }
+    }
+}
+
+/**
+ * The contact each USDT transfer paid through Paykit went to, by transfer ID: USDT transfers carry no contact. Kept
+ * next to the Paykit store, so it goes with the store.
+ */
+@Singleton
+class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<Map<String, String>>) {
+    companion object {
+        private const val FILE = "usdt-contacts.json"
+    }
+
+    @Inject
+    constructor(store: PaykitWalletStore) : this(
+        PaykitJsonFile(store.file(FILE), MapSerializer(String.serializer(), String.serializer()), store = store) {
+            emptyMap()
+        },
+    )
+
+    private val lock = Any()
+    private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyMap())) }
+
+    /** The payee's public key by transfer ID, read from the file on first collection. */
+    val contacts: Flow<Map<String, String>> = flow { emitAll(state) }
+
+    fun contact(transferId: String): String? = synchronized(lock) { file.load()[transferId] }
+
+    /** Reads the file again once the store it lives in was deleted, so no other wallet's contacts stay on screen. */
+    fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
+
+    fun set(transferId: String, publicKey: String) = synchronized(lock) {
+        val changed = file.load() + (transferId to publicKey)
+        file.save(changed)
+        state.update { changed }
+    }
+}

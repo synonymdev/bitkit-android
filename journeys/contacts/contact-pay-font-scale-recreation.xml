@@ -1,0 +1,21 @@
+<journey name="contact pay font scale recreation">
+  <description>
+    Paying from Contact Detail survives an activity recreation. A font-scale change recreates the
+    activity while the contact payment sheet is open; the sheet must come back on the same step with
+    the amount kept, and pay at most once. Requires a funded regtest wallet, a Pubky profile, a saved
+    and linked contact, and a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true on a
+    Paykit release that carries pay-without-request (pubky/paykit-rs#956); with the flag off Pay is
+    hidden and this journey does not apply. Android only: iOS has no activity recreation. No payment
+    is sent.
+  </description>
+  <actions>
+    <action>Run `adb shell settings put system font_scale 1.0`, open the saved contact from Contacts and verify Pay (testTag "ContactPay") is visible</action>
+    <action>Tap Pay (testTag "ContactPay") and verify the contact payment sheet (testTag "ContactPaymentSheet") opens on its amount step</action>
+    <action>Enter 1000 and continue to the review (testTag "ContactPaymentReviewAmount")</action>
+    <action>Run `adb shell settings put system font_scale 1.3`</action>
+    <action>Verify the recreated screen still shows the contact payment sheet on its review step with 1000 at the larger font scale, and no second sheet opens within 5 seconds</action>
+    <action>Close the sheet without paying and verify Contact Detail shows Pay (testTag "ContactPay") and no payment started</action>
+    <action>Tap Pay again and verify the sheet opens fresh on its amount step; close it without paying</action>
+    <action>Run `adb shell settings put system font_scale 1.0`</action>
+  </actions>
+</journey>

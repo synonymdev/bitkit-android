@@ -2,10 +2,20 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
+import com.synonym.paykit.Amount
+import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.MethodException
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaymentMethod
+import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.ReplyGrant
+import com.synonym.paykit.RequestId
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
@@ -39,6 +49,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.timeout
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -77,6 +88,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val requests = mock<PaykitWalletRequests> {
+        onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
+    }
+    private val paymentChecks = mock<PaykitPaymentChecks>()
+    private val usdtContacts = mock<PaykitUsdtContacts>()
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -271,14 +287,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `forgetIdentity stops the wallet and drops its enrollment but keeps the store`() = test {
+    fun `forgetIdentity stops the wallet and drops its enrollment and store`() = test {
         val wallet = runningWallet()
 
         sut.forgetIdentity()
 
         verifyBlocking(wallet) { shutdown() }
         verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
-        verify(store, never()).delete()
+        verify(store).delete()
+        verify(paymentChecks).reload()
+        verify(usdtContacts).reload()
+        // Once as the wallet closes and once as its store goes, so the lists drop its requests.
+        verify(requests, times(3)).onReset()
         assertNull(sut.nativeWallet)
     }
 
@@ -401,6 +421,77 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(sut.readFeedOnce(wallet))
         verifyBlocking(wallet, never()) { feedWait(any()) }
+    }
+
+    @Test
+    fun `an opened wallet tells the request lists to read it, and they count as synced only after its feed is read`() =
+        test {
+            val wallet = runningWallet(receive = { awaitCancellation() })
+
+            verify(requests).onReset()
+            verify(requests, never()).onSynced()
+
+            sut.shutdown()
+            verify(requests, times(2)).onReset()
+            verifyBlocking(wallet) { shutdown() }
+        }
+
+    @Test
+    fun `a feed read marks the request lists synced after it handled what the read brought`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+
+        sut.readFeedOnce(wallet)
+
+        val order = inOrder(requests)
+        order.verify(requests).afterReceive(wallet, hasEvents = false)
+        order.verify(requests).onSynced()
+    }
+
+    @Test
+    fun `a partial feed read, with more to come or stopped at an event, never marks the request lists synced`() =
+        test {
+            val wallet = mock<NativeWallet>()
+            val reports = listOf(true to false, false to true).map { (hasMore, isStopped) ->
+                mock<WalletReceiveReport> {
+                    on { events } doReturn emptyList()
+                    on { more } doReturn hasMore
+                    on { stopped } doReturn isStopped
+                }
+            }
+            whenever(wallet.receive()).thenReturn(reports[0], reports[1])
+            whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+            whenever(wallet.notices()).thenReturn(emptyList())
+
+            sut.readFeedOnce(wallet)
+            sut.readFeedOnce(wallet)
+
+            verify(requests, never()).onSynced()
+        }
+
+    @Test
+    fun `a feed read tells the request lists to reload only when it brought events`() = test {
+        val wallet = mock<NativeWallet>()
+        val event = mock<WalletEvent> { on { data } doReturn mock<WalletEventData.Inbox>() }
+        val reports = listOf(emptyList(), listOf(event)).map { events ->
+            mock<WalletReceiveReport> {
+                on { this.events } doReturn events
+                on { more } doReturn true
+            }
+        }
+        whenever(wallet.receive()).thenReturn(reports[0], reports[1])
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+
+        sut.readFeedOnce(wallet)
+        sut.readFeedOnce(wallet)
+
+        verifyBlocking(requests) { afterReceive(wallet, hasEvents = false) }
+        verifyBlocking(requests) { afterReceive(wallet, hasEvents = true) }
     }
 
     @Test
@@ -787,6 +878,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `resumed payment outcomes are handed to the request flows`() = test {
+        val outcome = PaymentOutcome.Pending("attempt")
+        val wallet = runningWallet { whenever(it.resumePayments()).thenReturn(listOf(outcome)) }
+
+        verify(requests, timeout(1_000)).handleOutcomes(listOf(outcome), wallet)
+        sut.shutdown()
+    }
+
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
 
@@ -803,6 +903,98 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         return wallet
     }
 
+    @Test
+    fun `a wake returns the payable requests and shuts down without paying or acknowledging`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever(wallet.receive()).thenReturn(report)
+        val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
+        val held = listOf(open, request(CAROL_BYTES, OneTimeRequestStatus.PAID))
+        whenever(wallet.requests()).thenReturn(held)
+        var loaded: ByteArray? = null
+
+        val requests = sut.openForWake { appId -> wallet.also { loaded = appId } }
+
+        assertEquals(listOf(BOB), requests?.map { it.payee })
+        assertContentEquals(byteArrayOf(1, 2), loaded)
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(wallet, never()) { resumePayments() }
+        verifyBlocking(wallet, never()) { acknowledgeEvents(any()) }
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a wake while the app holds the wallet or with the store in use opens nothing`() = test {
+        stubWakeEnrollment()
+        sut.runWallet(mock<NativeWallet>())
+        var loads = 0
+
+        assertNull(
+            sut.openForWake {
+                loads++
+                mock<NativeWallet>()
+            },
+        )
+        assertEquals(0, loads)
+
+        sut.shutdown()
+        assertNull(sut.openForWake { throw StorageException.InUse() })
+    }
+
+    @Test
+    fun `a wake for an identity not enrolled here opens nothing and drops nothing`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        val other = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, identity = BOB)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(other))
+        whenever(store.exists).thenReturn(true)
+        var loads = 0
+
+        assertNull(
+            sut.openForWake {
+                loads++
+                mock<NativeWallet>()
+            },
+        )
+
+        assertEquals(0, loads)
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verify(store, never()).delete()
+    }
+
+    @Test
+    fun `a wake's payment method refuses every payment and answers lookups as the wallet's own`() = test {
+        val method = mock<PaymentMethod>()
+        whenever(method.payment("attempt")).thenReturn(null)
+        val wake = PaykitWakePaymentMethod(method)
+
+        assertFailsWith<MethodException.NotSubmitted> { wake.pay(mock<MethodPayment>()) }
+        assertFailsWith<MethodException.NotSubmitted> { wake.transfer("endpoint", "payload", mock<Amount>()) }
+        assertNull(wake.payment("attempt"))
+        verifyBlocking(method) { payment("attempt") }
+        verifyBlocking(method, never()) { pay(any()) }
+    }
+
+    private suspend fun stubWakeEnrollment() {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        val state = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, identity = ALICE)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        whenever(store.exists).thenReturn(true)
+    }
+
+    private fun request(payee: ByteArray, status: OneTimeRequestStatus): OneTimeRequest {
+        val id = mock<RequestId> { on { this.payee } doReturn payee }
+        return mock<OneTimeRequest> {
+            on { this.id } doReturn id
+            on { amount } doReturn mock<Amount>()
+            on { paymentReference } doReturn ""
+            on { this.status } doReturn status
+        }
+    }
+
     private fun createSut(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
         store = store,
         pubkyService = pubkyService,
@@ -810,6 +1002,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         json = Json,
         pubkyRepo = Lazy { pubkyRepo },
         lightningRepo = Lazy { mock<LightningRepo>() },
+        requests = Lazy { requests },
+        rails = Lazy { mock<PaykitLivePaymentRails>() },
+        usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
+        paymentChecks = Lazy { paymentChecks },
+        usdtContacts = Lazy { usdtContacts },
         ioDispatcher = ioDispatcher,
     )
 }

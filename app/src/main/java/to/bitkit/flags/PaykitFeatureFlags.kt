@@ -12,4 +12,14 @@ object PaykitFeatureFlags {
 
     /** Paykit payments (contacts, requests, allowances, receipts, public endpoints) stay off until v0.2 brings them. */
     const val arePaymentsAvailable = false
+
+    /**
+     * Paying a contact without a request (Send's contact picker, a contact's Pay action) waits for a Paykit release
+     * whose bindings carry it; rc1 has none.
+     */
+    const val canPayWithoutRequest = false
+
+    /** Whether Send's contact picker and a contact's Pay action are shown, with the user's Paykit UI setting. */
+    fun canPayContacts(localFlagEnabled: Boolean): Boolean =
+        arePaymentsAvailable && canPayWithoutRequest && isUiEnabled(localFlagEnabled)
 }

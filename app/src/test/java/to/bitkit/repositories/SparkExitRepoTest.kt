@@ -1476,6 +1476,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
         verify(sparkRepo, never()).setExiting(true, true)
     }
@@ -1619,6 +1620,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1648,6 +1650,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(300uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1673,6 +1676,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(600uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1715,6 +1719,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(650uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
         assertEquals(1, sent.size)
         val paid = assertNotNull(store.load())
@@ -1755,6 +1760,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1798,6 +1804,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1822,6 +1829,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -1966,6 +1974,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 
@@ -2302,6 +2311,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = anyOrNull(),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
         assertEquals("again", assertNotNull(store.load()).fundingPaymentTxid)
         assertFalse(sut.state.value.isSavingsPaymentRefused)
@@ -2550,6 +2560,7 @@ class SparkExitRepoTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             )
         }.doSuspendableAnswer { answer() }
         whenever(lightning.completeAcceptedOrdinaryFollowup(any())).thenReturn(Unit)
@@ -2749,6 +2760,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             approvedMiningFeeSats = eq(400uL),
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
+            onPrepared = any(),
         )
     }
 

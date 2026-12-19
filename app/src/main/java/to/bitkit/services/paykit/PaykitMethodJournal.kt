@@ -1,0 +1,116 @@
+package to.bitkit.services.paykit
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import to.bitkit.data.paykit.PaykitWalletStore
+import java.io.File
+
+/**
+ * One payment Paykit asked the wallet's method to make, saved before anything is submitted so a lookup answers
+ * `Pending`, never nothing, from the moment `pay` starts and across restarts.
+ */
+@Serializable
+data class PaykitMethodAttempt(
+    val attemptId: String,
+    val endpoint: String,
+    val payload: String,
+    val amountValue: String,
+    val rail: Rail,
+    val createdAtMs: Long,
+    val state: State = State.SUBMITTING,
+    /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
+    val bolt11: String? = null,
+    val paymentHash: String? = null,
+    val preimage: String? = null,
+    val txid: String? = null,
+    val paidAtMs: Long? = null,
+    /** The fee rate the user chose for an on-chain payment. */
+    val satsPerVbyte: UInt? = null,
+    /** An on-chain payment made from the spending balance. */
+    val viaSpending: Boolean = false,
+    /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
+    val spendingFeeCapSats: ULong? = null,
+    /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
+    val savingsFeeCapSats: ULong? = null,
+    /** The most a USDT payment may pay in fees, in atomic units, as the user reviewed it. */
+    val usdtFeeCap: ULong? = null,
+    /** The USDT transfer sent, saved before it is sent. */
+    val usdtTransferId: String? = null,
+    /** The USDT proof's JSON once the transfer confirmed. */
+    val usdtProofJson: String? = null,
+) {
+    @Serializable
+    enum class Rail { LIGHTNING, ONCHAIN, USDT }
+
+    @Serializable
+    enum class State {
+        /** Saved before any submission; the rail may have been reached. */
+        SUBMITTING,
+        PAID,
+
+        /** Definitively unpaid: the rail refused it before anything went out. */
+        FAILED,
+    }
+}
+
+/** A JSON file next to the Paykit store, so it goes with the store when the store is deleted. */
+class PaykitJsonFile<T>(
+    private val file: File,
+    private val serializer: KSerializer<T>,
+    private val json: Json = Json { ignoreUnknownKeys = true },
+    /** The store the file sits next to: a write takes its lock and lands only while it is there. */
+    private val store: PaykitWalletStore? = null,
+    /** Whether a write may land, as while the wallet that started it is still the open one. */
+    private val canWrite: () -> Boolean = { true },
+    private val empty: () -> T,
+) {
+    fun load(): T = if (file.exists()) json.decodeFromString(serializer, file.readText()) else empty()
+
+    /** Writes to a temporary file first, so a crash leaves the old content or the new one, never half of it. */
+    fun save(value: T, canWrite: () -> Boolean = this.canWrite) {
+        val guarded = {
+            if (!canWrite()) throw PaykitWalletClosedError()
+            write(value)
+        }
+        store?.writeFile(guarded) ?: guarded()
+    }
+
+    private fun write(value: T) {
+        file.parentFile?.mkdirs()
+        val temporary = File(file.parentFile, "${file.name}.tmp")
+        temporary.outputStream().use {
+            it.write(json.encodeToString(serializer, value).encodeToByteArray())
+            it.fd.sync()
+        }
+        check(temporary.renameTo(file)) { "Failed to replace '${file.name}'" }
+    }
+}
+
+/** The method's attempts by Paykit attempt ID. Every write reaches the file before it returns. */
+class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAttempt>>) {
+    private val lock = Any()
+
+    fun attempt(attemptId: String): PaykitMethodAttempt? =
+        synchronized(lock) { file.load().firstOrNull { it.attemptId == attemptId } }
+
+    fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { file.load() }
+
+    /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
+    fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = synchronized(lock) {
+        val attempts = file.load()
+        attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return it to false }
+        file.save(attempts + attempt)
+        attempt to true
+    }
+
+    fun update(attemptId: String, change: (PaykitMethodAttempt) -> PaykitMethodAttempt): PaykitMethodAttempt? =
+        synchronized(lock) {
+            val attempts = file.load()
+            val index = attempts.indexOfFirst { it.attemptId == attemptId }
+            if (index < 0) return null
+            val changed = change(attempts[index])
+            file.save(attempts.toMutableList().also { it[index] = changed })
+            changed
+        }
+}

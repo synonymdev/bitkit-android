@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import to.bitkit.models.SamRockSetupRequest
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -64,6 +65,16 @@ sealed interface Sheet {
         val route: ReceiveRoute = ReceiveRoute.QR,
         val initialTab: ReceiveTab? = null,
         val hardwareWalletId: String? = null,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+    data class PaymentRequest(
+        val request: PaykitIncomingRequest,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** Paying a contact without a request. */
+    data class ContactPayment(
+        val publicKey: String,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet

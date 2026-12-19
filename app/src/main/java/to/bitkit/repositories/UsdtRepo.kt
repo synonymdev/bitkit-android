@@ -290,7 +290,7 @@ class UsdtRepo @Inject constructor(
         mutex.withLock { runSuspendCatching { block(service) } }
     }
 
-    private suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
+    internal suspend fun <T> paymentOperation(block: suspend UsdtService.() -> T): Result<T> = operation {
         if (clock.now().toEpochMilliseconds() < rateLimitedUntil) throw UsdtException.RateLimited()
         runSuspendCatching { block(this) }.onFailure {
             if (it is UsdtException.RateLimited) {
@@ -354,10 +354,27 @@ class UsdtRepo @Inject constructor(
                     )
                 }
             }
-        }.onFailure {
-            runSuspendCatching { wallet().history().toImmutableList() }
-                .onSuccess { transfers -> _state.update { it.copy(transfers = transfers) } }
-        }.getOrThrow()
+        }.onFailure { publishHistory() }.getOrThrow()
+    }
+
+    /** Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). */
+    suspend fun sendQuoted(quoteId: String) = paymentOperation {
+        runSuspendCatching {
+            this.send(quoteId).also { transfer ->
+                _state.update {
+                    it.copy(
+                        transfers = (listOf(transfer) + it.transfers.filter { saved -> saved.id != transfer.id })
+                            .toImmutableList()
+                    )
+                }
+            }
+        }.onFailure { publishHistory() }.getOrThrow()
+    }
+
+    // A failed send may still have queued its transfer durably, which the history then shows.
+    private suspend fun UsdtService.publishHistory() {
+        runSuspendCatching { wallet().history().toImmutableList() }
+            .onSuccess { transfers -> _state.update { it.copy(transfers = transfers) } }
     }
 }
 

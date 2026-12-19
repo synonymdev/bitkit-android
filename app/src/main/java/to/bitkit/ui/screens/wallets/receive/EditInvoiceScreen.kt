@@ -48,6 +48,7 @@ import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.NumberPad
 import to.bitkit.ui.components.NumberPadTextField
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.TagButton
 import to.bitkit.ui.components.UnitButton
 import to.bitkit.ui.components.VerticalSpacer
@@ -73,6 +74,8 @@ fun EditInvoiceScreen(
     onBack: () -> Unit,
     onchainOnly: Boolean = false,
     updateOnchainInvoice: (ULong?) -> Unit = {},
+    showPaymentRequestButton: Boolean = false,
+    onClickPaymentRequest: (amountSats: ULong, note: String) -> Unit = { _, _ -> },
     currencies: CurrencyState = LocalCurrencies.current,
 ) {
     var keyboardVisible by remember { mutableStateOf(false) }
@@ -105,6 +108,10 @@ fun EditInvoiceScreen(
         onClickAddTag = onClickAddTag,
         onClickTag = onClickTag,
         onchainOnly = onchainOnly,
+        showPaymentRequestButton = showPaymentRequestButton,
+        onClickPaymentRequest = {
+            onClickPaymentRequest(amountInputUiState.sats.toULong(), walletUiState.bip21Description)
+        },
     )
 }
 
@@ -126,6 +133,8 @@ fun EditInvoiceContent(
     onTextChanged: (String) -> Unit,
     onClickTag: (String) -> Unit,
     isLoading: Boolean = false,
+    showPaymentRequestButton: Boolean = false,
+    onClickPaymentRequest: () -> Unit = {},
     currencies: CurrencyState = LocalCurrencies.current,
 ) {
     val amountInputUiState by amountInputViewModel.uiState.collectAsStateWithLifecycle()
@@ -276,6 +285,16 @@ fun EditInvoiceContent(
                         }
 
                         FillHeight()
+
+                        if (showPaymentRequestButton) {
+                            SecondaryButton(
+                                text = stringResource(R.string.wallet__payment_request_send),
+                                onClick = onClickPaymentRequest,
+                                enabled = amountInputUiState.sats > 0,
+                                modifier = Modifier.testTag("PaymentRequestSendButton"),
+                            )
+                            VerticalSpacer(12.dp)
+                        }
 
                         PrimaryButton(
                             text = stringResource(R.string.wallet__receive_show_qr),

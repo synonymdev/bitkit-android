@@ -88,6 +88,7 @@ import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.Txid
+import to.bitkit.App
 import to.bitkit.BuildConfig
 import to.bitkit.R
 import to.bitkit.data.CacheStore
@@ -216,6 +217,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
@@ -242,6 +244,7 @@ import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
@@ -299,6 +302,7 @@ class AppViewModel @Inject constructor(
     private val widgetsRepo: WidgetsRepo,
     private val wakeRepo: WakeRepo,
     private val sparkExitRepo: SparkExitRepo,
+    private val paymentRequestPresenter: PaymentRequestPresenter,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -477,6 +481,13 @@ class AppViewModel @Inject constructor(
 
     val pubkyPublicKey = pubkyRepo.publicKey
     private var sheetTransitionJob: Job? = null
+
+    // Set from the UI: a drawer or overlay sheet covers the screen.
+    @Volatile
+    private var isPaymentRequestOverlayVisible = false
+
+    // Sheets still sliding out after they closed, timed by the coroutine clock: no payment request opens into one.
+    private val sheetsSlidingOut = AtomicInteger(0)
     private var isUsdtIntroPresented = false
     private var transitionSheet: Sheet? = null
 
@@ -771,6 +782,7 @@ class AppViewModel @Inject constructor(
                 if (authenticated) timedSheetManager.reevaluate()
             }
         }
+        observePaymentRequests()
         viewModelScope.launch {
             // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
             watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
@@ -952,6 +964,11 @@ class AppViewModel @Inject constructor(
     }
 
     fun onSheetVisible(sheet: Sheet?) {
+        // Marked only once its sheet is visible, opened by itself or from the list, so it never opens by itself again.
+        if (sheet is Sheet.PaymentRequest && sheet === currentSheet.value && _isAuthenticated.value) {
+            viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markShown(sheet.request) }
+            return
+        }
         if (sheet is Sheet.TimedSheet && sheet.type == TimedSheetType.USDT) {
             if (sheet === currentSheet.value && _isAuthenticated.value) {
                 viewModelScope.launch { settingsStore.update { it.copy(hasSeenUsdtIntro = true) } }
@@ -1713,7 +1730,13 @@ class AppViewModel @Inject constructor(
                         SendEvent.Contacts -> {
                             cancelSendVisitScan()
                             hasLeftSendRecipient = true
-                            setSendEffect(SendEffect.NavigateToComingSoon)
+                            setSendEffect(
+                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitEnabled.first())) {
+                                    SendEffect.NavigateToContacts
+                                } else {
+                                    SendEffect.NavigateToComingSoon
+                                },
+                            )
                         }
                     }
                 } catch (_: CancellationException) {
@@ -2357,6 +2380,90 @@ class AppViewModel @Inject constructor(
 
     private suspend fun isPaykitUiEnabledFromSettings() =
         PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+
+    // region Payment requests
+
+    /** How many incoming payment requests the user can pay now. */
+    val payableRequestCount = paymentRequestPresenter.payableCount
+
+    /**
+     * Whether the profile is linked from Pubky Ring, which can't approve payments or requests yet; null until checked.
+     * Checked again once a teardown ends too, since a sign-in ends before its Ring keys go.
+     */
+    val isRingIdentity: StateFlow<Boolean?> = combine(
+        pubkyRepo.signIn,
+        pubkyRepo.backupStateVersion,
+        pubkyRepo.identityRefreshVersion,
+    ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }
+        // Kept current while Home is away, so it never comes back to a stale answer.
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private fun observePaymentRequests() {
+        // Every change presents a new payable request when nothing else is on screen, as master does after each
+        // refresh. Each check runs to its end before the next change is read.
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
+        // Unlocking presents, like coming to the foreground.
+        viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
+        // A closing sheet presents the next request, as on master, once it has slid out: none opens into it before.
+        viewModelScope.launch {
+            var last: Sheet? = null
+            currentSheet.collect { sheet ->
+                if (sheet == null && last != null) {
+                    sheetsSlidingOut.incrementAndGet()
+                    launch {
+                        try {
+                            delay(SCREEN_TRANSITION_DELAY)
+                        } finally {
+                            sheetsSlidingOut.decrementAndGet()
+                        }
+                        presentNextPaymentRequest()
+                    }
+                }
+                last = sheet
+            }
+        }
+        viewModelScope.launch {
+            var isFirst = true
+            var last: PubkySignIn? = null
+            pubkyRepo.signIn.collect { signIn ->
+                // A sign-out, or a sign-in with none between, as a switch or a same-key adoption, leaves nothing of
+                // the last. The session restored at launch, or a sign-in after a sign-out, follows no shown request.
+                if (!isFirst && (signIn == null || last != null)) paymentRequestPresenter.reset()
+                isFirst = false
+                last = signIn
+            }
+        }
+    }
+
+    /**
+     * Opens the next payable request not shown before, with the wallet open and nothing else on screen. Called as the
+     * app comes to the foreground.
+     */
+    fun presentIncomingPaymentRequest() {
+        viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
+    private suspend fun presentNextPaymentRequest() {
+        if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
+        if (!walletRepo.walletExists()) return
+        paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) {
+            showSheet(Sheet.PaymentRequest(it))
+        }
+    }
+
+    /** Whether a drawer or an overlay sheet covers the screen, which holds the next payment request back. */
+    fun setPaymentRequestOverlayVisible(isVisible: Boolean) {
+        if (isPaymentRequestOverlayVisible == isVisible) return
+        isPaymentRequestOverlayVisible = isVisible
+        if (!isVisible) viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
+    private fun canPresentPaymentRequest() = isAppOnScreen() && canShowTimedSheet() &&
+        !isPaymentRequestOverlayVisible && sheetsSlidingOut.get() == 0
+
+    private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
+
+    // endregion
 
     private suspend fun showPubkyAuthWaitToastIfRestoring(walletGeneration: Long?): Boolean {
         if (pubkyRepo.publicKey.value != null) return true
@@ -6102,7 +6209,10 @@ class AppViewModel @Inject constructor(
         showPairingCodeSheet(requestId)
     }
 
+    // A payment request or contact payment pays as master's Send sheet does, so nothing replaces it mid-payment.
     private fun isHighPrioritySheet(sheet: Sheet?) = sheet is Sheet.Send ||
+        sheet is Sheet.PaymentRequest ||
+        sheet is Sheet.ContactPayment ||
         sheet is Sheet.BTCPayConnection ||
         sheet is Sheet.LnurlAuth ||
         sheet is Sheet.Pin ||
@@ -6719,6 +6829,7 @@ sealed class SendEffect {
     data object NavigateToFee : SendEffect()
     data object NavigateToFeeCustom : SendEffect()
     data object NavigateToComingSoon : SendEffect()
+    data object NavigateToContacts : SendEffect()
     data object PaymentSuccess : SendEffect()
     data class NavigateToError(
         val failure: SendFailureDetails,

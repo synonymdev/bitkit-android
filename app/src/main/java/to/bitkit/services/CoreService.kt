@@ -77,6 +77,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
@@ -92,6 +93,7 @@ import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WalletScope
 import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.msatFloorOf
+import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
@@ -347,6 +349,39 @@ internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
     if (note.isBlank() || note.isDescriptionHash()) return this
     if (message.isNotEmpty() && !message.isDescriptionHash()) return this
     return copy(message = note)
+}
+
+/**
+ * Shows a Pubky Swap's hold payment as the Paykit payment it made: [hold]'s delivered amount as the value, the rest as
+ * fee, and the payment's note in place of the provider's invoice [description].
+ */
+internal fun LightningActivity.withSwapHold(hold: PaykitSwapHold?, description: String?): LightningActivity {
+    if (hold == null) return this
+    val swapFee = value.safe() - hold.deliveredSats.safe()
+    return copy(
+        value = minOf(value, hold.deliveredSats),
+        fee = (fee ?: 0uL).safe() + swapFee.safe(),
+        message = if (message.isEmpty() || message == description) hold.note else message,
+    )
+}
+
+/**
+ * Shows the [note] of the sent payment request a received payment pays, when its invoice had room for no description.
+ * A message the row already has, such as one kept from an earlier sync, stays.
+ */
+internal fun LightningActivity.withRequestNote(note: String?): LightningActivity {
+    if (note.isNullOrEmpty() || txType != PaymentType.RECEIVED || message.isNotEmpty()) return this
+    return copy(message = note)
+}
+
+/**
+ * Undoes [withSwapHold] on a stored row, back to the hold payment's [grossSats] and its own fee, so a payment update
+ * that keeps the stored fee doesn't count the swap fee twice.
+ */
+internal fun LightningActivity.withoutSwapHold(hold: PaykitSwapHold?, grossSats: ULong?): LightningActivity {
+    if (hold == null || grossSats == null || value != hold.deliveredSats) return this
+    val swapFee = grossSats.safe() - hold.deliveredSats.safe()
+    return copy(value = grossSats, fee = (fee ?: 0uL).safe() - swapFee.safe())
 }
 
 private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
@@ -960,8 +995,10 @@ class ActivityService(
             ?.takeIf { it is Activity.Lightning }
             ?.let { (it as Activity.Lightning).v1.contact }
 
+        val cache = cacheStore.data.first()
+        val swapHold = cache.paykitSwapHolds[payment.id.lowercase()]
         val ln = if (existingActivity is Activity.Lightning) {
-            existingActivity.v1.withPaymentUpdate(
+            existingActivity.v1.withoutSwapHold(swapHold, payment.amountSats).withPaymentUpdate(
                 payment = payment,
                 kind = kind,
                 state = state,
@@ -982,6 +1019,8 @@ class ActivityService(
                 seenAt = null,
             )
         }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
+            .withSwapHold(swapHold, kind.description)
+            .withRequestNote(cache.paykitRequestNotes[payment.id.lowercase()])
 
         if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
             updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))

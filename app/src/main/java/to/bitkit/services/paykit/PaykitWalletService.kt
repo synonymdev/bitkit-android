@@ -7,6 +7,7 @@ import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
+import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
@@ -63,11 +64,19 @@ class PaykitWalletService @Inject constructor(
     private val json: Json,
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val lightningRepo: Lazy<LightningRepo>,
+    private val requests: Lazy<PaykitWalletRequests>,
+    private val rails: Lazy<PaykitLivePaymentRails>,
+    private val usdtRail: Lazy<PaykitUsdtLiveRail>,
+    private val paymentChecks: Lazy<PaykitPaymentChecks>,
+    private val usdtContacts: Lazy<PaykitUsdtContacts>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "PaykitWalletService"
         private const val FEED_WAIT_SECONDS = 60u
+
+        // A wake reads a few pages at most; the app's open reads the rest.
+        private const val WAKE_READS = 5
         private val RETRY_DELAY = 30.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
@@ -349,6 +358,73 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /**
+     * Opens the wallet for a push wake, as from a WorkManager worker in a cold process: it reads the feed and returns
+     * the requests that can be paid, then always shuts down. It resumes no payment, pays nothing and acknowledges no
+     * event, so the app's own open handles them. Null while the app holds the wallet, when payments are off, the
+     * identity isn't enrolled on this device, or the open or the read fails.
+     */
+    suspend fun openForWake(): List<PaykitIncomingRequest>? = withContext(ioDispatcher) {
+        if (!PaykitFeatureFlags.arePaymentsAvailable || Env.paykitDispatchOrigin == null) return@withContext null
+        openForWake { appId -> host(PaykitWakePaymentMethod(paymentMethod())).load(appId) }
+    }
+
+    @VisibleForTesting
+    internal suspend fun openForWake(load: suspend (ByteArray) -> NativeWallet): List<PaykitIncomingRequest>? =
+        withContext(ioDispatcher) {
+            val startedAt = generation.get()
+            if (nativeWallet != null || isTearingDown) return@withContext null
+            val secretKeyHex = ownSecretKeyHex() ?: return@withContext null
+            val appId = wakeAppId(secretKeyHex) ?: return@withContext null
+            val isCurrent = { !isTearingDown && generation.get() == startedAt }
+            // Outside the lock, as in a start: a sign-out holds the identity's lock while it waits for this one.
+            pubkyRepo.get().ensureDispatchSession(secretKeyHex, isCurrent).onFailure {
+                Logger.warn("Failed to extend the Pubky session for a Paykit wake", it, context = TAG)
+                return@withContext null
+            }
+            // A start opening the wallet holds the lock: the app has it, so the wake leaves it alone.
+            if (!mutex.tryLock()) return@withContext null
+            try {
+                if (!isCurrent() || nativeWallet != null) return@withContext null
+                val wallet = runSuspendCatching { load(appId) }
+                    .onFailure { Logger.warn("Failed to open Paykit for a wake: '${describe(it)}'", context = TAG) }
+                    .getOrNull() ?: return@withContext null
+                readForWake(wallet)
+            } finally {
+                mutex.unlock()
+            }
+        }
+
+    // Only an enrollment installed for this identity and Bitkit's scopes, with its store: a wake never enrolls or
+    // drops one, which the app's own open does.
+    private suspend fun wakeAppId(secretKeyHex: String): ByteArray? = runSuspendCatching {
+        val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
+            ?.takeIf { it.identity?.let { key -> PubkyPublicKeyFormat.matches(key, identity) } == true }
+            ?.appId
+            ?.takeIf { store.exists }
+            ?.fromHex()
+    }.onFailure { Logger.warn("Failed to read the Paykit enrollment for a wake", it, context = TAG) }.getOrNull()
+
+    private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
+        runSuspendCatching {
+            var reads = 0
+            do {
+                val report = wallet.receive()
+                reads++
+            } while (report.more && !report.stopped && reads < WAKE_READS)
+            wallet.requests().mapNotNull { request ->
+                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it) }
+            }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
+        }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
+    } finally {
+        withContext(NonCancellable) {
+            runSuspendCatching { wallet.shutdown() }
+                .onFailure { Logger.warn("Failed to shut down Paykit after a wake: '${describe(it)}'", context = TAG) }
+        }
+    }
+
     /** Runs a wallet just opened, or shuts it down when a stop overtook the open, even if the start is cancelled. */
     @VisibleForTesting
     internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean) {
@@ -375,6 +451,8 @@ class PaykitWalletService @Inject constructor(
         _signerTakeoverNeeded.update { false }
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
+        // Lists that failed while the wallet was closed read it now.
+        requests.get().onReset()
         _openToken.update { open }
         feedJob = scope.launch { runFeed(wallet) }
     }
@@ -515,12 +593,16 @@ class PaykitWalletService @Inject constructor(
     /** Ends the feed and releases the store's writer, so another handle can open it. */
     suspend fun shutdown() = stop { shutdownLocked() }
 
-    /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
+    /**
+     * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
+     * signed in.
+     */
     suspend fun forgetIdentity() = stop {
         shutdownLocked()
         synchronized(takeoverLock) { takeoverConsents.clear() }
         _signerTakeoverNeeded.update { false }
         keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        deleteStore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
@@ -528,7 +610,15 @@ class PaykitWalletService @Inject constructor(
         shutdownLocked()
         synchronized(takeoverLock) { takeoverConsents.clear() }
         _signerTakeoverNeeded.update { false }
+        deleteStore()
+    }
+
+    private suspend fun deleteStore() = requests.get().betweenOutcomes {
         store.delete()
+        // The lists drop the requests of the store that went.
+        requests.get().onReset()
+        paymentChecks.get().reload()
+        usdtContacts.get().reload()
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
@@ -561,6 +651,7 @@ class PaykitWalletService @Inject constructor(
             nativeWallet = null
             _openToken.update { 0L }
             if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
+            requests.get().onReset()
             if (wallet != null) {
                 runSuspendCatching { wallet.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
@@ -590,7 +681,7 @@ class PaykitWalletService @Inject constructor(
         if (loaded != null && state == null) stateStore.delete()
         // No marker for this identity on this device: the store was copied or restored, or another identity's sign-out
         // could not drop its marker, so it never goes live; enroll anew.
-        if (state == null && store.exists) store.delete()
+        if (state == null && store.exists) deleteStore()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()
@@ -598,6 +689,22 @@ class PaykitWalletService @Inject constructor(
         }
         return state
     }
+
+    // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
+    private fun paymentMethod() = PaykitWalletPaymentMethod(
+        rails = rails.get(),
+        usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
+        journal = requests.get().journal,
+        isUsdtEnabled = requests.get().isUsdtEnabled,
+    )
+
+    private fun host(method: PaymentMethod) = WalletHost(
+        store,
+        PaykitHomeserver(pubkyService::sessionSecret),
+        method,
+        PaykitWalletPaymentMethod.declaration,
+        PaykitWalletPaymentMethod.endpoints(Env.isUsdtEnabled),
+    )
 
     private suspend fun open(
         secretKeyHex: String,
@@ -609,13 +716,7 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = resumableEnrollment(stateStore, identity)
 
-        val host = WalletHost(
-            store,
-            PaykitHomeserver(pubkyService::sessionSecret),
-            PaykitRefusingPaymentMethod(),
-            PaykitRefusingPaymentMethod.declaration,
-            PaykitRefusingPaymentMethod.endpoints,
-        )
+        val host = host(paymentMethod())
         state?.appId?.let { return host.load(it.fromHex()) }
 
         val identitySecret = secretKeyHex.fromHex()
@@ -655,8 +756,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) {
-        runSuspendCatching { wallet.resumePayments() }
-            .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
+        runSuspendCatching {
+            val outcomes = wallet.resumePayments()
+            Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
+            requests.get().handleOutcomes(outcomes, wallet)
+        }
             .onFailure {
                 // A wallet shut down under the resume has no feed left to read.
                 if (it is WalletException.Closed) return
@@ -678,6 +782,10 @@ class PaykitWalletService @Inject constructor(
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
+        requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
+        // Read whole since the open: the requests it brought can now be presented. A read with more to come, or
+        // stopped at an event, lists only part of them, which would trim the shown ones it hasn't reached yet.
+        if (!report.more && !report.stopped) requests.get().onSynced()
         wallet.flush()
         wallet.notices().forEach {
             Logger.info(

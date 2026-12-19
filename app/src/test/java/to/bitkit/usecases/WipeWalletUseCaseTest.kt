@@ -34,6 +34,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -43,6 +44,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import java.io.File
 import javax.inject.Provider
 import kotlin.io.path.createTempDirectory
@@ -56,6 +58,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     private val backupRepo = mock<BackupRepo>()
     private val keychain = mock<Keychain>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val coreService = mock<CoreService>()
     private val usdtRepo = mock<UsdtRepo>()
     private val db = mock<AppDb>()
@@ -80,6 +83,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(it.applicationContext).thenReturn(it)
         whenever(it.filesDir).thenReturn(filesDir)
     }
+    private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -119,6 +123,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo = lightningRepo,
             pubkyRepo = pubkyRepo,
             pubkyStore = pubkyStore,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
             paykitWalletService = paykitWalletService,
             firebaseMessaging = firebaseMessaging,
@@ -126,6 +131,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             connectionRecovery = connectionRecoveryFixture(settingsStore),
             wakeRepo = wakeRepo,
             watchLinkRepo = Provider { watchLinkRepo },
+            paymentRequestPresenter = Provider { paymentRequestPresenter },
         )
     }
 
@@ -155,9 +161,11 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             pubkyStore,
             privatePaykitAddressReservationRepo,
             paykitWalletService,
+            pubkySwapsRouteRepo,
             migrationService,
             wakeRepo,
             watchLinkRepo,
+            paymentRequestPresenter,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -174,6 +182,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(pubkyStore).clear()
         inOrder.verify(paykitWalletService).wipe()
+        inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
+        inOrder.verify(paymentRequestPresenter).resetForWipe()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
         inOrder.verify(backupRepo).reset()

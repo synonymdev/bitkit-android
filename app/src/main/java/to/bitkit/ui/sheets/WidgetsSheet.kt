@@ -5,21 +5,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.HasDefaultViewModelProviderFactory
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.CreationExtras
-import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
@@ -54,6 +47,8 @@ import to.bitkit.ui.screens.widgets.weather.WeatherEditScreen
 import to.bitkit.ui.screens.widgets.weather.WeatherPreviewScreen
 import to.bitkit.ui.screens.widgets.weather.WeatherViewModel
 import to.bitkit.ui.shared.modifiers.sheetHeight
+import to.bitkit.ui.shared.util.presentationViewModelStores
+import to.bitkit.ui.shared.util.rememberViewModelStoreOwner
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.composableWithDefaultTransitions
@@ -297,42 +292,15 @@ private fun WidgetsSheetContent(
 
 @Composable
 private fun rememberWidgetFlowViewModelStoreOwner(widgetFlowKey: WidgetFlowKey?): ViewModelStoreOwner {
-    return rememberViewModelStoreOwner(key = widgetFlowKey)
+    val key = "${WIDGETS_STORE_KEY_PREFIX}flow:$widgetFlowKey"
+    val stores = presentationViewModelStores()
+    LaunchedEffect(key) { stores.retain { !it.startsWith("${WIDGETS_STORE_KEY_PREFIX}flow:") || it == key } }
+    return rememberViewModelStoreOwner(key)
 }
 
 @Composable
-private fun rememberSheetViewModelStoreOwner(): ViewModelStoreOwner {
-    return rememberViewModelStoreOwner(key = "sheet")
-}
-
-@Composable
-private fun rememberViewModelStoreOwner(key: Any?): ViewModelStoreOwner {
-    val parentOwner = checkNotNull(LocalViewModelStoreOwner.current) {
-        "No ViewModelStoreOwner was provided via LocalViewModelStoreOwner"
-    }
-    val parentFactoryOwner = checkNotNull(parentOwner as? HasDefaultViewModelProviderFactory) {
-        "WidgetsSheet requires a default ViewModelProvider.Factory owner"
-    }
-    val viewModelStore = remember(key) { ViewModelStore() }
-    DisposableEffect(viewModelStore) {
-        onDispose { viewModelStore.clear() }
-    }
-
-    return remember(viewModelStore, parentFactoryOwner) {
-        SheetViewModelStoreOwner(viewModelStore, parentFactoryOwner)
-    }
-}
-
-private class SheetViewModelStoreOwner(
-    private val store: ViewModelStore,
-    private val factoryOwner: HasDefaultViewModelProviderFactory,
-) : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
-    override val viewModelStore: ViewModelStore = store
-    override val defaultViewModelProviderFactory: ViewModelProvider.Factory
-        get() = factoryOwner.defaultViewModelProviderFactory
-    override val defaultViewModelCreationExtras: CreationExtras
-        get() = factoryOwner.defaultViewModelCreationExtras
-}
+private fun rememberSheetViewModelStoreOwner(): ViewModelStoreOwner =
+    rememberViewModelStoreOwner("${WIDGETS_STORE_KEY_PREFIX}sheet")
 
 private fun NavHostController.popOrDismiss(onDismiss: () -> Unit) {
     if (!popBackStack()) {
@@ -394,6 +362,9 @@ private fun NavDestination.widgetFlowKey(): WidgetFlowKey? = when {
     hasRoute<WidgetsRoute.SuggestionsPreview>() -> WidgetFlowKey.SUGGESTIONS
     else -> null
 }
+
+/** Prefix of the Widgets sheet's ViewModel store keys, which live while that sheet shows. */
+const val WIDGETS_STORE_KEY_PREFIX = "widgets:"
 
 private enum class WidgetFlowKey {
     PRICE,

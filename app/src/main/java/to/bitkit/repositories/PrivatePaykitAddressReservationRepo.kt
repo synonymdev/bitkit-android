@@ -290,6 +290,37 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
+    /**
+     * The addresses handed out as Paykit endpoints, lowercase: each reserved receive index, which no other receive
+     * (a channel close or sweep, a Spark withdrawal) ever gets, and each quarantined public address. Throws while a
+     * public address restore is pending, or when an index's address can't be derived, so a caller never mistakes a
+     * failed lookup for no match. An index of an address type no longer monitored counts only by its known address.
+     */
+    suspend fun endpointAddresses(): Set<String> = withContext(ioDispatcher) {
+        val current = allocationMutex.withLock {
+            ensurePublicAddressRestoreComplete()
+            quarantineLegacyPublicAddress()
+            locked { it }
+        }
+        val assignments = current.contactAssignments.values + current.contactAssignmentHistory.values.flatten() +
+            current.publicAssignments.values
+        val known = assignments
+            .filter { it.address.isNotBlank() }
+            .associate { (it.addressType to it.receiveIndex) to it.address }
+        val reserved = current.reservedReceiveIndexesByAddressType.flatMap { (addressType, indexes) ->
+            // LDK can't derive addresses of a type it no longer monitors, so only their known addresses count.
+            val isMonitored = isAddressTypeMonitored(addressType)
+            indexes.mapNotNull {
+                known[addressType to it] ?: if (isMonitored) {
+                    resolvedAddress(PrivatePaykitStoredAssignmentData(addressType, it)).getOrThrow()
+                } else {
+                    null
+                }
+            }
+        }
+        (reserved + current.quarantinedPublicAddresses).mapTo(mutableSetOf()) { it.lowercase() }
+    }
+
     suspend fun contactPublicKeyForReservedAddress(address: String): String? = withContext(ioDispatcher) {
         if (address.isBlank()) return@withContext null
         val addressType = address.addressTypeFromAddress() ?: return@withContext null
