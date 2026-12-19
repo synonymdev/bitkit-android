@@ -432,9 +432,10 @@ class EditProfileViewModelTest : BaseUnitTest() {
             whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
             sut.disconnectProfile()
             advanceUntilIdle()
-            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+            expectNoEvents()
         }
 
+        verify(pubkyRepo, times(2)).profileEditBase()
         verifyBlocking(pubkyRepo) { signOut(kept, false) }
         verifyBlocking(pubkyRepo) { signOut(signIn, false) }
         verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
@@ -442,7 +443,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out from a screen loaded signed out leaves an identity signed in since alone`() = test {
+    fun `a sign-out from a screen loaded signed out stays on the identity signed in since and reloads it`() = test {
         whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut(signIn = null)
         advanceUntilIdle()
@@ -451,11 +452,28 @@ class EditProfileViewModelTest : BaseUnitTest() {
         sut.effects.test {
             sut.disconnectProfile()
             advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verify(pubkyRepo, times(2)).profileEditBase()
+        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo) { signOut(null, true) }
+    }
+
+    @Test
+    fun `a sign-out another sign-out overtook leaves the screen once no one is signed in`() = test {
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
             assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
         }
 
-        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
-        verifyBlocking(pubkyRepo) { signOut(null, true) }
+        verify(pubkyRepo, times(1)).profileEditBase()
     }
 
     @Test

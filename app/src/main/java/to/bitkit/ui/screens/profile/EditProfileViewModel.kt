@@ -345,9 +345,12 @@ class EditProfileViewModel @Inject constructor(
                         }
                     }
                 }
-                // Another identity signed in since: the one this screen showed is signed out already.
-                if (result.isSuccess || result.exceptionOrNull() == PubkyContactError.SignInChanged) {
+                val signInChanged = result.exceptionOrNull() == PubkyContactError.SignInChanged
+                if (result.isSuccess || signInChanged && pubkyRepo.currentSignIn() == null) {
                     _effects.emit(EditProfileEffect.DisconnectSuccess)
+                } else if (signInChanged) {
+                    // A restore or another identity signed in meanwhile and stays signed in, so the screen shows it.
+                    loadProfile()
                 } else {
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
