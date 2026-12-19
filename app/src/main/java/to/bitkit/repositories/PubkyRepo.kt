@@ -1972,6 +1972,7 @@ class PubkyRepo @Inject constructor(
                         // Contacts a restore kept for the identity meanwhile stay for the next open.
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
                         data.copy(
+                            ownerPublicKey = signIn.publicKey,
                             ringContacts = if (left.isEmpty()) {
                                 data.ringContacts - key
                             } else {
@@ -2181,13 +2182,16 @@ class PubkyRepo @Inject constructor(
             contactWriteMutex.withLock {
                 // The open wallet belongs to whoever is signed in now, so it must still be this sign-in.
                 requireContactWritable(signIn)
-                keepContacts(signIn, listOf(profile))
-                synchronized(contactsLock) {
-                    requireCurrent(signIn)
-                    cacheSessionContactProfiles(signIn.publicKey, listOf(profile))
-                    updateContacts { current ->
-                        (current.filter { it.publicKey != prefixedKey } + profile)
-                            .sortedBy { it.name.lowercase() }
+                // Once the write starts, a cancelled caller still finishes it and its cleanup, as an import does.
+                withContext(NonCancellable) {
+                    keepContacts(signIn, listOf(profile))
+                    synchronized(contactsLock) {
+                        requireCurrent(signIn)
+                        cacheSessionContactProfiles(signIn.publicKey, listOf(profile))
+                        updateContacts { current ->
+                            (current.filter { it.publicKey != prefixedKey } + profile)
+                                .sortedBy { it.name.lowercase() }
+                        }
                     }
                 }
             }
@@ -2262,22 +2266,25 @@ class PubkyRepo @Inject constructor(
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             contactWriteMutex.withLock {
                 requireContactWritable(signIn)
-                if (keepsRingContacts()) {
-                    updateRingContacts(signIn) { current -> current.filter { it.publicKey != prefixedKey } }
-                } else {
-                    // A sign-out closes the wallet under the removal, which then fails as closed: that is the
-                    // sign-out's.
-                    runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
-                        requireCurrentAfterFailure(signIn)
-                        throw it
+                // Once the removal starts, a cancelled caller still finishes it and its cleanup, as for an add.
+                withContext(NonCancellable) {
+                    if (keepsRingContacts()) {
+                        updateRingContacts(signIn) { current -> current.filter { it.publicKey != prefixedKey } }
+                    } else {
+                        // A sign-out closes the wallet under the removal, which then fails as closed: that is the
+                        // sign-out's.
+                        runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
+                            requireCurrentAfterFailure(signIn)
+                            throw it
+                        }
                     }
-                }
-                requireCurrent(signIn)
-                forgetContactProfile(prefixedKey)
-                removeContactProfileOverride(prefixedKey, signIn)
-                synchronized(contactsLock) {
                     requireCurrent(signIn)
-                    updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+                    forgetContactProfile(prefixedKey)
+                    removeContactProfileOverride(prefixedKey, signIn)
+                    synchronized(contactsLock) {
+                        requireCurrent(signIn)
+                        updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+                    }
                 }
             }
             markContactsLoaded(signIn)

@@ -3557,6 +3557,53 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `addContact finishes its save after its caller is cancelled`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val saveStarted = CompletableDeferred<Unit>()
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A))).doSuspendableAnswer {
+            saveStarted.complete(Unit)
+            finishSave.await()
+        }
+        val caller = launch { sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice) }
+        saveStarted.await()
+
+        caller.cancel()
+        finishSave.complete(Unit)
+        caller.join()
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `removeContact finishes its cleanup after its caller is cancelled`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(
+            sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend")).isSuccess,
+        )
+        val deleteStarted = CompletableDeferred<Unit>()
+        val finishDelete = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A)).doSuspendableAnswer {
+            deleteStarted.complete(Unit)
+            finishDelete.await()
+        }
+        val caller = launch { sut.removeContact(VALID_CONTACT_KEY_A) }
+        deleteStarted.await()
+
+        caller.cancel()
+        finishDelete.complete(Unit)
+        caller.join()
+
+        assertTrue(sut.contacts.value.isEmpty())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+    }
+
+    @Test
     fun `an edit of a contact removed meanwhile fails and writes back no override`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -4660,6 +4707,21 @@ class PubkyRepoTest : BaseUnitTest() {
         walletOpen.value = true
         advanceUntilIdle()
         verify(paykitWalletService, times(1)).keepContacts(any())
+    }
+
+    @Test
+    fun `names the wallet takes from kept contacts belong to the signed-in identity`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        pubkyStore.reset()
+        assertNull(store().ownerPublicKey)
+
+        walletOpen.value = true
+        advanceUntilIdle()
+
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().contactProfileOverrides.mapValues { it.value.name })
+        assertEquals(VALID_SELF_KEY, store().ownerPublicKey)
     }
 
     @Test
