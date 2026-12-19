@@ -679,6 +679,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a period whose payment outcome is unknown is pending, tells screens and moves its reminder`() = runTest {
+        val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
+        val sut = createSut(scheduleReminders = { scheduled.add(it()) })
+        val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+        val unknown = WalletException.OutcomeUnknown(failure("outcome_unknown"))
+        whenever(wallet.payPeriod(any(), any(), any())).thenThrow(unknown)
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+
+        val result = sut.payPeriod(recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = true), plan)
+
+        assertEquals(PaykitPayResult.Pending, result)
+        assertEquals(Unit, withTimeout(1.seconds) { changes.await() })
+        assertEquals(1, scheduled.size)
+    }
+
+    @Test
     fun `a subscription accepted before its payment failed still tells screens and moves its reminder`() = runTest {
         val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
         val sut = createSut(scheduleReminders = { scheduled.add(it()) })

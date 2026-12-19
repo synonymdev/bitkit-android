@@ -209,7 +209,7 @@ class PaykitWalletRequests internal constructor(
             if (refused != null && failureCode(refused) != SUBSCRIBED) throw refused
         }
         val forPayment = confirmed.filter { refusal -> taken.orEmpty().none { it === refusal } }
-        suspend fun pay(publicEndpoints: Boolean): PaymentResult {
+        suspend fun pay(publicEndpoints: Boolean): PaymentResult? {
             val options = PaymentOptions(
                 endpoint = null,
                 listApp = null,
@@ -217,18 +217,18 @@ class PaykitWalletRequests internal constructor(
                 unconfirmedIdentityConfirmed = false,
                 confirmedRefusals = forPayment,
             )
-            return plans.during(plan) { wallet.payPeriod(request.id, period, options) }
+            return unlessUnknown { plans.during(plan) { wallet.payPeriod(request.id, period, options) } }
         }
         var paid: PaykitPayResult? = null
         try {
             var result = pay(false)
             // Bitkit's subscriptions name no destination and Bitkit sends no Private Payment List, so a period waiting
             // for one would wait for good: the Pay the user tapped for this payee pays its public endpoints instead.
-            val decision = result.decision
+            val decision = result?.decision
             if (decision is PaymentDecision.Error && failureCode(decision.error) in PUBLIC_ENDPOINT_FALLBACKS) {
                 result = pay(true)
             }
-            paid = decide(result, wallet)
+            paid = result?.let { decide(it, wallet) } ?: PaykitPayResult.Pending
         } finally {
             // The acceptance stands when the payment fails or is cancelled, so screens show it.
             if (paid == null && !request.isSubscribed) notifyChanged()
