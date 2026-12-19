@@ -478,6 +478,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a whole feed read never marks the request lists synced when a retry's read left the feed partly read`() =
+        test {
+            val wallet = mock<NativeWallet>()
+            val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+            whenever(wallet.receive()).thenReturn(report)
+            whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+            whenever(wallet.notices()).thenReturn(emptyList())
+            whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+            whenever(requests.takePartialRetryRead()).thenReturn(false, true)
+
+            sut.readFeedOnce(wallet)
+
+            verify(requests, times(2)).takePartialRetryRead()
+            verify(requests, never()).onSynced()
+        }
+
+    @Test
     fun `a feed read tells the request lists to reload only when it brought events`() = test {
         val wallet = mock<NativeWallet>()
         val event = mock<WalletEvent> { on { data } doReturn mock<WalletEventData.Inbox>() }

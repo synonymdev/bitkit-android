@@ -844,6 +844,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
+        // This read goes on from where an earlier retry's partial read stopped.
+        requests.get().takePartialRetryRead()
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
@@ -853,8 +855,10 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }
         publicEndpoints.get().syncIfOwed(wallet)
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, or
-        // stopped at an event, lists only part of them, which would trim the shown ones it hasn't reached yet.
-        if (!report.more && !report.stopped) requests.get().onSynced()
+        // stopped at an event, lists only part of them, which would trim the shown ones it hasn't reached yet. So
+        // does a retry's read during this pass that left the feed partly read.
+        val isRetryPartial = requests.get().takePartialRetryRead()
+        if (!report.more && !report.stopped && !isRetryPartial) requests.get().onSynced()
         wallet.flush()
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
