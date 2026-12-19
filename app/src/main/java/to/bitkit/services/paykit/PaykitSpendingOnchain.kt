@@ -75,10 +75,10 @@ class PaykitSpendingOnchain(
     }
 
     /**
-     * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (the wallet's own, since the
-     * payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark covers the amount and
-     * that fee, else the Pubky Swap's own fee plus the most its Lightning funding may pay in routing fees; null when
-     * neither quotes it.
+     * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (an output as large as any
+     * payee's, since the payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark
+     * covers the amount and that fee, else the Pubky Swap's own fee plus the most its Lightning funding may pay in
+     * routing fees; null when neither quotes it.
      */
     suspend fun quoteFee(address: String, sats: ULong): ULong? {
         if (sparkRepo.state.value.canSend(sats)) {

@@ -14,6 +14,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
@@ -131,11 +132,9 @@ class PaykitLivePaymentRails @Inject constructor(
     /** The fee paying [sats] on-chain from spending costs now, shown for review and then the payment's cap. */
     suspend fun spendingOnchainFeeSats(sats: ULong): ULong? {
         if (sats == 0uL) return null
-        // A wallet with no receive address yet gets one, as for a request it creates.
-        val wallet = walletRepo.get()
-        val address = wallet.getOnchainAddress().ifBlank { wallet.newAddress().getOrNull().orEmpty() }
-        if (address.isBlank()) return null
-        return spending.quoteFee(address, sats)
+        // The payee's address is known only once Paykit picks the endpoint, so the fee is quoted to an output as large
+        // as any payee's.
+        return spending.quoteFee(PaykitSavingsFee.placeholderAddress(Env.network), sats)
     }
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {

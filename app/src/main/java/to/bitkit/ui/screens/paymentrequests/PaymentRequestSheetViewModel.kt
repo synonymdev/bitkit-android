@@ -111,8 +111,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
     }
 
     /**
-     * What paying the request on-chain from spending costs now, quoted to the wallet's own address since the payee's
-     * is known only once Paykit picks the endpoint: a Spark withdrawal, else a Pubky Swap; none while neither quotes.
+     * What paying the request on-chain from spending costs now, quoted to an output as large as any payee's since the
+     * payee's address is known only once Paykit picks the endpoint: a Spark withdrawal, else a Pubky Swap; none while
+     * neither quotes.
      */
     private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
         val sats = request.payableSats ?: return
