@@ -5322,6 +5322,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact profile refresh of a sign-in a kept sign-out ended applies nothing`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { lookup.await() })
+        sut.loadContacts()
+        // A sign-out that can't revoke keeps the identity under a new sign-in of the same key.
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.signOut().isFailure)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+
+        lookup.complete(createPubkyProfile(name = "Alice"))
+        advanceTimeBy(PubkyRepo.CONTACT_REFRESH_BATCH_WINDOW)
+        runCurrent()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `resolvePendingContactProfile applies a profile the refresh found but has not applied yet`() = test {
         authenticateForTesting()
         stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)

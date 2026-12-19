@@ -407,7 +407,7 @@ class PubkyRepo @Inject constructor(
     private class RefreshedContact(val contact: SavedContact, val profile: PubkyProfile)
 
     private class ContactProfileRefresh(
-        val owner: String,
+        val owner: PubkySignIn,
         contacts: List<SavedContact>,
         scope: CoroutineScope,
         lookUp: suspend (ContactProfileRefresh, SavedContact) -> Unit,
@@ -448,7 +448,7 @@ class PubkyRepo @Inject constructor(
             keys.remove(publicKey)
         }
 
-        fun takeOver(owner: String, publicKey: String, isShown: (SavedContact) -> Boolean): SavedContact? {
+        fun takeOver(owner: PubkySignIn, publicKey: String, isShown: (SavedContact) -> Boolean): SavedContact? {
             if (this.owner != owner) return null
             val contact = labelOnly[publicKey]?.takeIf(isShown) ?: return null
             val bulkLookup = bulkLookups.getValue(publicKey).takeUnless { it.isCompleted || it.isCancelled }
@@ -2118,7 +2118,7 @@ class PubkyRepo @Inject constructor(
             loadContactsMutex.unlock()
             if (shouldMarkLoadCompleted && isCurrent(signIn)) markContactsLoadCompleted()
         }
-        if (isCurrent(signIn)) refreshContactProfiles(pk, contactsToRefresh)
+        if (isCurrent(signIn)) refreshContactProfiles(signIn, contactsToRefresh)
         return loaded && isCurrent(signIn)
     }
 
@@ -2134,7 +2134,7 @@ class PubkyRepo @Inject constructor(
      * once.
      */
     suspend fun resolvePendingContactProfile(publicKey: String) {
-        val owner = _publicKey.value ?: return
+        val owner = currentSignIn() ?: return
         val key = PubkyPublicKeyFormat.canonicalized(publicKey) ?: return
         val lookup = synchronized(contactsLock) {
             contactProfileRefresh?.let { if (key in it.pendingResults) applyRefreshResults(it) }
@@ -2187,7 +2187,7 @@ class PubkyRepo @Inject constructor(
                     keepContacts(signIn, listOf(profile))
                     synchronized(contactsLock) {
                         requireCurrent(signIn)
-                        cacheSessionContactProfiles(signIn.publicKey, listOf(profile))
+                        cacheSessionContactProfiles(signIn, listOf(profile))
                         updateContacts { current ->
                             (current.filter { it.publicKey != prefixedKey } + profile)
                                 .sortedBy { it.name.lowercase() }
@@ -2340,7 +2340,7 @@ class PubkyRepo @Inject constructor(
                 if (imported.isNotEmpty()) keepContacts(signIn, imported)
                 synchronized(contactsLock) {
                     requireCurrent(signIn)
-                    cacheSessionContactProfiles(signIn.publicKey, imported)
+                    cacheSessionContactProfiles(signIn, imported)
                     updateContacts { current ->
                         val currentKeys = current.map { it.publicKey }.toSet()
                         (current + imported.filter { it.publicKey !in currentKeys }).sortedBy { it.name.lowercase() }
@@ -2398,7 +2398,7 @@ class PubkyRepo @Inject constructor(
                 requireCurrent(signIn)
                 // The overview shows the follows under the own profile and drops an import without it.
                 check(ownProfile != null || contacts.isEmpty()) { "Failed to load your profile for the import" }
-                cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
+                cacheSessionContactProfiles(signIn, resolvedFollows.mapNotNull { it.second })
                 _pendingImportProfile.update { ownProfile }
                 _pendingImportContacts.update { contacts }
             }
@@ -3203,7 +3203,7 @@ class PubkyRepo @Inject constructor(
         )
     }
 
-    private fun refreshContactProfiles(owner: String, contacts: List<SavedContact>) {
+    private fun refreshContactProfiles(owner: PubkySignIn, contacts: List<SavedContact>) {
         if (contacts.isEmpty()) return
         val refresh = ContactProfileRefresh(
             owner = owner,
@@ -3214,7 +3214,7 @@ class PubkyRepo @Inject constructor(
         )
         val replaced = synchronized(contactsLock) {
             val active = contactProfileRefresh
-            if (_publicKey.value != owner || active?.covers(refresh) == true) {
+            if (!isCurrent(owner) || active?.covers(refresh) == true) {
                 refresh.job.cancel()
                 return
             }
@@ -3226,7 +3226,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun refreshContactProfile(
-        owner: String,
+        owner: PubkySignIn,
         contact: SavedContact,
         refresh: ContactProfileRefresh? = null,
     ) {
@@ -3237,7 +3237,7 @@ class PubkyRepo @Inject constructor(
             .getOrNull() ?: return
         val refreshed = RefreshedContact(contact, resolved.withLabel(contact.label))
         synchronized(contactsLock) {
-            if (_publicKey.value != owner || !lookup.isActive) return
+            if (!isCurrent(owner) || !lookup.isActive) return
             cacheSessionContactProfiles(owner, listOf(resolved))
             when (refresh) {
                 null -> applyRefreshedContacts(listOf(refreshed))
@@ -3260,7 +3260,7 @@ class PubkyRepo @Inject constructor(
         refresh.scheduledApply = null
         val results = refresh.pendingResults.values.toList()
         refresh.pendingResults.clear()
-        if (results.isEmpty() || refresh.job.isCancelled || _publicKey.value != refresh.owner) return
+        if (results.isEmpty() || refresh.job.isCancelled || !isCurrent(refresh.owner)) return
         applyRefreshedContacts(results)
     }
 
@@ -3275,9 +3275,10 @@ class PubkyRepo @Inject constructor(
             sessionContactProfiles[publicKey].takeIf { sessionContactProfilesOwner == owner }
         }
 
-    private fun cacheSessionContactProfiles(owner: String, profiles: Collection<PubkyProfile>) {
+    private fun cacheSessionContactProfiles(signIn: PubkySignIn, profiles: Collection<PubkyProfile>) {
+        val owner = signIn.publicKey
         synchronized(contactsLock) {
-            if (_publicKey.value != owner) return
+            if (!isCurrent(signIn)) return
             if (sessionContactProfilesOwner != owner) {
                 sessionContactProfiles.clear()
                 sessionContactProfilesOwner = owner
