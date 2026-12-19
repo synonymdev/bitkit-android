@@ -594,7 +594,8 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A payment request or contact payment that pays, declines or checks the user locks its sheet, as Send does.
+        // A payment request or contact payment that pays, declines or checks the user, and a subscription cancel or
+        // Allowance change under way, locks its sheet, as Send does.
         var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
@@ -704,7 +705,8 @@ fun ContentView(
                             viewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(cancelSubscriptionStoreKey(sheet)),
                             ),
-                            modifier = Modifier.sheetHeight()
+                            modifier = Modifier.sheetHeight(),
+                            onLockChange = { isPaymentSheetLocked = it },
                         )
 
                         is Sheet.Allowance -> AllowanceSheet(
@@ -713,6 +715,7 @@ fun ContentView(
                             viewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
                             ),
+                            onLockChange = { isPaymentSheetLocked = it },
                         )
 
                         is Sheet.ContactPayment -> {

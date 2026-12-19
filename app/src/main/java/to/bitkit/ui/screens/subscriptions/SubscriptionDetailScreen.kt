@@ -369,9 +369,12 @@ fun SubscriptionCancelSheet(
     onClose: () -> Unit,
     viewModel: SubscriptionsViewModel,
     modifier: Modifier = Modifier,
+    onLockChange: (Boolean) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val isCancelling = key in uiState.busyKeys
+    LaunchedEffect(isCancelling) { onLockChange(isCancelling) }
     LaunchedEffect(viewModel) {
         viewModel.cancelled.collect { if (it == key) onClose() }
     }

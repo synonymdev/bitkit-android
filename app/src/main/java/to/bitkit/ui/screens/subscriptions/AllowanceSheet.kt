@@ -70,9 +70,11 @@ fun AllowanceSheet(
     route: AllowanceRoute,
     onClose: () -> Unit,
     viewModel: AllowanceSheetViewModel,
+    onLockChange: (Boolean) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    LaunchedEffect(uiState.isWorking) { onLockChange(uiState.isWorking) }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect {
             when (it) {
