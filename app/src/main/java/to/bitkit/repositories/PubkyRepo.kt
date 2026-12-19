@@ -2715,7 +2715,7 @@ class PubkyRepo @Inject constructor(
 
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            withInitializedLock {
+            val signIn = withInitializedLock {
                 val started = tearingDown {
                     // A service that can't start still has its session cleared below; only a sign-in needs it.
                     val started = runSuspendCatching { ensureServiceInitialized() }
@@ -2738,19 +2738,21 @@ class PubkyRepo @Inject constructor(
                     started
                 }
 
-                if (backup?.kind == PubkySessionBackupKind.LocalSeed) {
-                    try {
-                        started.getOrThrow()
-                        // A restore cancelled during its teardown signs nothing in.
-                        currentCoroutineContext().ensureActive()
-                        restoreLocalSeed()
-                        // The node can run already: it started before this restore stopped the wallet.
-                        paykitWalletService.startIfNodeRunning()
-                    } finally {
-                        notifyBackupStateChanged()
-                    }
+                if (backup?.kind != PubkySessionBackupKind.LocalSeed) return@withInitializedLock null
+                try {
+                    started.getOrThrow()
+                    // A restore cancelled during its teardown signs nothing in.
+                    currentCoroutineContext().ensureActive()
+                    restoreLocalSeed()
+                    // The node can run already: it started before this restore stopped the wallet.
+                    paykitWalletService.startIfNodeRunning()
+                    currentSignIn()
+                } finally {
+                    notifyBackupStateChanged()
                 }
             }
+            // A later restore finds the identity signed in and loads nothing, so the removal runs here.
+            signIn?.let { removeLegacyPaymentEndpointsIfPending(it) }
         }
     }
 
@@ -2862,7 +2864,8 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching { paykitWalletService.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
                 // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
-                // back adoption or creation never does, as the identity may still be live on another device.
+                // back adoption or creation never does, as the identity may still be live on another device. A failed
+                // removal stays unrecorded, and the store reset keeps that record, so the next launch retries it.
                 publicKey?.let { key ->
                     runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
                         .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
