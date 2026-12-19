@@ -222,6 +222,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restore start that fails before the backup installs asks the question again`() = test {
+        val waiting = PaykitWalletBackupRecord(PaykitWalletBackup(appId = "aa", state = "b2xk"), restorePending = true)
+        whenever(backupStore.load()).thenReturn(waiting)
+        val startedAt = sut.generation.get()
+        sut.restoreAskedIn.set(startedAt)
+        var started = false
+
+        // As offline: the start gives up before the restore runs, and nothing asks again.
+        sut.answerRestoreDevice(BackupDevice.IN_POSSESSION) { started = true }
+
+        assertTrue(started)
+        assertTrue(sut.restoreDeviceNeeded.value)
+        assertEquals(startedAt, sut.restoreAskedIn.get())
+    }
+
+    @Test
     fun `a shutdown leaves no restore question from before it standing`() = test {
         val refusal = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
         sut.noteRestoreFailure(refusal)

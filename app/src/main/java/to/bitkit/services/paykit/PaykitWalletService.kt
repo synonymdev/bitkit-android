@@ -641,6 +641,10 @@ class PaykitWalletService @Inject constructor(
             start()
         } finally {
             if (restoreDevice === answer) restoreDevice = null
+            // A start that failed before the backup installed, as offline, asks again so the user can retry.
+            val isStillPending = nativeWallet == null && restoreAskedIn.get() == null &&
+                backupStore.load()?.restorePending == true
+            if (isStillPending) askRestore(answer.first) { _restoreDeviceNeeded.update { true } }
         }
     }
 
