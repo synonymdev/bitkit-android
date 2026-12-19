@@ -1233,12 +1233,16 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
         whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        whenever { pubkyStore.reset() }.thenAnswer {
+            stored.value = PubkyStoreData(legacyPaykitEndpointsRemoved = stored.value.legacyPaykitEndpointsRemoved)
+            Unit
+        }
         var offline = true
         whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
             if (offline) throw TestAppError("offline")
         }
         sut = createSut()
-        sut.initialize()
+        advanceUntilIdle()
 
         assertTrue(sut.signOut().isSuccess)
 
@@ -1246,7 +1250,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
         offline = false
         sut = createSut()
-        sut.initialize()
+        advanceUntilIdle()
+        // Startup, the sign-out, then the next startup.
         verifyBlocking(pubkyService, times(3)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
         assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
     }

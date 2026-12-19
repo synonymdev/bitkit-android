@@ -19,6 +19,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
@@ -126,7 +127,7 @@ class PubkyServiceTest : BaseUnitTest() {
                     }
                     else -> null
                 }
-            }.use { runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) } }
+            }.use { runSuspendCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) } }
         }
 
         assertTrue(result.isFailure)
@@ -157,9 +158,9 @@ class PubkyServiceTest : BaseUnitTest() {
                     else -> null
                 }
             }.use {
-                val failed = runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
+                val failed = runSuspendCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
                 listingFails = false
-                failed to runCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
+                failed to runSuspendCatching { sut.removeLegacyPaymentEndpoints(PUBLIC_KEY) }
             }
         }
 
