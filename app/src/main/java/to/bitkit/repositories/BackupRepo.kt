@@ -53,6 +53,8 @@ import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.PaykitLegacyBackupStore
+import to.bitkit.data.backup.PaykitWalletBackupRecord
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -78,6 +80,7 @@ import to.bitkit.models.BlocktankBackupV1
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.SettingsBackupV1
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.SparkExitEarlierAddressBackupV1
@@ -92,6 +95,7 @@ import to.bitkit.models.toLdkNetwork
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -147,6 +151,8 @@ class BackupRepo @Inject constructor(
     private val onchainSendAttemptStore: OnchainSendAttemptStore,
     private val privatePaykitAddressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val paykitLegacyBackupStore: PaykitLegacyBackupStore,
+    private val paykitWalletBackupStore: PaykitWalletBackupStore,
+    private val paykitWalletService: Provider<PaykitWalletService>,
     private val lightningRepo: Provider<LightningRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
@@ -183,6 +189,10 @@ class BackupRepo @Inject constructor(
     @Volatile
     private var hasBackedUpSparkConnection = false
 
+    // The Paykit wallet's backup version last marked for upload. A later one is owed, whether it came before the
+    // observers started or while a restore held uploads (a wallet enrolled for a backup without one).
+    private val markedPaykitWalletVersion = AtomicLong(0L)
+
     /** The last Spark exit-state generation marked for backup; it outlives the observers, so a gap is caught up. */
     @Volatile
     private var markedSparkExitGeneration = 0L
@@ -216,6 +226,7 @@ class BackupRepo @Inject constructor(
 
     fun reset() {
         stopObservingBackups()
+        discardOwedPaykitWalletBackup()
         clearUploadedActivityDigest()
         vssBackupClient.reset()
         vssBackupClientLdk.reset()
@@ -225,6 +236,7 @@ class BackupRepo @Inject constructor(
         _isWiping.update { isWiping }
         if (isWiping) {
             hasBackedUpSparkConnection = false
+            discardOwedPaykitWalletBackup()
             cancelMerge()
         }
     }
@@ -241,6 +253,8 @@ class BackupRepo @Inject constructor(
      */
     fun setRestorePending(isPending: Boolean) {
         restorePendingUntil.update { if (isPending) currentTimeMillis() + RESTORE_PENDING_TIMEOUT_MS else 0L }
+        // Off the caller's thread: the skip check reads the keychain.
+        if (!isPending) scope.launch { markOwedPaykitWalletBackup() }
         Logger.debug("Set restore pending to '$isPending'", context = TAG)
     }
 
@@ -456,6 +470,7 @@ class BackupRepo @Inject constructor(
 
         dataListenerJobs.add(observeBackupChanges(pubkyRepo.backupStateVersion, BackupCategory.METADATA))
         dataListenerJobs.add(observeBackupChanges(onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET))
+        dataListenerJobs.add(observePaykitWalletChanges())
         dataListenerJobs.add(
             observeBackupChanges(
                 privatePaykitAddressReservationRepo.get().backupStateVersion,
@@ -526,6 +541,20 @@ class BackupRepo @Inject constructor(
 
         Logger.debug("Started ${dataListenerJobs.size} data store listeners", context = TAG)
     }
+
+    private fun observePaykitWalletChanges(): Job = scope.launch {
+        paykitWalletService.get().backupVersion.collect { markOwedPaykitWalletBackup() }
+    }
+
+    private fun markOwedPaykitWalletBackup() {
+        if (shouldSkipBackup(BackupCategory.WALLET)) return
+        val version = paykitWalletService.get().backupVersion.value
+        if (markedPaykitWalletVersion.getAndSet(version) != version) markBackupRequired(BackupCategory.WALLET)
+    }
+
+    // A change before a wipe or reset is the old wallet's: the next one never uploads for it.
+    private fun discardOwedPaykitWalletBackup() =
+        markedPaykitWalletVersion.set(paykitWalletService.get().backupVersion.value)
 
     private fun observeBackupChanges(flow: Flow<*>, category: BackupCategory): Job =
         scope.launch {
@@ -1116,7 +1145,38 @@ class BackupRepo @Inject constructor(
         // A wipe or restore that began during the fetch keeps the old wallet's fields out of the keychain.
         if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         val parsed = stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
+        parsed?.paykitWallet?.takeIf { paykitWalletBackupStore.load() == null }?.let {
+            paykitWalletBackupStore.save(PaykitWalletBackupRecord(it))
+        }
         paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
+    }
+
+    // From the open wallet. While it is closed, or its restore still waits, the last upload's or restore's carries
+    // over, and with none kept here the stored one is read: an upload never writes none over one it hasn't read.
+    private suspend fun paykitWalletBackup(): PaykitWalletBackup? {
+        val record = paykitWalletBackupStore.load()
+        if (record?.restorePending == true) return record.backup
+        val fresh = paykitWalletService.get().backup() ?: return record?.backup ?: storedPaykitWalletBackup()
+        // A wipe or restore that began during the read keeps the old wallet's backup out of the keychain.
+        if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
+        paykitWalletBackupStore.save(PaykitWalletBackupRecord(fresh))
+        return fresh
+    }
+
+    // Read again after a sign-out cleared the kept one too, on purpose: the upload then keeps the remote value instead
+    // of writing none over it, and the identity it names stops it restoring under another.
+    private suspend fun storedPaykitWalletBackup(): PaykitWalletBackup? {
+        if (paykitWalletBackupStore.isNoneStored()) return null
+        val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
+        val backup = stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()).paykitWallet }
+        // A wipe or restore that began during the fetch keeps the old wallet's backup out of the keychain.
+        if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
+        if (backup == null) {
+            paykitWalletBackupStore.markNoneStored()
+            return null
+        }
+        paykitWalletBackupStore.save(PaykitWalletBackupRecord(backup))
+        return backup
     }
 
     // A reservation that changes while the snapshot is taken makes it take another, as master did.
@@ -1180,6 +1240,7 @@ class BackupRepo @Inject constructor(
             usdtWallet = usdtRepo.get().backupSnapshot(),
             paykitPaymentState = (legacy.paymentState ?: PaykitPaymentStateBackup())
                 .copy(activeOnchainAttempt = active),
+            paykitWallet = paykitWalletBackup(),
         )
         if (reservationRepo.backupStateVersion.value != reservationVersion) throw WalletBackupSnapshotChanged()
         return json.encodeToString(payload).toByteArray()
@@ -1302,6 +1363,8 @@ class BackupRepo @Inject constructor(
                     updateRestoredBackupStatus(BackupCategory.WALLET, createdAt)
                     Logger.info("Restore success for: '${BackupCategory.WALLET}'", context = TAG)
                 }
+                // Paykit waits for the wallet category, which may bring its wallet backup: it may start now.
+                paykitWalletService.get().startIfNodeRunning()
                 performRestore(BackupCategory.BLOCKTANK, failedCategories) { dataBytes ->
                     val parsed = decodeBackup<BlocktankBackupV1>(String(dataBytes))
                     blocktankRepo.restoreFromBackup(parsed).getOrThrow()
@@ -1326,6 +1389,7 @@ class BackupRepo @Inject constructor(
             }
         } finally {
             _isRestoring.update { false }
+            markOwedPaykitWalletBackup()
         }
 
         if (result.isSuccess) {
@@ -1507,6 +1571,8 @@ class BackupRepo @Inject constructor(
         ).getOrThrow()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
+        // Installed once Paykit opens and the user says who has the device the backup came from.
+        parsed.paykitWallet?.let { paykitWalletBackupStore.save(PaykitWalletBackupRecord(it, restorePending = true)) }
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.

@@ -12,8 +12,12 @@ import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -142,6 +146,17 @@ class PaykitWalletAllowancesTest {
         sut.afterReceive(wallet)
 
         verify(wallet, never()).resumeAllowanceExecutor(any())
+    }
+
+    @Test
+    fun `an executor resumed on a quiet receive counts as a change to back up`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+
+        sut.afterReceive(wallet)
+
+        verify(wallet).resumeAllowanceExecutor(RECORD)
+        assertEquals(Unit, withTimeout(1_000) { changes.await() })
     }
 
     @Test

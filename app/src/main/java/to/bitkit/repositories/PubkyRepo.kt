@@ -961,6 +961,9 @@ class PubkyRepo @Inject constructor(
             val hasProfile = handoffProfile != null || _profile.value?.publicKey == publicKey
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
                 .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
+            // The backup waiting goes once the adoption commits: until then a failed adoption keeps it.
+            runSuspendCatching { paykitWalletService.forgetBackupUnlessOf(publicKey) }
+                .onFailure { Logger.warn("Failed to forget the Paykit wallet backup", it, context = TAG) }
             completed = true
             return hasProfile to signIn
         } finally {
@@ -982,7 +985,8 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching { pubkyService.clearSessionAccess() }
                     .onFailure { Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG) }
             }
-            clearLocalState()
+            // The restore waiting belongs to the identity it names, which this adoption never replaced.
+            clearLocalState(keepsWalletBackup = true)
         }
     }
 
@@ -1329,7 +1333,7 @@ class PubkyRepo @Inject constructor(
             Logger.warn("Failed to revoke abandoned Pubky session", revocationError, context = TAG)
             runSuspendCatching { pubkyService.clearSessionAccess() }.onFailure {
                 Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG)
-                clearLocalState()
+                clearLocalState(keepsWalletBackup = true)
             }.isFailure
         }
     }
@@ -2140,21 +2144,26 @@ class PubkyRepo @Inject constructor(
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
-     * a Ring-adopted identity, whose wallet can't open here, and while the user is asked to take signing over, which
-     * only the contacts list asks; false too when the start ends without opening it, or the identity changes.
+     * a Ring-adopted identity, whose wallet can't open here, and while the user is asked to take signing over or to say
+     * where a restored backup came from, which only the contacts list asks; false too when the start ends without
+     * opening it, or the identity changes.
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
         if (isWalletOpen()) return true
         if (isRingAdoptedIdentity()) return false
-        // Read after the suspension above, so a takeover question a start raised meanwhile starts nothing.
-        if (paykitWalletService.signerTakeoverNeeded.value) return false
+        // Read after the suspension above, so a question a start raised meanwhile starts nothing.
+        if (isAskingPaykitWallet()) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
         return isWalletOpen() && _signIn.value == owner
     }
+
+    private fun isAskingPaykitWallet() = paykitWalletService.signerTakeoverNeeded.value ||
+        paykitWalletService.restoreDeviceNeeded.value ||
+        paykitWalletService.isBackupNamingKeyRefused.value
 
     suspend fun refreshContacts(): Boolean {
         val signIn = currentSignIn() ?: return false
@@ -2723,7 +2732,7 @@ class PubkyRepo @Inject constructor(
                                     .onFailure {
                                         Logger.warn("Failed to roll back Pubky signup session", it, context = TAG)
                                     }
-                                clearLocalState()
+                                clearLocalState(keepsWalletBackup = true)
                             }
                         }
                     }
@@ -3293,16 +3302,21 @@ class PubkyRepo @Inject constructor(
     }
 
     /** The Paykit wallet runs on the identity's key and session, so it stops before they go or change. */
-    private suspend fun stopPaykitWallet() {
-        val first = runSuspendCatching { paykitWalletService.forgetIdentity() }
-        val stopped = if (first.isSuccess) first else runSuspendCatching { paykitWalletService.forgetIdentity() }
+    private suspend fun stopPaykitWallet(keepsWalletBackup: Boolean = false) {
+        val first = runSuspendCatching { paykitWalletService.forgetIdentity(keepsWalletBackup) }
+        val stopped = if (first.isSuccess) {
+            first
+        } else {
+            runSuspendCatching { paykitWalletService.forgetIdentity(keepsWalletBackup) }
+        }
         // A marker left behind names this identity, so the next open of another one deletes it and its store.
         stopped.onFailure { Logger.error("Failed to drop the Paykit enrollment", it, context = TAG) }
     }
 
-    private suspend fun clearLocalState() = withContext(ioDispatcher) {
+    // [keepsWalletBackup] for an abandoned sign-up: the restore waiting belongs to the identity it names.
+    private suspend fun clearLocalState(keepsWalletBackup: Boolean = false) = withContext(ioDispatcher) {
         tearingDown {
-            stopPaykitWallet()
+            stopPaykitWallet(keepsWalletBackup)
             // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
             deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }

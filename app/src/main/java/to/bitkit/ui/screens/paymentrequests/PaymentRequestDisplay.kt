@@ -1,6 +1,8 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import com.synonym.paykit.Amount
 import to.bitkit.R
 import to.bitkit.ext.nowMillis
@@ -96,6 +98,14 @@ internal object PaymentRequestDisplay {
         -> true
 
         else -> false
+    }
+
+    /** The question's copy, with a line more when the wallet can't verify its earlier payment history. */
+    @Composable
+    fun confirmationText(reason: PaykitPaymentConfirmation.Reason): String {
+        val text = stringResource(confirmationRes(reason))
+        if (reason !is PaykitPaymentConfirmation.Reason.MayBePaid || !reason.unverifiedHistory) return text
+        return text + "\n\n" + stringResource(R.string.wallet__payment_request_unverified_history)
     }
 
     /** The copy for each question Paykit asks before it pays a request. */

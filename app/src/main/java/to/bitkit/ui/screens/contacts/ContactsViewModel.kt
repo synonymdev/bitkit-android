@@ -110,8 +110,8 @@ class ContactsViewModel @Inject constructor(
 
     /**
      * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. A Pubky Ring
-     * identity has no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead. While the takeover
-     * question is open, the user's answer starts the wallet, so no start runs before it.
+     * identity has no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead. While the takeover or
+     * restore question is open, the user's answer starts the wallet, so no start runs before it.
      */
     fun refresh() {
         viewModelScope.launch {

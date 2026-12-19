@@ -209,9 +209,15 @@ class PaykitPaymentConfirmation private constructor(val reason: Reason, val refu
     sealed interface Reason {
         /**
          * An earlier attempt may have paid it. [otherAppFailed] counts attempts another wallet of the identity reported
-         * failed, [pendingAtMethod] attempts this wallet's method still reports pending.
+         * failed, [pendingAtMethod] attempts this wallet's method still reports pending. [unverifiedHistory] is set
+         * when the wallet can't verify its earlier history, as after a restore.
          */
-        data class MayBePaid(val otherAppFailed: Int, val pendingAtMethod: Int, val unknown: Int) : Reason
+        data class MayBePaid(
+            val otherAppFailed: Int,
+            val pendingAtMethod: Int,
+            val unknown: Int,
+            val unverifiedHistory: Boolean = false,
+        ) : Reason
         data object Blocked : Reason
         data object HeldAfterRestore : Reason
         data object Transfer : Reason
@@ -229,6 +235,7 @@ class PaykitPaymentConfirmation private constructor(val reason: Reason, val refu
                         otherAppFailed = it.otherAppFailed.size,
                         pendingAtMethod = it.pendingAtMethod.size,
                         unknown = it.unknown.size + it.orphaned.size + it.restored.size,
+                        unverifiedHistory = it.unverifiedHistory,
                     )
                 }
 
@@ -399,6 +406,8 @@ class PaykitPaymentOutcomes(
     /** Makes the outcome's effect durable (activity, request state) before it is acknowledged. */
     private val apply: suspend (PaymentOutcome) -> Unit,
     private val acknowledge: suspend (PaymentOutcome) -> Unit,
+    /** The ledger took a new rank: the only change an outcome makes to back up. */
+    private val onRanked: () -> Unit = {},
 ) {
     suspend fun handle(outcomes: List<PaymentOutcome>) {
         val ranks = ledger.load().toMutableMap()
@@ -413,6 +422,7 @@ class PaykitPaymentOutcomes(
             apply(outcome)
             ranks[attemptId] = maxOf(rank, seen ?: PaykitOutcomeRank.OPEN)
             ledger.save(ranks)
+            onRanked()
             acknowledge(outcome)
         }
     }

@@ -1,8 +1,10 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BackupDevice
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
@@ -19,6 +21,8 @@ import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHostInterface
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,9 +44,12 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
@@ -55,25 +63,33 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupRecord
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
+import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletServiceTest : BaseUnitTest() {
@@ -92,15 +108,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val publicEndpoints = mock<PublicPaykitRepo>()
+    private val requestChanges = MutableSharedFlow<Unit>()
+    private val allowanceChanges = MutableSharedFlow<Unit>()
     private val requests = mock<PaykitWalletRequests> {
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
+        on { dataChanges } doReturn requestChanges
     }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
-    private val allowances = mock<PaykitWalletAllowances>()
+    private val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn allowanceChanges }
     private val reminders = mock<PaykitSubscriptionReminders>()
+    private val backupStore = mock<PaykitWalletBackupStore>()
     private val pubkyService = mock<PubkyService>()
+    private val restore = mock<PaykitWalletRestore>()
     private val sut = createSut(Dispatchers.IO)
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     @Test
     fun `acknowledgement stops before the first event this layer does not handle`() {
@@ -145,6 +169,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(reminders, times(2)).removeAll()
         verify(allowances, times(2)).reset()
         verify(requests, times(2)).reset()
+        verify(restore, times(2)).reset()
     }
 
     @Test
@@ -154,6 +179,232 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(reminders, never()).removeAll()
         verify(allowances, never()).reset()
         verify(requests, never()).reset()
+        verifyBlocking(backupStore, never()) { clear() }
+        // Only the restore questions go: the reopened wallet reads them again.
+        verify(restore).reset()
+    }
+
+    @Test
+    fun `a device the user can't account for drops the waiting restore and enrolls anew`() = test {
+        val waiting = PaykitWalletBackupRecord(PaykitWalletBackup(appId = "aa", state = "b2xk"), restorePending = true)
+        whenever(backupStore.load()).thenReturn(waiting)
+        sut.restoreAskedIn.set(0L)
+        var started = false
+
+        sut.answerRestoreDevice(BackupDevice.UNACCOUNTED_FOR) { started = true }
+
+        assertTrue(started)
+        verifyBlocking(backupStore) { save(waiting.copy(restorePending = false)) }
+    }
+
+    @Test
+    fun `a waiting backup installs only under the identity it names`() = test {
+        val other = PaykitWalletBackup(appId = "aa", state = "b2xk", identity = BOB)
+        val waiting = PaykitWalletBackupRecord(other, restorePending = true)
+        whenever(backupStore.load()).thenReturn(waiting)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(BOB)
+        whenever(pubkyService.publicKeyFromSecret("other")).thenReturn(ALICE)
+
+        assertEquals(waiting, sut.pendingRestore(SECRET_KEY))
+        assertNull(sut.pendingRestore("other"))
+        verifyBlocking(backupStore) { save(waiting.copy(restorePending = false)) }
+    }
+
+    @Test
+    fun `a device the user still has keeps the waiting restore for the start it triggers`() = test {
+        sut.restoreAskedIn.set(0L)
+        var started = false
+
+        sut.answerRestoreDevice(BackupDevice.IN_POSSESSION) { started = true }
+
+        assertTrue(started)
+        verifyBlocking(backupStore, never()) { save(any()) }
+    }
+
+    @Test
+    fun `a restore start that fails before the backup installs asks the question again`() = test {
+        val waiting = PaykitWalletBackupRecord(PaykitWalletBackup(appId = "aa", state = "b2xk"), restorePending = true)
+        whenever(backupStore.load()).thenReturn(waiting)
+        val startedAt = sut.generation.get()
+        sut.restoreAskedIn.set(startedAt)
+        var started = false
+
+        // As offline: the start gives up before the restore runs, and nothing asks again.
+        sut.answerRestoreDevice(BackupDevice.IN_POSSESSION) { started = true }
+
+        assertTrue(started)
+        assertTrue(sut.restoreDeviceNeeded.value)
+        assertEquals(startedAt, sut.restoreAskedIn.get())
+    }
+
+    @Test
+    fun `a shutdown leaves no restore question from before it standing`() = test {
+        val refusal = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
+        sut.noteRestoreFailure(refusal)
+        var started = false
+
+        sut.shutdown()
+        sut.answerRestoreDevice(BackupDevice.UNACCOUNTED_FOR) { started = true }
+
+        assertFalse(sut.isBackupNamingKeyRefused.value)
+        assertFalse(sut.restoreDeviceNeeded.value)
+        assertNull(sut.restoreAskedIn.get())
+        assertFalse(started)
+    }
+
+    @Test
+    fun `a start a shutdown overtook asks no restore question`() = test {
+        val refusal = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
+        val startedAt = sut.generation.get()
+        sut.shutdown()
+
+        sut.noteRestoreFailure(refusal, startedAt)
+
+        assertFalse(sut.isBackupNamingKeyRefused.value)
+        assertNull(sut.restoreAskedIn.get())
+    }
+
+    @Test
+    fun `a naming key refusal asks again, and Set Up as New answers it`() = test {
+        val waiting = PaykitWalletBackupRecord(PaykitWalletBackup(appId = "aa", state = "b2xk"), restorePending = true)
+        whenever(backupStore.load()).thenReturn(waiting)
+        val refusal = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
+        var started = false
+
+        sut.noteRestoreFailure(refusal)
+        assertTrue(sut.isBackupNamingKeyRefused.value)
+        sut.answerRestoreDevice(BackupDevice.UNACCOUNTED_FOR) { started = true }
+
+        assertFalse(sut.isBackupNamingKeyRefused.value)
+        assertTrue(started)
+        verifyBlocking(backupStore) { save(waiting.copy(restorePending = false)) }
+    }
+
+    @Test
+    fun `a restore from backup saves its outcome ledger before the restored wallet runs`() = test {
+        whenever(store.file(any())).thenAnswer { File(folder.root, it.getArgument<String>(0)) }
+        whenever(store.writeFile(any())).thenAnswer { it.getArgument<() -> Unit>(0)() }
+        lateinit var service: PaykitWalletService
+        // The app's own requests, whose ledger writes only while a wallet runs or the start restoring one counts.
+        val walletRequests = PaykitWalletRequests(
+            store = store,
+            walletService = Lazy { service },
+            stage = PaykitPaymentPlanStage(),
+            effects = Lazy { mock<PaykitAppOutcomeEffects>() },
+            usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
+            usdtPreferences = Lazy { mock<UsdtPreferencesRepo>() },
+            reminders = Lazy { reminders },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        service = createSut(Dispatchers.IO, walletRequests)
+        val ranks = mapOf("attempt" to PaykitOutcomeRank.PAID)
+        val backup = PaykitWalletBackup(appId = "aa", state = "b2xk", outcomes = ranks, identity = ALICE)
+        val record = PaykitWalletBackupRecord(backup, restorePending = true)
+        val wallet = mock<NativeWallet>()
+        val host = mock<WalletHostInterface>()
+        whenever(host.restore(any(), any(), eq(BackupDevice.IN_POSSESSION))).thenReturn(wallet)
+        val stateStore = mock<PaykitEnrollmentStateStore>()
+        val startedAt = service.generation.get()
+        service.restoreAskedIn.set(startedAt)
+        var restored: NativeWallet? = null
+
+        service.answerRestoreDevice(BackupDevice.IN_POSSESSION) {
+            restored = service.restore(host, stateStore, record, ALICE, startedAt)
+        }
+
+        assertSame(wallet, restored)
+        assertNull(service.nativeWallet)
+        assertEquals(ranks, walletRequests.outcomeLedger())
+        verifyBlocking(stateStore) { save(any()) }
+        verifyBlocking(backupStore) { save(record.copy(restorePending = false)) }
+        verifyBlocking(wallet, never()) { shutdown() }
+    }
+
+    @Test
+    fun `an open wallet leaves no restore question standing`() = test {
+        val refusal = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
+        sut.noteRestoreFailure(refusal)
+
+        runningWallet()
+
+        assertFalse(sut.isBackupNamingKeyRefused.value)
+        assertFalse(sut.restoreDeviceNeeded.value)
+        assertNull(sut.restoreAskedIn.get())
+        sut.shutdown()
+    }
+
+    @Test
+    fun `an abandoned sign-up's stop keeps the identity's wallet backup`() = test {
+        sut.forgetIdentity(keepsBackup = true)
+
+        verifyBlocking(backupStore, never()) { clear() }
+    }
+
+    @Test
+    fun `an answer to a restore question a stop voided starts nothing`() = test {
+        var started = false
+
+        sut.answerRestoreDevice(BackupDevice.IN_POSSESSION) { started = true }
+
+        assertFalse(started)
+    }
+
+    @Test
+    fun `sign-out forgets the identity's wallet backup`() = test {
+        sut.forgetIdentity()
+
+        verifyBlocking(backupStore) { clear() }
+    }
+
+    @Test
+    fun `a start while a backup restore is under way waits for its wallet backup`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a closed wallet has no backup to take`() = test {
+        assertNull(sut.backup())
+    }
+
+    @Test
+    fun `a failed read of the open wallet fails the backup instead of passing for a closed one`() = test {
+        runningWallet { whenever(it.appId()).thenAnswer { throw PaykitWalletClosedError() } }
+
+        assertFails { sut.backup() }
+        sut.shutdown()
+    }
+
+    @Test
+    fun `a wallet closed while its backup is read carries the last backup`() = test {
+        runningWallet {
+            whenever(it.appId()).doSuspendableAnswer {
+                sut.shutdown()
+                throw mock<WalletException.Closed>()
+            }
+        }
+
+        assertNull(sut.backup())
+    }
+
+    @Test
+    fun `an adoption keeps only a waiting backup that names the adopted identity`() = test {
+        val ofBob = PaykitWalletBackupRecord(PaykitWalletBackup(appId = "aa", state = "b2xk", identity = BOB))
+        whenever(backupStore.load()).thenReturn(ofBob)
+        sut.forgetBackupUnlessOf(BOB)
+        verifyBlocking(backupStore, never()) { clear() }
+
+        sut.forgetBackupUnlessOf(ALICE)
+        verifyBlocking(backupStore, times(1)) { clear() }
+
+        whenever(backupStore.load()).thenReturn(ofBob.copy(backup = ofBob.backup.copy(identity = null)))
+        sut.forgetBackupUnlessOf(BOB)
+        verifyBlocking(backupStore, times(2)) { clear() }
     }
 
     @Test
@@ -665,12 +916,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
+        val version = sut.backupVersion.value
+
         sut.deleteContact(ALICE)
 
         val order = inOrder(wallet)
         order.verify(wallet).removeReply(ALICE_BYTES)
         order.verify(wallet).block(ALICE_BYTES)
         order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        assertEquals(version + 1, sut.backupVersion.value)
+    }
+
+    @Test
+    fun `a request or allowance change marks the backup changed`() = test {
+        runningWallet()
+        val version = sut.backupVersion.value
+        // The collector runs on the feed's thread, so the waits are in real time.
+        withContext(Dispatchers.Default) {
+            withTimeout(5.seconds) { while (allowanceChanges.subscriptionCount.value == 0) yield() }
+            requestChanges.emit(Unit)
+            allowanceChanges.emit(Unit)
+            withTimeout(5.seconds) { while (sut.backupVersion.value < version + 2) yield() }
+        }
+        sut.shutdown()
     }
 
     @Test
@@ -980,6 +1248,46 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an own record conflict is a notice that never holds the feed, and a naming key refusal is told apart`() {
+        val conflict = WalletEventData.Account(AccountEvent.OwnRecordConflict(1uL))
+        val namingKey = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "backup_naming_key" })
+        val other = WalletException.Recovery(mock<WalletFailure> { on { code() } doReturn "not_now" })
+
+        assertTrue(PaykitWalletService.isHandled(conflict))
+        assertTrue(PaykitWalletService.isBackupNamingKey(namingKey))
+        assertFalse(PaykitWalletService.isBackupNamingKey(other))
+    }
+
+    @Test
+    fun `every own record conflict of a pass is raised once, so a dismissal holds`() {
+        fun conflict(id: Byte) = WalletEvent(
+            id = byteArrayOf(id),
+            owners = emptyList(),
+            data = WalletEventData.Account(AccountEvent.OwnRecordConflict(1uL)),
+        )
+
+        sut.raiseConflicts(listOf(conflict(1), conflict(2)))
+        assertTrue(sut.hasOwnRecordConflict.value)
+        sut.dismissOwnRecordConflict()
+        sut.raiseConflicts(listOf(conflict(2)))
+
+        assertFalse(sut.hasOwnRecordConflict.value)
+    }
+
+    @Test
+    fun `a backup names the identity its wallet opened for, whatever the keychain holds since`() = test {
+        whenever(requests.outcomeLedger()).thenReturn(emptyMap())
+        runningWallet(identity = BOB) { wallet ->
+            whenever(wallet.appId()).thenReturn(byteArrayOf(1))
+            whenever(wallet.backup()).thenReturn(byteArrayOf(2))
+        }
+
+        assertEquals(BOB, sut.backup()?.identity)
+        verifyBlocking(pubkyService, never()) { publicKeyFromSecret(any()) }
+        sut.shutdown()
+    }
+
+    @Test
     fun `resumed payment outcomes are handed to the request flows`() = test {
         val outcome = PaymentOutcome.Pending("attempt")
         val wallet = runningWallet { whenever(it.resumePayments()).thenReturn(listOf(outcome)) }
@@ -1005,13 +1313,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     // Stubs land before the feed starts calling the wallet on another thread.
     private suspend fun runningWallet(
         receive: suspend () -> Nothing = { awaitCancellation() },
+        identity: String? = null,
         stub: suspend (NativeWallet) -> Unit = {},
     ): NativeWallet {
         val wallet = mock<NativeWallet>()
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.receive()).doSuspendableAnswer { receive() }
         stub(wallet)
-        sut.runWallet(wallet)
+        sut.runWallet(wallet, identity)
         return wallet
     }
 
@@ -1107,14 +1416,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
-    private fun createSut(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
+    private fun createSut(
+        ioDispatcher: CoroutineDispatcher,
+        walletRequests: PaykitWalletRequests = requests,
+    ) = PaykitWalletService(
         store = store,
         pubkyService = pubkyService,
         keychain = keychain,
         json = Json,
         pubkyRepo = Lazy { pubkyRepo },
         lightningRepo = Lazy { mock<LightningRepo>() },
-        requests = Lazy { requests },
+        requests = Lazy { walletRequests },
         rails = Lazy { mock<PaykitLivePaymentRails>() },
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
@@ -1123,6 +1435,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         allowances = Lazy { allowances },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
+        backupStore = backupStore,
+        restore = Lazy { restore },
         ioDispatcher = ioDispatcher,
     )
 }
