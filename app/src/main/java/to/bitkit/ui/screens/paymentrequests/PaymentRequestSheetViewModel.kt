@@ -405,7 +405,7 @@ data class PaymentRequestSheetUiState(
     /** While a pay, decline or payment check runs, so the sheet can't be dismissed under it. */
     val isLocked: Boolean get() = isPaying || isDeclining || authorization != null
 
-    /** Whether Pay can be tapped: a savings or USDT fee still unquoted is quoted on the tap, and shown before paying. */
+    /** Whether Pay can be tapped: a savings or USDT fee still unquoted is quoted on the tap and shown before paying. */
     val canPay: Boolean
         get() = plan != null ||
             (option == PaymentRequestPayOption.SAVINGS && request?.sats != null) ||

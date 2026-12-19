@@ -156,7 +156,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         )
         var isQuotable = false
         whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
-            if (isQuotable) quote else throw IllegalStateException("down")
+            if (isQuotable) quote else error("down")
         }
         whenever(requests.pay(any(), any(), any()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
