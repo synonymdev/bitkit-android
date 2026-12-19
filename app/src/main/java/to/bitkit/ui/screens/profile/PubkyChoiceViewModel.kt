@@ -59,17 +59,19 @@ class PubkyChoiceViewModel @Inject constructor(
             pubkyRepo.adoptRingIdentity(pubky) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
                     if (hasProfile) {
-                        pubkyRepo.prepareImport().onFailure {
-                            // The sign-in moved on: nothing of it is left to report.
-                            if (it == PubkyContactError.SignInChanged) {
-                                Logger.info("Dropped a contact import after the Pubky sign-in ended", context = TAG)
-                                return@onFailure
-                            }
-                            Logger.error("Failed to prepare contact import", it, context = TAG)
+                        val failure = pubkyRepo.prepareImport().exceptionOrNull()
+                        // The sign-in moved on: nothing of it is left to report or show.
+                        if (failure == PubkyContactError.SignInChanged) {
+                            Logger.info("Dropped a contact import after the Pubky sign-in ended", context = TAG)
+                            _uiState.update { it.copy(adoptingPubky = null) }
+                            return@onSuccess
+                        }
+                        if (failure != null) {
+                            Logger.error("Failed to prepare contact import", failure, context = TAG)
                             ToastEventBus.send(
                                 type = Toast.ToastType.ERROR,
                                 title = context.getString(R.string.common__error),
-                                description = it.message,
+                                description = failure.message,
                             )
                         }
                     }

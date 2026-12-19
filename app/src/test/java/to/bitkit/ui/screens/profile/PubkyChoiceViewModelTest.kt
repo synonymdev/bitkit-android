@@ -317,19 +317,23 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `onIdentityClick shows no toast when the sign-in ends during the follows lookup`() = test {
+    fun `onIdentityClick shows nothing when the sign-in ends during the follows lookup`() = test {
         whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
         whenever(pubkyRepo.prepareImport()).thenReturn(Result.failure(PubkyContactError.SignInChanged))
         createSut()
         val toasts = mutableListOf<Toast>()
+        val effects = mutableListOf<PubkyChoiceEffect>()
         val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
 
         sut.onIdentityClick(RING_PUBKY)
         advanceUntilIdle()
 
         assertNull(sut.uiState.value.adoptingPubky)
         assertTrue(toasts.isEmpty())
+        assertTrue(effects.isEmpty())
         toastJob.cancel()
+        effectsJob.cancel()
     }
 
     @Test
