@@ -4214,6 +4214,44 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `prepareImport fails with SignInChanged when signed out before it starts`() = test {
+        val result = sut.prepareImport()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { getContacts(any()) }
+    }
+
+    @Test
+    fun `prepareImport fails with SignInChanged when the follows read fails after a sign-out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).doSuspendableAnswer {
+            sut.wipeLocalState()
+            throw IllegalStateException("Session cleared")
+        }
+
+        val result = sut.prepareImport()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `prepareImport stops looking up follows once the sign-in ends`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
+            sut.wipeLocalState()
+            null
+        }
+
+        val result = sut.prepareImport()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B) }
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
     fun `import and contact reads resolve once without retrying a missing profile or an error`() = test {
         listOf<Pair<String, suspend (String) -> Unit>>(
             "fetchDisplayProfile" to { case ->

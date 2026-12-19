@@ -2337,16 +2337,21 @@ class PubkyRepo @Inject constructor(
      * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
      * placeholder. The user waits on the Pubky Ring choice row until it returns, so each lookup still running
      * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] after it starts is cancelled and treated as failed. Fails, leaving nothing
-     * pending, when there are follows but its own profile can't be read.
+     * pending, when there are follows but its own profile can't be read, and with `SignInChanged` once the sign-in
+     * current when it starts ends, or with none.
      */
     suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
         clearPendingImport()
-        val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+        // Signed out before the preparation began: that is the sign-out's, as for a removal.
+        val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
         val pk = signIn.publicKey
         withContext(ioDispatcher) {
             val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
             // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
-            val contactKeys = pubkyService.getContacts(pk)
+            // A sign-out clears the session under the read, which then fails: that is the sign-out's.
+            val contactKeys = runSuspendCatching { pubkyService.getContacts(pk) }
+                .onFailure { requireCurrentAfterFailure(signIn) }
+                .getOrThrow()
                 .mapNotNull { PubkyPublicKeyFormat.canonicalized(it) }
                 .distinct()
                 .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
@@ -2354,7 +2359,10 @@ class PubkyRepo @Inject constructor(
 
             // One at a time, as the single Pubky queue runs the reads anyway: a follow's time limit then runs only
             // while its own read does, never while it waits behind the others.
-            val resolvedFollows = contactKeys.map { prefixedKey -> prefixedKey to resolveFollow(prefixedKey) }
+            val resolvedFollows = contactKeys.map { prefixedKey ->
+                requireCurrent(signIn)
+                prefixedKey to resolveFollow(prefixedKey)
+            }
             val contacts = resolvedFollows.map { (key, profile) ->
                 profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
             }.sortedBy { it.name.lowercase() }
