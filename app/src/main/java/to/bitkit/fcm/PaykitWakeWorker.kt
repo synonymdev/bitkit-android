@@ -50,7 +50,7 @@ class PaykitWakeWorker @AssistedInject constructor(
     // Null is also the app holding the wallet, or nothing enrolled: each retry then ends at once.
     override suspend fun doWork(): Result {
         if (walletService.get().openForWake() != null) return Result.success()
-        Logger.warn("Paykit wake read nothing on run '${runAttemptCount + 1}'", context = TAG)
+        Logger.warn("Read nothing on Paykit wake run '${runAttemptCount + 1}'", context = TAG)
         return if (runAttemptCount + 1 < MAX_RUNS) Result.retry() else Result.failure()
     }
 

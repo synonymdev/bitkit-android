@@ -117,7 +117,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn allowanceChanges }
-    private var reminders = mock<PaykitSubscriptionReminders>()
+    private val reminders = mock<PaykitSubscriptionReminders>()
     private val backupStore = mock<PaykitWalletBackupStore>()
     private val pubkyService = mock<PubkyService>()
     private val restore = mock<PaykitWalletRestore>()
