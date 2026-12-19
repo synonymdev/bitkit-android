@@ -10,7 +10,6 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletNoticeKind
-import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
@@ -51,6 +50,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -99,6 +99,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     private val usdtRail = mock<PaykitUsdtLiveRail>()
     private val wallet = mock<NativeWallet>()
     private val backupRepo = mock<BackupRepo>()
+    private val walletRequests = mock<PaykitWalletRequests>()
     private var held = listOf<PublicEndpoint>()
     private val isSetupPending = MutableStateFlow(false)
     private val deletedProfile = MutableStateFlow<String?>(null)
@@ -115,6 +116,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         pubkyStore = pubkyStore,
         pubkyRepo = Lazy { pubkyRepo },
         backupRepo = Lazy { backupRepo },
+        walletRequests = Lazy { walletRequests },
         clock = clock,
     )
 
@@ -147,7 +149,6 @@ class PublicPaykitRepoTest : BaseUnitTest() {
             held = it.getArgument(0)
             PublicationState.Published
         }
-        whenever { wallet.receive() }.thenReturn(mock<WalletReceiveReport>())
     }
 
     @After
@@ -314,7 +315,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `retries an edit refused while a record read is owed after a receive`() = test {
+    fun `retries an edit refused while a record read is owed after a receive the requests handle`() = test {
         var calls = 0
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
             if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
@@ -323,10 +324,28 @@ class PublicPaykitRepoTest : BaseUnitTest() {
 
         sut.syncIfOwed(wallet)
 
-        val order = inOrder(wallet)
+        val order = inOrder(wallet, walletRequests)
         order.verify(wallet).setPublicEndpoints(any(), anyOrNull())
-        order.verify(wallet).receive()
+        order.verify(walletRequests).receiveForRetry(wallet)
         order.verify(wallet).setPublicEndpoints(any(), anyOrNull())
+        verify(wallet, never()).receive()
+    }
+
+    @Test
+    fun `retries a withdrawal refused while a record read is owed after a receive the requests handle`() = test {
+        var calls = 0
+        whenever { wallet.removePublicEndpoint(any()) }.thenAnswer {
+            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
+        }
+
+        assertTrue(sut.handleNotice(wallet, notice(withdrawn = listOf(ONCHAIN))))
+
+        val order = inOrder(wallet, walletRequests)
+        order.verify(wallet).removePublicEndpoint(ONCHAIN)
+        order.verify(walletRequests).receiveForRetry(wallet)
+        order.verify(wallet).removePublicEndpoint(ONCHAIN)
+        order.verify(wallet).acknowledgeNotice("notice-1")
+        verify(wallet, never()).receive()
     }
 
     @Test

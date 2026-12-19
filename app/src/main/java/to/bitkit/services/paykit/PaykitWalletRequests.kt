@@ -405,7 +405,7 @@ class PaykitWalletRequests internal constructor(
 
     // A retry's receive reads the feed as the service's does, so what it brings is handled and reaches the lists. While
     // following orders, it leaves them to the pass under way.
-    private suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
+    internal suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
         val hasEvents = wallet.receive().events.isNotEmpty()
         if (followsOrders) return afterReceive(wallet, hasEvents)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {

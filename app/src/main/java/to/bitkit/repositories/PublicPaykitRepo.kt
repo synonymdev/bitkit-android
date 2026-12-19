@@ -31,6 +31,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRecordReadOwed
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -59,6 +60,7 @@ class PublicPaykitRepo @Inject constructor(
     private val pubkyStore: PubkyStore,
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val backupRepo: Lazy<BackupRepo>,
+    private val walletRequests: Lazy<PaykitWalletRequests>,
     private val clock: Clock,
 ) {
     companion object {
@@ -322,7 +324,7 @@ class PublicPaykitRepo @Inject constructor(
                 // The change held unsigned is the one not published: the next pass offers it again.
                 pendingOffer = null
                 notice.endpointsWithdrawn.forEach { identifier ->
-                    PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) {
+                    PaykitRecordReadOwed.retrying(receive = { walletRequests.get().receiveForRetry(wallet) }) {
                         wallet.removePublicEndpoint(identifier)
                     }
                 }
@@ -388,7 +390,9 @@ class PublicPaykitRepo @Inject constructor(
         if (wanted == pendingOffer) return false
         val state = runSuspendCatching {
             // No deadline: a cutoff would withdraw the on-chain and USDT endpoints with the invoice.
-            PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.setPublicEndpoints(desired, null) }
+            PaykitRecordReadOwed.retrying(receive = { walletRequests.get().receiveForRetry(wallet) }) {
+                wallet.setPublicEndpoints(desired, null)
+            }
         }.getOrElse {
             if (!isChangePending(it)) throw it
             pendingOffer = wanted
