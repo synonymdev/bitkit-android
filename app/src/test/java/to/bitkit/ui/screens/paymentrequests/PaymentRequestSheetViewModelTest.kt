@@ -145,6 +145,44 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a usdt fee unquoted when the sheet opened is quoted on pay and shown before anything is paid`() = test {
+        val quote = PaykitUsdtQuote(
+            id = "quote",
+            units = 5_000_000uL,
+            maximumFee = 40_000uL,
+            recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+            isArbitrum = true,
+            expiresAtSeconds = 0,
+        )
+        var isQuotable = false
+        whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
+            if (isQuotable) quote else throw IllegalStateException("down")
+        }
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.usdtFeeCap)
+        assertTrue(sut.uiState.value.canPay)
+
+        sut.pay()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isPaying)
+        assertNull(sut.uiState.value.usdtFeeCap)
+
+        isQuotable = true
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests, never()).pay(any(), any(), any())
+        assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
+
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).pay(eq(request.id), any(), any())
+    }
+
+    @Test
     fun `a usdt request with USDT off offers to turn it on, and reviews only after a USDT refresh completes`() = test {
         usdtEnabled.value = false
         whenever(usdtRail.quote(any(), any())).thenReturn(

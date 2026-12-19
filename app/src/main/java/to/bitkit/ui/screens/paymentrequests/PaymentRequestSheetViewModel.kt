@@ -160,14 +160,21 @@ class PaymentRequestSheetViewModel @Inject constructor(
         description = context.getString(R.string.wallet__payment_fee_quote_failed),
     )
 
-    private suspend fun loadUsdtFee(request: PaykitIncomingRequest) {
+    // A fee that can't be quoted is quoted again on Pay, with a retryable error shown then.
+    private suspend fun loadUsdtFee(request: PaykitIncomingRequest, showsError: Boolean = false) {
         val units = request.usdtUnits ?: return
         // The request names no endpoint before Paykit picks one, so the fee is quoted to a stand-in address.
         runSuspendCatching { usdtRail.quote(USDT_FEE_QUOTE_ADDRESS, units) }
             .onSuccess { quote ->
-                _uiState.update { if (it.request?.key == request.key) it.copy(usdtFeeCap = quote.maximumFee) else it }
+                _uiState.update {
+                    val isUnquoted = it.request?.key == request.key && it.usdtFeeCap == null
+                    if (isUnquoted) it.copy(usdtFeeCap = quote.maximumFee) else it
+                }
             }
-            .onFailure { Logger.warn("Failed to quote a USDT payment request", it, context = TAG) }
+            .onFailure {
+                Logger.warn("Failed to quote a USDT payment request", it, context = TAG)
+                if (showsError) showFeeQuoteFailed()
+            }
     }
 
     /**
@@ -208,6 +215,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
         if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
             return quoteUnquotedSavingsFee(state)
         }
+        if (state.option == PaymentRequestPayOption.USDT && state.usdtFeeCap == null) {
+            return quoteUnquotedUsdtFee(state)
+        }
         val plan = state.plan ?: return
         reviewed = plan
         confirmed.clear()
@@ -239,6 +249,16 @@ class PaymentRequestSheetViewModel @Inject constructor(
             } else {
                 quoteSavingsFee(request, rate, showsError = true)
             }
+            _uiState.update { it.copy(isPaying = false) }
+        }
+    }
+
+    // A USDT fee the sheet couldn't quote when it opened is quoted now and shown for review before anything is paid.
+    private fun quoteUnquotedUsdtFee(state: PaymentRequestSheetUiState) {
+        val request = state.request ?: return
+        _uiState.update { it.copy(isPaying = true) }
+        viewModelScope.launch {
+            loadUsdtFee(request, showsError = true)
             _uiState.update { it.copy(isPaying = false) }
         }
     }
@@ -384,8 +404,11 @@ data class PaymentRequestSheetUiState(
     /** While a pay, decline or payment check runs, so the sheet can't be dismissed under it. */
     val isLocked: Boolean get() = isPaying || isDeclining || authorization != null
 
-    /** Whether Pay can be tapped: a savings fee still unquoted is quoted on the tap, and shown before paying. */
-    val canPay: Boolean get() = plan != null || (option == PaymentRequestPayOption.SAVINGS && request?.sats != null)
+    /** Whether Pay can be tapped: a savings or USDT fee still unquoted is quoted on the tap, and shown before paying. */
+    val canPay: Boolean
+        get() = plan != null ||
+            (option == PaymentRequestPayOption.SAVINGS && request?.sats != null) ||
+            (option == PaymentRequestPayOption.USDT && request?.usdtUnits != null)
 
     /** The plan staged while Paykit pays, null until the choice it needs is known. */
     val plan: PaykitPaymentPlan?
