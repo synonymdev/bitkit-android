@@ -87,9 +87,9 @@ class AddContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a relaunch onto the screen checks the key only once the repository has initialized`() = test {
-        val initialized = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+    fun `a relaunch onto the screen checks the key only once the wallet's contacts are read`() = test {
+        val read = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.awaitContactsRead()).doSuspendableAnswer { read.await() }
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY))
             .thenReturn(Result.success(PubkyProfile.placeholder(TEST_PUBLIC_KEY)))
 
@@ -99,7 +99,7 @@ class AddContactViewModelTest : BaseUnitTest() {
         verify(pubkyRepo, never()).fetchContactProfile(any())
         assertTrue(sut.uiState.value.isLoading)
 
-        initialized.complete(Unit)
+        read.complete(Unit)
         advanceUntilIdle()
 
         verify(pubkyRepo).fetchContactProfile(TEST_PUBLIC_KEY)

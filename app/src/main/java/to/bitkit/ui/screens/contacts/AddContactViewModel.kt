@@ -64,8 +64,9 @@ class AddContactViewModel @Inject constructor(
                     publicKeyInput = publicKey,
                 )
             }
-            // A relaunch onto this screen checks the key against the identity and contacts only once restored.
-            pubkyRepo.awaitInitialization()
+            // A relaunch onto this screen checks the key against the identity and contacts only once the identity is
+            // restored and its wallet's contacts are read, so a saved contact is never offered to add again.
+            pubkyRepo.awaitContactsRead()
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
                     currentCoroutineContext().ensureActive()
