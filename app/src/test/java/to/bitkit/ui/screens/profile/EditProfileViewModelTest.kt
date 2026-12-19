@@ -39,6 +39,7 @@ import to.bitkit.utils.AppError
 import java.io.ByteArrayInputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -458,6 +459,35 @@ class EditProfileViewModelTest : BaseUnitTest() {
         verify(pubkyRepo, times(2)).profileEditBase()
         verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
         verifyBlocking(pubkyRepo) { signOut(null, true) }
+    }
+
+    @Test
+    fun `a sign-out another identity overtook drops the edits made for the identity the screen loaded`() = test {
+        val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+        val uri: Uri = mock()
+        val resolver: ContentResolver = mock()
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onNameChange("Alice Renamed")
+        sut.onAvatarSelected(uri)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(other)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = other))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(other.publicKey))
+
+        sut.disconnectProfile()
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(other.publicKey, state.publicKey)
+        assertEquals("", state.name)
+        assertTrue(state.links.isEmpty())
+        assertNull(state.imageUrl)
+        assertNull(state.newAvatarUri)
+        assertNull(state.newAvatarBytes)
     }
 
     @Test

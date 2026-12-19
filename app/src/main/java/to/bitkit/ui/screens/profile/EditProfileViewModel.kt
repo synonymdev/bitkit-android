@@ -349,7 +349,11 @@ class EditProfileViewModel @Inject constructor(
                 if (result.isSuccess || signInChanged && pubkyRepo.currentSignIn() == null) {
                     _effects.emit(EditProfileEffect.DisconnectSuccess)
                 } else if (signInChanged) {
-                    // A restore or another identity signed in meanwhile and stays signed in, so the screen shows it.
+                    // A restore or another identity signed in meanwhile and stays signed in, so the screen shows it,
+                    // with none of the fields or avatar edited for the identity it loaded.
+                    signInWait?.cancel()
+                    editBase = ProfileEditBase(profile = null, revision = null)
+                    _uiState.update { EditProfileUiState(isDeleting = it.isDeleting) }
                     loadProfile()
                 } else {
                     ToastEventBus.send(
