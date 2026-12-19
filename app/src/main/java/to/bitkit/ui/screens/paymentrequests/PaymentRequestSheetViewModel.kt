@@ -405,8 +405,11 @@ data class PaymentRequestSheetUiState(
     val confirmation: PaykitPaymentConfirmation? = null,
     /** While the payment check is open: whether it offers biometrics. */
     val authorization: Boolean? = null,
-    /** The user's USDT setting, read for a USDT request; with it off the sheet offers to turn it on. */
-    val isUsdtEnabled: Boolean = true,
+    /**
+     * The user's USDT setting, read for a USDT request; with it off the sheet offers to turn it on. Off until read, so
+     * Pay isn't offered before the setting is known.
+     */
+    val isUsdtEnabled: Boolean = false,
     val isEnablingUsdt: Boolean = false,
     /** Whether this build pays USDT at all; without it a USDT request can only be dismissed. */
     val isUsdtAvailable: Boolean = Env.isUsdtEnabled,

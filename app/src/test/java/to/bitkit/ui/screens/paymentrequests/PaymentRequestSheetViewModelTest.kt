@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
@@ -274,6 +275,33 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(true, sut.uiState.value.isUsdtEnabled)
         assertEquals(40_000uL, sut.uiState.value.plan?.usdtFeeCap)
+    }
+
+    @Test
+    fun `a usdt request offers pay only once the USDT setting is read as on`() = test {
+        val setting = CompletableDeferred<Boolean>()
+        whenever(usdtPreferences.enabled).thenReturn(flow { emit(setting.await()) })
+        whenever(usdtRail.quote(any(), any())).thenReturn(
+            PaykitUsdtQuote(
+                id = "quote",
+                units = 5_000_000uL,
+                maximumFee = 40_000uL,
+                recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+                isArbitrum = true,
+                expiresAtSeconds = 0,
+            ),
+        )
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUsdtEnabled)
+        verify(usdtRail, never()).quote(any(), any())
+
+        setting.complete(true)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isUsdtEnabled)
+        assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
     }
 
     @Test
