@@ -1,0 +1,22 @@
+<journey name="Review And Subscribe">
+  <description>
+    Payer side of create-and-propose.xml. The proposed subscription arrives under PROPOSALS; the payer
+    opens it and pays its first period from the Payment Request sheet, which accepts the subscription.
+    On Paykit v0.2 there is no Review and Subscribe swipe and no automatic first payment: every period
+    is paid with Pay. Run this on the payer instance right after the creator sends the proposal.
+  </description>
+  <actions>
+    <action>Launch Bitkit on the payer instance, built with PaykitFeatureFlags.arePaymentsAvailable set to true, with the creator saved as a contact and a balance above 5,000 sats plus fees</action>
+    <action>Have the creator instance send the "Journey Sub" proposal as described in create-and-propose.xml; if the Payment Request sheet opens by itself, close it without paying</action>
+    <action>Open the drawer menu and tap Subscriptions</action>
+    <action>Verify a row for "Journey Sub" appears under the PROPOSALS section</action>
+    <action>Tap the "Journey Sub" row (testTag "SubscriptionRow-&lt;requestKey&gt;")</action>
+    <action>Verify the detail (testTag "SubscriptionDetail") shows 5,000 sats, the creator, the monthly frequency, and a footer with Cancel (testTag "SubscriptionCancel") and Pay (testTag "SubscriptionPay")</action>
+    <action>Tap Pay and verify the Payment Request sheet (testTag "PaymentRequestSheet") shows 5,000 sats, For "Journey Sub" and the frequency (testTag "PaymentRequestFrequency")</action>
+    <action>Tap Pay (testTag "PaymentRequestConfirmPay"), complete any PIN check, and verify the sheet closes with "Your payment went through." or "Your payment is on its way."</action>
+    <action>Return to Subscriptions and verify "Journey Sub" moved from PROPOSALS into the ACTIVE section</action>
+    <action>Tap the row and verify STATUS (testTag "SubscriptionStatus") reads "Active", RENEWS shows a date one month ahead, the PAYMENTS section lists the payment, and the footer shows Cancel without Pay</action>
+    <action>Verify the first period is not offered for payment again and the Payment Requests bell is absent when no other requests are pending</action>
+    <action>On the creator instance, verify the "Journey Sub" detail shows SUBSCRIBERS "1"</action>
+  </actions>
+</journey>

@@ -1,0 +1,26 @@
+<journey name="Set And Accept Allowance">
+  <description>
+    The payer sets an allowance for a contact from the Allowances tab, and the payee accepts it from
+    its review sheet. Until the payee answers, the payer's row reads "Waiting for an answer" and the
+    payee's reads "Waiting for your answer"; after Accept both read "Active". On Paykit v0.2 an
+    allowance pays nothing by itself: the Allowances tab says automatic payments are paused, and every
+    request is paid by hand. The other allowance journeys start from the Active state this one ends in.
+  </description>
+  <actions>
+    <action>Launch Bitkit on both instances, built with PaykitFeatureFlags.arePaymentsAvailable set to true, each with the other saved as a contact</action>
+    <action>On the payer instance, open the drawer menu and tap Subscriptions (testTag "DrawerSubscriptions")</action>
+    <action>Tap the Allowances tab (testTag "Tab-allowances")</action>
+    <action>Verify the paused notice (testTag "AllowancesPaused") reads "Automatic payments paused", the empty text reads "You can set spending limits to automatically fulfill payment requests from trusted peers.", and the footer button reads "Add Allowance"</action>
+    <action>Tap Add Allowance (testTag "AllowanceAdd")</action>
+    <action>Verify the Choose Contact sheet lists the payee and tap it (testTag "AllowanceContact-&lt;displayName&gt;")</action>
+    <action>Verify the Set Allowance sheet (testTag "SetAllowance") shows the payee's card, a PAYMENT LIMIT slider (testTag "AllowancePerPayment") set to $5 and a MONTHLY ALLOWANCE slider (testTag "AllowanceMonthly") set to $100</action>
+    <action>Tap the $5 stop of the payment limit slider (testTag "AllowancePerPaymentStop-1") and the $50 stop of the monthly slider (testTag "AllowanceMonthlyStop-1")</action>
+    <action>Tap Save Allowance (testTag "AllowanceSave")</action>
+    <action>Verify the sheet dismisses and the list shows one row for the payee (testTag "SubscriptionRow-&lt;allowanceKey&gt;") whose status reads "Waiting for an answer"</action>
+    <action>Switch to the payee instance, open Subscriptions and the Allowances tab, and verify the payer's row reads "Waiting for your answer"</action>
+    <action>Tap the row and verify the review sheet (testTag "AllowanceReview") shows the payer (testTag "AllowanceCounterparty"), Per payment (testTag "AllowancePerPaymentValue") and Each month (testTag "AllowanceMonthlyValue") in sats, with Decline (testTag "AllowanceDecline") and Accept (testTag "AllowanceAccept")</action>
+    <action>Tap Accept, enter the PIN if one is asked for, and verify the row reads "Active"</action>
+    <action>Switch back to the payer instance and verify its row now reads "Active"</action>
+    <action>Tap the row and verify the detail sheet (testTag "AllowanceDetail") shows PAID AUTOMATICALLY (testTag "AllowancePaidSoFar") as "Unknown" and ends with "Swipe To End Allowance" (testTag "AllowanceEnd")</action>
+  </actions>
+</journey>

@@ -10,13 +10,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
@@ -69,8 +70,9 @@ class ContactPaymentViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ContactPaymentUiState())
     val uiState: StateFlow<ContactPaymentUiState> = _uiState.asStateFlow()
 
-    private val _effects = MutableSharedFlow<ContactPaymentEffect>(extraBufferCapacity = 1)
-    val effects = _effects.asSharedFlow()
+    // Kept until read: the sheet outlives a rotation, so an effect sent while it is recreated still reaches it.
+    private val _effects = Channel<ContactPaymentEffect>(Channel.BUFFERED)
+    val effects: Flow<ContactPaymentEffect> = _effects.receiveAsFlow()
 
     /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
     private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
@@ -322,7 +324,7 @@ class ContactPaymentViewModel @Inject constructor(
                     description = context.getString(R.string.wallet__payment_request_on_its_way),
                 )
             }
-            _effects.emit(ContactPaymentEffect.Close)
+            _effects.send(ContactPaymentEffect.Close)
         }
 
         is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
@@ -334,7 +336,7 @@ class ContactPaymentViewModel @Inject constructor(
                 title = contacts.value.contactFor(publicKey).name,
                 description = context.getString(R.string.wallet__payment_request_on_its_way),
             )
-            _effects.emit(ContactPaymentEffect.Close)
+            _effects.send(ContactPaymentEffect.Close)
         }
 
         is PaykitPayResult.Refused -> {

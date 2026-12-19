@@ -1,0 +1,25 @@
+<journey name="PIN Gates Allowance Changes">
+  <description>
+    When a wallet requires a PIN for payments, saving an allowance, accepting one and resuming one ask
+    for the same PIN (or biometrics) as Send before anything changes, and a cancelled check changes
+    nothing. Declining and ending never ask, so an allowance can always be stopped.
+
+    Precondition: the two-instance setup in README.md, with no allowance between them yet. On both
+    instances, enable a PIN you choose under Settings ▸ Security ▸ PIN Code and turn on "Also require
+    for payments"; no biometrics enrolled on the emulator, so the PIN pad shows directly. Never enter a
+    wrong PIN more than once.
+  </description>
+  <actions>
+    <action>On the payer instance, open Subscriptions, tap the Allowances tab, tap Add (testTag "AllowanceAdd"), pick the payee and keep $5 a payment and $100 a month</action>
+    <action>Tap Save Allowance (testTag "AllowanceSave")</action>
+    <action>Verify the PIN pad shows over the sheet, then press back</action>
+    <action>Verify the Set sheet (testTag "SetAllowance") is still showing with the same payee and limits, and the payee instance lists no allowance from the payer</action>
+    <action>Tap Save Allowance again and enter the PIN</action>
+    <action>Verify the sheet dismisses and the payer's row reads "Waiting for an answer"</action>
+    <action>On the payee instance, open the payer's row, tap Accept (testTag "AllowanceAccept"), verify the PIN pad shows, and press back</action>
+    <action>Verify the review sheet (testTag "AllowanceReview") is back and the row still reads "Waiting for your answer"</action>
+    <action>Tap Accept again, enter the PIN, and verify the row reads "Active"</action>
+    <action>On the payer instance, tap the payee's row and swipe "Swipe To End Allowance" (testTag "AllowanceEnd") to the end</action>
+    <action>Verify no PIN pad shows and the row reads "Ended"</action>
+  </actions>
+</journey>

@@ -67,6 +67,7 @@ class PaymentRequestPresenter internal constructor(
     /** How many incoming requests the user can act on now, as of the last check. */
     val payableCount: StateFlow<Int> = _payableCount.asStateFlow()
 
+    /** Request changes, and the wallet opening or closing, so the badge and the next request follow. */
     val changes = requests.changes
 
     /**
@@ -81,8 +82,13 @@ class PaymentRequestPresenter internal constructor(
             // Before the read, so a read of the store from before the feed's never takes the first presentation.
             val isSynced = requests.isSynced
             val incoming = runSuspendCatching { requests.incomingRequests() }.getOrElse {
-                // The wallet opens after the node; the next change notification checks again.
-                if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
+                // The wallet opens after the node; the next change notification checks again. A closed wallet counts
+                // nothing of the identity before.
+                if (it !is PaykitWalletClosedError) {
+                    Logger.warn("Failed to load payment requests", it, context = TAG)
+                } else {
+                    synchronized(lock) { if (generation == started) _payableCount.update { 0 } }
+                }
                 return
             }
             synchronized(lock) {

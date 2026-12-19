@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.paymentrequests
 import android.content.Context
 import app.cash.turbine.test
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RefusalKind
@@ -44,6 +45,7 @@ import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitUsdtQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -121,6 +123,47 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
             emptyList(),
         )
+    }
+
+    @Test
+    fun `a close sent while nothing collects, as during a rotation, still reaches the sheet`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.effects.test { assertEquals(PaymentRequestSheetEffect.Close, awaitItem()) }
+    }
+
+    @Test
+    fun `a subscription pays its period, never the request`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        whenever(requests.payPeriod(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val recurring = request.copy(
+            recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+            period = BillingPeriod(0uL, 10uL),
+        )
+        val sut = createSut()
+        sut.load(recurring)
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.pay()
+            advanceUntilIdle()
+            assertEquals(PaymentRequestSheetEffect.Close, awaitItem())
+        }
+        verify(requests).payPeriod(
+            recurring,
+            PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
+            emptyList(),
+        )
+        verify(requests, never()).pay(any(), any(), any())
     }
 
     @Test
@@ -709,6 +752,27 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             listOf(emptyList(), listOf(first.refusal), listOf(first.refusal, second.refusal)),
             confirmed.allValues,
         )
+    }
+
+    @Test
+    fun `dismissing a period's question forgets the acceptance kept for its retry`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        val question = PaykitPayResult.NeedsConfirmation(confirmation())
+        whenever(requests.payPeriod(any(), any(), any())).thenReturn(question)
+        val recurring = request.copy(
+            recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+            period = BillingPeriod(0uL, 10uL),
+        )
+        val sut = createSut()
+        sut.load(recurring)
+        advanceUntilIdle()
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.dismissConfirmation()
+
+        assertNull(sut.uiState.value.confirmation)
+        verify(requests).forgetAcceptance(recurring.id)
     }
 
     @Test

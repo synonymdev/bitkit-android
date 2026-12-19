@@ -97,6 +97,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val allowances = mock<PaykitWalletAllowances>()
+    private val reminders = mock<PaykitSubscriptionReminders>()
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -133,6 +135,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
         verify(store).delete()
+    }
+
+    @Test
+    fun `sign-out and wipe each forget the identity's reminders, allowance and request state`() = test {
+        sut.forgetIdentity()
+        sut.wipe()
+
+        verify(reminders, times(2)).removeAll()
+        verify(allowances, times(2)).reset()
+        verify(requests, times(2)).reset()
+    }
+
+    @Test
+    fun `a shutdown before the revocation forgets none of the identity's state`() = test {
+        sut.shutdown()
+
+        verify(reminders, never()).removeAll()
+        verify(allowances, never()).reset()
+        verify(requests, never()).reset()
     }
 
     @Test
@@ -514,6 +535,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet) { shutdown() }
         verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a shutdown tells the allowance screens to reload, as the open did`() = test {
+        runningWallet()
+        verify(allowances).reload()
+
+        sut.shutdown()
+
+        verify(allowances, times(2)).reload()
     }
 
     @Test
@@ -1089,6 +1120,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         publicEndpoints = Lazy { publicEndpoints },
+        allowances = Lazy { allowances },
+        reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         ioDispatcher = ioDispatcher,
     )

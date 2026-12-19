@@ -114,6 +114,19 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a close sent while nothing collects, as during a rotation, still reaches the sheet`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.effects.test { assertEquals(ContactPaymentEffect.Close, awaitItem()) }
+    }
+
+    @Test
     fun `with the PIN on for payments the contact is paid only once the check passes`() = test {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))

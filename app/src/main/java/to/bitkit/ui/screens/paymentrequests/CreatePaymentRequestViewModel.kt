@@ -37,6 +37,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -98,7 +99,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
         viewModelScope.launch {
             // As paying reads it: a wallet holding USDT or a USDT transfer has USDT on.
             val isUsdtEnabled = usdtPreferences.enabled.first()
-            _uiState.update { it.copy(isUsdtEnabled = isUsdtEnabled) }
+            // A subscription is bitcoin only, whenever it started.
+            _uiState.update { it.copy(isUsdtEnabled = isUsdtEnabled && it.frequency == null) }
         }
         viewModelScope.launch {
             requests.changes.collect { refreshSent() }
@@ -126,6 +128,21 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     /** Starts a request from Receive's contacts, with nothing kept from an invoice edited before. */
     fun startFromContacts() = _uiState.update { CreatePaymentRequestUiState(isUsdtEnabled = it.isUsdtEnabled) }
+
+    /**
+     * Starts a subscription proposal, once per sheet: the same steps, with a frequency in place of the expiry and
+     * rails.
+     */
+    fun startSubscription() {
+        if (_uiState.value.frequency != null) return
+        _uiState.update {
+            CreatePaymentRequestUiState(isUsdtEnabled = false, frequency = SubscriptionFrequency.MONTHLY)
+        }
+    }
+
+    fun setFrequency(frequency: SubscriptionFrequency) = _uiState.update {
+        if (it.frequency == null) it else it.copy(frequency = frequency)
+    }
 
     fun selectRecipient(publicKey: String) = _uiState.update { it.copy(payer = publicKey) }
 
@@ -158,6 +175,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
             val nowMs = nowMillis()
             val expiresAtMs = nowMs + state.expiration.duration.inWholeMilliseconds
             runSuspendCatching {
+                state.frequency?.let {
+                    return@runSuspendCatching requests.sendSubscription(payer, state.amount.atomic, note, it)
+                }
                 if (state.amount.asset == PaykitAsset.USDT) {
                     return@runSuspendCatching requests.sendUsdtRequest(payer, state.amount.atomic, note, expiresAtMs)
                 }
@@ -210,7 +230,11 @@ data class CreatePaymentRequestUiState(
     val sent: PaykitSentRequest? = null,
     /** The amount came from the invoice being edited, so the recipient step leads straight to the details. */
     val hasPrefilledAmount: Boolean = false,
+    /** A subscription proposal's frequency; null for a one-time request. */
+    val frequency: SubscriptionFrequency? = null,
 ) {
+    val isSubscription: Boolean get() = frequency != null
+
     val availableRails: List<PaymentRequestRail>
         get() = if (amount.asset == PaykitAsset.BTC) {
             PaymentRequestEndpoints.available(amount.atomic, canReceiveLightning)
@@ -221,7 +245,10 @@ data class CreatePaymentRequestUiState(
     val selectedRails: List<PaymentRequestRail> get() = availableRails.filter { it !in excludedRails }
 
     val canSend: Boolean
-        get() = amount.atomic > 0uL && (amount.asset == PaykitAsset.USDT || selectedRails.isNotEmpty())
+        get() = amount.atomic > 0uL && when {
+            isSubscription -> amount.asset == PaykitAsset.BTC
+            else -> amount.asset == PaykitAsset.USDT || selectedRails.isNotEmpty()
+        }
 }
 
 enum class PaymentRequestExpiration(val duration: Duration) {

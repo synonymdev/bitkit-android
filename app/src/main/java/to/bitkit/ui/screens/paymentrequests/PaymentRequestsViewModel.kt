@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -32,6 +31,7 @@ import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.hasCheckFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -80,11 +80,15 @@ class PaymentRequestsViewModel @Inject constructor(
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
             val incoming = requests.incomingRequests()
-            val sent = requests.sentRequests()
-            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
+            // A subscription's due period is paid here too, as in 3.2.0; its card opens the subscription.
+            val due = requests.recurringRequests().filter { it.period != null && it.canAct }
+            // Subscriptions show only under Subscriptions.
+            val sent = requests.sentRequests().filter { it.frequency == null }
+            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.key } }
             _uiState.update {
                 it.copy(
                     incoming = incoming.toImmutableList(),
+                    duePeriods = due.toImmutableList(),
                     sent = sent.toImmutableList(),
                     checkedHashes = checked.toImmutableSet(),
                 )
@@ -97,7 +101,12 @@ class PaymentRequestsViewModel @Inject constructor(
                 return@onFailure
             }
             _uiState.update {
-                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+                it.copy(
+                    incoming = persistentListOf(),
+                    duePeriods = persistentListOf(),
+                    sent = persistentListOf(),
+                    checkedHashes = persistentSetOf(),
+                )
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
@@ -125,15 +134,17 @@ class PaymentRequestsViewModel @Inject constructor(
 data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
+    /** Subscriptions with a Billing Period to pay now. */
+    val duePeriods: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val hasLoaded: Boolean = false,
     /** Requests with a decline or cancel in flight, by incoming key or sent ID. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-    /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
+    /** Incoming requests whose payment may already have been paid and needs checking, by [PaykitPaymentCheck.key]. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
     /** A profile linked from Pubky Ring, which can't approve payments or requests yet. */
     val isUnavailable: Boolean = false,
     /** Whether [isUnavailable] is known; until then no pay or request action shows. */
     val isIdentityChecked: Boolean = false,
 ) {
-    fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
+    fun needsCheck(request: PaykitIncomingRequest): Boolean = checkedHashes.hasCheckFor(request)
 }

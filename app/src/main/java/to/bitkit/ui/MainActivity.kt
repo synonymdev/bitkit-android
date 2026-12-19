@@ -333,6 +333,10 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(EXTRA_SPARK_EXIT)
             appViewModel.onSparkExitNotificationTapped()
         }
+        if (intent.getBooleanExtra(EXTRA_PAYKIT_SUBSCRIPTION_DUE, false)) {
+            intent.removeExtra(EXTRA_PAYKIT_SUBSCRIPTION_DUE)
+            appViewModel.onSubscriptionReminderTapped()
+        }
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             handleUsbAttachIntent(intent)
             return

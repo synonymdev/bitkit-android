@@ -41,6 +41,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitV01SubscriptionsNotice
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -84,6 +85,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(it.filesDir).thenReturn(filesDir)
     }
     private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
+    private val paykitV01Notice = mock<PaykitV01SubscriptionsNotice>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -126,6 +128,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
             paykitWalletService = paykitWalletService,
+            paykitV01Notice = paykitV01Notice,
             firebaseMessaging = firebaseMessaging,
             migrationService = migrationService,
             connectionRecovery = connectionRecoveryFixture(settingsStore),
@@ -162,6 +165,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo,
             paykitWalletService,
             pubkySwapsRouteRepo,
+            paykitV01Notice,
             migrationService,
             wakeRepo,
             watchLinkRepo,
@@ -185,6 +189,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(paymentRequestPresenter).resetForWipe()
+        inOrder.verify(paykitV01Notice).reset()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
         inOrder.verify(backupRepo).reset()

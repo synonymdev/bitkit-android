@@ -113,6 +113,7 @@ import to.bitkit.ui.screens.contacts.EditContactViewModel
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsTab
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -134,6 +135,10 @@ import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
+import to.bitkit.ui.screens.subscriptions.AllowanceSheet
+import to.bitkit.ui.screens.subscriptions.SubscriptionCancelSheet
+import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
+import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
 import to.bitkit.ui.screens.transfer.SavingsAdvancedScreen
 import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
@@ -217,6 +222,7 @@ import to.bitkit.ui.settings.support.ReportIssueScreen
 import to.bitkit.ui.settings.support.SupportScreen
 import to.bitkit.ui.settings.transactionSpeed.CustomFeeSettingsScreen
 import to.bitkit.ui.settings.transactionSpeed.TransactionSpeedSettingsScreen
+import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.presentationViewModelStores
 import to.bitkit.ui.shared.util.rememberViewModelStoreOwner
 import to.bitkit.ui.sheets.BTCPayConnectionSheet
@@ -395,6 +401,16 @@ fun ContentView(
         // Inside the connections graph, so the exit screens find their shared view model and Done goes back to Spark.
         navController.navigateTo(Routes.SparkDetail)
         if (showsResult) navController.navigateTo(Routes.SparkExitProgress)
+    }
+    val isSubscriptionsRequested by appViewModel.isSubscriptionsRequested.collectAsStateWithLifecycle()
+    val isAppLocked = LocalIsAppLocked.current
+    LaunchedEffect(isSubscriptionsRequested, isAppLocked) {
+        // A reminder tap waits for the PIN, so it opens the subscriptions only in an unlocked wallet.
+        if (!isSubscriptionsRequested || isAppLocked) return@LaunchedEffect
+        navController.currentBackStackEntryFlow.first()
+        appViewModel.onSubscriptionsOpened()
+        appViewModel.hideSheet()
+        navController.navigateTo(Routes.Subscriptions)
     }
     DisposableEffect(navController) {
         var previous: NavDestination? = null
@@ -578,7 +594,8 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A payment request or contact payment that pays, declines or checks the user locks its sheet, as Send does.
+        // A payment request or contact payment that pays, declines or checks the user, and a subscription cancel or
+        // Allowance change under way, locks its sheet, as Send does.
         var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
@@ -680,6 +697,26 @@ fun ContentView(
                                 viewModel = hiltViewModel(viewModelStoreOwner = owner),
                             )
                         }
+
+                        is Sheet.CancelSubscription -> SubscriptionCancelSheet(
+                            key = sheet.key,
+                            onClose = { appViewModel.hideSheet() },
+                            // Scoped to this presentation: its ViewModel stops loading once the sheet closes.
+                            viewModel = hiltViewModel(
+                                viewModelStoreOwner = rememberViewModelStoreOwner(cancelSubscriptionStoreKey(sheet)),
+                            ),
+                            modifier = Modifier.sheetHeight(),
+                            onLockChange = { isPaymentSheetLocked = it },
+                        )
+
+                        is Sheet.Allowance -> AllowanceSheet(
+                            route = sheet.route,
+                            onClose = { appViewModel.hideSheet() },
+                            viewModel = hiltViewModel(
+                                viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
+                            ),
+                            onLockChange = { isPaymentSheetLocked = it },
+                        )
 
                         is Sheet.ContactPayment -> {
                             val owner = rememberViewModelStoreOwner(contactPaymentStoreKey(sheet))
@@ -1629,6 +1666,43 @@ private fun NavGraphBuilder.contacts(
                 onRequestPayment = {
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
                 },
+                onSubscription = { navController.navigateTo(Routes.SubscriptionDetail(it)) },
+            )
+        }
+    }
+    composableWithDefaultTransitions<Routes.Subscriptions> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            SubscriptionsScreen(
+                viewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onDetail = { navController.navigateTo(Routes.SubscriptionDetail(it)) },
+                onCreateSubscription = {
+                    appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.SubscriptionRecipient))
+                },
+                onAllowance = { appViewModel.showSheet(Sheet.Allowance(it)) },
+                pendingPaymentRequestCount = appViewModel.payableRequestCount.collectAsStateWithLifecycle().value,
+                paymentsContent = { modifier ->
+                    PaymentRequestsTab(
+                        viewModel = hiltViewModel(),
+                        onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                        onRequestPayment = {
+                            appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
+                        },
+                        onSubscription = { navController.navigateTo(Routes.SubscriptionDetail(it)) },
+                        modifier = modifier
+                    )
+                },
+            )
+        }
+    }
+    composableWithDefaultTransitions<Routes.SubscriptionDetail> { backStackEntry ->
+        ContactsRouteGuard(settingsViewModel, navController) {
+            SubscriptionDetailScreen(
+                key = backStackEntry.toRoute<Routes.SubscriptionDetail>().key,
+                viewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                onCancel = { appViewModel.showSheet(Sheet.CancelSubscription(it)) },
             )
         }
     }
@@ -2351,11 +2425,17 @@ internal fun contactPaymentStoreKey(sheet: Sheet.ContactPayment) = "contactpay:$
 
 internal fun receiveStoreKey(sheet: Sheet.Receive) = "receive:${sheet.presentationId}"
 
+internal fun cancelSubscriptionStoreKey(sheet: Sheet.CancelSubscription) = "cancelsub:${sheet.presentationId}"
+
+internal fun allowanceStoreKey(sheet: Sheet.Allowance) = "allowance:${sheet.presentationId}"
+
 /** Whether [sheet], the one on screen, still shows the presentation of the ViewModel store [key]. */
 internal fun keepsPresentationStore(sheet: Sheet?, key: String): Boolean = when (sheet) {
     is Sheet.PaymentRequest -> key == paymentRequestStoreKey(sheet)
     is Sheet.ContactPayment -> key == contactPaymentStoreKey(sheet)
     is Sheet.Receive -> key == receiveStoreKey(sheet)
+    is Sheet.CancelSubscription -> key == cancelSubscriptionStoreKey(sheet)
+    is Sheet.Allowance -> key == allowanceStoreKey(sheet)
     is Sheet.Widgets -> key.startsWith(WIDGETS_STORE_KEY_PREFIX)
     else -> false
 }
@@ -2696,6 +2776,13 @@ sealed interface Routes {
 
     @Serializable
     data object PaymentRequests : Routes.InternalOnly
+
+    @Serializable
+    data object Subscriptions : Routes.InternalOnly
+
+    /** A subscription, by its request key or, for one this identity proposed, its sent request ID. */
+    @Serializable
+    data class SubscriptionDetail(val key: String) : Routes.InternalOnly
 
     @Serializable
     data object Profile : Routes.DeepLinkable

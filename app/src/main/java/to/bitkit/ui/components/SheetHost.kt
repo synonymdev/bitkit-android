@@ -34,6 +34,7 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.ui.screens.subscriptions.AllowanceRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -69,6 +70,18 @@ sealed interface Sheet {
     ) : Sheet
     data class PaymentRequest(
         val request: PaykitIncomingRequest,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** Cancelling a subscription, by request key or sent request ID. */
+    data class CancelSubscription(
+        val key: String,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** Setting, answering or ending an Allowance. */
+    data class Allowance(
+        val route: AllowanceRoute,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
 

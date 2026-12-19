@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -45,6 +47,7 @@ import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.subscriptions.frequencyText
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
@@ -64,6 +67,12 @@ fun PaymentRequestSheet(
     LaunchedEffect(uiState.isLocked) { onLockChange(uiState.isLocked) }
 
     LaunchedEffect(request.key) { viewModel.load(request) }
+    // A sheet closed with a question still up leaves no acceptance kept for its retry. A rotation keeps the sheet,
+    // and the question with it.
+    val activity = LocalActivity.current
+    DisposableEffect(request.key) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.forgetAcceptance(request) }
+    }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect {
             when (it) {
@@ -141,6 +150,12 @@ private fun Content(
                 note = request.note.takeIf { it.isNotBlank() },
                 accentColor = accent,
             )
+            // A proposed subscription says so, and how often it is due.
+            request.recurrence?.let {
+                SendCell(caption = stringResource(R.string.subscriptions__subscription)) {
+                    BodySSB(text = frequencyText(it), modifier = Modifier.testTag("PaymentRequestFrequency"))
+                }
+            }
             request.expiresAtMs?.let { expiresAtMs ->
                 SendCell(caption = stringResource(R.string.wallet__payment_request_expires)) {
                     BodySSB(
@@ -162,14 +177,17 @@ private fun Content(
         }
         VerticalSpacer(16.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            SecondaryButton(
-                text = stringResource(R.string.wallet__payment_request_dismiss),
-                onClick = onDecline,
-                enabled = !uiState.isPaying,
-                isLoading = uiState.isDeclining,
-                testTag = "PaymentRequestDecline",
-                modifier = Modifier.weight(1f)
-            )
+            // A subscription the user pays ends with Cancel on its detail, never here.
+            if (!request.isSubscribed) {
+                SecondaryButton(
+                    text = stringResource(R.string.wallet__payment_request_dismiss),
+                    onClick = onDecline,
+                    enabled = !uiState.isPaying,
+                    isLoading = uiState.isDeclining,
+                    testTag = "PaymentRequestDecline",
+                    modifier = Modifier.weight(1f)
+                )
+            }
             when {
                 // A build without USDT only dismisses a USDT request.
                 request.isUsdt && !uiState.isUsdtAvailable -> Unit
