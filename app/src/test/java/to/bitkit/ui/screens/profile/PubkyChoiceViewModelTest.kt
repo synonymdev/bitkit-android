@@ -21,6 +21,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -312,6 +313,22 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         assertEquals("Error", toast.title)
         assertEquals("follows failed", toast.description)
         effectsJob.cancel()
+        toastJob.cancel()
+    }
+
+    @Test
+    fun `onIdentityClick shows no toast when the sign-in ends during the follows lookup`() = test {
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
+        whenever(pubkyRepo.prepareImport()).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        createSut()
+        val toasts = mutableListOf<Toast>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.adoptingPubky)
+        assertTrue(toasts.isEmpty())
         toastJob.cancel()
     }
 
