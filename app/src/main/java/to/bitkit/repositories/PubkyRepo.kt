@@ -1407,7 +1407,9 @@ class PubkyRepo @Inject constructor(
     /**
      * Deletes the profile of [signIn] and signs it out. Once that sign-in ends, each later step is skipped and it
      * fails with [PubkyContactError.SignInChanged], so the next identity keeps its profile and stays signed in.
-     * Without a sign-in it only deletes the wallet's contacts and signs out, and stops once anyone signs in.
+     * Without a sign-in, as while a deferred restore waits, it changes nothing and fails: with
+     * [PaykitSignerTakeoverNeededError] when signing must move to this phone first, else
+     * [PubkyIdentityUnavailableError], so the profile and contacts are never left behind by a bare sign-out.
      * Each destructive step runs through [whileSignedIn], so none acts on an identity this deletion did not start on.
      */
     suspend fun deleteProfile(signIn: PubkySignIn? = currentSignIn()): Result<Unit> =
@@ -1432,16 +1434,15 @@ class PubkyRepo @Inject constructor(
     private class SignOutFailure(val error: Throwable) : AppError(error.message, error)
 
     private suspend fun deleteProfileAndSignOut(signIn: PubkySignIn?) {
+        if (signIn == null) {
+            if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
+            throw PubkyIdentityUnavailableError
+        }
         withContext(ioDispatcher) {
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
-            if (signIn == null) {
-                // No sign-in yet, as while restoration waits: the sign-out below clears the local state.
-                whileSignedIn(null) { deleteWalletContacts(null) }
-                return@withContext
-            }
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
@@ -1456,7 +1457,7 @@ class PubkyRepo @Inject constructor(
         }
         // Checked again under the sign-out's lock, so a sign-in made just before it is left alone.
         whileSignedIn(signIn) {
-            signOut(signIn, whileSignedOut = signIn == null).getOrElse { throw SignOutFailure(it) }
+            signOut(signIn).getOrElse { throw SignOutFailure(it) }
         }
     }
 
@@ -1476,11 +1477,11 @@ class PubkyRepo @Inject constructor(
         return step()
     }
 
-    private suspend fun deleteWalletContacts(signIn: PubkySignIn?) {
+    private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
         // A wallet that can open for this identity holds its contacts: the deletion waits for it, and fails rather
         // than leave them kept. One that can't (Paykit off, no Dispatch, a Ring or session-only key) holds none.
-        val canOpen = signIn != null && paykitWalletService.canOpen()
-        if (signIn != null && canOpen) {
+        val canOpen = paykitWalletService.canOpen()
+        if (canOpen) {
             // Only the contacts list asks to take signing over, so the wallet waited for here would never open.
             if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
             val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
@@ -1494,7 +1495,7 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
-            if (signIn != null) requireCurrentAfterFailure(signIn)
+            requireCurrentAfterFailure(signIn)
             if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
             if (canOpen) throw it
             Logger.debug("Skipped deleting contacts of a Paykit wallet that can't open", context = TAG)

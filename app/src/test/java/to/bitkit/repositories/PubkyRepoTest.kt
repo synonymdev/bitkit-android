@@ -3873,6 +3873,31 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion while the session restore waits keeps the session and the profile`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+
+        val result = sut.deleteProfileWithSessionRetry(signIn = null)
+
+        assertEquals(PubkyIdentityUnavailableError, result.exceptionOrNull())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
+        verifyBlocking(pubkyService, never()) { signOut() }
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
+    }
+
+    @Test
+    fun `a profile deletion while the session restore waits asks to move signing here first when needed`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+        signerTakeoverNeeded.value = true
+
+        val result = sut.deleteProfileWithSessionRetry(signIn = null)
+
+        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { signOut() }
+    }
+
+    @Test
     fun `a profile deletion begun signed out never refreshes the session into a sign-in`() = test {
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
