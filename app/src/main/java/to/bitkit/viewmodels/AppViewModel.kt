@@ -2349,7 +2349,10 @@ class AppViewModel @Inject constructor(
         // A Pubky Ring identity's wallet never opens here: its contacts are the ones Bitkit keeps.
         if (pubkyRepo.isRingAdoptedIdentity()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
-        return pubkyRepo.awaitContactsAvailable() && pubkyRepo.refreshContacts()
+        if (!pubkyRepo.awaitContactsAvailable()) return false
+        // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
+        pubkyRepo.awaitContactsRead()
+        return pubkyRepo.refreshContacts()
     }
 
     private suspend fun isPaykitUiEnabledFromSettings() =
