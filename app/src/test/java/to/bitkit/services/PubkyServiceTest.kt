@@ -201,7 +201,7 @@ class PubkyServiceTest : BaseUnitTest() {
                     }
                     else -> null
                 }
-            }.use { runCatching { sut.importSession("old-secret") } }
+            }.use { runSuspendCatching { sut.importSession("old-secret") } }
         }
 
         assertTrue(result.isSuccess, "A pre-3.2.0 session failed to restore: ${result.exceptionOrNull()}")
