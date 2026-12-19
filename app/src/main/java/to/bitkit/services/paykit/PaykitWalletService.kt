@@ -288,15 +288,10 @@ class PaykitWalletService @Inject constructor(
     var nativeWallet: NativeWallet? = null
         private set
 
-    private val _isOpen = MutableStateFlow(false)
-
-    /** Whether the wallet is open, so its contacts can be read. */
-    val isOpen: StateFlow<Boolean> = _isOpen.asStateFlow()
-
     private val opens = AtomicLong(0L)
     private val _openToken = MutableStateFlow(0L)
 
-    /** Names the open wallet: a new number at each open, 0 while closed. */
+    /** Names the open wallet: a new number at each open, 0 while closed, so its contacts can be read while not 0. */
     val openToken: StateFlow<Long> = _openToken.asStateFlow()
 
     /** Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. */
@@ -466,7 +461,6 @@ class PaykitWalletService @Inject constructor(
         _signerTakeoverNeeded.update { false }
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
-        _isOpen.update { true }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
         publicEndpoints.get().resume()
@@ -717,7 +711,6 @@ class PaykitWalletService @Inject constructor(
             feed?.cancel()
             val wallet = nativeWallet
             nativeWallet = null
-            _isOpen.update { false }
             _openToken.update { 0L }
             if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
             requests.get().onReset()
