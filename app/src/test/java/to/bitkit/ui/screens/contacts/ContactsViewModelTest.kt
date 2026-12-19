@@ -158,6 +158,26 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refresh shows loading, never the empty state, from the identity check until contacts load`() = test {
+        val load = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.loadContacts() }.doSuspendableAnswer { load.await() }
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        assertFalse(sut.uiState.value.canAddContact)
+        contactsLoadVersion.value = 1L
+        load.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.isEmpty)
+    }
+
+    @Test
     fun `refresh checks for a Ring identity only once the repository has initialized`() = test {
         val initialized = CompletableDeferred<Unit>()
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
