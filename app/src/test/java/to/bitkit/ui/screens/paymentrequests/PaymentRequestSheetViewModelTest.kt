@@ -9,6 +9,7 @@ import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -409,6 +410,37 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
         verify(requests).pay(eq(request.id), any(), any())
+    }
+
+    @Test
+    fun `a fee quote pay started stops when another request loads`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
+        var isHanging = false
+        var isQuoteEnded = false
+        whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+            if (!isHanging) return@doSuspendableAnswer Result.failure(IllegalStateException("node starting"))
+            try {
+                awaitCancellation()
+            } finally {
+                isQuoteEnded = true
+            }
+        }
+        val next = request.copy(id = RequestId(ByteArray(32), ByteArray(32) { 2 }))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        isHanging = true
+        sut.pay()
+        advanceUntilIdle()
+        isHanging = false
+        sut.load(next)
+        advanceUntilIdle()
+
+        assertTrue(isQuoteEnded)
+        assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test
