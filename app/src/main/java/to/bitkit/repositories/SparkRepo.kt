@@ -2358,10 +2358,6 @@ class SparkRepo @Inject constructor(
         !sparkService.isSupported || (sparkService.isConnected && _state.value.hasSynced)
 
     /**
-     * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
-     * null while it can't list its payments, so a send it may hold is never read as one it never made.
-     */
-    /**
      * Spark's listed Lightning sends that may have paid, the deciding attempt per invoice; empty where Spark is
      * unsupported and null while it can't list its payments.
      */
@@ -2391,6 +2387,10 @@ class SparkRepo @Inject constructor(
             }
     }
 
+    /**
+     * The status that settles each of Spark's Lightning sends, by payment hash; empty where Spark is unsupported and
+     * null while it can't list its payments, so a send it may hold is never read as one it never made.
+     */
     suspend fun lightningSendStatuses(): Map<String, PaymentStatus>? = withContext(bgDispatcher) {
         if (!sparkService.isSupported) return@withContext emptyMap()
         if (!canListPayments()) return@withContext null

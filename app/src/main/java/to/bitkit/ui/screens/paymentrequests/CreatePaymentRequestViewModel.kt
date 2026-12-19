@@ -111,8 +111,10 @@ class CreatePaymentRequestViewModel @Inject constructor(
         selectRecipient(payer)
     }
 
-    /** Starts a request from the invoice being edited: its amount and note, so only the recipient is left to pick. */
-    /** Starts a request from an invoice being edited, with nothing kept from a request started before. */
+    /**
+     * Starts a request from the invoice being edited: its amount and note, so only the recipient is left to pick, with
+     * nothing kept from a request started before.
+     */
     fun prefill(sats: ULong, note: String) = _uiState.update {
         CreatePaymentRequestUiState(isUsdtEnabled = it.isUsdtEnabled).copy(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
