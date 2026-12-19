@@ -34,7 +34,12 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     private val allowances = mock<PaykitWalletAllowances> { on { updates } doReturn MutableSharedFlow() }
     private val checks = mock<PaykitPaymentChecks> { on { all() } doReturn emptyList() }
     private val v01Notice = mock<PaykitV01SubscriptionsNotice> { on { shouldShow() } doReturn true }
-    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { contacts } doReturn MutableStateFlow(emptyList())
+        on { signIn } doReturn MutableStateFlow(null)
+        on { backupStateVersion } doReturn MutableStateFlow(0L)
+        on { identityRefreshVersion } doReturn MutableStateFlow(0L)
+    }
 
     private fun incoming(id: Byte, status: PaykitIncomingRequest.Status, isSubscribed: Boolean) =
         PaykitIncomingRequest(
@@ -62,14 +67,17 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     )
     private val sentOnce = sentSubscription.copy(id = "once", frequency = null)
 
-    private fun createSut() = SubscriptionsViewModel(
-        bgDispatcher = testDispatcher,
-        requests = requests,
-        allowances = allowances,
-        checks = checks,
-        v01Notice = v01Notice,
-        pubkyRepo = pubkyRepo,
-    )
+    private suspend fun createSut(isRing: Boolean = false): SubscriptionsViewModel {
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(isRing)
+        return SubscriptionsViewModel(
+            bgDispatcher = testDispatcher,
+            requests = requests,
+            allowances = allowances,
+            checks = checks,
+            v01Notice = v01Notice,
+            pubkyRepo = pubkyRepo,
+        )
+    }
 
     private suspend fun stubLoaded() {
         whenever(requests.recurringRequests()).thenReturn(listOf(running, proposal))
@@ -90,6 +98,21 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         assertTrue(state.ended.isEmpty())
         assertTrue(state.showsV01Notice)
         assertTrue(state.hasLoaded)
+    }
+
+    @Test
+    fun `only an identity with a Paykit wallet is offered to create subscriptions and Allowances`() = test {
+        stubLoaded()
+
+        val own = createSut()
+        advanceUntilIdle()
+        assertTrue(own.uiState.value.isIdentityChecked)
+        assertFalse(own.uiState.value.isUnavailable)
+
+        val ring = createSut(isRing = true)
+        advanceUntilIdle()
+        assertTrue(ring.uiState.value.isIdentityChecked)
+        assertTrue(ring.uiState.value.isUnavailable)
     }
 
     @Test

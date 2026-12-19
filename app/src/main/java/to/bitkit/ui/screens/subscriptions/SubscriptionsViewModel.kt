@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -51,7 +52,7 @@ class SubscriptionsViewModel @Inject constructor(
     private val allowances: PaykitWalletAllowances,
     private val checks: PaykitPaymentChecks,
     private val v01Notice: PaykitV01SubscriptionsNotice,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SubscriptionsViewModel"
@@ -79,6 +80,18 @@ class SubscriptionsViewModel @Inject constructor(
         viewModelScope.launch {
             // Subscribed before the first load, so a change while it runs loads again.
             merge(flowOf(Unit), requests.changes, allowances.updates).collect { load() }
+        }
+        viewModelScope.launch {
+            // A Ring identity has no Paykit wallet, so it can't propose a subscription or an Allowance; checked as the
+            // payment requests check it, once the repository has initialized and again on each sign-in change.
+            pubkyRepo.awaitInitialization()
+            combine(
+                pubkyRepo.signIn,
+                pubkyRepo.backupStateVersion,
+                pubkyRepo.identityRefreshVersion,
+            ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }.collect { isRing ->
+                _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
+            }
         }
     }
 
@@ -153,6 +166,10 @@ data class SubscriptionsUiState(
     val allowances: ImmutableList<PaykitAllowance> = persistentListOf(),
     val hasLoaded: Boolean = false,
     val showsV01Notice: Boolean = false,
+    /** A Pubky Ring identity, which can't create subscriptions or Allowances. */
+    val isUnavailable: Boolean = false,
+    /** Whether [isUnavailable] is known; until then no create action shows. */
+    val isIdentityChecked: Boolean = false,
     /** Subscriptions with a cancel in flight, by request key or sent ID. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Failed cancels so far: the cancel swipe starts over on each, however fast it failed. */

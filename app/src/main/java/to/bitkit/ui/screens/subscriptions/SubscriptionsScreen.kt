@@ -151,8 +151,17 @@ internal fun SubscriptionsContent(
                 SubscriptionTab.Payments -> Unit
             }
         }
-        when (selectedTab) {
-            SubscriptionTab.Overview -> SecondaryButton(
+        when {
+            selectedTab == SubscriptionTab.Payments || !uiState.isIdentityChecked -> Unit
+            uiState.isUnavailable -> BodyM(
+                text = stringResource(R.string.contacts__ring_pay_unavailable),
+                color = Colors.White64,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("SubscriptionsUnavailable"),
+            )
+
+            selectedTab == SubscriptionTab.Overview -> SecondaryButton(
                 text = stringResource(R.string.subscriptions__create_subscription),
                 onClick = onCreateSubscription,
                 modifier = Modifier
@@ -160,15 +169,13 @@ internal fun SubscriptionsContent(
                     .testTag("SubscriptionCreate")
             )
 
-            SubscriptionTab.Allowances -> SecondaryButton(
+            else -> SecondaryButton(
                 text = stringResource(R.string.subscriptions__allowance_add),
                 onClick = { onAllowance(AllowanceRoute.Set) },
                 modifier = Modifier
                     .padding(16.dp)
                     .testTag("AllowanceAdd")
             )
-
-            SubscriptionTab.Payments -> Unit
         }
     }
 }
@@ -433,7 +440,7 @@ internal enum class SubscriptionTab : TabItem {
 private fun Preview() {
     AppThemeSurface {
         SubscriptionsContent(
-            uiState = SubscriptionsUiState(hasLoaded = true, showsV01Notice = true),
+            uiState = SubscriptionsUiState(hasLoaded = true, showsV01Notice = true, isIdentityChecked = true),
             contacts = persistentListOf(),
             onBack = {},
             onDetail = {},
