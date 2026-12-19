@@ -4252,6 +4252,39 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `prepareImport never resolves its own profile after the sign-in ends during the last follow lookup`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyService)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
+            sut.wipeLocalState()
+            null
+        }
+
+        val result = sut.prepareImport()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+        assertNull(sut.pendingImportProfile.value)
+    }
+
+    @Test
+    fun `prepareImport never resolves its own profile after the sign-in ends during the follows read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyService)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).doSuspendableAnswer {
+            sut.wipeLocalState()
+            emptyList()
+        }
+
+        val result = sut.prepareImport()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
+        assertNull(sut.pendingImportProfile.value)
+    }
+
+    @Test
     fun `import and contact reads resolve once without retrying a missing profile or an error`() = test {
         listOf<Pair<String, suspend (String) -> Unit>>(
             "fetchDisplayProfile" to { case ->

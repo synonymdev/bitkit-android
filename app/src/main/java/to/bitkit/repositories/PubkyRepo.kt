@@ -2367,6 +2367,8 @@ class PubkyRepo @Inject constructor(
                 profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
             }.sortedBy { it.name.lowercase() }
 
+            // A sign-in that ended during the follows read or the last lookup never resolves its own profile.
+            requireCurrent(signIn)
             val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
                 ?: resolveContactProfile(pk, retry = true).getOrNull()
             // A sign-out, even back into the same identity, ends this preparation.
