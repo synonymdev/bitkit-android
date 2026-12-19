@@ -5429,6 +5429,29 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept sign-out stops the contact profile refresh of the sign-in it ended`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        val stopped = CompletableDeferred<Unit>()
+        stubProfileReads(VALID_CONTACT_KEY_A, {
+            try {
+                awaitCancellation()
+            } finally {
+                stopped.complete(Unit)
+            }
+        })
+        sut.loadContacts()
+        runCurrent()
+        assertFalse(stopped.isCompleted)
+        // A sign-out that can't revoke keeps the identity under a new sign-in of the same key.
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.signOut().isFailure)
+        runCurrent()
+
+        assertTrue(stopped.isCompleted)
+    }
+
+    @Test
     fun `a screen lookup after a kept sign-out looks the contact up for the new sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)

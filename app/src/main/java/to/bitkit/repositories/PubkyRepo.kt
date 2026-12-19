@@ -3088,8 +3088,9 @@ class PubkyRepo @Inject constructor(
         // anything of the next one shows, even for the same identity.
         val generation = signInGeneration.incrementAndGet()
         _signIn.update { next?.let { PubkySignIn(it, generation) } }
-        // A screen lookup of the ended sign-in would drop its result, so the next one looks the contact up again.
+        // A lookup of the ended sign-in would drop its result, so the next one looks the contact up again.
         cancelContactScreenLookups()
+        cancelContactProfileRefresh()
         if (publishesKey) _publicKey.update { next }
     }
 
@@ -3312,9 +3313,7 @@ class PubkyRepo @Inject constructor(
 
     private fun clearSessionContactProfiles() {
         synchronized(contactsLock) {
-            contactProfileRefresh?.job?.cancel()
-            contactProfileRefresh?.pendingResults?.clear()
-            contactProfileRefresh = null
+            cancelContactProfileRefresh()
             cancelContactScreenLookups()
             sessionContactProfiles.clear()
             sessionContactProfilesOwner = null
@@ -3326,6 +3325,14 @@ class PubkyRepo @Inject constructor(
         contactScreenLookups.remove(publicKey)?.second?.cancel()
         contactProfileRefresh?.drop(publicKey)
         sessionContactProfiles.remove(publicKey)
+    }
+
+    private fun cancelContactProfileRefresh() {
+        synchronized(contactsLock) {
+            contactProfileRefresh?.job?.cancel()
+            contactProfileRefresh?.pendingResults?.clear()
+            contactProfileRefresh = null
+        }
     }
 
     private fun cancelContactScreenLookups() {
