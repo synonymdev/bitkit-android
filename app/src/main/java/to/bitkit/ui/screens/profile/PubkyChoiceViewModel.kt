@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -24,6 +26,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -41,11 +44,16 @@ class PubkyChoiceViewModel @Inject constructor(
     private val _effects = MutableSharedFlow<PubkyChoiceEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
 
+    // The sign-in an adoption here routes by its own effect, so it does not also redirect to the profile.
+    private var handledSignIn: PubkySignIn? = null
+
     init {
         loadIdentities()
         viewModelScope.launch {
-            pubkyRepo.isAuthenticated.collectLatest {
-                if (it && _uiState.value.adoptingPubky == null) {
+            combine(pubkyRepo.signIn, _uiState.map { it.adoptingPubky }.distinctUntilChanged()) { signIn, adopting ->
+                signIn.takeIf { adopting == null }
+            }.distinctUntilChanged().collect {
+                if (it != null && it != handledSignIn) {
                     _uiState.update { state -> state.copy(navigateToProfile = true) }
                 }
             }
@@ -63,9 +71,8 @@ class PubkyChoiceViewModel @Inject constructor(
                         // The sign-in moved on: nothing of it is left to report or show.
                         if (failure == PubkyContactError.SignInChanged) {
                             Logger.info("Dropped a contact import after the Pubky sign-in ended", context = TAG)
-                            // A replacement sign-in already in went unseen while this one adopted: continue with it.
-                            val replaced = pubkyRepo.isAuthenticated.value
-                            _uiState.update { it.copy(adoptingPubky = null, navigateToProfile = replaced) }
+                            // A replacement sign-in already in goes to the profile once the adoption ends.
+                            _uiState.update { it.copy(adoptingPubky = null) }
                             return@onSuccess
                         }
                         if (failure != null) {
@@ -77,6 +84,7 @@ class PubkyChoiceViewModel @Inject constructor(
                             )
                         }
                     }
+                    handledSignIn = pubkyRepo.currentSignIn()
                     _uiState.update { it.copy(adoptingPubky = null) }
                     val effect = when {
                         !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile
