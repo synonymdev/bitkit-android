@@ -63,6 +63,8 @@ class EditProfileViewModel @Inject constructor(
 
     private var editBase = ProfileEditBase(profile = null, revision = null)
     private var signInWait: Job? = null
+    private var loadJob: Job? = null
+    private var loadGeneration = 0
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -75,12 +77,17 @@ class EditProfileViewModel @Inject constructor(
     }
 
     private fun loadProfile() {
-        viewModelScope.launch {
+        // Only the latest load writes the screen: an older one that finishes after it would bring back stale state.
+        val generation = ++loadGeneration
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             // A relaunch onto this screen reads the identity only once it is restored, and loads its profile, which
             // initialization doesn't wait for.
             pubkyRepo.awaitInitialization()
-            editBase = readEditBase()
+            val base = readEditBase()
+            if (generation != loadGeneration) return@launch
+            editBase = base
             val profile = editBase.profile
             // A deferred restore clears the published key too, so the stored identity's key is the one it restores.
             val publicKey = (pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey()).orEmpty()
@@ -89,6 +96,7 @@ class EditProfileViewModel @Inject constructor(
             val isRestoring = editBase.signIn == null && publicKey.isNotEmpty()
             if (isRestoring) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
+            if (generation != loadGeneration) return@launch
             if (profile != null) {
                 _uiState.update {
                     it.copy(

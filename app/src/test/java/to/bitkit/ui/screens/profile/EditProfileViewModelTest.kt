@@ -612,6 +612,24 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a load the deferred restore replaced leaves the screen to the restored profile`() = test {
+        val firstRingCheck = CompletableDeferred<Boolean>()
+        val sut = createSut(signIn = null, ringCheck = firstRingCheck, laterRingCheck = false)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoading)
+
+        restoreWhileOpen()
+        assertFalse(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isRestoring)
+        firstRingCheck.complete(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isRestoring)
+        assertEquals(ProfileRemoval.DELETE, sut.uiState.value.removal)
+        assertTrue(sut.uiState.value.links.isEmpty())
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),
@@ -630,6 +648,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     private fun createSut(
         isRingIdentity: Boolean = false,
         ringCheck: CompletableDeferred<Boolean>? = null,
+        laterRingCheck: Boolean? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
         signIn: PubkySignIn? = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0),
         notLoadedFirst: Boolean = false,
@@ -637,7 +656,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
-            whenever { pubkyRepo.isRingAdoptedIdentity() }.doSuspendableAnswer { ringCheck.await() }
+            val stub = whenever { pubkyRepo.isRingAdoptedIdentity() }.doSuspendableAnswer { ringCheck.await() }
+            if (laterRingCheck != null) stub.thenReturn(laterRingCheck)
         } else {
             whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(isRingIdentity)
         }
