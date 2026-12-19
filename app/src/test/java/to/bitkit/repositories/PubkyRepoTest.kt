@@ -4226,7 +4226,7 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).doSuspendableAnswer {
             sut.wipeLocalState()
-            throw IllegalStateException("Session cleared")
+            error("Session cleared")
         }
 
         val result = sut.prepareImport()
