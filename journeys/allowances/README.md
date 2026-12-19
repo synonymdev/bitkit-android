@@ -9,8 +9,6 @@ AUTOMATICALLY on the detail sheet reads "Unknown" for the same reason.
 `set-and-accept.xml` sets and accepts an allowance; the other journeys start from its Active state.
 `end-stops-auto-pay.xml` ends it from either side and withdraws an unanswered one.
 `pin-gates-allowance-changes.xml` checks which actions ask for the payment PIN.
-`restore-keeps-history.xml` and `allowance-paused-after-restore.xml` check an allowance after the
-payer restores its wallet.
 
 ## Setup
 
