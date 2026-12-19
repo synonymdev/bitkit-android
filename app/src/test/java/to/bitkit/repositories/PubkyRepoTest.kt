@@ -1961,10 +1961,12 @@ class PubkyRepoTest : BaseUnitTest() {
         // The adopted identity shows, but its adoption may still roll back.
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
         release.complete(Unit)
         adoption.await()
 
-        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+        // The adoption survives its failed profile load, so the removal runs once it ends.
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
     }
 
     @Test
@@ -3923,6 +3925,45 @@ class PubkyRepoTest : BaseUnitTest() {
         sut = createSut()
 
         sut.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)).getOrThrow()
+        sut.restoreSessionIfNeeded()
+
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
+    fun `an adopted Ring identity removes its paykit v0_1 endpoints and remembers it`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        sut = createSut()
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        sut.adoptRingIdentity(identity).getOrThrow()
+        sut.restoreSessionIfNeeded()
+
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
+    fun `createIdentity with a stored local key removes its paykit v0_1 endpoints and remembers it`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        sut = createSut()
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        sut.createIdentity("Restored", "", emptyList(), emptyList(), null).getOrThrow()
         sut.restoreSessionIfNeeded()
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }

@@ -666,11 +666,14 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching {
             // One lock from the checks through the profile load, so nothing else runs between them, and a failure
             // clears what the adoption left before anything else reads it.
-            withInitializedLock { adoptLocked(pubky, knownProfile) }
+            val (hasProfile, signIn) = withInitializedLock { adoptLocked(pubky, knownProfile) }
+            // A later restore finds the identity signed in and loads nothing, so the removal runs once adopted.
+            removeLegacyPaymentEndpointsIfPending(signIn)
+            hasProfile
         }
     }
 
-    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
+    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Pair<Boolean, PubkySignIn> {
         ensureServiceInitialized()
         check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
         val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
@@ -716,7 +719,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
                 .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
             completed = true
-            return hasProfile
+            return hasProfile to signIn
         } finally {
             try {
                 if (!completed) abandonAdoption()
@@ -986,7 +989,9 @@ class PubkyRepo @Inject constructor(
             }
         }
 
-        val (publicKey, tagError) = result.getOrElse { return Result.failure(it) }
+        val (signIn, tagError) = result.getOrElse { return Result.failure(it) }
+        // A later restore finds the identity signed in and loads nothing, so the removal runs here.
+        removeLegacyPaymentEndpointsIfPending(signIn)
         return tagError?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
@@ -1044,7 +1049,7 @@ class PubkyRepo @Inject constructor(
         return saved
     }
 
-    private suspend fun finishIdentityCreation(publicKey: String, saved: SavedProfile): String {
+    private suspend fun finishIdentityCreation(publicKey: String, saved: SavedProfile): PubkySignIn {
         val createdProfile = saved.profile
         startSignIn(publicKey)
         installSavedProfile(saved)
@@ -1052,7 +1057,7 @@ class PubkyRepo @Inject constructor(
         settingsStore.setPubkyProfileSetupPending(false)
         notifyBackupStateChanged()
         Logger.info("Created identity for '${redacted(publicKey)}'", context = TAG)
-        return publicKey
+        return checkNotNull(currentSignIn())
     }
 
     private suspend fun revokeIncompleteIdentitySessionIfNeeded(shouldRevokeSession: Boolean) {
