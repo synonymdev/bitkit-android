@@ -568,10 +568,12 @@ class PaykitWalletRequests internal constructor(
     /** The strongest outcome handled per attempt, for the wallet backup. */
     suspend fun outcomeLedger(): Map<String, PaykitOutcomeRank> = outcomesMutex.withLock { ledger.load() }
 
-    /** Puts a backup's ledger back before its wallet is restored, so outcomes the restore brings back act once. */
-    suspend fun restoreOutcomeLedger(ranks: Map<String, PaykitOutcomeRank>) = outcomesMutex.withLock {
-        ledger.save(ranks)
-    }
+    /**
+     * Puts a backup's ledger back before its wallet runs, so outcomes the restore brings back act once. No wallet is
+     * open yet, so [canWrite] says whether the start restoring it still counts.
+     */
+    suspend fun restoreOutcomeLedger(ranks: Map<String, PaykitOutcomeRank>, canWrite: () -> Boolean) =
+        outcomesMutex.withLock { ledger.save(ranks, canWrite) }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {

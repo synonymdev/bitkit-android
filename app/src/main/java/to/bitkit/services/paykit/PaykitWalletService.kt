@@ -17,6 +17,7 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
+import com.synonym.paykit.WalletHostInterface
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -1040,8 +1041,9 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Never asks under the lock: the question stops this start, and the user's answer starts again.
-    private suspend fun restore(
-        host: WalletHost,
+    @VisibleForTesting
+    internal suspend fun restore(
+        host: WalletHostInterface,
         stateStore: PaykitEnrollmentStateStore,
         record: PaykitWalletBackupRecord,
         identity: String,
@@ -1060,7 +1062,8 @@ class PaykitWalletService @Inject constructor(
         var isKept = false
         try {
             // Only once the backup installed, so a refused one leaves no ledger to a wallet enrolled anew.
-            requests.get().restoreOutcomeLedger(backup.outcomes)
+            // The wallet runs only after this open, so the write holds while no stop or sign-out overtook the start.
+            requests.get().restoreOutcomeLedger(backup.outcomes) { !isTearingDown && generation.get() == startedAt }
             // The marker makes the next start load the restored app, as after an enrollment on this device.
             stateStore.save(PaykitEnrollmentState.fresh(identity).installed(appId))
             backupStore.save(record.copy(restorePending = false))
