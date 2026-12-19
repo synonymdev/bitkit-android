@@ -296,6 +296,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
             usdtPreferences = Lazy { mock<UsdtPreferencesRepo>() },
             reminders = Lazy { reminders },
+            receipts = Lazy { mock<PaykitReceipts>() },
+            creditQuestions = PaykitCreditQuestions(),
             ioDispatcher = Dispatchers.Unconfined,
         )
         service = createSut(Dispatchers.IO, walletRequests)
