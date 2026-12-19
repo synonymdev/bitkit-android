@@ -2646,6 +2646,7 @@ class BackupRepoTest : BaseUnitTest() {
             detachedActivityContacts = setOf(id),
             pendingLightningMessages = mapOf(id to id),
             paykitSwapHolds = mapOf(id to PaykitSwapHold(deliveredSats = 1uL, note = id)),
+            paykitRequestNotes = mapOf(id to id),
             unfinishedPubkySwaps = listOf(id),
             pubkySwapHoldHashes = mapOf(id to id),
             sparkSendHashes = listOf(id),
