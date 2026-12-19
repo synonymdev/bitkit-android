@@ -86,6 +86,20 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `shows loading, never the empty state, from the identity check until contacts load`() = test {
+        val load = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.loadContacts() }.doSuspendableAnswer { load.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.isLoading)
+        load.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoading)
+    }
+
+    @Test
     fun `a tap on a second contact while the first is assigning assigns only the first`() = test {
         val write = CompletableDeferred<Result<Unit>>()
         whenever { activityRepo.setContact(any(), any(), any(), any()) }.doSuspendableAnswer { write.await() }

@@ -81,6 +81,9 @@ class ActivityAssignContactViewModel @Inject constructor(
     private val _effects = MutableSharedFlow<ActivityAssignContactEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
 
+    // Refreshes under way, which load contacts from before the identity check until the load ends.
+    private val refreshes = MutableStateFlow(0)
+
     init {
         viewModelScope.launch {
             pubkyRepo.contacts.collect { contacts ->
@@ -88,15 +91,20 @@ class ActivityAssignContactViewModel @Inject constructor(
                     it.copy(
                         contacts = contacts.sortedBy { contact -> contact.name.lowercase() }.toImmutableList(),
                         isLoading = pubkyRepo.isLoadingContacts.value ||
-                            paykitWalletService.startsInProgress.value > 0,
+                            paykitWalletService.startsInProgress.value > 0 ||
+                            refreshes.value > 0,
                     )
                 }
             }
         }
         viewModelScope.launch {
             // A wallet still opening has no contacts to read yet, as on the contacts list.
-            combine(pubkyRepo.isLoadingContacts, paykitWalletService.startsInProgress) { isLoading, starts ->
-                isLoading || starts > 0
+            combine(
+                pubkyRepo.isLoadingContacts,
+                paykitWalletService.startsInProgress,
+                refreshes,
+            ) { isLoading, starts, refreshing ->
+                isLoading || starts > 0 || refreshing > 0
             }.collect { isLoading ->
                 _uiState.update { it.copy(isLoading = isLoading) }
             }
@@ -115,17 +123,23 @@ class ActivityAssignContactViewModel @Inject constructor(
      */
     fun refresh() {
         viewModelScope.launch {
-            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
-            pubkyRepo.awaitInitialization()
-            val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update {
-                it.copy(
-                    isRing = isRing,
-                    isIdentityChecked = true,
-                    showSignerTakeover = it.showSignerTakeover && !isRing,
-                )
+            // Loading already when the identity check ends, so no empty state shows before the contacts load.
+            refreshes.update { it + 1 }
+            try {
+                // The identity is known only once the repository has initialized; before, none reads as Ring's.
+                pubkyRepo.awaitInitialization()
+                val isRing = pubkyRepo.isRingAdoptedIdentity()
+                _uiState.update {
+                    it.copy(
+                        isRing = isRing,
+                        isIdentityChecked = true,
+                        showSignerTakeover = it.showSignerTakeover && !isRing,
+                    )
+                }
+                pubkyRepo.loadContacts()
+            } finally {
+                refreshes.update { it - 1 }
             }
-            pubkyRepo.loadContacts()
         }
     }
 
