@@ -122,8 +122,10 @@ internal fun PaymentRequestsContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
+                    .testTag("PaymentRequestsLoading")
             ) {
-                GradientCircularProgressIndicator(modifier = Modifier.testTag("PaymentRequestsLoading"))
+                GradientCircularProgressIndicator()
             }
         } else if (uiState.hasLoaded && uiState.incoming.isEmpty() && uiState.sent.isEmpty()) {
             EmptyState(modifier = Modifier.weight(1f))
