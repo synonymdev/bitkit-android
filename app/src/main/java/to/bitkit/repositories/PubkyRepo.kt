@@ -2460,9 +2460,8 @@ class PubkyRepo @Inject constructor(
     /** The stored identity's key, local or Ring-adopted, read while its session restore still waits. */
     suspend fun storedIdentityPublicKey(): String? = localIdentityPublicKey() ?: runSuspendCatching {
         withContext(ioDispatcher) {
-            keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-                ?.takeIf { it.startsWith(SharedPubkyContract.RING_SOURCE_PREFIX) }
-                ?.let { PUBKY_PREFIX + it.removePrefix(SharedPubkyContract.RING_SOURCE_PREFIX) }
+            if (!hasSavedSession()) return@withContext null
+            adoptedRingPubky()?.let(PubkyPublicKeyFormat::canonicalized)
         }
     }.getOrNull()
 

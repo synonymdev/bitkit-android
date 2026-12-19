@@ -1668,6 +1668,15 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `storedIdentityPublicKey names a Ring identity only with a saved session, in canonical form`() = test {
+        adoptedSource = SharedPubkyContract.RING_SOURCE_PREFIX + VALID_SELF_KEY.removePrefix("pubky").uppercase()
+        assertNull(sut.storedIdentityPublicKey())
+
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        assertEquals(VALID_SELF_KEY, sut.storedIdentityPublicKey())
+    }
+
+    @Test
     fun `adoptRingIdentity should reject a mismatching credential without changing the source`() = test {
         val ringPubky = VALID_SELF_KEY.removePrefix("pubky")
         whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("ring_secret"))
