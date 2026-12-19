@@ -84,7 +84,14 @@ class PubkyChoiceViewModel @Inject constructor(
                             )
                         }
                     }
-                    handledSignIn = pubkyRepo.currentSignIn()
+                    val adopted = pubkyRepo.currentSignIn()
+                        ?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pubky) }
+                    if (adopted == null) {
+                        // The adopted sign-in ended or was replaced: the sign-in now current decides where to go.
+                        _uiState.update { it.copy(adoptingPubky = null) }
+                        return@onSuccess
+                    }
+                    handledSignIn = adopted
                     _uiState.update { it.copy(adoptingPubky = null) }
                     val effect = when {
                         !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile

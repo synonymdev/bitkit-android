@@ -260,7 +260,10 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to contact import when the adopted identity has follows`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
+            Result.success(true)
+        }
         pendingImportContacts.value = listOf(PubkyProfile.placeholder("pubky$RING_PUBKY"))
         createSut()
         val effects = mutableListOf<PubkyChoiceEffect>()
@@ -300,7 +303,10 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick toasts and continues to the profile when the follows lookup fails`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
+            Result.success(true)
+        }
         whenever(pubkyRepo.prepareImport()).thenReturn(Result.failure(PubkyChoiceTestAppError("follows failed")))
         createSut()
         val effects = mutableListOf<PubkyChoiceEffect>()
@@ -377,7 +383,10 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to profile creation when the adopted identity has no profile`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(false))
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
+            Result.success(false)
+        }
         createSut()
         val effects = mutableListOf<PubkyChoiceEffect>()
         val effectsJob = launch { sut.effects.collect { effects.add(it) } }
@@ -386,6 +395,41 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(PubkyChoiceEffect.NavigateToCreateProfile, effects.single())
+        assertFalse(sut.uiState.value.navigateToProfile)
+        assertNull(sut.uiState.value.adoptingPubky)
+        effectsJob.cancel()
+    }
+
+    @Test
+    fun `onIdentityClick leaves a replacement sign-in to the profile redirect`() = test {
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            signIn.value = PubkySignIn(OTHER_RING_PUBKY, generation = 2)
+            Result.success(false)
+        }
+        createSut()
+        val effects = mutableListOf<PubkyChoiceEffect>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
+        assertTrue(sut.uiState.value.navigateToProfile)
+        assertNull(sut.uiState.value.adoptingPubky)
+        effectsJob.cancel()
+    }
+
+    @Test
+    fun `onIdentityClick stays when the adopted sign-in ended before routing`() = test {
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(false))
+        createSut()
+        val effects = mutableListOf<PubkyChoiceEffect>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
         assertFalse(sut.uiState.value.navigateToProfile)
         assertNull(sut.uiState.value.adoptingPubky)
         effectsJob.cancel()
