@@ -1157,6 +1157,8 @@ class BackupRepo @Inject constructor(
         val record = paykitWalletBackupStore.load()
         if (record?.restorePending == true) return record.backup
         val fresh = paykitWalletService.get().backup() ?: return record?.backup ?: storedPaykitWalletBackup()
+        // A wipe or restore that began during the read keeps the old wallet's backup out of the keychain.
+        if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         paykitWalletBackupStore.save(PaykitWalletBackupRecord(fresh))
         return fresh
     }
@@ -1167,6 +1169,8 @@ class BackupRepo @Inject constructor(
         if (paykitWalletBackupStore.isNoneStored()) return null
         val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
         val backup = stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()).paykitWallet }
+        // A wipe or restore that began during the fetch keeps the old wallet's backup out of the keychain.
+        if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         if (backup == null) {
             paykitWalletBackupStore.markNoneStored()
             return null

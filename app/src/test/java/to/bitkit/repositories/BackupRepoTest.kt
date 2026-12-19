@@ -2910,6 +2910,41 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe during the open Paykit wallet's backup keeps it out of the keychain`() = test {
+        stubWalletBackup()
+        val fresh = PaykitWalletBackup(appId = "aa", state = "bmV3")
+        whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
+        whenever(paykitWalletBackupStore.load()).thenReturn(null)
+        whenever { paykitWalletService.backup() }.doSuspendableAnswer {
+            sut.setWiping(true)
+            fresh
+        }
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+
+        verifyBlocking(paykitWalletBackupStore, never()) { save(any()) }
+    }
+
+    @Test
+    fun `a wipe during the stored Paykit backup's fetch keeps it out of the keychain`() = test {
+        stubWalletBackup()
+        val stored = PaykitWalletBackup(appId = "aa", state = "b2xk")
+        whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
+        whenever(paykitWalletBackupStore.load()).thenReturn(null)
+        whenever { paykitWalletService.backup() }.thenReturn(null)
+        val remote = json.encodeToString(WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitWallet = stored))
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
+            sut.setWiping(true)
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = remote.toByteArray(), version = 1))
+        }
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+
+        verifyBlocking(paykitWalletBackupStore, never()) { save(any()) }
+        verifyBlocking(paykitWalletBackupStore, never()) { markNoneStored() }
+    }
+
+    @Test
     fun `wallet backup with no Paykit backup in the stored upload reads it only once`() = test {
         stubWalletBackup()
         var isNoneStored = false
