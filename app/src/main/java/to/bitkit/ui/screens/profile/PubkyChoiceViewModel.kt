@@ -63,7 +63,9 @@ class PubkyChoiceViewModel @Inject constructor(
                         // The sign-in moved on: nothing of it is left to report or show.
                         if (failure == PubkyContactError.SignInChanged) {
                             Logger.info("Dropped a contact import after the Pubky sign-in ended", context = TAG)
-                            _uiState.update { it.copy(adoptingPubky = null) }
+                            // A replacement sign-in already in went unseen while this one adopted: continue with it.
+                            val replaced = pubkyRepo.isAuthenticated.value
+                            _uiState.update { it.copy(adoptingPubky = null, navigateToProfile = replaced) }
                             return@onSuccess
                         }
                         if (failure != null) {

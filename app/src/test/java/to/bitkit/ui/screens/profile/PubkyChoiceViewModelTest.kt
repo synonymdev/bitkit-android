@@ -330,6 +330,31 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertNull(sut.uiState.value.adoptingPubky)
+        assertFalse(sut.uiState.value.navigateToProfile)
+        assertTrue(toasts.isEmpty())
+        assertTrue(effects.isEmpty())
+        toastJob.cancel()
+        effectsJob.cancel()
+    }
+
+    @Test
+    fun `onIdentityClick continues to the profile when a replacement sign-in is in after the follows lookup`() = test {
+        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            isAuthenticated.value = true
+            Result.success(true)
+        }
+        whenever(pubkyRepo.prepareImport()).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        createSut()
+        val toasts = mutableListOf<Toast>()
+        val effects = mutableListOf<PubkyChoiceEffect>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.adoptingPubky)
+        assertTrue(sut.uiState.value.navigateToProfile)
         assertTrue(toasts.isEmpty())
         assertTrue(effects.isEmpty())
         toastJob.cancel()
