@@ -346,7 +346,7 @@ class PaykitLivePaymentRails @Inject constructor(
         val paidTo = address?.let { setOf(it.lowercase()) } ?: addressReservations.get().endpointAddresses()
         val paid = details.outputs
             .filter { it.scriptpubkeyAddress?.lowercase() in paidTo }
-            .fold(0uL) { total, output -> total + output.value.coerceAtLeast(0L).toULong() }
+            .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
         return if (paid >= sats) confirmedAt.toLong() * MS_PER_SECOND else null
     }
 

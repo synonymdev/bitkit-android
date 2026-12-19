@@ -245,6 +245,20 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an on-chain receive whose outputs sum past the largest amount still proves the payment`() = runTest {
+        val repo = mock<LightningRepo>()
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed, PaymentDirection.INBOUND)))
+        // Summed without saturating, these wrap to 0.
+        val service = transaction(output("a", Long.MAX_VALUE), output("b", Long.MAX_VALUE), output("c", 2L))
+        val reservations = reservations()
+        whenever(reservations.endpointAddresses()).thenReturn(setOf("a", "b", "c"))
+        val sut = rails(repo, service = service, reservations = reservations)
+
+        assertEquals(7_000L, sut.receivedOnchain(TXID, null, 1_000uL))
+    }
+
+    @Test
     fun `an on-chain receive to a named address counts only that address`() = runTest {
         val repo = mock<LightningRepo>()
         val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
