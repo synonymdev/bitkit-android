@@ -322,6 +322,68 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a USDT setting read landing after USDT is turned on waits for the refresh before the review`() = test {
+        val setting = CompletableDeferred<Boolean>()
+        whenever(usdtPreferences.enabled).thenReturn(flow { emit(setting.await()) })
+        whenever(usdtPreferences.setEnabled(true)).thenReturn(Result.success(Unit))
+        val refresh = CompletableDeferred<Result<Unit>>()
+        whenever(usdtRepo.refresh(history = false, force = true)).doSuspendableAnswer { refresh.await() }
+        whenever(usdtRail.quote(any(), any())).thenReturn(
+            PaykitUsdtQuote(
+                id = "quote",
+                units = 5_000_000uL,
+                maximumFee = 40_000uL,
+                recipient = PaymentRequestSheetViewModel.USDT_FEE_QUOTE_ADDRESS,
+                isArbitrum = true,
+                expiresAtSeconds = 0,
+            ),
+        )
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+
+        sut.enableUsdt()
+        setting.complete(true)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUsdtEnabled)
+        verify(usdtRail, never()).quote(any(), any())
+
+        refresh.complete(Result.success(Unit))
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isUsdtEnabled)
+        assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
+    }
+
+    @Test
+    fun `a usdt fee quote pay started that a later quote stops still frees pay`() = test {
+        usdtEnabled.value = false
+        whenever(usdtPreferences.setEnabled(true)).thenReturn(Result.success(Unit))
+        whenever(usdtRepo.refresh(history = false, force = true)).thenReturn(Result.success(Unit))
+        var quoteCalls = 0
+        var isPayQuoteEnded = false
+        whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
+            if (quoteCalls++ > 0) error("down")
+            try {
+                awaitCancellation()
+            } finally {
+                isPayQuoteEnded = true
+            }
+        }
+        val sut = createSut()
+        sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isPaying)
+        sut.enableUsdt()
+        advanceUntilIdle()
+
+        assertTrue(isPayQuoteEnded)
+        assertFalse(sut.uiState.value.isPaying)
+    }
+
+    @Test
     fun `with the PIN on for payments it pays only once the check passes`() = test {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))

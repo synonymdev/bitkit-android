@@ -167,8 +167,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private fun launchUsdtFee(request: PaykitIncomingRequest, showsError: Boolean = false, onEnd: () -> Unit = {}) {
         usdtFeeJob?.cancel()
         usdtFeeJob = viewModelScope.launch {
-            loadUsdtFee(request, showsError)
-            onEnd()
+            // Also when a later quote stops this one, so a busy flag it holds is always cleared.
+            try {
+                loadUsdtFee(request, showsError)
+            } finally {
+                onEnd()
+            }
         }
     }
 
@@ -198,6 +202,8 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val request = state.request?.takeIf { it.isUsdt } ?: return
         if (state.isEnablingUsdt || state.isUsdtEnabled) return
         _uiState.update { it.copy(isEnablingUsdt = true) }
+        // The open's read of the setting stops, so it never shows the review before the refresh below completes.
+        loadJob?.cancel()
         viewModelScope.launch {
             runSuspendCatching {
                 usdtPreferences.setEnabled(true).getOrThrow()
@@ -270,7 +276,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private fun quoteUnquotedUsdtFee(state: PaymentRequestSheetUiState) {
         val request = state.request ?: return
         _uiState.update { it.copy(isPaying = true) }
-        launchUsdtFee(request, showsError = true) { _uiState.update { it.copy(isPaying = false) } }
+        launchUsdtFee(request, showsError = true) {
+            _uiState.update { if (it.request?.key == request.key) it.copy(isPaying = false) else it }
+        }
     }
 
     fun onAuthorized() {
