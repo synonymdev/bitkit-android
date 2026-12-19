@@ -14,7 +14,7 @@
     <action>Verify the recipient step (testTag "PaymentRequestRecipient") lists the payer under CONTACTS and tap it (testTag "PaymentRequestContact&lt;pubky&gt;")</action>
     <action>On the amount screen (testTag "PaymentRequestAmount") select Bitcoin units, enter "5000" and tap Continue (testTag "PaymentRequestAmountContinue")</action>
     <action>Verify the details screen (testTag "PaymentRequestDetails") is titled "Create Subscription", shows 5,000 sats (testTag "PaymentRequestEditAmount"), the recipient, and the frequency with Monthly selected (testTag "SubscriptionFrequencyMONTHLY")</action>
-    <action>Verify the accepted methods show Savings (testTag "PaymentRequestAccept-savings") and, when Lightning can receive, Spending (testTag "PaymentRequestAccept-spending")</action>
+    <action>Verify no accepted-method toggles appear (no testTag "PaymentRequestAccept-savings" or "PaymentRequestAccept-spending"): a subscription doesn't choose its methods here</action>
     <action>Type "Journey Sub" into the note field (testTag "PaymentRequestNote")</action>
     <action>Tap Propose Subscription (testTag "PaymentRequestSend")</action>
     <action>Verify the sent screen (testTag "PaymentRequestSent") shows the recipient and "Journey Sub" with 5,000 sats, then tap OK (testTag "PaymentRequestSentOk")</action>
