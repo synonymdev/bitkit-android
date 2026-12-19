@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
+import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -60,8 +61,10 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -88,6 +91,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val publicEndpoints = mock<PublicPaykitRepo>()
     private val requests = mock<PaykitWalletRequests> {
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
     }
@@ -495,6 +499,55 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out cancelled during the withdrawal still closes the wallet and forgets the enrollment`() = test {
+        val withdrawing = CompletableDeferred<Unit>()
+        whenever { publicEndpoints.withdraw(any()) }.doSuspendableAnswer {
+            withdrawing.complete(Unit)
+            awaitCancellation()
+        }
+        val wallet = runningWallet()
+
+        val signOut = launch { sut.forgetIdentity() }
+        withdrawing.await()
+        signOut.cancelAndJoin()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a shutdown leaves the public endpoints and their invoice up`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(publicEndpoints, never()).withdraw(any())
+        verify(publicEndpoints, never()).forgetOffer()
+    }
+
+    @Test
+    fun `closing withdraws the public endpoints before the wallet shuts down`() = test {
+        val wallet = runningWallet()
+
+        sut.close()
+
+        val order = inOrder(publicEndpoints, wallet)
+        order.verify(publicEndpoints).withdraw(wallet)
+        order.verify(wallet).shutdown()
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a sign-out with no wallet open still drops the stored public invoice`() = test {
+        sut.forgetIdentity()
+
+        verify(publicEndpoints).forgetOffer()
+        verify(publicEndpoints, never()).withdraw(any())
+    }
+
+    @Test
     fun `contacts are the kept peers of the allow list`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, false, null)),
@@ -879,12 +932,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the feed waits for the receipt watch's start clear before its first pass`() = test {
+        val released = CompletableDeferred<Unit>()
+        whenever(publicEndpoints.watchReceipts(any())).doSuspendableAnswer {
+            released.await()
+            it.getArgument<() -> Unit>(0)()
+            awaitCancellation()
+        }
+
+        val wallet = runningWallet()
+
+        verify(wallet, after(200).never()).resumePayments()
+        released.complete(Unit)
+        verify(wallet, timeout(1_000)).resumePayments()
+        sut.shutdown()
+    }
+
+    @Test
     fun `resumed payment outcomes are handed to the request flows`() = test {
         val outcome = PaymentOutcome.Pending("attempt")
         val wallet = runningWallet { whenever(it.resumePayments()).thenReturn(listOf(outcome)) }
 
         verify(requests, timeout(1_000)).handleOutcomes(listOf(outcome), wallet)
         sut.shutdown()
+    }
+
+    @Test
+    fun `a homeserver that never answers the withdrawal gives up so the sign-out still shuts the wallet down`() = test {
+        val wallet = runningWallet()
+        whenever(publicEndpoints.withdraw(wallet)).doSuspendableAnswer { awaitCancellation() }
+
+        sut.close()
+
+        verify(wallet).shutdown()
+        assertNull(sut.nativeWallet)
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
@@ -1007,6 +1088,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
+        publicEndpoints = Lazy { publicEndpoints },
+        keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         ioDispatcher = ioDispatcher,
     )
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.PubkyStoreSerializer
 import to.bitkit.models.PubkyProfileData
+import to.bitkit.models.PubkyPublicKeyFormat
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -72,6 +73,9 @@ data class PubkyStoreData(
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
+
+    fun hasRemovedLegacyPaykitEndpoints(publicKey: String): Boolean =
+        legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }
 }
 
 /** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */
