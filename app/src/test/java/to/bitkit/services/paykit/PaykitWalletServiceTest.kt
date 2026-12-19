@@ -341,6 +341,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an opened wallet counts as a start until its contacts are read or it closes`() = test {
+        runningWallet()
+
+        assertEquals(1, sut.startsInProgress.value)
+        sut.markContactsRead()
+        sut.markContactsRead()
+        assertEquals(0, sut.startsInProgress.value)
+
+        sut.shutdown()
+        runningWallet()
+        assertEquals(1, sut.startsInProgress.value)
+        sut.shutdown()
+        assertEquals(0, sut.startsInProgress.value)
+    }
+
+    @Test
     fun `a feed whose wallet was closed before it resumed payments reads nothing`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

@@ -471,9 +471,13 @@ class PubkyRepo @Inject constructor(
         scope.launch {
             paykitWalletService.isOpen.collectLatest { isOpen ->
                 if (!isOpen) return@collectLatest
-                initializationReady.await()
-                moveRingContactsToWallet()
-                loadContactRecords()
+                try {
+                    initializationReady.await()
+                    moveRingContactsToWallet()
+                    loadContactRecords()
+                } finally {
+                    paykitWalletService.markContactsRead()
+                }
                 importShopContacts()
             }
         }

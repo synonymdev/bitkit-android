@@ -299,6 +299,14 @@ class PaykitWalletService @Inject constructor(
     /** How many starts are opening the wallet; while any is, its contacts are not read yet. */
     val startsInProgress: StateFlow<Int> = startsUnderway.asStateFlow()
 
+    // An open counts as a start until its contacts are read, so no screen shows none while Ring contacts move first.
+    private val contactsUnread = AtomicBoolean(false)
+
+    /** Ends the start an open counts until [PubkyRepo] has read the contacts of the wallet it opened. */
+    fun markContactsRead() {
+        if (contactsUnread.compareAndSet(true, false)) startsUnderway.update { it - 1 }
+    }
+
     @VisibleForTesting
     internal suspend fun start(dispatchOrigin: String, takeoverConsent: TakeoverConsent? = null): Unit =
         withContext(ioDispatcher) {
@@ -361,6 +369,7 @@ class PaykitWalletService @Inject constructor(
         nativeWallet = wallet
         // Opened all the same, by the yes or by a start that needed none: nothing is left to ask.
         _signerTakeoverNeeded.update { false }
+        if (contactsUnread.compareAndSet(false, true)) startsUnderway.update { it + 1 }
         _isOpen.update { true }
         feedJob = scope.launch { runFeed(wallet) }
     }
@@ -546,6 +555,7 @@ class PaykitWalletService @Inject constructor(
             val wallet = nativeWallet
             nativeWallet = null
             _isOpen.update { false }
+            markContactsRead()
             if (wallet != null) {
                 runSuspendCatching { wallet.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }

@@ -3073,6 +3073,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an opened Paykit wallet counts as starting until its contacts are read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val read = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            read.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+
+        walletOpen.value = true
+        runCurrent()
+        verify(paykitWalletService, never()).markContactsRead()
+        read.complete(Unit)
+        runCurrent()
+
+        verify(paykitWalletService).markContactsRead()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
     fun `a closed Paykit wallet completes the contact load with no contacts`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val version = sut.contactsLoadVersion.value
