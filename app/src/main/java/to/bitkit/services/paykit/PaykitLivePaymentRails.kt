@@ -215,9 +215,16 @@ class PaykitLivePaymentRails @Inject constructor(
         val node = if (payments == null) {
             PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         } else {
-            payments.lastOrNull {
+            // The node lists payments in no order, so a paid attempt beats a pending one, which beats a failed one.
+            payments.filter {
                 it.direction == PaymentDirection.OUTBOUND &&
                     (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+            }.maxByOrNull {
+                when (it.status) {
+                    PaymentStatus.SUCCEEDED -> 2
+                    PaymentStatus.PENDING -> 1
+                    PaymentStatus.FAILED -> 0
+                }
             }?.let {
                 PaykitRailPayment(
                     status = when (it.status) {

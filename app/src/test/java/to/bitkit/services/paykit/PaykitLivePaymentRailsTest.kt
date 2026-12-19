@@ -180,6 +180,21 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a node attempt listed after a failed one is judged by the pending or paid retry`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = rails(repo)
+
+        whenever(repo.listPaymentsOrNull())
+            .thenReturn(listOf(bolt11Payment(PaymentStatus.PENDING), bolt11Payment(PaymentStatus.FAILED)))
+        assertEquals(PaykitRailPayment.Status.PENDING, sut.lightningPayment(HASH)?.status)
+
+        whenever(repo.listPaymentsOrNull())
+            .thenReturn(listOf(bolt11Payment(PaymentStatus.SUCCEEDED), bolt11Payment(PaymentStatus.FAILED)))
+        assertEquals(PaykitRailPayment.Status.SUCCEEDED, sut.lightningPayment(HASH)?.status)
+    }
+
+    @Test
     fun `a lightning receive proves a payment only for at least the proof's amount`() = runTest {
         val repo = mock<LightningRepo>()
         val received = PaymentDetails(
@@ -429,6 +444,16 @@ class PaykitLivePaymentRailsTest {
         evidence = evidence,
         txid = txid,
         candidateTxids = candidates,
+    )
+
+    private fun bolt11Payment(status: PaymentStatus) = PaymentDetails(
+        id = HASH,
+        kind = PaymentKind.Bolt11(hash = HASH, preimage = null, secret = null, description = null, bolt11 = "bolt11"),
+        amountMsat = 1_000_000uL,
+        feePaidMsat = null,
+        direction = PaymentDirection.OUTBOUND,
+        status = status,
+        latestUpdateTimestamp = 0uL,
     )
 
     private fun payment(
