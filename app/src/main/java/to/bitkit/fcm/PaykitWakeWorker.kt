@@ -2,8 +2,11 @@ package to.bitkit.fcm
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -31,6 +34,7 @@ class PaykitWakeWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
     companion object {
         private const val TAG = "PaykitWakeWorker"
+        const val WORK_NAME = "paykit-wake"
 
         /** Runs for one wake before it is given up; the next wake or app open reads the feed. */
         private const val MAX_RUNS = 3
@@ -39,11 +43,16 @@ class PaykitWakeWorker @AssistedInject constructor(
         fun isWake(data: Map<String, String>) = data["type"] == "wake" && data["v"] == "1"
 
         fun request(): OneTimeWorkRequest = OneTimeWorkRequestBuilder<PaykitWakeWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
 
-        fun enqueue(context: Context) {
-            WorkManager.getInstance(context).enqueue(request())
+        fun enqueue(context: Context) = enqueue(WorkManager.getInstance(context))
+
+        // One wake at a time, so a second never loses the wallet's lock to the first; a wake during a run reads
+        // after it, since that run may have read the feed before the new event landed.
+        internal fun enqueue(workManager: WorkManager) {
+            workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request())
         }
     }
 

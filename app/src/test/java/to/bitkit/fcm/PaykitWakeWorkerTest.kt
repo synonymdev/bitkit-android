@@ -2,14 +2,21 @@ package to.bitkit.fcm
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dagger.Lazy
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -35,11 +42,25 @@ class PaykitWakeWorkerTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the request runs expedited`() {
+    fun `the request runs expedited once a network is up`() {
         val spec = PaykitWakeWorker.request().workSpec
 
         assertTrue(spec.expedited)
         assertEquals(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST, spec.outOfQuotaPolicy)
+        assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
+    }
+
+    @Test
+    fun `a wake queues after the one before it`() {
+        val workManager = mock<WorkManager>()
+
+        PaykitWakeWorker.enqueue(workManager)
+
+        verify(workManager).enqueueUniqueWork(
+            eq(PaykitWakeWorker.WORK_NAME),
+            eq(ExistingWorkPolicy.APPEND_OR_REPLACE),
+            any<OneTimeWorkRequest>(),
+        )
     }
 
     @Test
