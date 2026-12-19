@@ -110,6 +110,7 @@ import to.bitkit.ui.screens.contacts.ContactsScreen
 import to.bitkit.ui.screens.contacts.ContactsViewModel
 import to.bitkit.ui.screens.contacts.EditContactScreen
 import to.bitkit.ui.screens.contacts.EditContactViewModel
+import to.bitkit.ui.screens.contacts.PaykitRestoreDialogs
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
@@ -580,6 +581,8 @@ fun ContentView(
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
+        // App-wide, behind the contacts' own gate: a wallet restore lands on Home, where its questions must show.
+        if (PaykitFeatureFlags.arePaymentsAvailable && isPaykitEnabled) PaykitRestoreDialogs()
         val hasSeenContactsIntro by settingsViewModel.hasSeenContactsIntro.collectAsStateWithLifecycle()
         val arePubkyContactsConfirmedEmpty by settingsViewModel.arePubkyContactsConfirmedEmpty
             .collectAsStateWithLifecycle()

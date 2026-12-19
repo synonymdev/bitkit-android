@@ -60,7 +60,8 @@ import javax.inject.Inject
 @Composable
 fun PaykitRestoreDialogs(viewModel: PaykitRestoreViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    // Each visit to the contacts asks again what Later put off; a rotation within the visit doesn't.
+    // Each time the dialogs mount, at an app start or once Paykit is on, asks again what Later put off; a rotation
+    // doesn't.
     var isCleared by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (isCleared) return@LaunchedEffect
