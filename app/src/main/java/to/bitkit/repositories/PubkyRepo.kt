@@ -597,7 +597,13 @@ class PubkyRepo @Inject constructor(
     }
 
     // Once per identity after the update from Paykit v0.1, for a wallet that is never signed out or wiped.
+    // A store failure leaves the removal owed for the next launch, never failing the identity it runs for.
     private suspend fun removeLegacyPaymentEndpointsIfPending(signIn: PubkySignIn) {
+        runSuspendCatching { removeLegacyPaymentEndpointsIfPendingOrThrow(signIn) }
+            .onFailure { Logger.warn("Failed to record Paykit v0.1 payment endpoint removal", it, context = TAG) }
+    }
+
+    private suspend fun removeLegacyPaymentEndpointsIfPendingOrThrow(signIn: PubkySignIn) {
         val publicKey = signIn.publicKey
         if (pubkyStore.data.first().legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
             return

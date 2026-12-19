@@ -103,6 +103,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -2136,6 +2137,49 @@ class PubkyRepoTest : BaseUnitTest() {
         restore.await()
 
         assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    @Test
+    fun `createIdentity succeeds when recording its paykit v0_1 removal fails and leaves it owed`() = test {
+        val stored = failLegacyRemovalRecording()
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
+
+        assertTrue(result.isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    @Test
+    fun `adoptRingIdentity succeeds when recording its paykit v0_1 removal fails and leaves it owed`() = test {
+        val stored = failLegacyRemovalRecording()
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        val result = sut.adoptRingIdentity(ringPubky)
+
+        assertTrue(result.isSuccess)
+        assertTrue(sut.isAuthenticated.value)
+        verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+    }
+
+    private suspend fun failLegacyRemovalRecording(): MutableStateFlow<PubkyStoreData> {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            val updated = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            if (updated.legacyPaykitEndpointsRemoved != stored.value.legacyPaykitEndpointsRemoved) {
+                throw IOException("Store write failed")
+            }
+            stored.value = updated
+            Unit
+        }
+        return stored
     }
 
     @Test
