@@ -4042,11 +4042,11 @@ class PubkyRepoTest : BaseUnitTest() {
         val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
         val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
-        // One read at a time, as the Pubky queue runs them, each well within the time limit.
+        // One read at a time, as the Pubky queue runs them, each well within the time limit; together far beyond it.
         val queue = Mutex()
         whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { call ->
             val key = call.getArgument<String>(0)
-            queue.withLock { delay(2.seconds) }
+            queue.withLock { delay(3.seconds) }
             createSnapshot(key, createPubkyProfile(name = "Name ${key.removePrefix("pubky").first()}"))
         }
 
