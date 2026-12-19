@@ -814,6 +814,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node stop keeps push registered`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        verifyBlocking(wallet) { shutdown() }
+        verifyBlocking(push, never()) { unregister(any()) }
+        verifyBlocking(push, never()) { forget() }
+    }
+
+    @Test
+    fun `closing the sign-in unregisters push`() = test {
+        val wallet = runningWallet()
+
+        sut.close()
+
+        verify(push).unregister(wallet)
+    }
+
+    @Test
     fun `closing withdraws the public endpoints before the wallet shuts down`() = test {
         val wallet = runningWallet()
 
