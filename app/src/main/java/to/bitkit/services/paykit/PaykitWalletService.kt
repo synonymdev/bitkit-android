@@ -918,7 +918,9 @@ class PaykitWalletService @Inject constructor(
             openedFor = null
             _openToken.update { 0L }
             if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
+            // Open lists and allowance screens drop what the closed wallet showed.
             requests.get().onReset()
+            allowances.get().reload()
             if (wallet != null) {
                 runSuspendCatching { wallet.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
