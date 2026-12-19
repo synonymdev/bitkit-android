@@ -1900,7 +1900,8 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching { paykitWalletService.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
                 // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
-                // back adoption or creation never does, as the identity may still be live on another device.
+                // back adoption or creation never does, as the identity may still be live on another device. A failed
+                // removal stays unrecorded, and the store reset keeps that record, so the next launch retries it.
                 publicKey?.let { key ->
                     runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
                         .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }

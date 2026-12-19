@@ -1224,6 +1224,34 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a sign-out whose paykit v0_1 removal fails still signs out and the next launch retries it`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        var offline = true
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+            if (offline) throw TestAppError("offline")
+        }
+        sut = createSut()
+        sut.initialize()
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertNull(sut.publicKey.value)
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+        offline = false
+        sut = createSut()
+        sut.initialize()
+        verifyBlocking(pubkyService, times(3)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
     fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
         authenticateForTesting()
         whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
