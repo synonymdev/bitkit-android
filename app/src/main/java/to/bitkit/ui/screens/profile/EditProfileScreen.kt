@@ -179,17 +179,19 @@ private fun Content(
                 onAddTag = onAddTag,
                 onSave = onSave,
                 onCancel = onBackClick,
-                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() && !uiState.isBusy,
+                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() &&
+                    !uiState.isBusy && !uiState.isRestoring,
                 topBar = topBar,
                 isSaving = uiState.isSaving,
                 isDeleting = uiState.isDeleting,
+                isEditable = !uiState.isRestoring,
                 maxLinks = PROFILE_LINKS_MAX_COUNT,
                 avatarContent = {
                     AvatarSection(
                         imageUrl = uiState.imageUrl,
                         newAvatarUri = uiState.newAvatarUri,
                         onClick = launchPhotoPicker,
-                        enabled = !uiState.isBusy,
+                        enabled = !uiState.isBusy && !uiState.isRestoring,
                     )
                 },
                 onDelete = onDelete,
@@ -213,7 +215,7 @@ private fun Content(
     if (uiState.showDeleteFailureDialog) {
         AppAlertDialog(
             title = stringResource(removal.errorTitle),
-            text = stringResource(removal.errorDescription),
+            text = stringResource(uiState.deleteFailureDescription ?: removal.errorDescription),
             confirmText = stringResource(R.string.common__retry),
             dismissText = stringResource(R.string.profile__sign_out),
             onConfirm = onRetryDelete,

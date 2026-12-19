@@ -31,4 +31,13 @@ class PubkyStoreTest {
         assertEquals("Alice", data.cachedName)
         assertNull(data.cachedProfile())
     }
+
+    @Test
+    fun `ring contacts are stored under their json keys`() = runTest {
+        val stored = """{"ringContacts":{"pubkyalice":[{"publicKey":"pubkybob","name":"Bob"}]}}"""
+
+        val data = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+
+        assertEquals(mapOf("pubkyalice" to listOf(RingContact("pubkybob", "Bob"))), data.ringContacts)
+    }
 }

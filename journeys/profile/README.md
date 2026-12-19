@@ -1,7 +1,15 @@
 # Profile
 
 Contact payments have no setting: Settings shows no private or public payment toggles, which
-`create-profile.xml` checks.
+`create-profile.xml` checks. This build publishes no public payment endpoints. The Paykit v0.1
+endpoint files are removed once per identity after the update from v0.1, and again by each sign-out
+the user asks for, profile deletion included; a failed removal is logged and doesn't stop the
+sign-out. Checking the remote files needs remote storage access beyond the UI journey.
+
+Profile deletion deletes every contact (each ends blocked), deletes the pubky.app profile (not for a
+Ring identity) and the Bitkit profile copy, then signs out. On a phone that isn't the Paykit signer
+yet it stops before deleting anything and its failure dialog asks to open Contacts, confirm the
+takeover and delete again.
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
 
@@ -10,6 +18,8 @@ Contact payments have no setting: Settings shows no private or public payment to
 For a saved identity, inject a temporary import failure (`concurrent_update`, `shared_state_busy`, or a transport failure) during cold start. Verify that no "Session expired" toast appears, the saved credentials remain, and recovery succeeds after the temporary failure ends. A genuinely invalid session must still produce the existing expiry feedback.
 
 For the reported background-resume case, verify returning directly to Profile with the process still alive, then repeat after the OS recreates the process. A delay in session recovery must keep the saved identity on the profile loading/retry screen rather than show profile onboarding.
+
+Also check the Contacts entry points during delayed or failed session restoration. They must keep a saved identity on the recovery screen, including when identity lookup is still pending. A wallet without a saved identity must still reach onboarding.
 
 With an imported grant that cannot be restored and Ring unavailable, Disconnect must forget the local identity and return to onboarding without requiring server access. The remote profile is not deleted by Disconnect. Repeat with a live session and failed revocation: it must report failure and retain the identity. A failed Paykit v0.1 endpoint cleanup does not stop Disconnect; the cleanup runs again the next time the app launches signed in to that identity. These checks require session/network fault injection beyond the journey runner capabilities.
 

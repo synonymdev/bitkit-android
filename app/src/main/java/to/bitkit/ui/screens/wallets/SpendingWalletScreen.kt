@@ -58,6 +58,7 @@ import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityListGroupedItems
+import to.bitkit.ui.screens.wallets.activity.components.rememberActivityContacts
 import to.bitkit.ui.screens.wallets.activity.utils.previewLightningActivityItems
 import to.bitkit.ui.shared.util.blockPointerInputPassthrough
 import to.bitkit.ui.theme.AppThemeSurface
@@ -166,6 +167,7 @@ fun SpendingWalletScreen(
                 }
             }
         } else {
+            val contacts by rememberActivityContacts()
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -207,6 +209,7 @@ fun SpendingWalletScreen(
                     onEmptyActivityRowClick = onEmptyActivityRowClick,
                     showFooter = true,
                     onAllActivityButtonClick = onAllActivityButtonClick,
+                    contacts = contacts,
                 )
             }
         }

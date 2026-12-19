@@ -5,6 +5,7 @@ account. The two-wallet marketplace purchase and the Paykit-only consent and rec
 Paykit v0.1, whose `paykit-access-v1` claim Bitkit now refuses, so they were removed with it.
 
 - `approval-while-node-restarts.xml` checks that a Bitcoin watch-only setup approved while the node is stopped or rebuilding completes on the first Authorize and is tracked once the node starts.
+- `shop-contact-import.md` lists the manual cases for importing Shop sellers as contacts when the Paykit wallet opens.
 
 With a live fixture, a watch-only request delivers exactly 84 unsigned bytes. Unknown, duplicate,
 mismatched, removed or wrong-sized claims must fail closed.

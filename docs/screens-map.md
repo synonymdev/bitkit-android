@@ -53,6 +53,19 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | ComingSoonScreen.kt | Soon › Coming Soon |
 
+## ui/screens/contacts
+
+| Android | Figma |
+| - | - |
+| AddContactScreen.kt | Contacts › Add new contact |
+| ContactActivityScreen.kt | Contacts › Contact activity |
+| ContactDetailScreen.kt | Contacts › Contact details |
+| ContactImportOverviewScreen.kt | Profile › Profile Contacts Import |
+| ContactImportSelectScreen.kt | Profile › Profile Contacts Import Select |
+| ContactsIntroScreen.kt | Contacts › My contacts |
+| ContactsScreen.kt | Contacts › My contacts list |
+| EditContactScreen.kt | Contacts › Contact Edit |
+
 ## ui/screens/profile
 
 | Android | Figma |
@@ -148,6 +161,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
+| ActivityAssignContactScreen.kt | Wallet Lightning - Transfer to Spending Balance › TX Lightning Assign Contact |
 | ActivityDetailScreen.kt | Transaction Details › TX On-chain Confirmed / TX Lightning |
 | ActivityExploreScreen.kt | Transaction Details › TX On-chain Technical |
 | AllActivityScreen.kt | Activity › Activity |

@@ -18,11 +18,13 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,9 +41,12 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -57,6 +62,9 @@ class EditProfileViewModel @Inject constructor(
     }
 
     private var editBase = ProfileEditBase(profile = null, revision = null)
+    private var signInWait: Job? = null
+    private var loadJob: Job? = null
+    private var loadGeneration = 0
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -69,16 +77,31 @@ class EditProfileViewModel @Inject constructor(
     }
 
     private fun loadProfile() {
-        viewModelScope.launch {
+        // Only the latest load writes the screen: an older one that finishes after it would bring back stale state.
+        val generation = ++loadGeneration
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            editBase = pubkyRepo.profileEditBase()
+            // A relaunch onto this screen reads the identity only once it is restored, and loads its profile, which
+            // initialization doesn't wait for.
+            pubkyRepo.awaitInitialization()
+            val base = readEditBase()
+            if (generation != loadGeneration) return@launch
+            editBase = base
             val profile = editBase.profile
-            val publicKey = pubkyRepo.publicKey.value.orEmpty()
+            // A deferred restore clears the published key too, so the stored identity's key is the one it restores.
+            val publicKey = (pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey()).orEmpty()
+            // Loaded while the session restore waits: editing waits for the profile it loads, and Delete and Sign
+            // Out act on the sign-in it brings.
+            val isRestoring = editBase.signIn == null && publicKey.isNotEmpty()
+            if (isRestoring) reloadOnSignIn(publicKey)
             val removal = if (pubkyRepo.isRingAdoptedIdentity()) ProfileRemoval.UNLINK else ProfileRemoval.DELETE
+            if (generation != loadGeneration) return@launch
             if (profile != null) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        isRestoring = isRestoring,
                         publicKey = publicKey,
                         rejectedLink = null,
                         removal = removal,
@@ -96,9 +119,28 @@ class EditProfileViewModel @Inject constructor(
                     )
                 }
             } else {
-                _uiState.update { it.copy(isLoading = false, publicKey = publicKey, removal = removal) }
+                _uiState.update {
+                    it.copy(isLoading = false, isRestoring = isRestoring, publicKey = publicKey, removal = removal)
+                }
             }
         }
+    }
+
+    private fun reloadOnSignIn(publicKey: String) {
+        signInWait?.cancel()
+        signInWait = viewModelScope.launch {
+            pubkyRepo.signIn.first { it?.publicKey == publicKey }
+            // The delete dialogs act on the sign-in the screen loaded, so none stays open while the restored one loads.
+            _uiState.update { it.copy(isLoading = true, showDeleteDialog = false, showDeleteFailureDialog = false) }
+            loadProfile()
+        }
+    }
+
+    private suspend fun readEditBase(): ProfileEditBase {
+        val base = pubkyRepo.profileEditBase()
+        val needsLoad = base.signIn != null && base.revision == null
+        if (needsLoad) pubkyRepo.loadProfile()
+        return if (needsLoad) pubkyRepo.profileEditBase() else base
     }
 
     private fun reloadAfterExternalEdit() {
@@ -110,6 +152,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun onAvatarSelected(uri: Uri) {
+        if (_uiState.value.isRestoring) return
         viewModelScope.launch {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -128,14 +171,17 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun onNameChange(name: String) {
+        if (_uiState.value.isRestoring) return
         _uiState.update { it.copy(name = name.takeCodePoints(PROFILE_NAME_MAX_LENGTH)) }
     }
 
     fun onBioChange(bio: String) {
+        if (_uiState.value.isRestoring) return
         _uiState.update { it.copy(bio = bio) }
     }
 
     fun addLink(label: String, url: String) {
+        if (_uiState.value.isRestoring) return
         _uiState.update {
             it.copy(
                 links = (it.links + ProfileEditLink(label = label, url = url)).toImmutableList(),
@@ -145,6 +191,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun updateLinkUrl(index: Int, url: String) {
+        if (_uiState.value.isRestoring) return
         _uiState.update {
             it.copy(
                 links = it.links.mapIndexed { i, link ->
@@ -155,12 +202,14 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun removeLink(index: Int) {
+        if (_uiState.value.isRestoring) return
         _uiState.update {
             it.copy(links = it.links.filterIndexed { i, _ -> i != index }.toImmutableList())
         }
     }
 
     fun addTag(tag: String) {
+        if (_uiState.value.isRestoring) return
         _uiState.update {
             it.copy(
                 tags = (it.tags + tag).toImmutableList(),
@@ -170,6 +219,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun removeTag(index: Int) {
+        if (_uiState.value.isRestoring) return
         _uiState.update {
             it.copy(tags = it.tags.filterIndexed { i, _ -> i != index }.toImmutableList())
         }
@@ -192,7 +242,7 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun showDeleteConfirmation() {
-        if (_uiState.value.isBusy) return
+        if (_uiState.value.isBusy || _uiState.value.isLoading) return
         _uiState.update { it.copy(showDeleteDialog = true) }
     }
 
@@ -202,18 +252,25 @@ class EditProfileViewModel @Inject constructor(
 
     fun save() {
         viewModelScope.launch {
-            if (_uiState.value.isBusy || _uiState.value.linkErrors.isNotEmpty()) return@launch
-            _uiState.update { it.copy(isSaving = true) }
             val state = _uiState.value
+            if (state.isBusy || state.isRestoring || state.linkErrors.isNotEmpty()) return@launch
+            _uiState.update { it.copy(isSaving = true) }
+            val base = editBase.copy(signIn = loadedIdentitySignIn())
+            // A save begun without a sign-in fails with an error; only a sign-out mid-save ends quietly.
+            val wasSignedIn = base.signIn != null
 
             val imageUrl = if (state.newAvatarBytes != null) {
-                pubkyRepo.uploadAvatar(state.newAvatarBytes).getOrElse {
-                    Logger.error("Failed to upload avatar", it, context = TAG)
+                pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = base.signIn).getOrElse {
                     _uiState.update { it.copy(isSaving = false) }
+                    if (it == PubkyContactError.SignInChanged && wasSignedIn) {
+                        Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
+                        return@launch
+                    }
+                    Logger.error("Failed to upload avatar", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__edit_save_error),
-                        description = it.message,
+                        description = it.profileSaveErrorText(context),
                     )
                     return@launch
                 }
@@ -227,7 +284,7 @@ class EditProfileViewModel @Inject constructor(
                 links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
                 tags = state.tags,
                 imageUrl = imageUrl,
-                editBase = editBase,
+                editBase = base,
             ).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
                 ToastEventBus.send(
@@ -237,6 +294,11 @@ class EditProfileViewModel @Inject constructor(
                 )
                 _effects.emit(EditProfileEffect.SaveSuccess)
             }.onFailure {
+                if (it == PubkyContactError.SignInChanged && wasSignedIn) {
+                    Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
+                    _uiState.update { state -> state.copy(isSaving = false) }
+                    return@onFailure
+                }
                 Logger.error("Failed to save profile", it, context = TAG)
                 val rejectedLink = it.rejectedLink(state.links)
                 _uiState.update { it.copy(isSaving = false, rejectedLink = rejectedLink) }
@@ -256,15 +318,11 @@ class EditProfileViewModel @Inject constructor(
     }
 
     fun deleteProfile() {
-        viewModelScope.launch {
-            attemptDeleteProfile()
-        }
+        viewModelScope.launch { attemptDeleteProfile(loadedIdentitySignIn()) }
     }
 
     fun retryDeleteProfile() {
-        viewModelScope.launch {
-            attemptDeleteProfile()
-        }
+        viewModelScope.launch { attemptDeleteProfile(loadedIdentitySignIn()) }
     }
 
     fun dismissDeleteFailureDialog() {
@@ -278,13 +336,25 @@ class EditProfileViewModel @Inject constructor(
             try {
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
-                        if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            pubkyRepo.signOut().getOrThrow()
+                        when {
+                            // Only the identity the screen loaded signs out: one ended since fails with SignInChanged.
+                            editBase.signIn != null -> pubkyRepo.signOut(loadedIdentitySignIn()).getOrThrow()
+                            // Loaded while not restored yet, so the saved identity is the one to forget.
+                            !pubkyRepo.forgetUnrestoredIdentity().getOrThrow() ->
+                                pubkyRepo.signOut(null, whileSignedOut = true).getOrThrow()
                         }
                     }
                 }
-                if (result.isSuccess) {
+                val signInChanged = result.exceptionOrNull() == PubkyContactError.SignInChanged
+                if (result.isSuccess || signInChanged && pubkyRepo.currentSignIn() == null) {
                     _effects.emit(EditProfileEffect.DisconnectSuccess)
+                } else if (signInChanged) {
+                    // A restore or another identity signed in meanwhile and stays signed in, so the screen shows it,
+                    // with none of the fields or avatar edited for the identity it loaded.
+                    signInWait?.cancel()
+                    editBase = ProfileEditBase(profile = null, revision = null)
+                    _uiState.update { EditProfileUiState(isDeleting = it.isDeleting) }
+                    loadProfile()
                 } else {
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
@@ -298,7 +368,14 @@ class EditProfileViewModel @Inject constructor(
         }
     }
 
-    private suspend fun attemptDeleteProfile() {
+    private fun loadedIdentitySignIn(): PubkySignIn? {
+        // A sign-out that failed to revoke kept the identity under a new sign-in of the same key; a sign-in of
+        // another key is another identity's, which this screen never deletes or signs out.
+        val loaded = editBase.signIn
+        return pubkyRepo.currentSignIn()?.takeIf { it.publicKey == loaded?.publicKey } ?: loaded
+    }
+
+    private suspend fun attemptDeleteProfile(signIn: PubkySignIn?) {
         if (_uiState.value.isBusy) return
         _uiState.update {
             it.copy(
@@ -308,17 +385,22 @@ class EditProfileViewModel @Inject constructor(
             )
         }
         try {
-            val result = pubkyRepo.deleteProfileWithSessionRetry()
+            val result = pubkyRepo.deleteProfileWithSessionRetry(signIn)
             if (result.isSuccess) {
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
                     title = context.getString(_uiState.value.removal.successToast),
                 )
                 _effects.emit(EditProfileEffect.DeleteSuccess)
+            } else if (result.exceptionOrNull() == PubkyContactError.SignInChanged) {
+                // A sign-out or reset overtook the deletion; the profile it began on is gone from this app already.
+                Logger.info("Dropped a profile deletion after the Pubky sign-in ended", context = TAG)
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
-                _uiState.update { it.copy(showDeleteFailureDialog = true) }
+                val description = R.string.profile__delete_error_signer_takeover
+                    .takeIf { error is PaykitSignerTakeoverNeededError }
+                _uiState.update { it.copy(showDeleteFailureDialog = true, deleteFailureDescription = description) }
             }
         } finally {
             _uiState.update { it.copy(isDeleting = false) }
@@ -342,10 +424,14 @@ data class EditProfileUiState(
     val newAvatarUri: Uri? = null,
     val newAvatarBytes: ByteArray? = null,
     val isLoading: Boolean = false,
+    /** Waiting for the deferred session restore, whose profile the fields must start from before any edit. */
+    val isRestoring: Boolean = false,
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
     val showDeleteDialog: Boolean = false,
     val showDeleteFailureDialog: Boolean = false,
+    /** Replaces the removal's own failure text, as when the deletion waits for the user to open Contacts. */
+    @StringRes val deleteFailureDescription: Int? = null,
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
 ) {
@@ -420,5 +506,7 @@ private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLin
 internal fun Throwable.profileSaveErrorText(context: Context): String? = when (this) {
     is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
     is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
+    // Its message is internal; the error's title says enough.
+    PubkyContactError.SignInChanged -> null
     else -> message
 }

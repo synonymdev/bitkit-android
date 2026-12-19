@@ -1,31 +1,45 @@
 package to.bitkit.ui.screens.profile
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
 import app.cash.turbine.test
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyAppLinkError
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import java.io.ByteArrayInputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -36,13 +50,14 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val signIn = MutableStateFlow<PubkySignIn?>(null)
 
     @Test
     fun `pending deletion blocks duplicate actions and clears progress on failure`() = test {
         val sut = createSut()
         advanceUntilIdle()
         val result = CompletableDeferred<Result<Unit>>()
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).doSuspendableAnswer { result.await() }
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).doSuspendableAnswer { result.await() }
 
         sut.showDeleteConfirmation()
         sut.deleteProfile()
@@ -58,9 +73,9 @@ class EditProfileViewModelTest : BaseUnitTest() {
         sut.disconnectProfile()
         sut.showDeleteConfirmation()
         advanceUntilIdle()
-        verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry()
+        verify(pubkyRepo, times(1)).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
-        verify(pubkyRepo, never()).signOut()
+        verify(pubkyRepo, never()).signOut(anyOrNull(), any())
         assertFalse(sut.uiState.value.showDeleteDialog)
 
         result.complete(Result.failure(TestAppError("Offline")))
@@ -92,7 +107,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         sut.showDeleteConfirmation()
         advanceUntilIdle()
         verify(pubkyRepo, times(1)).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
-        verify(pubkyRepo, never()).deleteProfileWithSessionRetry()
+        verify(pubkyRepo, never()).deleteProfileWithSessionRetry(anyOrNull())
         verify(pubkyRepo, never()).forgetUnrestoredIdentity()
         assertFalse(sut.uiState.value.showDeleteDialog)
 
@@ -191,7 +206,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `profile created in Bitkit keeps delete copy`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(Result.success(Unit))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -219,8 +234,452 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a relaunch onto the screen loads the profile once initialized before filling the form`() = test {
+        val sut = createSut(signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0), notLoadedFirst = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo) { loadProfile() }
+        assertEquals("Alice", sut.uiState.value.name)
+    }
+
+    @Test
+    fun `a relaunch onto the screen without a sign-in loads no profile`() = test {
+        val sut = createSut(signIn = null, notLoadedFirst = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo, never()) { loadProfile() }
+        verify(pubkyRepo, times(1)).profileEditBase()
+        assertEquals("", sut.uiState.value.name)
+    }
+
+    @Test
+    fun `the ring check waits until the repository has initialized`() = test {
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+        val sut = createSut(isRingIdentity = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo, never()) { isRingAdoptedIdentity() }
+        assertTrue(sut.uiState.value.isLoading)
+
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(ProfileRemoval.UNLINK, sut.uiState.value.removal)
+    }
+
+    @Test
+    fun `a deletion a sign-in change stops ends quietly without the failure dialog`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
+            Result.failure(PubkyContactError.SignInChanged),
+        )
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.deleteProfile()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.showDeleteFailureDialog)
+        assertFalse(sut.uiState.value.isDeleting)
+        verify(context, never()).getString(R.string.profile__delete_success)
+    }
+
+    @Test
+    fun `a save a sign-out stops ends quietly`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.save()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(toasts.isEmpty())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save begun without a sign-in reports its failure`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = null, storedPublicKey = null)
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == null })
+        assertFalse(sut.uiState.value.isSaving)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals(null, toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a profile deletion belongs to the sign-in the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+    }
+
+    @Test
+    fun `an avatar upload a sign-out stops ends quietly on the sign-in the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val uri: Uri = mock()
+        val resolver: ContentResolver = mock()
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(signIn)))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        sut.onAvatarSelected(uri)
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.save()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(toasts.isEmpty())
+        verify(pubkyRepo).uploadAvatar(any(), anyOrNull(), eq(signIn))
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a retry after a sign-out that kept the identity deletes on its new sign-in, never another identity's`() =
+        test {
+            val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+            val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+            whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+                .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+            val sut = createSut(signIn = signIn)
+            advanceUntilIdle()
+            sut.deleteProfile()
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.showDeleteFailureDialog)
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+
+            sut.retryDeleteProfile()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+            verify(pubkyRepo).deleteProfileWithSessionRetry(kept)
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.retryDeleteProfile()
+            advanceUntilIdle()
+            verify(pubkyRepo, times(2)).deleteProfileWithSessionRetry(signIn)
+        }
+
+    @Test
+    fun `a delete after a sign-out that kept the identity deletes on its new sign-in`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        sut.deleteProfile()
+        advanceUntilIdle()
+        sut.dismissDeleteFailureDialog()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).deleteProfileWithSessionRetry(signIn)
+        verify(pubkyRepo).deleteProfileWithSessionRetry(kept)
+    }
+
+    @Test
+    fun `a sign-out from the failure dialog signs out only the identity the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.signOut(anyOrNull(), any()))
+            .thenReturn(Result.success(Unit), Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+
+        sut.effects.test {
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verify(pubkyRepo, times(2)).profileEditBase()
+        verifyBlocking(pubkyRepo) { signOut(kept, false) }
+        verifyBlocking(pubkyRepo) { signOut(signIn, false) }
+        verifyBlocking(pubkyRepo, never()) { signOut(null, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
+    }
+
+    @Test
+    fun `a sign-out from a screen loaded signed out stays on the identity signed in since and reloads it`() = test {
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verify(pubkyRepo, times(2)).profileEditBase()
+        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo) { signOut(null, true) }
+    }
+
+    @Test
+    fun `a sign-out another identity overtook drops the edits made for the identity the screen loaded`() = test {
+        val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+        val uri: Uri = mock()
+        val resolver: ContentResolver = mock()
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onNameChange("Alice Renamed")
+        sut.onAvatarSelected(uri)
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(other)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = other))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(other.publicKey))
+
+        sut.disconnectProfile()
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(other.publicKey, state.publicKey)
+        assertEquals("", state.name)
+        assertTrue(state.links.isEmpty())
+        assertNull(state.imageUrl)
+        assertNull(state.newAvatarUri)
+        assertNull(state.newAvatarBytes)
+    }
+
+    @Test
+    fun `a sign-out another sign-out overtook leaves the screen once no one is signed in`() = test {
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verify(pubkyRepo, times(1)).profileEditBase()
+    }
+
+    @Test
+    fun `a sign-out from a screen loaded signed out forgets the unrestored identity and signs nothing out`() = test {
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(true))
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo, never()) { signOut(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a save after a sign-out that kept the identity saves on its new sign-in, never another identity's`() =
+        test {
+            val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+            val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+            whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+                .thenReturn(Result.success(Unit))
+            val sut = createSut(signIn = signIn)
+            advanceUntilIdle()
+
+            whenever(pubkyRepo.currentSignIn()).thenReturn(kept)
+            sut.save()
+            advanceUntilIdle()
+            whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 2))
+            sut.save()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == kept })
+            verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == signIn })
+        }
+
+    @Test
+    fun `a deletion waiting for this phone to take signing over names Contacts in its failure`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(PaykitSignerTakeoverNeededError()), Result.failure(TestAppError("Offline")))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertEquals(R.string.profile__delete_error_signer_takeover, sut.uiState.value.deleteFailureDescription)
+
+        sut.retryDeleteProfile()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertEquals(null, sut.uiState.value.deleteFailureDescription)
+    }
+
+    @Test
+    fun `a sign-out from a screen loaded before the deferred restore signs out the identity it restored`() = test {
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        val restored = restoreWhileOpen()
+
+        sut.effects.test {
+            sut.disconnectProfile()
+            advanceUntilIdle()
+            assertEquals(EditProfileEffect.DisconnectSuccess, awaitItem())
+        }
+
+        verifyBlocking(pubkyRepo) { signOut(restored, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
+    }
+
+    @Test
+    fun `a save from a screen loaded before the deferred restore saves on the sign-in it restored`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        val restored = restoreWhileOpen()
+
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), argThat { this.signIn == restored })
+    }
+
+    @Test
+    fun `edits wait for the deferred restore and start from the profile it loads`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isRestoring)
+        sut.onNameChange("Alice Renamed")
+        sut.onBioChange("")
+        sut.removeTag(0)
+        sut.save()
+        advanceUntilIdle()
+        assertEquals("Alice", sut.uiState.value.name)
+        assertEquals(1, sut.uiState.value.tags.size)
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+
+        val restored = restoreWhileOpen()
+        assertFalse(sut.uiState.value.isRestoring)
+        assertTrue(sut.uiState.value.links.isEmpty())
+        sut.onNameChange("Alice Renamed")
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).saveProfile(
+            eq("Alice Renamed"),
+            eq("Hello"),
+            eq(emptyList()),
+            eq(listOf("friend")),
+            eq("https://example.com/avatar.jpg"),
+            argThat { this.signIn == restored },
+        )
+    }
+
+    @Test
+    fun `the deferred restore closes the delete dialogs while its profile loads`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(TestAppError("Offline")))
+        val sut = createSut(signIn = null)
+        advanceUntilIdle()
+        sut.deleteProfile()
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertTrue(sut.uiState.value.showDeleteDialog)
+        val profileLoad = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.loadProfile() }.doSuspendableAnswer { profileLoad.await() }
+        val restored = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = restored))
+
+        signIn.value = restored
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+
+        assertTrue(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.showDeleteFailureDialog)
+        whenever(pubkyRepo.profileEditBase())
+            .thenReturn(ProfileEditBase(createProfile(emptyList()), "revision", signIn = restored))
+        profileLoad.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isRestoring)
+        assertFalse(sut.uiState.value.showDeleteDialog)
+    }
+
+    @Test
+    fun `a load the deferred restore replaced leaves the screen to the restored profile`() = test {
+        val firstRingCheck = CompletableDeferred<Boolean>()
+        val sut = createSut(signIn = null, ringCheck = firstRingCheck, laterRingCheck = false)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoading)
+
+        restoreWhileOpen()
+        assertFalse(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isRestoring)
+        firstRingCheck.complete(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isRestoring)
+        assertEquals(ProfileRemoval.DELETE, sut.uiState.value.removal)
+        assertTrue(sut.uiState.value.links.isEmpty())
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull())).thenReturn(
             Result.failure(TestAppError("expired session")),
         )
 
@@ -237,23 +696,47 @@ class EditProfileViewModelTest : BaseUnitTest() {
     private fun createSut(
         isRingIdentity: Boolean = false,
         ringCheck: CompletableDeferred<Boolean>? = null,
+        laterRingCheck: Boolean? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
+        signIn: PubkySignIn? = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0),
+        notLoadedFirst: Boolean = false,
+        storedPublicKey: String? = TEST_PUBLIC_KEY,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
-            whenever { pubkyRepo.isRingAdoptedIdentity() }.doSuspendableAnswer { ringCheck.await() }
+            val stub = whenever { pubkyRepo.isRingAdoptedIdentity() }.doSuspendableAnswer { ringCheck.await() }
+            if (laterRingCheck != null) stub.thenReturn(laterRingCheck)
         } else {
             whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(isRingIdentity)
         }
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(createProfile(links)))
-        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(createProfile(links), "revision"))
-        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(TEST_PUBLIC_KEY))
+        val loaded = ProfileEditBase(createProfile(links), "revision", signIn = signIn)
+        if (notLoadedFirst) {
+            whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null, signIn = signIn), loaded)
+        } else {
+            whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
+        }
+        // A deferred restore clears the published key with the sign-in; the stored identity's key stays readable.
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(signIn?.publicKey))
+        whenever { pubkyRepo.storedIdentityPublicKey() }.thenReturn(storedPublicKey)
+        whenever(pubkyRepo.signIn).thenReturn(this.signIn)
 
         return EditProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
         )
+    }
+
+    // The deferred session restore signs the saved identity in while the screen is open.
+    private fun TestScope.restoreWhileOpen(): PubkySignIn {
+        val restored = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
+        whenever(pubkyRepo.profileEditBase())
+            .thenReturn(ProfileEditBase(createProfile(emptyList()), "revision", signIn = restored))
+        whenever(pubkyRepo.currentSignIn()).thenReturn(restored)
+        signIn.value = restored
+        advanceUntilIdle()
+        return restored
     }
 
     private fun createProfile(links: List<PubkyProfileLink>) = PubkyProfile(
