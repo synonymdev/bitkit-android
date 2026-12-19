@@ -1796,7 +1796,7 @@ class PubkyRepo @Inject constructor(
 
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            withInitializedLock {
+            val signIn = withInitializedLock {
                 val started = tearingDown {
                     // A service that can't start still has its session cleared below; only a sign-in needs it.
                     val started = runSuspendCatching { ensureServiceInitialized() }
@@ -1819,17 +1819,19 @@ class PubkyRepo @Inject constructor(
                     started
                 }
 
-                if (backup?.kind == PubkySessionBackupKind.LocalSeed) {
-                    try {
-                        started.getOrThrow()
-                        // A restore cancelled during its teardown signs nothing in.
-                        currentCoroutineContext().ensureActive()
-                        restoreLocalSeed()
-                    } finally {
-                        notifyBackupStateChanged()
-                    }
+                if (backup?.kind != PubkySessionBackupKind.LocalSeed) return@withInitializedLock null
+                try {
+                    started.getOrThrow()
+                    // A restore cancelled during its teardown signs nothing in.
+                    currentCoroutineContext().ensureActive()
+                    restoreLocalSeed()
+                    currentSignIn()
+                } finally {
+                    notifyBackupStateChanged()
                 }
             }
+            // A later restore finds the identity signed in and loads nothing, so the removal runs here.
+            signIn?.let { removeLegacyPaymentEndpointsIfPending(it) }
         }
     }
 
