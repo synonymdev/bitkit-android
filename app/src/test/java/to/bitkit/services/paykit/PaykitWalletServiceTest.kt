@@ -345,14 +345,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runningWallet()
 
         assertEquals(1, sut.startsInProgress.value)
-        sut.markContactsRead()
-        sut.markContactsRead()
+        sut.markContactsRead(sut.openToken.value)
+        sut.markContactsRead(sut.openToken.value)
         assertEquals(0, sut.startsInProgress.value)
 
         sut.shutdown()
+        assertEquals(0L, sut.openToken.value)
         runningWallet()
         assertEquals(1, sut.startsInProgress.value)
         sut.shutdown()
+        assertEquals(0, sut.startsInProgress.value)
+    }
+
+    @Test
+    fun `contacts read for an earlier open leave a reopened wallet counted until its own are read`() = test {
+        runningWallet()
+        val first = sut.openToken.value
+        sut.shutdown()
+        runningWallet()
+        val second = sut.openToken.value
+
+        sut.markContactsRead(first)
+        assertEquals(1, sut.startsInProgress.value)
+        sut.markContactsRead(0L)
+        assertEquals(1, sut.startsInProgress.value)
+        sut.markContactsRead(second)
         assertEquals(0, sut.startsInProgress.value)
     }
 

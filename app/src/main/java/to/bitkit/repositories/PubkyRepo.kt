@@ -469,14 +469,14 @@ class PubkyRepo @Inject constructor(
         // Contacts live on the Paykit wallet's allow list, so they load, and Shop sellers import, once it opens. Those
         // Bitkit kept for a Ring identity move onto it first.
         scope.launch {
-            paykitWalletService.isOpen.collectLatest { isOpen ->
-                if (!isOpen) return@collectLatest
+            paykitWalletService.openToken.collectLatest { open ->
+                if (open == 0L) return@collectLatest
                 try {
                     initializationReady.await()
                     moveRingContactsToWallet()
                     loadContactRecords()
                 } finally {
-                    paykitWalletService.markContactsRead()
+                    paykitWalletService.markContactsRead(open)
                 }
                 importShopContacts()
             }
