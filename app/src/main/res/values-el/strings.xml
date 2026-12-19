@@ -772,6 +772,7 @@
     <string name="settings__bg__notifications_header">Ειδοποιήσεις</string>
     <string name="settings__bg__off">Ανενεργό</string>
     <string name="settings__bg__on">Ενεργό</string>
+    <string name="settings__bg__payment_requests_paused">Το Bitkit δεν μπορεί να σε ειδοποιήσει για νέα αιτήματα πληρωμής αυτή τη στιγμή. Θα τα δεις όταν ανοίξεις την εφαρμογή.</string>
     <string name="settings__bg__switch_title">Να επιτρέπονται οι ειδοποιήσεις</string>
     <string name="settings__bg__title">Ειδοποιήσεις</string>
     <string name="settings__cs__bnb_desc">Βρίσκει ακριβείς αντιστοιχίσεις ποσού για ελαχιστοποίηση ρέστων</string>
@@ -1728,6 +1729,8 @@
     <string name="wallet__payment_request_expired">Το αίτημα πληρωμής έληξε.</string>
     <string name="wallet__payment_request_for">Για</string>
     <string name="wallet__payment_request_not_specified">Δεν καθορίστηκε</string>
+    <string name="wallet__payment_request_notification_text">{name} ζητά πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.</string>
+    <string name="wallet__payment_request_notification_title">Νέο αίτημα πληρωμής</string>
     <string name="wallet__payment_request_paste">Επικόλληση</string>
     <string name="wallet__payment_request_rate_unavailable">Οι ισοτιμίες πληρωμής δεν είναι διαθέσιμες ή έχουν λήξει. Δοκίμασε ξανά όταν είσαι online.</string>
     <string name="wallet__selection_load_error">Το Bitkit δεν μπόρεσε να φορτώσει τα νομίσματά σου. Δοκίμασε ξανά.</string>

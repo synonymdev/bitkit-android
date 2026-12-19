@@ -32,6 +32,7 @@ import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.sheets.SendRoute
@@ -65,6 +66,8 @@ class SendConfirmNavigationTest {
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
 
+    @Inject lateinit var paykitPushRegistration: PaykitPushRegistration
+
     @Before
     fun setup() {
         hiltRule.inject()
@@ -95,7 +98,8 @@ class SendConfirmNavigationTest {
                     pubkyRepo,
                     widgetsStore,
                     widgetsRepo,
-                    usdtPreferences
+                    usdtPreferences,
+                    paykitPushRegistration,
                 )
             }
             AppThemeSurface {

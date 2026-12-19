@@ -783,6 +783,7 @@
     <string name="settings__bg__notifications_header">Notifiche</string>
     <string name="settings__bg__off">Disattivo</string>
     <string name="settings__bg__on">Attivo</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit non può avvisarti delle nuove richieste di pagamento al momento. Le vedrai quando apri l\'app.</string>
     <string name="settings__bg__switch_title">Consenti notifiche</string>
     <string name="settings__bg__title">Notifiche</string>
     <string name="settings__cs__bnb_desc">Trova corrispondenze esatte per minimizzare il resto</string>
@@ -1735,6 +1736,8 @@
     <string name="wallet__payment_request_expired">La richiesta di pagamento è scaduta.</string>
     <string name="wallet__payment_request_for">Per</string>
     <string name="wallet__payment_request_not_specified">Non specificato</string>
+    <string name="wallet__payment_request_notification_text">{name} richiede un pagamento. Apri Bitkit per pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nuova richiesta di pagamento</string>
     <string name="wallet__payment_request_paste">Incolla</string>
     <string name="wallet__payment_request_rate_unavailable">I tassi di pagamento non sono disponibili o sono scaduti. Riprova quando sei online.</string>
     <string name="wallet__selection_load_error">Bitkit non è riuscito a caricare i tuoi coin. Riprova.</string>

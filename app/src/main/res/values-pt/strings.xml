@@ -704,6 +704,7 @@
     <string name="security__wiped_title">Dados da Carteira Deletados</string>
     <string name="security__wiped_message">O Bitkit foi redefinido e todos os dados da carteira foram excluídos.</string>
     <string name="security__pin_enable_button">Ativar PIN</string>
+    <string name="settings__bg__payment_requests_paused">O Bitkit não consegue avisá-lo de novos pedidos de pagamento neste momento. Vai vê-los ao abrir a app.</string>
     <string name="settings__nearby__subtitle">Permita que telemóveis próximos leiam o seu pedido de Receber via Bluetooth</string>
     <string name="settings__nearby__title">Pagamentos por proximidade</string>
     <string name="settings__nfc__intro__continue">Incrível!</string>
@@ -1730,6 +1731,8 @@
     <string name="wallet__payment_request_expired">O pedido de pagamento expirou.</string>
     <string name="wallet__payment_request_for">Para</string>
     <string name="wallet__payment_request_not_specified">Não especificado</string>
+    <string name="wallet__payment_request_notification_text">{name} pede um pagamento. Abra o Bitkit para o pagar.</string>
+    <string name="wallet__payment_request_notification_title">Novo pedido de pagamento</string>
     <string name="wallet__payment_request_paste">Colar</string>
     <string name="wallet__payment_request_rate_unavailable">As cotações de pagamento estão indisponíveis ou expiraram. Tente novamente quando estiver online.</string>
     <string name="wallet__selection_load_error">A Bitkit não conseguiu carregar as suas moedas. Tente novamente.</string>

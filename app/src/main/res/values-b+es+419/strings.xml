@@ -788,6 +788,7 @@
     <string name="settings__bg__notifications_header">Notificaciones</string>
     <string name="settings__bg__off">Apagado</string>
     <string name="settings__bg__on">Encendido</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit no puede avisarte de nuevas solicitudes de pago ahora. Las verás al abrir la app.</string>
     <string name="settings__bg__switch_title">Permitir notificaciones</string>
     <string name="settings__bg__title">Notificaciones</string>
     <string name="settings__cs__bnb_desc">Encuentra coincidencias exactas de monto para minimizar el cambio</string>
@@ -1735,6 +1736,8 @@
     <string name="wallet__payment_request_expired">La solicitud de pago venció.</string>
     <string name="wallet__payment_request_for">Concepto</string>
     <string name="wallet__payment_request_not_specified">No especificado</string>
+    <string name="wallet__payment_request_notification_text">{name} solicita un pago. Abre Bitkit para pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nueva solicitud de pago</string>
     <string name="wallet__payment_request_paste">Pegar</string>
     <string name="wallet__payment_request_rate_unavailable">Las tasas de cambio no están disponibles o vencieron. Vuelva a intentarlo cuando tenga conexión.</string>
     <string name="wallet__selection_load_error">Bitkit no pudo cargar sus monedas. Inténtelo de nuevo.</string>

@@ -41,6 +41,8 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitPushRegistration
+import to.bitkit.services.paykit.PaykitRequestCheck
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -84,6 +86,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(it.filesDir).thenReturn(filesDir)
     }
     private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
+    private val paykitRequestCheck = mock<PaykitRequestCheck>()
+    private val paykitPushRegistration = mock<PaykitPushRegistration>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -132,6 +136,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             wakeRepo = wakeRepo,
             watchLinkRepo = Provider { watchLinkRepo },
             paymentRequestPresenter = Provider { paymentRequestPresenter },
+            paykitRequestCheck = Provider { paykitRequestCheck },
+            paykitPushRegistration = Provider { paykitPushRegistration },
         )
     }
 

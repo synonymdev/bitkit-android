@@ -721,6 +721,7 @@
     <string name="security__wiped_title">Usunięto dane portfela</string>
     <string name="security__wiped_message">Bitkit został zresetowany, a wszystkie dane portfela zostały usunięte.</string>
     <string name="security__pin_enable_button">Włącz PIN</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit nie może teraz powiadamiać Cię o nowych prośbach o płatność. Zobaczysz je po otwarciu aplikacji.</string>
     <string name="settings__nearby__subtitle">Pozwól pobliskim telefonom odczytać Twoje żądanie Otrzymaj przez Bluetooth</string>
     <string name="settings__nearby__title">Płatności w pobliżu</string>
     <string name="settings__nfc__intro__continue">Świetnie!</string>
@@ -1736,6 +1737,8 @@
     <string name="wallet__payment_request_expired">Żądanie płatności wygasło.</string>
     <string name="wallet__payment_request_for">Za</string>
     <string name="wallet__payment_request_not_specified">Nie określono</string>
+    <string name="wallet__payment_request_notification_text">{name} prosi o płatność. Otwórz Bitkit, aby zapłacić.</string>
+    <string name="wallet__payment_request_notification_title">Nowa prośba o płatność</string>
     <string name="wallet__payment_request_paste">Wklej</string>
     <string name="wallet__payment_request_rate_unavailable">Kursy płatności są niedostępne lub nieaktualne. Spróbuj ponownie, gdy będziesz online.</string>
     <string name="wallet__selection_load_error">Bitkit nie mógł wczytać Twoich monet. Spróbuj ponownie.</string>

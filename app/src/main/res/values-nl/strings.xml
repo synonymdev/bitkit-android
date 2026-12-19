@@ -784,6 +784,7 @@
     <string name="settings__bg__notifications_header">Notificaties</string>
     <string name="settings__bg__off">Uit</string>
     <string name="settings__bg__on">Aan</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit kan je nu niet waarschuwen voor nieuwe betaalverzoeken. Je ziet ze wanneer je de app opent.</string>
     <string name="settings__bg__switch_title">Meldingen toestaan</string>
     <string name="settings__bg__title">Meldingen</string>
     <string name="settings__cs__bnb_desc">Vindt exacte bedragovereenkomsten om wisselgeld te minimaliseren</string>
@@ -1733,6 +1734,8 @@
     <string name="wallet__payment_request_expired">Het betaalverzoek is verlopen.</string>
     <string name="wallet__payment_request_for">Voor</string>
     <string name="wallet__payment_request_not_specified">Niet opgegeven</string>
+    <string name="wallet__payment_request_notification_text">{name} vraagt om een betaling. Open Bitkit om te betalen.</string>
+    <string name="wallet__payment_request_notification_title">Nieuw betaalverzoek</string>
     <string name="wallet__payment_request_paste">Plakken</string>
     <string name="wallet__payment_request_rate_unavailable">Wisselkoersen zijn niet beschikbaar of verlopen. Probeer het opnieuw wanneer u online bent.</string>
     <string name="wallet__selection_load_error">Bitkit kon uw coins niet laden. Probeer het opnieuw.</string>

@@ -36,6 +36,7 @@ import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SettingsViewModel
@@ -72,6 +73,8 @@ class SendPendingObservationDeviceTest {
     @Inject lateinit var widgetsRepo: WidgetsRepo
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
+
+    @Inject lateinit var paykitPushRegistration: PaykitPushRegistration
 
     @Inject lateinit var vssStoreIdProvider: VssStoreIdProvider
 
@@ -118,6 +121,7 @@ class SendPendingObservationDeviceTest {
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
+                paykitPushRegistration,
             )
             var recovered by mutableStateOf<Pair<String, Long>?>(null)
             composeTestRule.setContent {

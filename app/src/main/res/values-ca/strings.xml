@@ -783,6 +783,7 @@
     <string name="settings__bg__notifications_header">Notificacions</string>
     <string name="settings__bg__off">Desactivat</string>
     <string name="settings__bg__on">Activat</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit no et pot avisar de noves sol·licituds de pagament ara mateix. Les veuràs quan obris l\'app.</string>
     <string name="settings__bg__switch_title">Permet les notificacions</string>
     <string name="settings__bg__title">Notificacions</string>
     <string name="settings__cs__bnb_desc">Troba coincidències d\'import exactes per minimitzar el canvi</string>
@@ -1732,6 +1733,8 @@
     <string name="wallet__payment_request_expired">La sol·licitud de pagament ha caducat.</string>
     <string name="wallet__payment_request_for">Concepte</string>
     <string name="wallet__payment_request_not_specified">No especificat</string>
+    <string name="wallet__payment_request_notification_text">{name} sol·licita un pagament. Obre Bitkit per pagar-lo.</string>
+    <string name="wallet__payment_request_notification_title">Nova sol·licitud de pagament</string>
     <string name="wallet__payment_request_paste">Enganxar</string>
     <string name="wallet__payment_request_rate_unavailable">Els tipus de canvi del pagament no estan disponibles o han caducat. Torna-ho a provar quan tinguis connexió.</string>
     <string name="wallet__selection_load_error">Bitkit no ha pogut carregar les teves monedes. Torna-ho a provar.</string>

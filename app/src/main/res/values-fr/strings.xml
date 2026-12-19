@@ -720,6 +720,7 @@
     <string name="security__wiped_title">Données du wallet supprimées</string>
     <string name="security__wiped_message">Bitkit a été réinitialisé et toutes les données du walet ont été supprimées.</string>
     <string name="security__pin_enable_button">Activer le PIN</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit ne peut pas vous alerter des nouvelles demandes de paiement pour le moment. Vous les verrez en ouvrant l\'app.</string>
     <string name="settings__nearby__subtitle">Autorisez les téléphones à proximité à lire votre demande Recevoir via Bluetooth</string>
     <string name="settings__nearby__title">Paiements à proximité</string>
     <string name="settings__nfc__intro__continue">Génial !</string>
@@ -1735,6 +1736,8 @@
     <string name="wallet__payment_request_expired">La demande de paiement a expiré.</string>
     <string name="wallet__payment_request_for">Pour</string>
     <string name="wallet__payment_request_not_specified">Non précisé</string>
+    <string name="wallet__payment_request_notification_text">{name} demande un paiement. Ouvrez Bitkit pour le payer.</string>
+    <string name="wallet__payment_request_notification_title">Nouvelle demande de paiement</string>
     <string name="wallet__payment_request_paste">Coller</string>
     <string name="wallet__payment_request_rate_unavailable">Les taux de paiement sont indisponibles ou ont expiré. Réessayez une fois en ligne.</string>
     <string name="wallet__selection_load_error">Bitkit n\'a pas pu charger vos UTXO. Veuillez réessayer.</string>

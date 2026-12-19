@@ -799,6 +799,7 @@
     <string name="settings__bg__notifications_header">Уведомления</string>
     <string name="settings__bg__off">Выкл</string>
     <string name="settings__bg__on">Вкл</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit сейчас не может уведомлять вас о новых запросах на оплату. Вы увидите их, открыв приложение.</string>
     <string name="settings__bg__switch_title">Разрешить уведомления</string>
     <string name="settings__bg__title">Уведомления</string>
     <string name="settings__cs__bnb_desc">Находит точные совпадения сумм для минимизации сдачи</string>
@@ -1749,6 +1750,8 @@
     <string name="wallet__payment_request_expired">Срок действия запроса на оплату истёк.</string>
     <string name="wallet__payment_request_for">За что</string>
     <string name="wallet__payment_request_not_specified">Не указано</string>
+    <string name="wallet__payment_request_notification_text">{name} запрашивает оплату. Откройте Bitkit, чтобы оплатить.</string>
+    <string name="wallet__payment_request_notification_title">Новый запрос на оплату</string>
     <string name="wallet__payment_request_paste">Вставить</string>
     <string name="wallet__payment_request_rate_unavailable">Курсы для оплаты недоступны или устарели. Попробуйте ещё раз, когда будете онлайн.</string>
     <string name="wallet__selection_load_error">Bitkit не смог загрузить ваши монеты. Пожалуйста, попробуйте снова.</string>
