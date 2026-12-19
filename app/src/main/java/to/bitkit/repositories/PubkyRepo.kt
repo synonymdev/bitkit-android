@@ -253,7 +253,7 @@ class PubkyRepo @Inject constructor(
     private val sessionContactProfiles = mutableMapOf<String, SessionContactProfile>()
     private var sessionContactProfilesOwner: String? = null
     private var contactProfileRefresh: ContactProfileRefresh? = null
-    private val contactScreenLookups = mutableMapOf<String, Job>()
+    private val contactScreenLookups = mutableMapOf<String, Pair<PubkySignIn, Job>>()
     private val adoptedSourceCheckMutex = Mutex()
     private val profileWriteGeneration = AtomicLong(0L)
     private val profileStateLock = Any()
@@ -2156,11 +2156,12 @@ class PubkyRepo @Inject constructor(
         val key = PubkyPublicKeyFormat.canonicalized(publicKey) ?: return
         val lookup = synchronized(contactsLock) {
             contactProfileRefresh?.let { if (key in it.pendingResults) applyRefreshResults(it) }
-            contactScreenLookups[key]?.takeUnless { it.isCompleted }
+            // A lookup of an ended sign-in drops its result, so only the current sign-in's own one is joined.
+            contactScreenLookups[key]?.takeIf { it.first == owner }?.second?.takeUnless { it.isCompleted }
                 ?: contactProfileRefresh?.takeOver(owner, key) { it.profile in _contacts.value }?.let { contact ->
                     scope.launch(start = CoroutineStart.LAZY) {
                         refreshContactProfile(owner, contact)
-                    }.also { contactScreenLookups[key] = it }
+                    }.also { contactScreenLookups[key] = owner to it }
                 }
         } ?: return
         lookup.join()
@@ -3087,6 +3088,8 @@ class PubkyRepo @Inject constructor(
         // anything of the next one shows, even for the same identity.
         val generation = signInGeneration.incrementAndGet()
         _signIn.update { next?.let { PubkySignIn(it, generation) } }
+        // A screen lookup of the ended sign-in would drop its result, so the next one looks the contact up again.
+        cancelContactScreenLookups()
         if (publishesKey) _publicKey.update { next }
     }
 
@@ -3320,14 +3323,14 @@ class PubkyRepo @Inject constructor(
 
     // A lookup under way for a removed contact must not bring its old profile back once it is added again.
     private fun forgetContactProfile(publicKey: String) = synchronized(contactsLock) {
-        contactScreenLookups.remove(publicKey)?.cancel()
+        contactScreenLookups.remove(publicKey)?.second?.cancel()
         contactProfileRefresh?.drop(publicKey)
         sessionContactProfiles.remove(publicKey)
     }
 
     private fun cancelContactScreenLookups() {
         synchronized(contactsLock) {
-            contactScreenLookups.values.forEach { it.cancel() }
+            contactScreenLookups.values.forEach { it.second.cancel() }
             contactScreenLookups.clear()
         }
     }
