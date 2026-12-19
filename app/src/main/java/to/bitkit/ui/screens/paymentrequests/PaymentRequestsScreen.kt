@@ -195,7 +195,7 @@ private fun LazyListScope.incomingCards(
             testTagId = request.id.requestHash.toHex(),
             isBusy = request.key in uiState.busyKeys,
             onPay = { onPay(request) }.takeIf { canAct && !uiState.isUnavailable },
-            onDecline = { onDecline(request) }.takeIf { canAct },
+            onDecline = { onDecline(request) }.takeIf { canAct && !uiState.isUnavailable },
         )
     }
 }
@@ -214,7 +214,9 @@ private fun LazyListScope.sentCards(
             status = stringResource(PaymentRequestDisplay.statusRes(request)),
             testTagId = request.id,
             isBusy = request.id in uiState.busyKeys,
-            onCancel = { onCancel(request) }.takeIf { PaymentRequestDisplay.isActive(request) },
+            onCancel = { onCancel(request) }.takeIf {
+                PaymentRequestDisplay.isActive(request) && !uiState.isUnavailable
+            },
         )
     }
 }
