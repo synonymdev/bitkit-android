@@ -93,8 +93,10 @@ class ContactPaymentViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             val speed = settingsStore.data.first().defaultTransactionSpeed
             lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
+                // A rate Pay already quoted at is kept.
                 _uiState.update {
-                    if (it.publicKey == publicKey) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
+                    val isUnrated = it.publicKey == publicKey && it.satsPerVbyte == null
+                    if (isUnrated) it.copy(speed = speed, satsPerVbyte = rate.toUInt()) else it
                 }
             }
         }
