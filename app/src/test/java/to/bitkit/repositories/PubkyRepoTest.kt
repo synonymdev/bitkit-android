@@ -2300,6 +2300,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit v0_1 removal that failed at launch runs again for the signed-in identity`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        var isOnline = false
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+            if (!isOnline) error("offline")
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+        isOnline = true
+
+        assertFalse(sut.removeLegacyPaymentEndpointsFor(VALID_CONTACT_KEY_A))
+        assertTrue(sut.removeLegacyPaymentEndpointsFor(VALID_SELF_KEY))
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(VALID_CONTACT_KEY_A) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
     fun `removing paykit v0_1 endpoints with no identity signed in reports that nothing ran`() = test {
         sut.awaitInitialization()
 

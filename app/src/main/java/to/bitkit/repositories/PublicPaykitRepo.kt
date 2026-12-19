@@ -57,6 +57,7 @@ class PublicPaykitRepo @Inject constructor(
     private val usdtRail: Lazy<PaykitUsdtLiveRail>,
     private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val pubkyStore: PubkyStore,
+    private val pubkyRepo: Lazy<PubkyRepo>,
     private val backupRepo: Lazy<BackupRepo>,
     private val clock: Clock,
 ) {
@@ -254,7 +255,8 @@ class PublicPaykitRepo @Inject constructor(
                 inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
                 inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning
             if (!isDue) return@withLock
-            if (!hasRemovedLegacyEndpoints(wallet) || isHalted()) {
+            // A withdrawal goes out whether the v0.1 endpoints are gone or not.
+            if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
                 isSyncOwed.set(true)
                 return@withLock
             }
@@ -337,10 +339,14 @@ class PublicPaykitRepo @Inject constructor(
     }
 
     // Foundation removes the v0.1 endpoint files once per identity; until it has, a 3.2.0 payer could read them beside
-    // the new ones, so the offer waits.
+    // the new ones, so the offer waits. A launch removes them as it restores the session; a profile created, signed up
+    // or restored from a backup since, or a removal that failed, is removed here, tried again each pass until it holds.
     private suspend fun hasRemovedLegacyEndpoints(wallet: NativeWallet): Boolean {
         val identity = PubkyPublicKeyFormat.fromBytes(wallet.identity()) ?: return false
-        return pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(identity)
+        if (pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(identity)) return true
+        return runSuspendCatching { pubkyRepo.get().removeLegacyPaymentEndpointsFor(identity) }
+            .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
+            .getOrDefault(false)
     }
 
     private suspend fun readInputs(settings: SettingsData) = OfferInputs(

@@ -95,6 +95,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     private val reservations = mock<PrivatePaykitAddressReservationRepo>()
     private val pubkyData = MutableStateFlow(PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(IDENTITY)))
     private val pubkyStore = mock<PubkyStore>()
+    private val pubkyRepo = mock<PubkyRepo>()
     private val usdtRail = mock<PaykitUsdtLiveRail>()
     private val wallet = mock<NativeWallet>()
     private val backupRepo = mock<BackupRepo>()
@@ -112,6 +113,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         usdtRail = Lazy { usdtRail },
         addressReservationRepo = reservations,
         pubkyStore = pubkyStore,
+        pubkyRepo = Lazy { pubkyRepo },
         backupRepo = Lazy { backupRepo },
         clock = clock,
     )
@@ -405,6 +407,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     @Test
     fun `publishing waits until the v0_1 endpoints are removed`() = test {
         pubkyData.value = PubkyStoreData()
+        whenever { pubkyRepo.removeLegacyPaymentEndpointsFor(IDENTITY) }.thenReturn(false)
 
         sut.syncIfOwed(wallet)
         verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
@@ -412,6 +415,28 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         pubkyData.value = PubkyStoreData(legacyPaykitEndpointsRemoved = setOf(IDENTITY))
         sut.syncIfOwed(wallet)
         verify(wallet).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an identity with no v0_1 removal recorded removes them and publishes`() = test {
+        pubkyData.value = PubkyStoreData()
+        whenever { pubkyRepo.removeLegacyPaymentEndpointsFor(IDENTITY) }.thenReturn(true)
+
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(any(), anyOrNull())
+    }
+
+    @Test
+    fun `withdrawing does not wait for the v0_1 endpoints to be removed`() = test {
+        sut.syncIfOwed(wallet)
+        pubkyData.value = PubkyStoreData()
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+
+        sut.syncIfOwed(wallet)
+
+        verify(wallet).setPublicEndpoints(eq(emptyList()), anyOrNull())
+        verify(pubkyRepo, never()).removeLegacyPaymentEndpointsFor(any())
     }
 
     @Test

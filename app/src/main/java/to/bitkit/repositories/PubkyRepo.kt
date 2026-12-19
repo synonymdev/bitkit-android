@@ -649,6 +649,16 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /**
+     * Removes the Paykit v0.1 payment endpoints of [publicKey] once, while it is the identity signed in, as a launch's
+     * session restore does. True once they are gone.
+     */
+    suspend fun removeLegacyPaymentEndpointsFor(publicKey: String): Boolean {
+        currentSignIn()?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+            ?.let { removeLegacyPaymentEndpointsIfPending(it) }
+        return pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(publicKey)
+    }
+
     // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
     // sign-in is already visible.
     private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
