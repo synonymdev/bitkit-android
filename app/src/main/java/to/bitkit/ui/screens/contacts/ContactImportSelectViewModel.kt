@@ -53,6 +53,7 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     fun toggleContact(publicKey: String) {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map {
@@ -63,6 +64,7 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     fun selectAll() {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map { it.copy(isSelected = true) }.toImmutableList(),
@@ -71,6 +73,7 @@ class ContactImportSelectViewModel @Inject constructor(
     }
 
     fun selectNone() {
+        if (_uiState.value.isImporting) return
         _uiState.update { state ->
             state.copy(
                 contacts = state.contacts.map { it.copy(isSelected = false) }.toImmutableList(),

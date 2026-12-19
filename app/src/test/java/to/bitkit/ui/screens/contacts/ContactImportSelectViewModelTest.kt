@@ -94,6 +94,23 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
         effectsJob.cancel()
     }
 
+    @Test
+    fun `the selection is kept while an import runs`() = test {
+        val contacts = listOf(createProfile(publicKey = "pubkyalice"), createProfile(publicKey = "pubkybob"))
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = contacts)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.toggleContact("pubkybob")
+        isImportingContacts.value = true
+        advanceUntilIdle()
+
+        sut.toggleContact("pubkyalice")
+        sut.selectAll()
+        sut.selectNone()
+
+        assertEquals(listOf(true, false), sut.uiState.value.contacts.map { it.isSelected })
+    }
+
     private fun createSut() = ContactImportSelectViewModel(
         pubkyRepo = pubkyRepo,
     )

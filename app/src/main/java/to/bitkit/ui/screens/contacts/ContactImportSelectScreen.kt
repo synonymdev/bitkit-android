@@ -131,6 +131,7 @@ private fun Content(
                         HorizontalDivider(color = Colors.White10)
                         SelectableContactRow(
                             contact = contact,
+                            enabled = !uiState.isImporting,
                             onToggle = { onToggleContact(contact.profile.publicKey) },
                         )
                     }
@@ -145,6 +146,7 @@ private fun Content(
             FooterBar(
                 selectedCount = uiState.selectedCount,
                 totalCount = uiState.contacts.size,
+                enabled = !uiState.isImporting,
                 onSelectAll = onSelectAll,
                 onSelectNone = onSelectNone,
             )
@@ -165,13 +167,14 @@ private fun Content(
 @Composable
 private fun SelectableContactRow(
     contact: SelectableContact,
+    enabled: Boolean,
     onToggle: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickableAlpha(onClick = onToggle)
+            .clickableAlpha(enabled = enabled, onClick = onToggle)
             .padding(vertical = 24.dp)
     ) {
         ContactAvatar(profile = contact.profile)
@@ -232,6 +235,7 @@ private fun ContactAvatar(profile: PubkyProfile) {
 private fun FooterBar(
     selectedCount: Int,
     totalCount: Int,
+    enabled: Boolean,
     onSelectAll: () -> Unit,
     onSelectNone: () -> Unit,
 ) {
@@ -247,12 +251,12 @@ private fun FooterBar(
 
         TagButton(
             text = stringResource(R.string.contacts__import_select_all),
-            onClick = onSelectAll.takeIf { selectedCount < totalCount },
+            onClick = onSelectAll.takeIf { enabled && selectedCount < totalCount },
         )
         HorizontalSpacer(8.dp)
         TagButton(
             text = stringResource(R.string.contacts__import_select_none),
-            onClick = onSelectNone.takeIf { selectedCount > 0 },
+            onClick = onSelectNone.takeIf { enabled && selectedCount > 0 },
         )
     }
 }

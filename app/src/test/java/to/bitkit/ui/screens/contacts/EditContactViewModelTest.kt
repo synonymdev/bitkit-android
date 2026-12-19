@@ -42,6 +42,7 @@ class EditContactViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
+    private val signInFlow = MutableStateFlow<PubkySignIn?>(signIn)
 
     @Test
     fun `missing local contact triggers refresh path`() = test {
@@ -426,6 +427,27 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out or switch closes the open dialog and sheets`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        listOf(null, PubkySignIn(publicKey = "pubkyother", generation = 1)).forEachCase({ "to '$it'" }) { next ->
+            signInFlow.value = signIn
+            val sut = createSut()
+            advanceUntilIdle()
+            sut.showDeleteConfirmation()
+            sut.showAddLinkSheet()
+            sut.showAddTagSheet()
+
+            signInFlow.value = next
+            advanceUntilIdle()
+
+            val state = sut.uiState.value
+            assertFalse(state.showDeleteDialog)
+            assertFalse(state.showAddLinkSheet)
+            assertFalse(state.showAddTagSheet)
+        }
+    }
+
+    @Test
     fun `contact still missing after refresh produces missing state`() = test {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
@@ -445,6 +467,7 @@ class EditContactViewModelTest : BaseUnitTest() {
         currentSignIn: () -> PubkySignIn? = { signIn },
     ): EditContactViewModel {
         whenever(pubkyRepo.currentSignIn()).thenAnswer { currentSignIn() }
+        whenever(pubkyRepo.signIn).thenReturn(signInFlow)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
         return EditContactViewModel(
             context = context,

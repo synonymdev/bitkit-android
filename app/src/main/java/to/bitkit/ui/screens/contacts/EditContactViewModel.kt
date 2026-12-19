@@ -105,6 +105,16 @@ class EditContactViewModel @Inject constructor(
     }
 
     private fun observeContactUpdates() {
+        // A sign-out or switch leaves nothing to save or delete here, so no dialog or sheet stays open for it.
+        viewModelScope.launch {
+            pubkyRepo.signIn.collect { current ->
+                val signIn = contactSignIn ?: loadSignIn ?: return@collect
+                if (current == signIn) return@collect
+                _uiState.update {
+                    it.copy(showDeleteDialog = false, showAddLinkSheet = false, showAddTagSheet = false)
+                }
+            }
+        }
         viewModelScope.launch {
             pubkyRepo.contacts
                 .map { contacts -> contacts.matchingContact() }
