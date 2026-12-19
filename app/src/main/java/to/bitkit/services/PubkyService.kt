@@ -487,13 +487,12 @@ class PubkyService @Inject constructor(
         val uri = "pubky://${rawKey.removePrefix("pubky")}$directory"
         val paths = mutableListOf<String>()
         var cursor: String? = null
-        while (true) {
+        do {
             val page = listPubkyDirectoryPage(uri, cursor, LEGACY_LIST_PAGE_SIZE)
-            if (page.lastOrNull() == cursor) break
-            page.mapTo(paths) { "/" + it.removePrefix("pubky://").substringAfter('/') }
-            if (page.size < LEGACY_LIST_PAGE_SIZE.toInt()) break
-            cursor = page.last()
-        }
+            val repeated = page.lastOrNull() == cursor
+            if (!repeated) page.mapTo(paths) { "/" + it.removePrefix("pubky://").substringAfter('/') }
+            cursor = page.lastOrNull()
+        } while (!repeated && page.size >= LEGACY_LIST_PAGE_SIZE.toInt())
         return paths.filter { it.startsWith(directory) }
     }
 
