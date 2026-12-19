@@ -538,6 +538,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown tells the allowance screens to reload, as the open did`() = test {
+        runningWallet()
+        verify(allowances).reload()
+
+        sut.shutdown()
+
+        verify(allowances, times(2)).reload()
+    }
+
+    @Test
     fun `a shutdown leaves the public endpoints and their invoice up`() = test {
         val wallet = runningWallet()
 
