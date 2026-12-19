@@ -139,7 +139,7 @@ class PubkyServiceTest : BaseUnitTest() {
         val deleted = mutableListOf<String>()
         // Core lists a missing directory as an empty page, so an error naming a 404 is still a failure.
         var listingFails = true
-        val stuckPage = (1..100).map { "${LEGACY_ROOT}private/receipts/$it" }
+        val stuckPage = listOf("${LEGACY_ROOT}onchain") + (2..100).map { "${LEGACY_ROOT}private/receipts/$it" }
         var listings = 0
 
         val results = ServiceQueue.PUBKY.background {
@@ -167,7 +167,8 @@ class PubkyServiceTest : BaseUnitTest() {
         assertTrue(results.second.isSuccess)
         // The flat folder twice (the second page repeats the first's last entry), then Bitkit's endpoints folder once.
         assertEquals(3, listings)
-        assertTrue(deleted.isEmpty())
+        // The repeated page is not listed again, so its endpoint is deleted once.
+        assertEquals(listOf("/pub/paykit/v0/onchain"), deleted)
     }
 
     @Test
