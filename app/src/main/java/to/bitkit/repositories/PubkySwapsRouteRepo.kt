@@ -325,7 +325,8 @@ class PubkySwapsRouteRepo @Inject constructor(
             lightningRepo.nodeEvents.collect { event ->
                 val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
                 val holds = cacheStore.data.first().pubkySwapHoldHashes
-                holds.filterValues { it.equals(hash, ignoreCase = true) }.keys.forEach {
+                // An earlier attempt failing says nothing of a retry still pending or paid, so the swap keeps going.
+                holds.filterValues { it.equals(hash, ignoreCase = true) }.keys.filter { isHoldFailed(it) }.forEach {
                     Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
                     dropFailedSwap(it)
                 }
