@@ -40,6 +40,7 @@ fun BackgroundPaymentsSettings(
     val context = LocalContext.current
     val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
     val keepActive by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
+    val areAlertsPaused by settingsViewModel.arePaymentRequestAlertsPaused.collectAsStateWithLifecycle()
 
     RequestNotificationPermissions(
         onPermissionChange = settingsViewModel::setNotificationPreference,
@@ -48,6 +49,7 @@ fun BackgroundPaymentsSettings(
 
     Content(
         hasPermission = notificationsGranted,
+        areAlertsPaused = areAlertsPaused,
         keepActive = keepActive,
         onBack = onBack,
         onSystemSettingsClick = context::openNotificationSettings,
@@ -58,6 +60,7 @@ fun BackgroundPaymentsSettings(
 @Composable
 private fun Content(
     hasPermission: Boolean,
+    areAlertsPaused: Boolean,
     keepActive: Boolean,
     onBack: () -> Unit,
     onSystemSettingsClick: () -> Unit,
@@ -90,6 +93,14 @@ private fun Content(
                     text = stringResource(R.string.settings__bg__enabled),
                     color = Colors.White64,
                     modifier = Modifier.padding(vertical = 16.dp),
+                )
+            }
+
+            if (hasPermission && areAlertsPaused) {
+                BodyMB(
+                    text = stringResource(R.string.settings__bg__payment_requests_paused),
+                    color = Colors.Red,
+                    modifier = Modifier.padding(bottom = 16.dp),
                 )
             }
 
@@ -156,6 +167,7 @@ private fun Preview1() {
     AppThemeSurface {
         Content(
             hasPermission = true,
+            areAlertsPaused = false,
             keepActive = true,
             onBack = {},
             onSystemSettingsClick = {},
@@ -170,6 +182,7 @@ private fun Preview2() {
     AppThemeSurface {
         Content(
             hasPermission = false,
+            areAlertsPaused = false,
             keepActive = false,
             onBack = {},
             onSystemSettingsClick = {},

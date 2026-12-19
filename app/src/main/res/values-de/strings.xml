@@ -720,6 +720,7 @@
     <string name="security__wiped_title">Wallet</string>
     <string name="security__wiped_message">Bitkit wurde zurückgesetzt und alle Wallet-Daten wurden gelöscht.</string>
     <string name="security__pin_enable_button">PIN aktivieren</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit kann dich gerade nicht über neue Zahlungsanforderungen benachrichtigen. Du siehst sie, wenn du die App öffnest.</string>
     <string name="settings__nearby__subtitle">Lass Telefone in der Nähe deine Empfangen-Anfrage über Bluetooth lesen</string>
     <string name="settings__nearby__title">Zahlungen in der Nähe</string>
     <string name="settings__nfc__intro__continue">Fantastisch!</string>
@@ -1732,6 +1733,8 @@
     <string name="wallet__payment_request_expired">Die Zahlungsanforderung ist abgelaufen.</string>
     <string name="wallet__payment_request_for">Für</string>
     <string name="wallet__payment_request_not_specified">Nicht angegeben</string>
+    <string name="wallet__payment_request_notification_text">{name} fordert eine Zahlung an. Öffne Bitkit, um sie zu bezahlen.</string>
+    <string name="wallet__payment_request_notification_title">Neue Zahlungsanforderung</string>
     <string name="wallet__payment_request_paste">Einfügen</string>
     <string name="wallet__payment_request_rate_unavailable">Wechselkurse sind nicht verfügbar oder abgelaufen. Versuche es erneut, wenn du online bist.</string>
     <string name="wallet__selection_load_error">Bitkit konnte deine Coins nicht laden. Bitte versuche es erneut.</string>

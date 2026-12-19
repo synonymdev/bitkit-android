@@ -1086,6 +1086,7 @@
     <string name="settings__bg__notifications_header">Notifications</string>
     <string name="settings__bg__off">Off</string>
     <string name="settings__bg__on">On</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit can\'t alert you to new payment requests right now. You\'ll see them when you open the app.</string>
     <string name="settings__bg__switch_title">Allow notifications</string>
     <string name="settings__bg__title">Notifications</string>
     <string name="settings__cs__bnb_desc">Finds exact amount matches to minimize change</string>
@@ -1584,6 +1585,8 @@
     <string name="wallet__payment_request_may_be_paid">An earlier payment of this request may already have gone through. Paying again could pay it twice.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid. Check it before paying again.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
+    <string name="wallet__payment_request_notification_text">{name} requests a payment. Open Bitkit to pay it.</string>
+    <string name="wallet__payment_request_notification_title">New Payment Request</string>
     <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
     <string name="wallet__payment_request_other_wallet_failed">Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>

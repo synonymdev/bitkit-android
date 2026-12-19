@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
@@ -156,5 +157,6 @@ class SettingsViewModelTest : BaseUnitTest() {
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
         usdtPreferences = usdtPreferences,
+        paykitPushRegistration = mock { on { needsAttention } doReturn MutableStateFlow(false) },
     )
 }

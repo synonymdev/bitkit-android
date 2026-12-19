@@ -23,6 +23,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.services.RustlsInit
+import to.bitkit.services.paykit.PaykitPushRegistration
 import to.bitkit.services.paykit.PaykitWalletStarter
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
@@ -48,6 +49,9 @@ internal open class App : Application(), Configuration.Provider {
 
     @Inject
     lateinit var paykitWalletStarter: PaykitWalletStarter
+
+    @Inject
+    lateinit var paykitPushRegistration: PaykitPushRegistration
 
     /** Resolved only once the process changes foreground state, so startup does not build the wallet graph. */
     @Inject
@@ -78,6 +82,7 @@ internal open class App : Application(), Configuration.Provider {
         BluetoothInit.ensureInitialized()
         pubkyAuthHandlerRegistrar.start()
         paykitWalletStarter.start()
+        paykitPushRegistration.start()
         observeAppForeground()
         if (Env.isWatchLinkEnabled) watchLinkRepo.get()
     }

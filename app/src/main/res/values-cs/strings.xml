@@ -787,6 +787,7 @@
     <string name="settings__bg__notifications_header">Oznámení</string>
     <string name="settings__bg__off">Vypnuto</string>
     <string name="settings__bg__on">Zapnuto</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit vás teď nemůže upozornit na nové žádosti o platbu. Uvidíte je po otevření aplikace.</string>
     <string name="settings__bg__switch_title">Povolit oznámení</string>
     <string name="settings__bg__title">Oznámení</string>
     <string name="settings__cs__bnb_desc">Najde přesné shody částek pro minimalizaci zbytku</string>
@@ -1737,6 +1738,8 @@
     <string name="wallet__payment_request_expired">Platnost žádosti o platbu vypršela.</string>
     <string name="wallet__payment_request_for">Za</string>
     <string name="wallet__payment_request_not_specified">Neuvedeno</string>
+    <string name="wallet__payment_request_notification_text">{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
+    <string name="wallet__payment_request_notification_title">Nová žádost o platbu</string>
     <string name="wallet__payment_request_paste">Vložit</string>
     <string name="wallet__payment_request_rate_unavailable">Platební kurzy nejsou k dispozici nebo vypršely. Zkuste to znovu, až budete online.</string>
     <string name="wallet__selection_load_error">Bitkit nemohl načíst vaše mince. Zkuste to prosím znovu.</string>

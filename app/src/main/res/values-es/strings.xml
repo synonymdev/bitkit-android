@@ -717,6 +717,7 @@
     <string name="security__wiped_title">Datos de Monedero Borrados</string>
     <string name="security__wiped_message">Bitkit ha sido restaurado y todos los datos de monedero han sido borrados.</string>
     <string name="security__pin_enable_button">Habilitar PIN</string>
+    <string name="settings__bg__payment_requests_paused">Bitkit no puede avisarte de nuevas solicitudes de pago ahora. Las verás al abrir la app.</string>
     <string name="settings__nearby__subtitle">Permite que los teléfonos cercanos lean tu solicitud de Recibir por Bluetooth</string>
     <string name="settings__nearby__title">Pagos cercanos</string>
     <string name="settings__nfc__intro__continue">¡Genial!</string>
@@ -1731,6 +1732,8 @@
     <string name="wallet__payment_request_expired">La solicitud de pago ha caducado.</string>
     <string name="wallet__payment_request_for">Concepto</string>
     <string name="wallet__payment_request_not_specified">Sin especificar</string>
+    <string name="wallet__payment_request_notification_text">{name} solicita un pago. Abre Bitkit para pagarlo.</string>
+    <string name="wallet__payment_request_notification_title">Nueva solicitud de pago</string>
     <string name="wallet__payment_request_paste">Pegar</string>
     <string name="wallet__payment_request_rate_unavailable">Los tipos de cambio no están disponibles o han caducado. Inténtelo de nuevo cuando tenga conexión.</string>
     <string name="wallet__selection_load_error">Bitkit no pudo cargar sus monedas. Inténtelo de nuevo.</string>
