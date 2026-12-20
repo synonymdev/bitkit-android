@@ -262,6 +262,7 @@ class PaykitSdkServiceWipeTest {
             mock(),
             keychain,
             store,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
             bootstrapFactory = { mock() },
             settingsStore = mock(),
         ) {

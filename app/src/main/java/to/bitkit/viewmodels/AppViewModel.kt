@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -81,6 +82,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
@@ -109,6 +111,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -266,6 +269,7 @@ import to.bitkit.repositories.paykitRate
 import to.bitkit.security.PinResult
 import to.bitkit.security.PinVerifier
 import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -859,6 +863,7 @@ class AppViewModel @Inject constructor(
     /** [lockGeneration] when the scan now holding [scanMutex] started, or null outside a scan. */
     private var scanLockGeneration: Long? = null
     private var lastPrivatePaykitContactKeys: Set<String> = emptySet()
+    private val allowancePauseRevision = MutableStateFlow(0L)
     private val isPaykitEnabled = settingsStore.isPaykitEnabled
         .map { PaykitFeatureFlags.isUiEnabled(it) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -969,6 +974,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             var wasGateUp = false
             wipeState.collect {
+                if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
                 when {
                     it.isGateUp -> setIsAuthenticated(false)
                     // A gate that drops without a wipe, e.g. once an unreadable intent reads as none, leaves the
@@ -1277,10 +1283,12 @@ class AppViewModel @Inject constructor(
         val restoredSignIn = signIn ?: pubkyRepo.currentSignIn()
         val admission = canPublish ?: publicPaykitPublicationAdmission(restoredSignIn)
 
-        publicPaykitRepo.syncCurrentPublishedEndpoints(
-            canPublish = admission,
-        )
-            .onFailure { Logger.warn("Failed to refresh public Paykit endpoints", it, context = TAG) }
+        contactPaymentSettingsRepo.reconcilePendingEndpoints(waitForTurn = true) {
+            publicPaykitRepo.syncCurrentPublishedEndpoints(
+                canPublish = admission,
+            )
+                .onFailure { Logger.warn("Failed to refresh public Paykit endpoints", it, context = TAG) }
+        }
     }
 
     private fun publicPaykitPublicationAdmission(signIn: PubkySignIn? = pubkyRepo.currentSignIn()): () -> Boolean {
@@ -1298,15 +1306,20 @@ class AppViewModel @Inject constructor(
                 combine(
                     settingsStore.isPaykitEnabled.map { PaykitFeatureFlags.isUiEnabled(it) },
                     settingsStore.areAllowancesEnabled,
-                ) { isPaykitEnabled, areAllowancesEnabled -> isPaykitEnabled to areAllowancesEnabled },
+                    allowancePauseRevision,
+                ) { isPaykitEnabled, areAllowancesEnabled, pauseRevision ->
+                    Triple(isPaykitEnabled, areAllowancesEnabled, pauseRevision)
+                },
                 privatePaykitRepo.isProfileDeletionInProgress,
-            ) { publicKey, contacts, contactsLoadVersion, (isPaykitEnabled, areAllowancesEnabled), deleting ->
+            ) { publicKey, contacts, contactsLoadVersion, allowanceSettings, deleting ->
+                val (isPaykitEnabled, areAllowancesEnabled, pauseRevision) = allowanceSettings
                 PaykitContactSyncState(
                     publicKey = publicKey,
                     contactKeys = contacts.map { it.publicKey }.toSet(),
                     contactsLoaded = contactsLoadVersion > 0L,
                     isPaykitEnabled = isPaykitEnabled,
                     areAllowancesEnabled = areAllowancesEnabled,
+                    allowancePauseRevision = pauseRevision,
                 ).takeUnless { deleting }
             }
                 .distinctUntilChanged()
@@ -1318,7 +1331,11 @@ class AppViewModel @Inject constructor(
             settingsStore.areAllowancesEnabled
                 .distinctUntilChanged()
                 .filter { !it }
-                .collect { paykitAllowanceRepo.pause() }
+                .collect {
+                    paykitAllowanceRepo.pause()
+                    // Off/on can coalesce while contact sync waits; revoked activation still needs a fresh sync.
+                    allowancePauseRevision.update { it + 1 }
+                }
         }
     }
 
@@ -1385,6 +1402,7 @@ class AppViewModel @Inject constructor(
 
     private fun isCurrentPaykitContactSync(state: PaykitContactSyncState, signIn: PubkySignIn): Boolean =
         pubkyRepo.isCurrent(signIn) && isPaykitEnabled.value && !privatePaykitRepo.isProfileDeletionInProgress.value &&
+            state.allowancePauseRevision == allowancePauseRevision.value &&
             (pubkyRepo.contactsLoadVersion.value > 0L) == state.contactsLoaded &&
             pubkyRepo.contacts.value.map { it.publicKey }.toSet() == state.contactKeys
 
@@ -3141,7 +3159,7 @@ class AppViewModel @Inject constructor(
                 return
             }
 
-            lightningRepo.getPayments().onSuccess { activityRepo.syncLdkNodePayments(it) }
+            activityRepo.syncLdkNodePayments()
             migrationService.reapplyMetadataAfterSync()
             activityRepo.syncActivities()
             walletRepo.syncBalances()
@@ -3207,9 +3225,7 @@ class AppViewModel @Inject constructor(
         isCompletingMigration = true
 
         runCatching {
-            lightningRepo.getPayments().onSuccess { payments ->
-                activityRepo.syncLdkNodePayments(payments)
-            }.onFailure { e ->
+            activityRepo.syncLdkNodePayments().onFailure { e ->
                 Logger.warn("Failed to get payments during migration: $e", e, context = TAG)
             }
             activityRepo.markAllUnseenActivitiesAsSeen()
@@ -3234,9 +3250,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun finishMigrationSuccessfully() {
-        lightningRepo.getPayments().onSuccess { payments ->
-            activityRepo.syncLdkNodePayments(payments)
-        }
+        activityRepo.syncLdkNodePayments()
         transferRepo.syncTransferStates()
         migrationService.reapplyMetadataAfterSync()
 
@@ -3255,9 +3269,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun finishMigrationWithFallbackSync() {
         walletRepo.syncBalances()
-        lightningRepo.getPayments().onSuccess { payments ->
-            activityRepo.syncLdkNodePayments(payments)
-        }
+        activityRepo.syncLdkNodePayments()
         transferRepo.syncTransferStates()
         migrationService.reapplyMetadataAfterSync()
 
@@ -3472,6 +3484,9 @@ class AppViewModel @Inject constructor(
             paymentHash,
             canPublish = publicPaykitPublicationAdmission(),
             isStillCurrent = isSessionCurrent,
+            admitPublication = { publication ->
+                contactPaymentSettingsRepo.reconcilePendingEndpoints(waitForTurn = true, reconcile = publication)
+            },
         ).onFailure {
             Logger.warn("Failed to refresh public Paykit invoice for '$paymentHash'", it, context = TAG)
         }
@@ -4386,7 +4401,7 @@ class AppViewModel @Inject constructor(
             val timeout = if (isContactLink) PubkyService.AUTHORIZATION_TIMEOUT else PUBKY_AUTH_DEEPLINK_TIMEOUT
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
-                if (!isContactLink) awaitPubkyAuthIdentity()
+                if (!isContactLink && !awaitPubkyAuthIdentity()) return@withTimeoutOrNull false
                 awaitContactDataForDeeplink(isContactLink)
             } ?: false
             if (!isInitializationReady) {
@@ -4415,19 +4430,28 @@ class AppViewModel @Inject constructor(
         return isPaykitUiEnabledFromSettings() && walletRepo.walletExists()
     }
 
-    private suspend fun awaitPubkyAuthIdentity() {
-        while (pubkyRepo.awaitIdentityReady() == PubkyIdentityReadiness.Unavailable) {
-            if (isOnline.value == ConnectivityState.CONNECTED && pubkyRepo.localIdentityPublicKey() != null) {
-                Logger.debug("Continuing sign-in link with the stored Pubky key", context = TAG)
-                return
+    private suspend fun awaitPubkyAuthIdentity(): Boolean {
+        while (true) {
+            when (pubkyRepo.awaitIdentityReady()) {
+                PubkyIdentityReadiness.RecoveryRequired -> return false
+                PubkyIdentityReadiness.Ready, PubkyIdentityReadiness.Missing -> return true
+                PubkyIdentityReadiness.Unavailable -> {
+                    if (pubkyRepo.requiresProfileRecovery()) return false
+                    if (isOnline.value == ConnectivityState.CONNECTED && pubkyRepo.localIdentityPublicKey() != null) {
+                        return !pubkyRepo.requiresProfileRecovery()
+                    }
+                    delay(PUBKY_AUTH_DEEPLINK_RETRY_INTERVAL)
+                    // A pending local cleanup must end this wait even while connectivity stays offline.
+                    combine(isOnline, pubkyRepo.profileRecoveryPending) { online, pending ->
+                        online == ConnectivityState.CONNECTED || pending == true
+                    }.first { it }
+                }
             }
-            delay(PUBKY_AUTH_DEEPLINK_RETRY_INTERVAL)
-            isOnline.first { it == ConnectivityState.CONNECTED }
-            Logger.debug("Retrying Pubky session restore for a sign-in link", context = TAG)
         }
     }
 
     private suspend fun showPubkyAuthWaitToastIfRestoring() {
+        if (pubkyRepo.requiresProfileRecovery()) return
         if (pubkyRepo.publicKey.value != null) return
         if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return
         if (!runSuspendCatching { pubkyRepo.hasIdentity() }.getOrDefault(false)) return
@@ -10019,7 +10043,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun canShowTransactionSheet(): Boolean {
-        if (backupRepo.isRestoring.value) return false
+        if (wipeState.value.isGateUp || backupRepo.isRestoring.value) return false
 
         if (_isCriticalUpdateRequired.value) {
             Logger.verbose("Blocked NewTransactionSheet while a critical update is required", context = TAG)
@@ -10053,9 +10077,10 @@ class AppViewModel @Inject constructor(
     }
 
     fun consumePaymentReceivedInBackground() = viewModelScope.launch(bgDispatcher) {
+        val generation = connectionRecovery.currentGeneration() ?: return@launch
         val details = cacheStore.data.first().backgroundReceive ?: return@launch
         cacheStore.clearBackgroundReceive()
-        showTransactionSheet(details)
+        showTransactionSheet(details) { connectionRecovery.isCurrentGeneration(generation) }
     }
 
     fun isForegroundServiceRunning(): Boolean = nodeServiceFgState.isForegroundServiceRunning
@@ -10174,6 +10199,11 @@ class AppViewModel @Inject constructor(
             if (!canPresent()) return@launch
             // A stale amount above inbound liquidity would hide the Auto tab until the receive state refreshes
             if (sheetType is Sheet.Receive) walletRepo.setBip21AmountSats(null)
+            if (sheetType is Sheet.PubkyAuth && pubkyRepo.requiresProfileRecovery()) {
+                hidePubkyAuthWaitToast()
+                showPubkyIdentityUnavailableToast()
+                return@launch
+            }
             _currentSheet.update { sheetType }
         }
         sheetTransitionJob = nextJob
@@ -10336,12 +10366,48 @@ class AppViewModel @Inject constructor(
      */
     fun lockOnBackground() {
         backgroundLocks.incrementAndGet()
+        if (wipeState.value.isGateUp) {
+            setIsAuthenticated(false)
+            return
+        }
         if (!isPinEnabled.value) return
         if (!walletRepo.walletExists()) return
         if (lightningRepo.isRecoveryMode.value) return
         lockGeneration++
         _isAuthenticated.update { false }
         Logger.debug("Locked app on background", context = TAG)
+    }
+
+    /** Cold recovery reads must not treat the ordinary UI's initial false as a loaded PIN policy. */
+    val recoveryPinRequired
+        get() = flow<Boolean?> {
+            emit(null)
+            settingsStore.data.collect { settings ->
+                emit(settings.isPinEnabled || keychain.loadString(Keychain.Key.PIN.name) != null)
+            }
+        }.catch { emit(null) }
+
+    /** Recovery authentication cannot erase a wallet whose cleanup state is unknown. */
+    @Synchronized
+    fun validateRecoveryPin(pin: String): Boolean = runCatching {
+        keychain.accessBlocking {
+            val stored = load(Keychain.Key.PIN.name)?.decodeToString() ?: return@accessBlocking false
+            val encodedAttempts = load(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)?.decodeToString()
+            val remaining = if (encodedAttempts == null) {
+                Env.PIN_ATTEMPTS
+            } else {
+                encodedAttempts.toIntOrNull() ?: return@accessBlocking false
+            }
+            if (remaining !in 1..Env.PIN_ATTEMPTS) return@accessBlocking false
+            val next = if (remaining == 1) RECOVERY_PIN_EXHAUSTED else (remaining - 1).toString()
+            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, next.toByteArray())
+            if (stored != pin) return@accessBlocking false
+            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, Env.PIN_ATTEMPTS.toString().toByteArray())
+            true
+        }
+    }.getOrElse {
+        Logger.warn("Recovery authentication is unavailable", it, context = TAG)
+        false
     }
 
     suspend fun validatePin(pin: String): Boolean {
@@ -11413,6 +11479,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun handlePubkyAuth(authUrl: String) {
+        if (pubkyRepo.requiresProfileRecovery()) return showPubkyIdentityUnavailableToast()
         val isSignup = PubkyAuthRequest.isSignupUrl(authUrl)
         val createsIdentity = isSignup &&
             (
@@ -11421,12 +11488,14 @@ class AppViewModel @Inject constructor(
                 )
         if (createsIdentity) {
             if (rejectPubkySignupForExistingIdentity()) return
+            if (pubkyRepo.requiresProfileRecovery()) return showPubkyIdentityUnavailableToast()
             showSheet(Sheet.PubkyAuth(authUrl))
             return
         }
 
         if (pubkyRepo.publicKey.value == null) {
             if (pubkyRepo.localIdentityPublicKey() == null) return showPubkyIdentityUnavailableToast()
+            if (pubkyRepo.requiresProfileRecovery()) return showPubkyIdentityUnavailableToast()
             showSheet(Sheet.PubkyAuth(authUrl))
             return
         }
@@ -11453,10 +11522,20 @@ class AppViewModel @Inject constructor(
             )
             return
         }
+        if (pubkyRepo.requiresProfileRecovery()) return showPubkyIdentityUnavailableToast()
         showSheet(Sheet.PubkyAuth(authUrl))
     }
 
     private suspend fun showPubkyIdentityUnavailableToast() {
+        if (pubkyRepo.requiresProfileRecovery()) {
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.profile__nav_title),
+                description = context.getString(R.string.profile__cleanup_pending),
+                visibilityTime = Toast.VISIBILITY_TIME_LONG,
+            )
+            return
+        }
         val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentity() }.getOrDefault(true)
         if (hasIdentity) {
             ToastEventBus.send(
@@ -11994,6 +12073,7 @@ private data class PaykitContactSyncState(
     val contactsLoaded: Boolean,
     val isPaykitEnabled: Boolean,
     val areAllowancesEnabled: Boolean,
+    val allowancePauseRevision: Long,
 )
 
 sealed class SendEffect {

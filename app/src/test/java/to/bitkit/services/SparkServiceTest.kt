@@ -25,12 +25,16 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalPending
+import to.bitkit.data.ProfileRemovalScope
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import java.io.File
 import java.util.Base64
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -51,7 +55,7 @@ class SparkServiceTest {
     @Test
     fun `connect is refused during a wallet wipe`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain).apply { isWiping = true }
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
 
         assertIs<SparkError.WipeInProgress>(runCatching { sut.connect(0) }.exceptionOrNull())
 
@@ -62,7 +66,7 @@ class SparkServiceTest {
     @Test
     fun `connect refuses to read wallet secrets while a wipe is pending or unreadable`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain)
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting())
         whenever(keychain.loadWipePending())
             .thenReturn("{}")
             .thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
@@ -75,6 +79,20 @@ class SparkServiceTest {
     }
 
     @Test
+    fun `connect is refused while a wallet reset is pending`() = runTest {
+        val keychain = mock<Keychain>()
+        val store = ProfileRemovalStore.inMemoryForTesting()
+        val attempt = UUID.randomUUID().toString()
+        store.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { store.begin(attempt) }
+        val sut = SparkService(keychain, store)
+
+        assertIs<ProfileRemovalPending>(runCatching { sut.connect(0, isExiting = true) }.exceptionOrNull())
+
+        assertFalse(sut.isConnected)
+        verifyNoInteractions(keychain)
+    }
+
+    @Test
     fun `wipe deletes spark storage and a staged exit data restore`() = runTest {
         Env.initAppStoragePath(tempFolder.root.absolutePath)
         val storage = File(Env.sparkStoragePath(0)).apply { mkdirs() }
@@ -82,7 +100,7 @@ class SparkServiceTest {
         val staged = File(Env.sparkExitRestorePath(0)).apply { parentFile?.mkdirs() }
         staged.writeText("state")
 
-        SparkService(mock()).wipeStorage(0)
+        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).wipeStorage(0)
 
         assertFalse(storage.exists())
         assertFalse(staged.exists())

@@ -14,6 +14,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -55,7 +56,8 @@ class PinVerifierTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
-        whenever { walletRepo.wipeWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { walletRepo.checkWalletAvailable() }.thenReturn(Result.success(Unit))
+        whenever { walletRepo.wipeWallet(any(), isNull()) }.thenReturn(Result.success(Unit))
         store.pin = PIN
         coordinator = WipeCoordinator(context, testDispatcher, keychain, Provider { walletRepo }, Clock.System)
         sut = PinVerifier(testDispatcher, keychain, coordinator)
@@ -122,7 +124,7 @@ class PinVerifierTest : BaseUnitTest() {
         val restarted = WipeCoordinator(context, testDispatcher, keychain, Provider { walletRepo }, Clock.System)
         restarted.resumeAtLaunch()
         testScheduler.runCurrent()
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         assertNull(store.wipePending)
         assertEquals(WipeState.Idle, restarted.state.value)
         assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
@@ -143,7 +145,7 @@ class PinVerifierTest : BaseUnitTest() {
         assertEquals(PinResult.Correct, sut.verify(PIN))
         assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
         assertNull(store.wipePending)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -155,11 +157,11 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertEquals(PinResult.Incorrect(Env.PIN_ATTEMPTS - 1), sut.verify(WRONG_PIN))
         assertEquals(Env.PIN_ATTEMPTS - 1, keychain.loadPinAttemptsRemaining())
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         store.attempts = "1"
         assertEquals(PinResult.LockedOut, sut.verify(WRONG_PIN))
         testScheduler.runCurrent()
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -187,7 +189,7 @@ class PinVerifierTest : BaseUnitTest() {
         assertEquals(WipeState.Idle, coordinator.state.value)
         assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
         assertEquals(PinResult.Incorrect(Env.PIN_ATTEMPTS - 1), sut.verify(WRONG_PIN))
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -201,7 +203,7 @@ class PinVerifierTest : BaseUnitTest() {
         restarted.resumeAtLaunch()
         testScheduler.runCurrent()
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -214,7 +216,7 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertEquals(PinResult.LockedOut, sut.verify(PIN))
         assertEquals("0", store.attempts)
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -260,7 +262,7 @@ class PinVerifierTest : BaseUnitTest() {
         inOrder.verify(keychain).upsertString(ATTEMPTS_KEY, "0")
         inOrder.verify(keychain).saveWipePending(any())
         inOrder.verify(keychain, atLeastOnce()).loadWipePending()
-        inOrder.verify(walletRepo).wipeWallet(any())
+        inOrder.verify(walletRepo).wipeWallet(any(), isNull())
         assertTrue(store.wipePending.orEmpty().contains("pinAttemptsExceeded"))
     }
 
@@ -276,18 +278,18 @@ class PinVerifierTest : BaseUnitTest() {
             assertEquals(WipeStep.BEGIN, assertIs<WipeState.Failed>(coordinator.state.value).step)
             assertFalse(sut.canUseBiometrics.first())
             assertEquals(PinResult.LockedOut, sut.verify(PIN))
-            verify(walletRepo, never()).wipeWallet(any())
+            verify(walletRepo, never()).wipeWallet(any(), isNull())
             verify(keychain).saveWipePending(any())
 
             testScheduler.advanceTimeBy(5.seconds)
             testScheduler.runCurrent()
             verify(keychain, times(2)).saveWipePending(any())
-            verify(walletRepo, never()).wipeWallet(any())
+            verify(walletRepo, never()).wipeWallet(any(), isNull())
 
             isFlagWriteFailing = false
             testScheduler.advanceTimeBy(30.seconds)
             testScheduler.runCurrent()
-            verify(walletRepo).wipeWallet(any())
+            verify(walletRepo).wipeWallet(any(), isNull())
         }
 
     @Test
@@ -369,7 +371,7 @@ class PinVerifierTest : BaseUnitTest() {
         verify(keychain, never()).loadString(Keychain.Key.PIN.name)
         verify(keychain, never()).upsertString(any(), any())
         verify(keychain, never()).saveWipePending(any())
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -379,7 +381,7 @@ class PinVerifierTest : BaseUnitTest() {
         assertEquals(PinResult.LockedOut, sut.verify(PIN))
 
         assertNotNull(store.wipePending)
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -389,7 +391,7 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertEquals(PinResult.Unavailable, sut.verify(WRONG_PIN))
         assertEquals("1", store.attempts)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -411,7 +413,7 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertNull(store.attempts)
         assertNull(store.wipePending)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -423,7 +425,7 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertEquals("4", store.attempts)
         assertFalse(coordinator.state.value.isGateUp)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -450,7 +452,7 @@ class PinVerifierTest : BaseUnitTest() {
 
         assertEquals("0", store.attempts)
         assertNull(store.wipePending)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test

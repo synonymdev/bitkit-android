@@ -256,29 +256,24 @@ class WipeCoordinator @Inject constructor(
         _state.update { WipeState.Running }
         Logger.info("Running wallet wipe for reason '$reason'", context = TAG)
         val error = walletRepo.get().wipeWallet().exceptionOrNull()
-        if (error == null || error is WipeIncomplete) {
-            complete(reason, isIncomplete = error != null)
+        if (error == null) {
+            complete(reason)
             return true
         }
-        val step = (error as? WipeStepFailed)?.step
+        val failure = if (error is WipeIncomplete) error.cause else error
+        val step = (failure as? WipeStepFailed)?.step
         _state.update { WipeState.Failed(step, error) }
         step?.let { recordFailedStep(it) }
         return false
     }
 
-    private suspend fun complete(reason: WipeReason?, isIncomplete: Boolean) {
+    private suspend fun complete(reason: WipeReason?) {
         pinAttempts.mutex.withLock { pinAttempts.forgetMatch() }
         forcedWipeReason = null
         _state.update { WipeState.Idle }
         Logger.info("Completed wallet wipe for reason '$reason'", context = TAG)
-        when {
-            isIncomplete -> ToastEventBus.send(
-                type = Toast.ToastType.WARNING,
-                title = context.getString(R.string.security__wiped_title),
-                description = context.getString(R.string.security__wipe_incomplete_text),
-            )
-
-            reason in ANNOUNCED_REASONS -> ToastEventBus.send(
+        if (reason in ANNOUNCED_REASONS) {
+            ToastEventBus.send(
                 type = Toast.ToastType.SUCCESS,
                 title = context.getString(R.string.security__wiped_title),
                 description = context.getString(R.string.security__wiped_message),
@@ -318,9 +313,12 @@ class WipeCoordinator @Inject constructor(
     }
 
     private suspend fun readPinAttemptsState(): PinAttemptsState = runSuspendCatching {
-        pinAttempts.mutex.withLock {
+        val exhausted = pinAttempts.mutex.withLock {
             keychain.exists(Keychain.Key.PIN.name) && pinAttempts.remaining() <= 0
         }
+        // Restricted reset recovery uses the same counter. Its last guess cannot authorize a new wipe.
+        if (exhausted) walletRepo.get().checkWalletAvailable().getOrThrow()
+        exhausted
     }.fold(
         onSuccess = { isExhausted -> if (isExhausted) PinAttemptsState.Exhausted else PinAttemptsState.NotExhausted },
         onFailure = { PinAttemptsState.Unreadable(it) },

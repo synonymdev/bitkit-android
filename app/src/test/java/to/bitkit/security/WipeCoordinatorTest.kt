@@ -17,6 +17,7 @@ import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -24,6 +25,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
+import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -60,7 +62,8 @@ class WipeCoordinatorTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(context.getString(any())).thenReturn("")
-        whenever { walletRepo.wipeWallet(any()) }.doSuspendableAnswer { wipe() }
+        whenever { walletRepo.checkWalletAvailable() }.thenReturn(Result.success(Unit))
+        whenever { walletRepo.wipeWallet(any(), isNull()) }.doSuspendableAnswer { wipe() }
         sut = newProcess()
     }
 
@@ -94,7 +97,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertEquals(WipeState.Idle, sut.state.value)
         assertNull(store.wipePending)
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -112,7 +115,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         writeAcknowledged.complete(Unit)
         testScheduler.runCurrent()
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, sut.state.value)
         assertNull(store.wipePending)
     }
@@ -123,7 +126,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         sut.resumeAtLaunch()
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, sut.state.value)
     }
 
@@ -147,13 +150,13 @@ class WipeCoordinatorTest : BaseUnitTest() {
         assertIs<WipeState.Blocked>(sut.state.value)
         advanceBy(5)
         assertIs<WipeState.Blocked>(sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(keychain, never()).saveWipePending(any())
 
         readError = null
         advanceBy(30)
         assertEquals(WipeState.Idle, sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(walletRepo).setWalletExistsState()
     }
 
@@ -194,7 +197,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         readError = null
         advanceBy(5)
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         verify(walletRepo, never()).setWalletExistsState()
         assertTrue(statesBeforeWipe.drop(1).all { it.isGateUp }, statesBeforeWipe.toString())
         assertEquals(WipeState.Idle, sut.state.value)
@@ -210,7 +213,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertIs<WipeState.Blocked>(sut.state.value)
         assertEquals("invalid", store.attempts)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(keychain, never()).saveWipePending(any())
 
         store.attempts = null
@@ -230,7 +233,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         advanceBy(10.minutes.inWholeSeconds)
 
         assertIs<WipeState.Blocked>(sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(walletRepo, never()).setWalletExistsState()
         verify(keychain, never()).saveWipePending(any())
 
@@ -250,7 +253,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         advanceBy(5)
 
         assertIs<WipeState.Blocked>(sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(walletRepo, never()).setWalletExistsState()
         verify(keychain, never()).saveWipePending(any())
     }
@@ -293,7 +296,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertEquals(WipeState.Idle, sut.state.value)
         verify(walletRepo).setWalletExistsState()
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         assertEquals(PinResult.Correct, PinVerifier(testDispatcher, keychain, sut).verify("1234"))
     }
 
@@ -314,7 +317,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         attemptsError = null
         advanceBy(30)
         assertEquals(WipeState.Idle, sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -323,7 +326,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         sut.retry()
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, sut.state.value)
         assertNull(store.wipePending)
     }
@@ -336,7 +339,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         sut.retry()
 
         assertIs<WipeState.Blocked>(sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -345,7 +348,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         testScheduler.runCurrent()
 
         assertEquals(WipeState.Idle, sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
         verify(walletRepo, never()).setWalletExistsState()
     }
 
@@ -354,14 +357,14 @@ class WipeCoordinatorTest : BaseUnitTest() {
         var readError: Throwable? = KeychainError.FailedToLoad(InMemoryKeychain.WIPE_PENDING)
         whenever(keychain.loadWipePending()).thenAnswer { readError?.let { throw it } ?: store.wipePending }
         sut.resumeAtLaunch()
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
 
         readError = null
         store.wipePending = PENDING_RESET
         sut.retry()
         testScheduler.runCurrent()
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, sut.state.value)
     }
 
@@ -375,7 +378,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         assertEquals(WipeState.Idle, sut.state.value)
         advanceBy(10.minutes.inWholeSeconds)
         verify(keychain).saveWipePending(any())
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -391,7 +394,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         val nextProcess = newProcess()
         nextProcess.resumeAtLaunch()
 
-        verify(walletRepo, times(2)).wipeWallet(any())
+        verify(walletRepo, times(2)).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, nextProcess.state.value)
         assertNull(store.wipePending)
     }
@@ -405,20 +408,20 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         sut.begin(WipeReason.PIN_ATTEMPTS_EXCEEDED)
         assertEquals(WipeStep.LDK_STORAGE, assertIs<WipeState.Failed>(sut.state.value).step)
-        verify(walletRepo, times(1)).wipeWallet(any())
+        verify(walletRepo, times(1)).wipeWallet(any(), isNull())
 
         advanceBy(5)
-        verify(walletRepo, times(2)).wipeWallet(any())
+        verify(walletRepo, times(2)).wipeWallet(any(), isNull())
         advanceBy(30)
-        verify(walletRepo, times(3)).wipeWallet(any())
+        verify(walletRepo, times(3)).wipeWallet(any(), isNull())
         advanceBy(2.minutes.inWholeSeconds)
-        verify(walletRepo, times(4)).wipeWallet(any())
+        verify(walletRepo, times(4)).wipeWallet(any(), isNull())
         advanceBy(1.minutes.inWholeSeconds * 60)
-        verify(walletRepo, times(4)).wipeWallet(any())
+        verify(walletRepo, times(4)).wipeWallet(any(), isNull())
 
         sut.retry()
         testScheduler.runCurrent()
-        verify(walletRepo, times(5)).wipeWallet(any())
+        verify(walletRepo, times(5)).wipeWallet(any(), isNull())
         assertTrue(states.drop(1).all { it.isGateUp })
         assertTrue(store.wipePending.orEmpty().contains("LDK_STORAGE"))
     }
@@ -430,7 +433,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         sut.begin(WipeReason.USER_RESET)
         sut.begin(WipeReason.USER_RESET)
 
-        verify(walletRepo, times(1)).wipeWallet(any())
+        verify(walletRepo, times(1)).wipeWallet(any(), isNull())
         verify(keychain, times(1)).saveWipePending(any())
     }
 
@@ -458,9 +461,36 @@ class WipeCoordinatorTest : BaseUnitTest() {
             val inOrder = inOrder(keychain, walletRepo)
             inOrder.verify(keychain).saveWipePending(any())
             inOrder.verify(keychain, atLeastOnce()).loadWipePending()
-            inOrder.verify(walletRepo).wipeWallet(any())
+            inOrder.verify(walletRepo).wipeWallet(any(), isNull())
             assertTrue(written.orEmpty().contains("\"$value\""), written)
         }
+    }
+
+    @Test
+    fun `restricted recovery exhaustion blocks without wiping even after the recovery read succeeds`() = test {
+        store.pin = "1234"
+        store.attempts = RECOVERY_PIN_EXHAUSTED
+
+        sut.resumeAtLaunch()
+        advanceBy(10.minutes.inWholeSeconds)
+
+        assertIs<WipeState.Blocked>(sut.state.value)
+        assertNull(store.wipePending)
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
+    }
+
+    @Test
+    fun `exhausting restricted recovery attempts does not authorize a wipe on restart`() = test {
+        store.pin = "1234"
+        store.attempts = "0"
+        whenever(walletRepo.checkWalletAvailable()).thenReturn(Result.failure(IOException("reset pending")))
+
+        sut.resumeAtLaunch()
+        advanceBy(10.minutes.inWholeSeconds)
+
+        assertIs<WipeState.Blocked>(sut.state.value)
+        assertNull(store.wipePending)
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -476,7 +506,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         sut.resumeAtLaunch()
 
         assertTrue(written.orEmpty().contains("pinAttemptsExceeded"), written)
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -491,7 +521,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         verify(keychain, never()).saveWipePending(any())
 
         testScheduler.runCurrent()
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertEquals(WipeState.Idle, coordinator.state.value)
     }
 
@@ -503,21 +533,21 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertNull(store.wipePending)
         assertEquals(WipeState.Idle, sut.state.value)
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
-    fun `an incomplete USDT cleanup still completes the wipe and lowers the gate`() = test {
+    fun `incomplete local cleanup keeps the gate raised and retries`() = test {
         wipe = {
-            store.wipePending = null
             Result.failure(WipeIncomplete())
         }
 
         sut.begin(WipeReason.USER_RESET)
         advanceBy(10.minutes.inWholeSeconds)
 
-        assertEquals(WipeState.Idle, sut.state.value)
-        verify(walletRepo, times(1)).wipeWallet(any())
+        assertIs<WipeState.Failed>(sut.state.value)
+        assertNotNull(store.wipePending)
+        verify(walletRepo, times(4)).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -548,7 +578,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         verify(keychain, never()).loadWipePending()
         testScheduler.runCurrent()
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -591,7 +621,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertEquals(WipeState.Running, sut.state.value)
         assertTrue(store.wipePending.orEmpty().contains("userReset"))
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -611,7 +641,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
         readError = null
         advanceBy(5)
 
-        verify(walletRepo).wipeWallet(any())
+        verify(walletRepo).wipeWallet(any(), isNull())
         assertTrue(intentAtWipe.orEmpty().contains("userReset"))
         assertEquals(WipeState.Idle, sut.state.value)
     }
@@ -627,7 +657,7 @@ class WipeCoordinatorTest : BaseUnitTest() {
 
         assertEquals(WipeStep.BEGIN, assertIs<WipeState.Failed>(sut.state.value).step)
         verify(keychain).saveWipePending(any())
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 
     @Test
@@ -646,6 +676,6 @@ class WipeCoordinatorTest : BaseUnitTest() {
         advanceBy(5)
         assertEquals(WipeState.Idle, sut.state.value)
         verify(walletRepo).setWalletExistsState()
-        verify(walletRepo, never()).wipeWallet(any())
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
     }
 }

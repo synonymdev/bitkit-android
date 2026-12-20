@@ -773,8 +773,9 @@ class LightningService internal constructor(
         if (node != null) throw ServiceError.NodeStillRunning()
         awaitNodeRelease()
         Logger.warn("Wiping LDK storage…", context = TAG)
-        val storage = Path(Env.ldkStoragePath(walletIndex)).toFile()
-        check(storage.deleteRecursively()) { "Failed to delete all LDK storage" }
+        if (!Path(Env.ldkStoragePath(walletIndex)).toFile().deleteRecursively()) {
+            throw WalletStorageDeleteError()
+        }
         Logger.info("LDK storage wiped", context = TAG)
     }
 
@@ -1830,6 +1831,8 @@ data class NetworkGraphInfo(
 )
 
 class NetworkGraphCacheDeleteError : AppError("Failed to delete network graph cache")
+
+class WalletStorageDeleteError : AppError("Failed to delete wallet node storage")
 
 /** Exact signed transaction inputs/prevouts, never an estimate or a backend-absence inference. */
 internal fun exactOriginalSendFee(
