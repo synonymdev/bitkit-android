@@ -40,6 +40,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -405,8 +406,10 @@ class PaykitWalletRequests internal constructor(
 
     // A retry's receive reads the feed as the service's does, so what it brings is handled and reaches the lists. While
     // following orders, it leaves them to the pass under way.
-    private suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
-        val hasEvents = wallet.receive().events.isNotEmpty()
+    internal suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
+        val report = wallet.receive()
+        if (report.more || report.stopped) hasPartialRetryRead.set(true)
+        val hasEvents = report.events.isNotEmpty()
         if (followsOrders) return afterReceive(wallet, hasEvents)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
@@ -542,6 +545,12 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     var isSynced = false
         private set
+
+    // A retry's receive left the feed partly read, so the feed's pass under way hasn't read it whole.
+    private val hasPartialRetryRead = AtomicBoolean(false)
+
+    /** Whether a retry's receive left the feed partly read since the last call. */
+    fun takePartialRetryRead(): Boolean = hasPartialRetryRead.getAndSet(false)
 
     /** The open wallet read its feed: the lists reload, now with what it brought. */
     fun onSynced() {

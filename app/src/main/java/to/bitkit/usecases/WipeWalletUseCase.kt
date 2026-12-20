@@ -76,6 +76,8 @@ class WipeWalletUseCase @Inject constructor(
         val result = try {
             runSuspendCatching {
                 connectionRecovery.withIdentityChange {
+                    // While the wallet is open: the node stop closes it and leaves the public endpoints up.
+                    step("withdraw public endpoints") { paykitWalletService.close() }
                     stopNode().getOrThrow()
                     cleanupRemote()
                     // Until the keychain wipe, a Paykit start could still sign in and open on the old identity.

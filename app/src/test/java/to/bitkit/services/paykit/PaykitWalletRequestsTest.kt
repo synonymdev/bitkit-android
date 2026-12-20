@@ -418,6 +418,26 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a retry's receive that leaves the feed partly read reports it once`() = runTest {
+        var calls = 0
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+        val report = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { more } doReturn true
+        }
+        whenever(wallet.receive()).thenReturn(report)
+        assertFalse(sut.takePartialRetryRead())
+
+        sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+
+        assertTrue(sut.takePartialRetryRead())
+        assertFalse(sut.takePartialRetryRead())
+    }
+
+    @Test
     fun `record read owed gives up after three tries`() = runTest {
         var calls = 0
         val error = assertFailsWith<WalletException.RetryLater> {
