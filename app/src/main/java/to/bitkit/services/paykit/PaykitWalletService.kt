@@ -61,6 +61,7 @@ class PaykitWalletService @Inject constructor(
         private const val TAG = "PaykitWalletService"
         private const val FEED_WAIT_SECONDS = 60u
         private val RETRY_DELAY = 30.seconds
+        private val LISTING_DELAY = 1.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -243,6 +244,9 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
+    @Volatile
+    private var resumedWallet: NativeWallet? = null
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -406,13 +410,6 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) {
-        runSuspendCatching { wallet.resumePayments() }
-            .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
-            .onFailure {
-                // A wallet shut down under the resume has no feed left to read.
-                if (it is WalletException.Closed) return
-                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
-            }
         while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
@@ -425,10 +422,28 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /** Resumes the payments of an open wallet; a resume that failed is tried again at the next read. */
+    private suspend fun resumePaymentsOnce(wallet: NativeWallet) {
+        if (resumedWallet === wallet) return
+        runSuspendCatching { wallet.resumePayments() }
+            .onSuccess {
+                resumedWallet = wallet
+                Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG)
+            }
+            .onFailure {
+                // A wallet shut down under the resume has no feed left to read.
+                if (it is WalletException.Closed) throw it
+                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
+            }
+    }
+
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
+        // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
+        val isListed = report.recordsUnlisted == null
+        if (isListed && (report.stopped || !report.more)) resumePaymentsOnce(wallet)
         wallet.flush()
         wallet.notices().forEach {
             Logger.info(
@@ -442,6 +457,10 @@ class PaykitWalletService @Inject constructor(
             return true
         }
         if (report.more) return false
+        if (!isListed) {
+            delay(LISTING_DELAY)
+            return false
+        }
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true

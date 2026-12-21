@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.NativeWallet
@@ -9,6 +10,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -20,7 +22,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -31,6 +32,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -47,6 +49,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletServiceTest : BaseUnitTest() {
@@ -60,14 +63,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val pubkyService = mock<PubkyService>()
-    private val sut = PaykitWalletService(
-        store = store,
-        pubkyService = pubkyService,
-        keychain = keychain,
-        json = Json,
-        pubkyRepo = Lazy { pubkyRepo },
-        ioDispatcher = Dispatchers.IO,
-    )
+    private val sut = createSut(Dispatchers.IO)
 
     @Test
     fun `acknowledgement stops before the first event this layer does not handle`() {
@@ -362,14 +358,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a feed whose wallet was closed under it stops reading`() = test {
         // On the test's clock, so a feed that kept retrying would read again within the minute.
-        val service = PaykitWalletService(
-            store = store,
-            pubkyService = pubkyService,
-            keychain = keychain,
-            json = Json,
-            pubkyRepo = Lazy { pubkyRepo },
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-        )
+        val service = createSut(StandardTestDispatcher(testScheduler))
         var reads = 0
         val wallet = mock<NativeWallet>()
         whenever(wallet.resumePayments()).thenReturn(emptyList())
@@ -385,23 +374,51 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a feed whose wallet was closed before it resumed payments reads nothing`() = test {
-        val service = PaykitWalletService(
-            store = store,
-            pubkyService = pubkyService,
-            keychain = keychain,
-            json = Json,
-            pubkyRepo = Lazy { pubkyRepo },
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-        )
+    fun `a feed whose wallet was closed under its resume stops reading`() = test {
         val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
         whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.Closed() }
 
-        service.runWallet(wallet)
-        runCurrent()
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(1.minutes)
 
-        verifyBlocking(wallet) { resumePayments() }
-        verifyBlocking(wallet, never()) { receive() }
+        verifyBlocking(wallet, times(1)) { receive() }
+        verifyBlocking(wallet, times(1)) { resumePayments() }
+    }
+
+    @Test
+    fun `payments resume once, only after a new enrollment's records are listed`() = test {
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(listOf(report(more = true), report(recordsUnlisted = "retry"), report(), report()))
+        stubReads(wallet, left)
+        val leftAtResume = mutableListOf<Int>()
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            leftAtResume += left.size
+            emptyList()
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        // Listed within seconds: neither the wait for the feed nor the one after a failure comes between.
+        advanceTimeBy(5.seconds)
+
+        assertEquals(listOf(1), leftAtResume)
+        assertTrue(left.isEmpty())
+    }
+
+    @Test
+    fun `a payment resume that failed is tried again at the next read`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report(), report())))
+        var resumes = 0
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes == 1) error("offline")
+            emptyList()
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertEquals(2, resumes)
     }
 
     @Test
@@ -418,6 +435,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(sut.readFeedOnce(wallet))
         verifyBlocking(wallet, never()) { feedWait(any()) }
+    }
+
+    private fun createSut(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
+        store = store,
+        pubkyService = pubkyService,
+        keychain = keychain,
+        json = Json,
+        pubkyRepo = Lazy { pubkyRepo },
+        ioDispatcher = ioDispatcher,
+    )
+
+    private fun report(more: Boolean = false, recordsUnlisted: String? = null) = mock<WalletReceiveReport> {
+        on { this.more } doReturn more
+        on { this.recordsUnlisted } doReturn recordsUnlisted
+        on { events } doReturn emptyList()
+    }
+
+    /** The feed takes one of [reports] at each read, then waits. */
+    private suspend fun stubReads(wallet: NativeWallet, reports: ArrayDeque<WalletReceiveReport>) {
+        whenever(wallet.receive()).doSuspendableAnswer { reports.removeFirstOrNull() ?: awaitCancellation() }
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
     }
 
     private suspend fun runningWallet(receive: suspend () -> Nothing = { awaitCancellation() }): NativeWallet {
