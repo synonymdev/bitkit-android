@@ -11,8 +11,7 @@ import android.bluetooth.le.ScanResult
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,7 +23,10 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import to.bitkit.async.ServiceQueue
+import to.bitkit.ext.runSuspendCatching
 import java.util.UUID
+import kotlin.random.Random
 import kotlin.test.assertEquals
 
 @RunWith(RobolectricTestRunner::class)
@@ -54,25 +56,33 @@ class NearbyScannerTest {
         val scanner = NearbyScanner(
             context,
             checkRequest = { request ->
-                if (request == refused) {
-                    // Like the decoder queue, which runs in its own scope and ignores the scanner's cancellation.
-                    withContext(NonCancellable) { release.await() }
-                    null
-                } else {
-                    request
+                // Decodes on the core queue as payableNearbyRequest does, refusing [refused] once released.
+                request.takeIf {
+                    runSuspendCatching {
+                        ServiceQueue.CORE.background {
+                            if (request == refused) {
+                                release.await()
+                                error("refused")
+                            }
+                        }
+                    }.isSuccess
                 }
             },
             onRequest = { delivered += it },
         )
 
+        val first = address()
+        val second = address()
+
         scanner.start()
-        read("AA:00:00:00:00:01", refused)
+        read(first, refused)
         scanner.stop()
         scanner.start()
-        connect("AA:00:00:00:00:02")
+        connect(second)
         release.complete(Unit)
-        idle()
-        serve("AA:00:00:00:00:02", payment)
+        idleQueue()
+        serve(second, payment)
+        idleQueue()
 
         assertEquals(listOf(payment), delivered)
         scanner.stop()
@@ -92,7 +102,7 @@ class NearbyScannerTest {
         )
 
         scanner.start()
-        read("AA:00:00:00:00:03", request)
+        read(address(), request)
 
         assertEquals(listOf(request), checked)
         assertEquals(emptyList(), delivered)
@@ -145,4 +155,17 @@ class NearbyScannerTest {
     private fun characteristic(uuid: UUID) = mock<BluetoothGattCharacteristic> { on { this.uuid } doReturn uuid }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Lets the core queue finish and its result reach the main looper. */
+    private fun idleQueue() {
+        runBlocking { ServiceQueue.CORE.background { } }
+        idle()
+    }
+
+    /** A new address each time, since [NearbySkips] skips a read device across scanners and tests. */
+    private fun address() = "AA:00:00:00:%02X:%02X".format(nextAddress / 256, nextAddress++ % 256)
+
+    private companion object {
+        var nextAddress = Random.nextInt(0, 60_000)
+    }
 }

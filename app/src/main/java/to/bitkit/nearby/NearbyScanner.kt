@@ -142,7 +142,7 @@ class NearbyScanner(
         // The session stays set during the check, so no other device is read meanwhile. stop() cancels it.
         checkJob = scope.launch {
             val payment = request?.let { checkRequest(it) }
-            // The decoder queue ignores stop()'s cancel, so a restarted scanner may own the session by now.
+            // A check can still return after stop(), and a restarted scanner may own the session by then.
             if (session !== finished) return@launch
             if (request != null && payment == null) {
                 Logger.warn("Ignored nearby request that is not a payment", context = TAG)
