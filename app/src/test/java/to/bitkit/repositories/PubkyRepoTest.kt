@@ -847,7 +847,7 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.restoreSessionBackupState(null).getOrThrow()
 
         val order = inOrder(paykitWalletService, pubkyService)
-        order.verify(paykitWalletService).forgetIdentity()
+        order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).clearSessionAccess()
     }
 
@@ -1208,7 +1208,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val order = inOrder(paykitWalletService, pubkyService)
         order.verify(paykitWalletService).shutdown()
         order.verify(pubkyService).signOut()
-        order.verify(paykitWalletService).forgetIdentity()
+        order.verify(paykitWalletService).signOut()
     }
 
     @Test
@@ -1258,20 +1258,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
+    fun `signOut still signs out when the Paykit wallet fails to stop`() = test {
         authenticateForTesting()
-        whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
+        whenever(paykitWalletService.signOut()).thenAnswer { throw TestAppError("store") }
 
         val result = sut.signOut()
 
         assertTrue(result.isSuccess)
-        verifyBlocking(paykitWalletService, times(2)) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         assertNull(sut.signIn.value)
     }
 
     @Test
-    fun `signOut keeps the identity and the Paykit enrollment when the revocation fails`() = test {
+    fun `signOut keeps the identity and its Paykit wallet when the revocation fails`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val before = sut.signIn.value
         whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
@@ -1281,7 +1281,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         verifyBlocking(paykitWalletService) { shutdown() }
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(paykitWalletService, never()) { signOut() }
         verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         // Still signed in, under a new sign-in, so its wallet starts again.
         assertNotEquals(before, sut.signIn.value)
@@ -1298,7 +1298,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
     }
 
     @Test
@@ -2521,7 +2521,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertNull(adoptedSource)
         verifyBlocking(sharedPubkyClient, never()) { ringCredential(any()) }
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(paykitWalletService, never()) { signOut() }
     }
 
     @Test
@@ -2541,7 +2541,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
@@ -2561,7 +2561,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { signOut() }
         // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
         verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)

@@ -259,15 +259,61 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `forgetIdentity stops the wallet and drops its enrollment but keeps the store`() = test {
+    fun `a sign-out stops the wallet and keeps its enrollment and store`() = test {
         val wallet = runningWallet()
 
-        sut.forgetIdentity()
+        sut.signOut()
 
         verifyBlocking(wallet) { shutdown() }
-        verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verifyBlocking(keychain, never()) { delete(any()) }
         verify(store, never()).delete()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a wipe stops the wallet and deletes its store`() = test {
+        val wallet = runningWallet()
+
+        sut.wipe()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(store).delete()
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `an identity signed in after a sign-out or a wipe can restore its signer`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+            sut.allowSignerRestore()
+            assertTrue(sut.mayRestoreSigner { true })
+
+            end()
+
+            assertTrue(sut.mayRestoreSigner { true })
+        }
+    }
+
+    @Test
+    fun `a Ring identity neither enrolls nor touches the enrollment of bitkit's own`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
+        val state = PaykitEnrollmentState("ref", "key", "auth", appId = "app", identity = IDENTITY)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        whenever(store.exists).thenReturn(true)
+        sut.allowSignerRestore()
+
+        sut.start(DISPATCH_ORIGIN)
+        sut.signOut()
+
+        // The session comes before the enrollment, so a start that asks for none approves and restores nothing.
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verifyBlocking(keychain, never()) { delete(any()) }
+        verify(store, never()).delete()
+        assertNull(sut.nativeWallet)
+
+        // Back on Bitkit's own identity, the enrollment it left opens again.
+        assertEquals("app", KeychainPaykitEnrollmentStateStore(keychain, Json).loadFor(IDENTITY)?.appId)
     }
 
     @Test

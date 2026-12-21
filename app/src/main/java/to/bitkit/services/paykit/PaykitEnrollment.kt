@@ -57,8 +57,8 @@ interface PaykitEnrollmentStateStore {
 }
 
 /**
- * The enrollment of [identity]. One naming another identity, or none, was left by a sign-out that could not drop it:
- * it is deleted, so [identity] never opens that App ID or its store.
+ * The enrollment of [identity]. One naming another identity, signed in here before, or none is deleted, so [identity]
+ * never opens that App ID or its store.
  */
 suspend fun PaykitEnrollmentStateStore.loadFor(identity: String): PaykitEnrollmentState? {
     val state = load() ?: return null

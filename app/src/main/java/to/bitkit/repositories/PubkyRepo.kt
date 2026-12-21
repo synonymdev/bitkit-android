@@ -2130,10 +2130,8 @@ class PubkyRepo @Inject constructor(
 
     /** The Paykit wallet runs on the identity's key and session, so it stops before they go or change. */
     private suspend fun stopPaykitWallet() {
-        val first = runSuspendCatching { paykitWalletService.forgetIdentity() }
-        val stopped = if (first.isSuccess) first else runSuspendCatching { paykitWalletService.forgetIdentity() }
-        // A marker left behind names this identity, so the next open of another one deletes it and its store.
-        stopped.onFailure { Logger.error("Failed to drop the Paykit enrollment", it, context = TAG) }
+        runSuspendCatching { paykitWalletService.signOut() }
+            .onFailure { Logger.error("Failed to stop the Paykit wallet", it, context = TAG) }
     }
 
     private suspend fun clearLocalState() = withContext(ioDispatcher) {

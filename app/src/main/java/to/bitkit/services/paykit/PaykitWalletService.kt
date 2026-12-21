@@ -310,15 +310,19 @@ class PaykitWalletService @Inject constructor(
     /** Ends the feed and releases the store's writer, so another handle can open it. */
     suspend fun shutdown() = stop { shutdownLocked() }
 
-    /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
-    suspend fun forgetIdentity() = stop {
+    /**
+     * Sign-out or an identity switch: the wallet stops, and its enrollment and store stay on this device, so the same
+     * identity opens the same app again when it signs in.
+     */
+    suspend fun signOut() = stop {
         shutdownLocked()
-        keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         shutdownLocked()
+        allowSignerRestore()
         store.delete()
     }
 
@@ -372,8 +376,8 @@ class PaykitWalletService @Inject constructor(
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val loaded = stateStore.loadFor(identity)
-        // No marker for this identity on this device: the store was copied or restored, or another identity's sign-out
-        // could not drop its marker, so it never goes live; enroll anew.
+        // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
+        // signed in before, so it never goes live; enroll anew.
         if (loaded == null && store.exists) store.delete()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         val state = loaded?.takeUnless { it.appId != null && !store.exists }
