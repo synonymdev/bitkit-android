@@ -28,6 +28,56 @@ class ClipboardPromptValidatorTest {
     }
 
     @Test
+    fun `an address-less lnurl request with a field the decoder refuses is not offered or decoded`() = runTest {
+        for (fields in listOf(
+            "req-pop=callback",
+            "REQ-other",
+            "label=a&label=b",
+            "message=a&MESSAGE=b",
+            "pop=a&pop=b",
+            "label&label=b",
+            "amount=&amount=1",
+            "amount=0.00002&amount=0.00002",
+            "amount=0",
+            "amount=0.000",
+            "amount=.",
+            "amount=1e3",
+            "amount=-1",
+            "amount=0,5",
+            "amount=0.000000000001",
+        )) {
+            for (input in listOf("bitcoin:?lightning=$lnurl&$fields", "bitcoin:?$fields&lightning=$lnurl")) {
+                val supported = ClipboardPromptValidator.isSupported(input) {
+                    fail("A refused LNURL request must not be decoded: $input")
+                }
+                assertEquals(false, supported, input)
+            }
+        }
+    }
+
+    @Test
+    fun `an address-less lnurl request with fields the decoder accepts is offered without decoding`() = runTest {
+        for (fields in listOf(
+            "amount=0.00002",
+            "amount=.5",
+            "amount=5.",
+            "amount=0000000001.5",
+            "amount",
+            "amount=0.000020000000000",
+            "amount=0.00000000001",
+            "amount=",
+            "label=a&message=b&pop=c",
+            "other=a&other=b",
+        )) {
+            val input = "bitcoin:?$fields&lightning=$lnurl"
+            val supported = ClipboardPromptValidator.isSupported(input) {
+                fail("An address-less LNURL request must not be resolved before consent: $input")
+            }
+            assertEquals(true, supported, input)
+        }
+    }
+
+    @Test
     fun `a request the decoder reads only through its lnurl fallback is not offered or decoded`() = runTest {
         val address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
         var decoded = 0
