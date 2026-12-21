@@ -572,6 +572,10 @@ tasks.register<Sync>("syncNativeDebugSymbolArtifacts") {
  */
 @DisableCachingByDefault(because = "Only copies a zip")
 abstract class DropPaykitRustlsVerifier : TransformAction<TransformParameters.None> {
+    private companion object {
+        const val VERIFIER_JAR = "libs/rustls-platform-verifier.jar"
+    }
+
     @get:InputArtifact
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val aar: Provider<FileSystemLocation>
@@ -594,10 +598,6 @@ abstract class DropPaykitRustlsVerifier : TransformAction<TransformParameters.No
                 }
             }
         }
-    }
-
-    private companion object {
-        const val VERIFIER_JAR = "libs/rustls-platform-verifier.jar"
     }
 }
 
