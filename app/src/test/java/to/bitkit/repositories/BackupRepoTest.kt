@@ -6507,6 +6507,31 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an owner retired while vss setup retries leaves no receive address waiting`() = test {
+        stubBackupObservers()
+        whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.doSuspendableAnswer { awaitCancellation() }
+        val hold = CompletableDeferred<Unit>()
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            val retiring = launch { vssClients.withSuspendedClients(shutdown = {}) { hold.await() } }
+            runCurrent()
+            assertNull(vssClients.owners.value)
+
+            val waiting = async { sut.awaitReservationImport() }
+            runCurrent()
+
+            assertTrue(waiting.isCompleted, "Receive waits for the import of an owner that is gone")
+            hold.complete(Unit)
+            retiring.join()
+        } finally {
+            hold.complete(Unit)
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `a new receive address stops waiting for a wallet copy read that never ends`() = test {
         stubBackupObservers()
         stubActivityBackupReads()

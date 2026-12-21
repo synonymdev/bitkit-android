@@ -436,6 +436,7 @@ class BackupRepo @Inject constructor(
                                         synchronized(lifecycleLock) {
                                             if (observation === owner) observation = null
                                         }
+                                        endStartupImport(owner)
                                     }
                                 }
                             }
