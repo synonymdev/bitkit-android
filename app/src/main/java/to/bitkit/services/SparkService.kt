@@ -60,6 +60,7 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import to.bitkit.ext.runSuspendCatching
@@ -233,6 +234,7 @@ class SparkService @Inject constructor(
         if (isWiping) throw SparkError.WipeInProgress()
         // A pending wallet reset outlives the wipe flag after a failed wipe or a restart, and keeps the wallet out.
         profileRemovalStore.requireWalletAvailable()
+        if (keychain.isWipePendingOrUnreadable()) throw SparkError.WipeInProgress()
         val network = sparkNetwork() ?: throw SparkError.Unsupported()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)

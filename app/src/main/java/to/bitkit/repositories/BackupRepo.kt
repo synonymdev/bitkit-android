@@ -83,6 +83,7 @@ import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.hwWalletNames
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
@@ -382,9 +383,9 @@ class BackupRepo @Inject constructor(
     private fun shouldSkipBackup(
         category: BackupCategory? = null,
     ): Boolean = if (category == BackupCategory.USDT_RECOVERY) {
-        _isWiping.value || isUsdtRestorePending()
+        _isWiping.value || keychain.isWipePendingOrUnreadable() || isUsdtRestorePending()
     } else {
-        _isRestoring.value || _isWiping.value || isRestorePending() ||
+        _isRestoring.value || _isWiping.value || isRestorePending() || keychain.isWipePendingOrUnreadable() ||
             ((category == null || category == BackupCategory.WALLET) && isUsdtRestorePending())
     }
     private fun BackupItemStatus.shouldBackup(category: BackupCategory) =

@@ -4,6 +4,10 @@
 toast "Failed to create profile". Capture a screenshot as profile creation completes to check
 that this toast is absent, because `android layout` does not expose toasts.
 
+`pin-attempts-wipe-gate.xml` differs from iOS in steps 4 and 5. Android accepts onboarding
+in step 4 if the wipe has already finished. In either case the PIN pad must be absent.
+Step 5 force-stops and starts the app with `adb`.
+
 `wallet-reset-recovery-pin.xml` covers Android's restricted reset-recovery route using an already
 prepared, unfunded wallet with a PIN and unreadable reset marker. It does not reset the wallet or
 display its seed. Forgot PIN returns to the recovery overview and revokes the pending read-only

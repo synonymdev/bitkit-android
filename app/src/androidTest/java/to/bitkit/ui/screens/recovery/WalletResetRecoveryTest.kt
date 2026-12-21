@@ -7,16 +7,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.R
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.theme.AppThemeSurface
@@ -26,6 +29,25 @@ import kotlin.test.assertEquals
 class WalletResetRecoveryTest {
     @get:Rule
     val rule = createComposeRule()
+
+    @Test
+    fun unreadableResetWarnsAboutPendingChannels() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        rule.setContent {
+            AppThemeSurface {
+                WalletResetRecoveryContent(
+                    recovery = WalletResetRecovery.Unreadable("original"),
+                    busy = false,
+                    onRetry = {},
+                    onFinish = {},
+                    isChannelMigrationPending = { true },
+                )
+            }
+        }
+        rule.onNodeWithTag("WalletResetFinish").performClick()
+        val warning = context.getString(R.string.security__reset_dialog_channel_migration)
+        rule.onNodeWithText(warning, substring = true).assertExists()
+    }
 
     @Test
     fun resetRequiresFreshConfirmationAndCancelDoesNothing() {

@@ -141,6 +141,8 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.usecases.WipeStep
+import to.bitkit.usecases.WipeStepFailed
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.AppError
 import to.bitkit.utils.jsonLogOf
@@ -518,7 +520,7 @@ class BackupRepoTest : BaseUnitTest() {
             val result = wipe(resetWalletState = { error("must retain wallet") }, onSuccess = {})
             assertIs<BackupStatusWritePending>(result.exceptionOrNull())
             verify(lightningRepo, never()).stop()
-            verify(keychain, never()).wipe()
+            verify(keychain, never()).wipe(any())
             verify(settingsStore, never()).reset()
             runCurrent()
             failRequiredWrite = false
@@ -532,12 +534,14 @@ class BackupRepoTest : BaseUnitTest() {
                 assertSame(original, vssClients.owners.value)
             } else {
                 val retried = wipe(resetWalletState = { error("must retain wallet") }, onSuccess = {})
-                assertSame(stopRefused, retried.exceptionOrNull())
+                val failure = assertIs<WipeStepFailed>(retried.exceptionOrNull())
+                assertEquals(WipeStep.STOP_NODE, failure.step)
+                assertSame(stopRefused, failure.cause)
                 assertTrue(statuses.value.getValue(category).isRequired)
                 verify(lightningRepo).stop()
                 verify(vssBackupClient, never()).putObject(eq(category.name), any())
             }
-            verify(keychain, never()).wipe()
+            verify(keychain, never()).wipe(any())
             verify(settingsStore, never()).reset()
         } finally {
             failRequiredWrite = false
@@ -562,6 +566,7 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     private fun createWipeUseCase(sharing: ContactPaymentSettingsRepo) = WipeWalletUseCase(
+        bgDispatcher = testDispatcher,
         backupRepo = sut,
         keychain = keychain,
         coreService = coreService,
@@ -638,7 +643,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
             assertSame(original, vssClients.owners.value)
             verify(lightningRepo, never()).stop()
-            verify(keychain, never()).wipe()
+            verify(keychain, never()).wipe(any())
             verify(settingsStore, never()).reset()
             assertFalse(sut.isWiping.value)
             settingsData.update { it.copy(selectedCurrency = "GBP") }
@@ -3117,6 +3122,14 @@ class BackupRepoTest : BaseUnitTest() {
         verify(keychain, times(2)).upsertString(eq(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name), retained.capture())
         assertEquals("signed", json.decodeFromString<WalletBackupV1>(retained.lastValue).usdtWallet)
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
+    fun `payment backup is refused while a wipe is pending from an earlier process`() = test {
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+
+        assertTrue(sut.persistWalletBackup().isFailure)
+        verify(vssBackupClient, never()).putObject(any(), any())
     }
 
     @Test

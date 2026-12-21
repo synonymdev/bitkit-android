@@ -103,6 +103,7 @@ import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
@@ -419,6 +420,7 @@ class LightningRepoTest : BaseUnitTest() {
             activityRepo = mock(),
             hwWalletRepo = hardware,
             connectionRecovery = connectionRecoveryFixture(settingsStore, vssClients = vssClients),
+            wipeCoordinator = { mock() },
             profileRemovalStore = to.bitkit.data.ProfileRemovalStore.inMemoryForTesting(),
             sparkRepo = sparkRepo,
             sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
@@ -1816,6 +1818,12 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `channel migration restart skips the start retry when a stop is requested during the failed attempt`() = test {
         stubNodeForRestart()
+        var node: Node? = mock()
+        whenever(lightningService.node).thenAnswer { node }
+        whenever(lightningService.stop()).doSuspendableAnswer { node = null }
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            node = mock<Node>()
+        }
         val error = AppError("Feerate estimation update timeout")
         var attempts = 0
         whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
@@ -1925,6 +1933,9 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `channel migration restart retry does not cancel a stop requested during the retry`() = test {
         stubNodeForRestart()
+        var node: Node? = mock()
+        whenever(lightningService.node).thenAnswer { node }
+        whenever(lightningService.stop()).doSuspendableAnswer { node = null }
         var attempts = 0
         whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
             attempts++
@@ -5257,6 +5268,30 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start refuses while the persisted wipe-pending flag is set`() = test {
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+
+        val workerStart = sut.start(walletIndex = 0, timeout = 10.seconds, eventHandler = {})
+        val serviceStart = sut.start(eventHandler = {})
+
+        assertIs<WipeInProgressError>(workerStart.exceptionOrNull())
+        assertIs<WipeInProgressError>(serviceStart.exceptionOrNull())
+        verify(sparkRepo, never()).start(any())
+        verifyBlocking(lightningService, never()) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `start refuses while the wipe-pending flag cannot be read`() = test {
+        whenever(keychain.loadWipePending()).thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
+
+        val result = sut.start(eventHandler = {})
+
+        assertIs<WipeInProgressError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    @Test
     fun `disconnectIdlePeers should fail when node is not running`() = test {
         val result = sut.disconnectIdlePeers()
         assertTrue(result.isFailure)
@@ -7578,6 +7613,17 @@ class LightningRepoTest : BaseUnitTest() {
     // Regression: a start carrying an explicit config must never be satisfied by an already-running
     // node, which was not built with it. Returning success here let the caller persist a server that
     // never started, e.g. when a detached recovery restarted the previous config mid-change.
+    @Test
+    fun `start cannot acknowledge channel migration on an already running node`() = test {
+        startNodeForTesting()
+        val migration = ChannelDataMigration(listOf(1.toUByte()), listOf(listOf(2.toUByte())))
+
+        val result = sut.start(channelMigration = migration)
+
+        assertIs<ChannelMigrationNotAppliedError>(result.exceptionOrNull())
+        verify(lightningService, never()).setup(any(), anyOrNull(), anyOrNull(), eq(migration))
+    }
+
     @Test
     fun `start with a custom server url fails when the node is already running`() = test {
         startNodeForTesting()

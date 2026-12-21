@@ -64,12 +64,14 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.di.json
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
+import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
@@ -119,6 +121,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val sparkExitState = MutableStateFlow(SparkExitState())
     private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
+    private val wipeCoordinator = mock<WipeCoordinator>()
 
     companion object Fixtures {
         const val ACTIVITY_TAG = "testTag"
@@ -220,6 +223,7 @@ class WalletRepoTest : BaseUnitTest() {
         activityRepo = activityRepo,
         hwWalletRepo = hwWalletRepo,
         connectionRecovery = connectionRecovery,
+        wipeCoordinator = { wipeCoordinator },
         profileRemovalStore = profileRemovalStore,
         sparkRepo = spark,
         sparkExitRepo = sparkExitRepo,
@@ -307,6 +311,43 @@ class WalletRepoTest : BaseUnitTest() {
 
         verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
         assertEquals(INVOICE, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `recovered wallet refreshes spending immediately and on subsequent Spark updates`() = test {
+        var readable = false
+        val mnemonic = Keychain.Key.BIP39_MNEMONIC.name
+        whenever(keychain.exists(mnemonic)).thenAnswer {
+            if (!readable) throw KeychainError.FailedToLoad(mnemonic)
+            true
+        }
+        val sparkState = MutableStateFlow(SparkState())
+        clearInvocations(deriveBalanceStateUseCase)
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        sparkState.update { it.copy(balanceSats = 4_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke()
+
+        readable = true
+        sut.setWalletExistsState()
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        sparkState.update { it.copy(balanceSats = 9_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
+
+        // Reset preserves wallet presence until the wipe refreshes it from the keychain.
+        sut.resetState()
+        whenever(keychain.exists(mnemonic)).thenReturn(false)
+        sut.setWalletExistsState()
+        testScheduler.runCurrent()
+        assertFalse(sut.walletState.value.walletExists)
+        clearInvocations(deriveBalanceStateUseCase)
+        sparkState.update { it.copy(balanceSats = 10_000uL) }
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke()
     }
 
     @Test
@@ -785,6 +826,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `funding reaching a running exit syncs balances`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut.setWalletExistsState()
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         testScheduler.runCurrent()
         clearInvocations(deriveBalanceStateUseCase)
@@ -798,6 +840,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `an exit write that leaves the balances alone syncs nothing`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut.setWalletExistsState()
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         testScheduler.runCurrent()
         clearInvocations(deriveBalanceStateUseCase)
@@ -1695,6 +1738,17 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.walletExists()
 
         assertFalse(result)
+    }
+
+    @Test
+    fun `walletState starts without a wallet behind the wipe gate when the keychain cannot be read`() = test {
+        val error = KeychainError.FailedToLoad(Keychain.Key.BIP39_MNEMONIC.name)
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { throw error }
+
+        sut = createSut()
+
+        assertFalse(sut.walletState.value.walletExists)
+        verify(wipeCoordinator).block(error)
     }
 
     @Test

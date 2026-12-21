@@ -17,6 +17,7 @@ import to.bitkit.data.hasPublicPaykitPublicationState
 import to.bitkit.data.paykitDisabled
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.isWalletWipeInProgress
@@ -64,7 +65,7 @@ class ContactPaymentSettingsRepo @Inject constructor(
         check(wipePending.compareAndSet(false, true)) { "Wallet wipe is already in progress" }
         sharingEpoch.incrementAndGet()
         try {
-            return admitRepository { sharingMutex.withLock { operation() } }
+            return admitRepository { sharingMutex.withWipeLock(operation) }
         } finally {
             wipePending.set(false)
         }

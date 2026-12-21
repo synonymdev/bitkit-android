@@ -30,6 +30,7 @@ import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -44,6 +45,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.ext.of
 import to.bitkit.models.BackupCategory
@@ -62,6 +64,9 @@ import to.bitkit.repositories.RestoredPubkySwaps
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeReason
+import to.bitkit.security.WipeState
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
@@ -96,6 +101,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val migrationService = mock<MigrationService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
+    private val wipeCoordinator = mock<WipeCoordinator>()
     private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val sparkRepo = idleSparkRepo()
 
@@ -105,6 +111,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val isRecoveryMode = MutableStateFlow(false)
     private val isWiping = MutableStateFlow(false)
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
+    private val wipeState = MutableStateFlow<WipeState>(WipeState.Idle)
 
     /** Mirrors the wait before `WalletViewModel` retries a start that failed once, on a returning network. */
     private val startRetryBackoffMs = 2_000L
@@ -136,6 +143,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever(wipeCoordinator.state).thenReturn(wipeState)
 
         connectionRecovery = connectionRecoveryFixture(settingsStore, recoveryKeychain) { currentBinding }
         sut = createViewModel()
@@ -153,6 +161,7 @@ class WalletViewModelTest : BaseUnitTest() {
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
+        wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,
@@ -410,11 +419,93 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wipeWallet should call walletRepo wipeWallet`() = test {
-        whenever(walletRepo.wipeWallet(walletIndex = 0)).thenReturn(Result.success(Unit))
-        sut.wipeWallet()
+    fun `wipeWallet should begin a coordinated wipe for the given reason`() = test {
+        whenever(wipeCoordinator.begin(WipeReason.USER_RESET)).thenReturn(Result.success(Unit))
+        sut.wipeWallet(WipeReason.USER_RESET)
 
-        verify(walletRepo).wipeWallet(walletIndex = 0)
+        verify(wipeCoordinator).begin(WipeReason.USER_RESET)
+        verify(walletRepo, never()).wipeWallet(any(), isNull())
+    }
+
+    @Test
+    fun `RN migration check waits until the wipe gate is down`() = test {
+        wipeState.value = WipeState.Running
+        clearInvocations(migrationService)
+
+        WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = walletRepo,
+            lightningRepo = lightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+        advanceUntilIdle()
+        verify(migrationService, never()).isMigrationChecked()
+
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+        verify(migrationService).isMigrationChecked()
+    }
+
+    @Test
+    fun `walletExists starts from the wallet state without reading the keychain`() = test {
+        walletState.value = walletState.value.copy(walletExists = true)
+        whenever(walletRepo.walletExists())
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.BIP39_MNEMONIC.name) }
+
+        val testSut = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = walletRepo,
+            lightningRepo = lightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+
+        assertTrue(testSut.walletExists)
+    }
+
+    @Test
+    fun `pending wallet restore is not offered while the wipe gate is up`() = test {
+        whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
+        wipeState.value = WipeState.Running
+
+        walletState.value = walletState.value.copy(walletExists = true)
+        advanceUntilIdle()
+
+        assertEquals(RestoreState.Initial, sut.restoreState.value)
+    }
+
+    @Test
+    fun `pending wallet restore is offered once the wipe gate drops`() = test {
+        whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
+        wipeState.value = WipeState.Blocked(AppError("unreadable"))
+        walletState.value = walletState.value.copy(walletExists = true)
+        advanceUntilIdle()
+
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+
+        assertEquals(RestoreState.BackupFailed(1), sut.restoreState.value)
     }
 
     @Test
@@ -1920,6 +2011,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
@@ -1993,6 +2085,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
@@ -2053,6 +2146,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
@@ -2095,6 +2189,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
@@ -2189,6 +2284,7 @@ class WalletViewModelTest : BaseUnitTest() {
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
+            wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
@@ -2224,6 +2320,7 @@ class WalletViewModelTest : BaseUnitTest() {
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
+        wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,

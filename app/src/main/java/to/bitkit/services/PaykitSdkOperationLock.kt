@@ -6,9 +6,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.utils.AppError
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 
 private const val WALLET_WIPE_IN_PROGRESS = "wallet_wipe_in_progress"
 
@@ -43,6 +46,9 @@ internal class PaykitSdkOperationLock(
     private var profileRemoval: ProfileRemoval? = null
     private var profileRemovalGeneration = 0L
 
+    /** Whether a wallet wipe runs, from the moment it rejects new operations until it ends. */
+    val isWipeInProgress: Boolean get() = synchronized(stateLock) { isWiping }
+
     suspend fun <T> withLock(priority: Priority = Priority.Ordered, operation: suspend () -> T): T {
         return withLock(priority, allowPublicReadInitialization = false, operation)
     }
@@ -57,6 +63,7 @@ internal class PaykitSdkOperationLock(
         operation: suspend () -> T,
     ): T {
         if (ownsWipe()) return operation()
+        checkWipeOwnership()
         val removal = currentCoroutineContext()[ProfileRemoval]
         val removalGeneration = synchronized(stateLock) { profileRemovalGeneration }
         val wipeSetup = isWipeSetup()
@@ -163,6 +170,7 @@ internal class PaykitSdkOperationLock(
      */
     suspend fun <T> withoutLock(operation: suspend () -> T): T {
         if (ownsWipe()) return operation()
+        checkWipeOwnership()
         val wipeSetup = isWipeSetup()
         val admittedGeneration = admit(wipeSetup)
         currentCoroutineContext().ensureActive()
@@ -195,7 +203,7 @@ internal class PaykitSdkOperationLock(
 
     private suspend fun isWipeSetup() = currentCoroutineContext()[WipeSetup]?.owner === this
 
-    suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
+    suspend fun <T> withWalletWipe(acquireTimeout: Duration = Duration.INFINITE, operation: suspend () -> T): T {
         check(currentCoroutineContext()[ProfileRemoval] == null) { "Profile removal cannot start a wallet wipe" }
         val removal = synchronized(stateLock) {
             checkAvailable(allowWipeStart = true)
@@ -204,16 +212,17 @@ internal class PaykitSdkOperationLock(
             profileRemoval
         }
         removal?.revoke()
+        var acquired = false
         return try {
-            // No SDK lock is held while draining the caller's private/local cleanup.
-            removal?.drained?.await()
-            acquire(Priority.Ordered)
-            try {
-                withContext(WipeContext(this, generation)) { operation() }
-            } finally {
-                release()
-            }
+            withTimeoutOrNull(acquireTimeout) {
+                // No SDK lock is held while draining the caller's private/local cleanup.
+                removal?.drained?.await()
+                acquire(Priority.Ordered)
+                acquired = true
+            } ?: throw PaykitWipeLockTimeout()
+            withContext(WipeContext(this, generation)) { operation() }
         } finally {
+            if (acquired) release()
             synchronized(stateLock) {
                 isWiping = false
                 isWipeStarting = false
@@ -258,6 +267,17 @@ internal class PaykitSdkOperationLock(
             waiters.removeAt(index)
         }
         next.ready.complete(Unit)
+    }
+
+    /**
+     * Rejects work that a wipe started and then abandoned once that wipe has ended, so it is never taken for ordinary
+     * work against the next wallet. Work that no wipe started passes.
+     */
+    internal suspend fun checkWipeOwnership() {
+        val wipeContext = currentCoroutineContext()[WipeContext]?.takeIf { it.owner === this } ?: return
+        synchronized(stateLock) {
+            if (!isWiping || wipeContext.generation != generation) throw wipeError()
+        }
     }
 
     private suspend fun ownsWipe(): Boolean {
@@ -343,3 +363,5 @@ internal class PaykitSdkOperationLock(
         companion object Key : CoroutineContext.Key<WipeContext>
     }
 }
+
+class PaykitWipeLockTimeout : AppError("Timed out waiting for a Paykit operation before wallet wipe")

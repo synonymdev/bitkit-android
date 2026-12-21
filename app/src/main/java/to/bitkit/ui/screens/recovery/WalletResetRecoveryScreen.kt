@@ -36,9 +36,9 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.shared.util.screen
 import to.bitkit.ui.theme.AppThemeSurface
@@ -75,13 +75,14 @@ fun WalletResetRecoveryScreen(
             walletViewModel.refreshWalletResetRecovery()
         },
         onFinish = { walletViewModel.finishPendingWalletReset(it) },
+        isChannelMigrationPending = appViewModel::isChannelMigrationPending,
         authentication = { onSuccess, onBack ->
             AuthCheckView(
                 appViewModel = appViewModel,
                 settingsViewModel = settingsViewModel,
                 onSuccess = onSuccess,
                 onBack = onBack,
-                onValidatePin = appViewModel::validateRecoveryPin,
+                isResetRecovery = true,
                 onClickForgotPin = onBack,
             )
         },
@@ -102,6 +103,7 @@ internal fun WalletResetRecoveryFlow(
     authentication: @Composable (() -> Unit, () -> Unit) -> Unit,
     phrase: @Composable (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    isChannelMigrationPending: suspend () -> Boolean = { false },
 ) {
     val currentAdmission by rememberUpdatedState(isCurrent)
     key(recovery, busy, pinEnabled) {
@@ -140,6 +142,7 @@ internal fun WalletResetRecoveryFlow(
                 busy = busy,
                 onRetry = onRetry,
                 onFinish = onFinish,
+                isChannelMigrationPending = isChannelMigrationPending,
                 onShowPhrase = { if (mayContinue()) session.begin(requireNotNull(pinEnabled)) },
                 canShowPhrase = available,
                 modifier = modifier,
@@ -201,6 +204,7 @@ internal fun WalletResetRecoveryContent(
     modifier: Modifier = Modifier,
     onShowPhrase: () -> Unit = {},
     canShowPhrase: Boolean = false,
+    isChannelMigrationPending: suspend () -> Boolean = { false },
 ) {
     var showConfirmation by remember(recovery, busy) { mutableStateOf(false) }
     val attemptId = when (recovery) {
@@ -260,11 +264,8 @@ internal fun WalletResetRecoveryContent(
         }
     }
     if (showConfirmation && attemptId != null && !busy) {
-        AppAlertDialog(
-            onDismissRequest = { showConfirmation = false },
-            title = stringResource(R.string.security__reset_dialog_title),
-            text = stringResource(R.string.security__reset_dialog_desc),
-            confirmText = stringResource(R.string.security__reset_confirm),
+        ResetWalletDialog(
+            isChannelMigrationPending = isChannelMigrationPending,
             onConfirm = {
                 showConfirmation = false
                 onFinish(attemptId)

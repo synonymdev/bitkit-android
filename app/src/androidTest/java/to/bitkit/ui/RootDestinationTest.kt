@@ -9,11 +9,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import org.junit.Rule
 import org.junit.Test
-import kotlin.test.assertEquals
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.security.WipeState
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.screens.MigrationRecoveryScreen
 import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.utils.AppError
+import kotlin.test.assertEquals
 
 @ComposeUi
 class RootDestinationTest {
@@ -22,6 +24,7 @@ class RootDestinationTest {
     val composeTestRule = createComposeRule()
 
     private fun setContent(
+        wipeState: WipeState = WipeState.Idle,
         isCriticalUpdateRequired: Boolean = false,
         isShowingMigrationLoading: Boolean = false,
         isCheckingRNMigration: Boolean = false,
@@ -33,6 +36,8 @@ class RootDestinationTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 RootDestination(
+                    wipeState = wipeState,
+                    wipeGate = { Text(text = "wipe gate", modifier = Modifier.testTag(TAG_WIPE_GATE)) },
                     isCriticalUpdateRequired = isCriticalUpdateRequired,
                     isShowingMigrationLoading = isShowingMigrationLoading,
                     isCheckingRNMigration = isCheckingRNMigration,
@@ -54,9 +59,44 @@ class RootDestinationTest {
 
     private fun assertOnly(tag: String) {
         composeTestRule.onNodeWithTag(tag).assertExists()
-        listOf(TAG_CRITICAL, TAG_MIGRATION_CHECK, TAG_MIGRATION, TAG_MIGRATION_ERROR, TAG_ONBOARDING, TAG_WALLET, TAG_RESET)
+        listOf(
+            TAG_WIPE_GATE, TAG_CRITICAL, TAG_MIGRATION_CHECK, TAG_MIGRATION, TAG_MIGRATION_ERROR,
+            TAG_ONBOARDING, TAG_WALLET, TAG_RESET,
+        )
             .filterNot { it == tag }
             .forEach { composeTestRule.onNodeWithTag(it).assertDoesNotExist() }
+    }
+
+    @Test
+    fun whenWipePending_shouldShowWipeGateOnly() {
+        setContent(
+            wipeState = WipeState.Running,
+            walletResetRecovery = WalletResetRecovery.Pending("pending"),
+            isCriticalUpdateRequired = true,
+            isShowingMigrationLoading = true,
+            isRecoveryMode = true,
+        )
+
+        assertOnly(TAG_WIPE_GATE)
+    }
+
+    @Test
+    fun whenWipeFailedWithoutWallet_shouldShowWipeGateInsteadOfOnboarding() {
+        setContent(wipeState = WipeState.Failed(step = null, error = AppError("failed")), walletExists = false)
+
+        assertOnly(TAG_WIPE_GATE)
+    }
+
+    @Test
+    fun whenWipeStateUnknown_shouldShowBlockedGateWithoutWipe() {
+        setContent(
+            wipeState = WipeState.Blocked(AppError("unreadable")),
+            isCriticalUpdateRequired = true,
+            walletExists = false,
+            isRecoveryMode = true,
+        )
+
+        assertOnly(TAG_WIPE_GATE)
     }
 
     @Test
@@ -95,6 +135,8 @@ class RootDestinationTest {
         composeTestRule.setContent {
             AppThemeSurface {
                 RootDestination(
+                    wipeState = WipeState.Idle,
+                    wipeGate = { Text(text = "wipe gate", modifier = Modifier.testTag(TAG_WIPE_GATE)) },
                     isCriticalUpdateRequired = false,
                     isShowingMigrationLoading = false,
                     isCheckingRNMigration = checking.value,
@@ -221,6 +263,7 @@ class RootDestinationTest {
     }
 }
 
+private const val TAG_WIPE_GATE = "TestWipeGate"
 private const val TAG_CRITICAL = "TestCriticalUpdate"
 private const val TAG_MIGRATION_CHECK = "TestMigrationCheck"
 private const val TAG_MIGRATION = "TestMigrationLoading"

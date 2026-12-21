@@ -19,12 +19,17 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
+import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
 import java.io.File
@@ -56,6 +61,21 @@ class SparkServiceTest {
 
         assertFalse(sut.isConnected)
         verifyNoInteractions(keychain)
+    }
+
+    @Test
+    fun `connect refuses to read wallet secrets while a wipe is pending or unreadable`() = runTest {
+        val keychain = mock<Keychain>()
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting())
+        whenever(keychain.loadWipePending())
+            .thenReturn("{}")
+            .thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
+
+        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
+        assertFailsWith<SparkError.WipeInProgress> { sut.connect(0) }
+
+        verify(keychain, never()).loadString(any())
+        assertFalse(sut.isConnected)
     }
 
     @Test

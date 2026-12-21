@@ -111,6 +111,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -265,6 +266,10 @@ import to.bitkit.repositories.incomingPaymentRequestFailureReason
 import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
+import to.bitkit.security.PinResult
+import to.bitkit.security.PinVerifier
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -337,6 +342,8 @@ class AppViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val keychain: Keychain,
     private val connectionRecovery: WalletConnectionRecovery,
+    private val pinVerifier: PinVerifier,
+    private val wipeCoordinator: WipeCoordinator,
     private val lightningRepo: LightningRepo,
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val walletRepo: WalletRepo,
@@ -574,7 +581,13 @@ class AppViewModel @Inject constructor(
     }
 
     private val _isAuthenticated = MutableStateFlow(false)
+    private val backgroundLocks = AtomicLong(0L)
     val isAuthenticated = _isAuthenticated.asStateFlow()
+
+    val wipeState = wipeCoordinator.state
+
+    val canUseBiometrics = pinVerifier.canUseBiometrics
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Cached so the app can be locked synchronously when the activity stops. */
     private val isPinEnabled = settingsStore.data
@@ -860,6 +873,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun setIsAuthenticated(value: Boolean) {
+        if (value && wipeState.value.isGateUp) return
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
@@ -888,9 +902,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    val pinAttemptsRemaining = keychain.pinAttemptsRemaining()
-        .map { attempts -> attempts ?: Env.PIN_ATTEMPTS }
-        .stateIn(viewModelScope, SharingStarted.Lazily, Env.PIN_ATTEMPTS)
+    val pinAttemptsRemaining = pinVerifier.storedAttempts
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun addTagToSelected(newTag: String) {
         // A prepared send saved its tags with its attempt, before the fee review.
@@ -957,6 +970,19 @@ class AppViewModel @Inject constructor(
             resetIsAuthenticatedState()
             delay(AUTH_CHECK_SPLASH_DELAY_MS)
             splashVisible = false
+        }
+        viewModelScope.launch {
+            var wasGateUp = false
+            wipeState.collect {
+                if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
+                when {
+                    it.isGateUp -> setIsAuthenticated(false)
+                    // A gate that drops without a wipe, e.g. once an unreadable intent reads as none, leaves the
+                    // launch auth state stale
+                    wasGateUp -> resetIsAuthenticatedStateInternal()
+                }
+                wasGateUp = it.isGateUp
+            }
         }
         viewModelScope.launch {
             quickPayRepo.unhandledFailures.collect {
@@ -3150,6 +3176,11 @@ class AppViewModel @Inject constructor(
         } finally {
             isCompletingMigration = false
         }
+    }
+
+    /** Whether channels from the RN app wait for a node start to take them, so a wipe keeps their only copy. */
+    suspend fun isChannelMigrationPending(): Boolean = withContext(bgDispatcher) {
+        migrationService.shouldWarnAboutChannelsOnReset()
     }
 
     private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? {
@@ -10012,7 +10043,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun canShowTransactionSheet(): Boolean {
-        if (backupRepo.isRestoring.value) return false
+        if (wipeState.value.isGateUp || backupRepo.isRestoring.value) return false
 
         if (_isCriticalUpdateRequired.value) {
             Logger.verbose("Blocked NewTransactionSheet while a critical update is required", context = TAG)
@@ -10046,9 +10077,10 @@ class AppViewModel @Inject constructor(
     }
 
     fun consumePaymentReceivedInBackground() = viewModelScope.launch(bgDispatcher) {
+        val generation = connectionRecovery.currentGeneration() ?: return@launch
         val details = cacheStore.data.first().backgroundReceive ?: return@launch
         cacheStore.clearBackgroundReceive()
-        showTransactionSheet(details)
+        showTransactionSheet(details) { connectionRecovery.isCurrentGeneration(generation) }
     }
 
     fun isForegroundServiceRunning(): Boolean = nodeServiceFgState.isForegroundServiceRunning
@@ -10310,6 +10342,10 @@ class AppViewModel @Inject constructor(
 
     // region security
     private suspend fun resetIsAuthenticatedStateInternal() {
+        if (wipeState.value.isGateUp) {
+            _isAuthenticated.update { false }
+            return
+        }
         val settings = settingsStore.data.first()
         val needsAuth = settings.isPinEnabled
         if (needsAuth) lockGeneration++
@@ -10329,6 +10365,11 @@ class AppViewModel @Inject constructor(
      * Runs without suspending so the lock is applied before the activity can resume.
      */
     fun lockOnBackground() {
+        backgroundLocks.incrementAndGet()
+        if (wipeState.value.isGateUp) {
+            setIsAuthenticated(false)
+            return
+        }
         if (!isPinEnabled.value) return
         if (!walletRepo.walletExists()) return
         if (lightningRepo.isRecoveryMode.value) return
@@ -10352,48 +10393,74 @@ class AppViewModel @Inject constructor(
         keychain.accessBlocking {
             val stored = load(Keychain.Key.PIN.name)?.decodeToString() ?: return@accessBlocking false
             val encodedAttempts = load(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)?.decodeToString()
+            if (encodedAttempts == RECOVERY_PIN_EXHAUSTED) {
+                showRecoveryPinExhausted()
+                return@accessBlocking false
+            }
             val remaining = if (encodedAttempts == null) {
                 Env.PIN_ATTEMPTS
             } else {
                 encodedAttempts.toIntOrNull() ?: return@accessBlocking false
             }
             if (remaining !in 1..Env.PIN_ATTEMPTS) return@accessBlocking false
-            val valid = stored == pin
-            val next = if (valid) Env.PIN_ATTEMPTS else remaining - 1
-            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, next.toString().toByteArray())
-            valid
+            val next = if (remaining == 1) RECOVERY_PIN_EXHAUSTED else (remaining - 1).toString()
+            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, next.toByteArray())
+            if (stored != pin) {
+                if (remaining == 1) showRecoveryPinExhausted()
+                return@accessBlocking false
+            }
+            restoreRecoveryPinAttempts()
+            true
         }
     }.getOrElse {
         Logger.warn("Recovery authentication is unavailable", it, context = TAG)
         false
     }
 
-    fun validatePin(pin: String): Boolean {
-        val storedPin = keychain.loadString(Keychain.Key.PIN.name)
-        val isValid = storedPin == pin
-
-        if (isValid) {
-            viewModelScope.launch {
-                keychain.upsertString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, Env.PIN_ATTEMPTS.toString())
-            }
-            return true
+    private fun Keychain.BlockingAccess.restoreRecoveryPinAttempts() {
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        try {
+            upsert(counter, Env.PIN_ATTEMPTS.toString().toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.warn("Failed to reset recovery PIN attempts", e, context = TAG)
+            // Only after a match, a missing counter restores the full allowance without encryption.
+            delete(counter)
+            check(load(counter) == null)
         }
+    }
 
-        viewModelScope.launch(bgDispatcher) {
-            val newAttempts = pinAttemptsRemaining.value - 1
-            keychain.upsertString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, newAttempts.toString())
+    private fun showRecoveryPinExhausted() {
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.common__error),
+            description = context.getString(R.string.security__recovery_pin_exhausted),
+        )
+    }
 
-            if (newAttempts <= 0) {
-                toast(
-                    type = Toast.ToastType.SUCCESS,
-                    title = context.getString(R.string.security__wiped_title),
-                    description = context.getString(R.string.security__wiped_message),
-                )
-                delay(250) // small delay for UI feedback
-                mainScreenEffect(MainScreenEffect.WipeWallet)
-            }
+    suspend fun validatePin(pin: String): Boolean {
+        val locksBeforeCheck = backgroundLocks.get()
+        val result = pinVerifier.verify(pin)
+        // A check that ends after the app went to the background must not unlock it past that lock
+        if (backgroundLocks.get() != locksBeforeCheck) {
+            Logger.info("Discarded a PIN check that ended after the app was locked", context = TAG)
+            return false
         }
-        return false
+        return pinResultIsCorrect(result)
+    }
+
+    private suspend fun pinResultIsCorrect(result: PinResult): Boolean = when (result) {
+        PinResult.Correct -> true
+        is PinResult.Incorrect, PinResult.LockedOut -> false
+        PinResult.Unavailable -> {
+            toast(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.common__error),
+                description = context.getString(R.string.security__pin_check_error),
+            )
+            false
+        }
     }
 
     fun addPin(pin: String) {
@@ -12077,7 +12144,6 @@ sealed class MainScreenEffect {
     ) : MainScreenEffect()
 
     data object NavigateToPubkyChoice : MainScreenEffect()
-    data object WipeWallet : MainScreenEffect()
     data class ProcessClipboardAutoRead(val data: String) : MainScreenEffect()
 }
 

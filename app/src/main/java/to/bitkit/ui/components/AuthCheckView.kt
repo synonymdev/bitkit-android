@@ -49,20 +49,25 @@ fun AuthCheckView(
     requirePin: Boolean = false,
     onSuccess: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
-    onValidatePin: ((String) -> Boolean)? = null,
+    isResetRecovery: Boolean = false,
     onClickForgotPin: (() -> Unit)? = null,
 ) {
     val isBiometricsEnabled by settingsViewModel.isBiometricEnabled.collectAsStateWithLifecycle()
+    val canUseBiometrics by appViewModel.canUseBiometrics.collectAsStateWithLifecycle()
     val attemptsRemaining by appViewModel.pinAttemptsRemaining.collectAsStateWithLifecycle()
 
     AuthCheckViewContent(
         isBiometricsEnabled = isBiometricsEnabled,
         isBiometrySupported = isBiometrySupported,
+        canUseBiometrics = canUseBiometrics,
         showLogoOnPin = showLogoOnPin,
         attemptsRemaining = attemptsRemaining,
         requireBiometrics = requireBiometrics,
         requirePin = requirePin,
-        validatePin = onValidatePin ?: appViewModel::validatePin,
+        isResetRecovery = isResetRecovery,
+        validatePin = { pin ->
+            if (isResetRecovery) appViewModel.validateRecoveryPin(pin) else appViewModel.validatePin(pin)
+        },
         onSuccess = onSuccess,
         onBack = onBack,
         onClickForgotPin = onClickForgotPin ?: { appViewModel.setShowForgotPin(true) },
@@ -73,11 +78,13 @@ fun AuthCheckView(
 private fun AuthCheckViewContent(
     isBiometricsEnabled: Boolean,
     isBiometrySupported: Boolean,
+    canUseBiometrics: Boolean,
     showLogoOnPin: Boolean,
     attemptsRemaining: Int,
     requireBiometrics: Boolean = false,
     requirePin: Boolean = false,
-    validatePin: (String) -> Boolean,
+    isResetRecovery: Boolean = false,
+    validatePin: suspend (String) -> Boolean,
     onSuccess: (() -> Unit)? = null,
     onBack: (() -> Unit)?,
     onClickForgotPin: () -> Unit,
@@ -96,7 +103,7 @@ private fun AuthCheckViewContent(
             .blockPointerInputPassthrough()
             .navigationBarsPadding()
     ) {
-        if ((showBio && isBiometrySupported && !requirePin) || requireBiometrics) {
+        if (canUseBiometrics && ((showBio && isBiometrySupported && !requirePin) || requireBiometrics)) {
             BiometricsView(
                 onSuccess = { onSuccess?.invoke() },
                 onFailure = { showBio = false },
@@ -105,8 +112,9 @@ private fun AuthCheckViewContent(
             PinPad(
                 showLogo = showLogoOnPin,
                 validatePin = validatePin,
+                isResetRecovery = isResetRecovery,
                 attemptsRemaining = attemptsRemaining,
-                allowBiometrics = isBiometricsEnabled && isBiometrySupported && !requirePin,
+                allowBiometrics = canUseBiometrics && isBiometricsEnabled && isBiometrySupported && !requirePin,
                 onShowBiometrics = { showBio = true },
                 onSuccess = onSuccess,
                 onBack = onBack,
@@ -119,8 +127,9 @@ private fun AuthCheckViewContent(
 @Composable
 private fun PinPad(
     showLogo: Boolean = false,
-    validatePin: (String) -> Boolean,
+    validatePin: suspend (String) -> Boolean,
     attemptsRemaining: Int,
+    isResetRecovery: Boolean,
     allowBiometrics: Boolean,
     onShowBiometrics: () -> Unit,
     onSuccess: (() -> Unit)?,
@@ -130,9 +139,10 @@ private fun PinPad(
     var pin by remember { mutableStateOf("") }
     val isLastAttempt = attemptsRemaining == 1
 
-    LaunchedEffect(pin) {
-        if (pin.length == Env.PIN_LENGTH) {
-            if (validatePin(pin)) {
+    val entry = pin
+    LaunchedEffect(entry) {
+        if (entry.length == Env.PIN_LENGTH) {
+            if (validatePin(entry)) {
                 onSuccess?.invoke()
             }
             pin = ""
@@ -159,10 +169,15 @@ private fun PinPad(
         }
         Subtitle(text = stringResource(R.string.security__pin_enter), modifier = Modifier.padding(bottom = 32.dp))
 
-        if (attemptsRemaining < Env.PIN_ATTEMPTS) {
+        if (attemptsRemaining in 1 until Env.PIN_ATTEMPTS) {
             if (isLastAttempt) {
+                val warning = if (isResetRecovery) {
+                    R.string.security__recovery_pin_last_attempt
+                } else {
+                    R.string.security__pin_last_attempt
+                }
                 BodyS(
-                    text = stringResource(R.string.security__pin_last_attempt),
+                    text = stringResource(warning),
                     color = Colors.Brand,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -232,6 +247,7 @@ private fun PreviewBio() {
             onBack = {},
             isBiometricsEnabled = true,
             isBiometrySupported = true,
+            canUseBiometrics = true,
             showLogoOnPin = true,
             validatePin = { true },
             attemptsRemaining = 8,
@@ -249,6 +265,7 @@ private fun PreviewPin() {
             onBack = {},
             isBiometricsEnabled = false,
             isBiometrySupported = true,
+            canUseBiometrics = true,
             showLogoOnPin = true,
             validatePin = { true },
             attemptsRemaining = 8,
@@ -266,6 +283,7 @@ private fun PreviewPinAttempts() {
             onBack = null,
             isBiometricsEnabled = false,
             isBiometrySupported = true,
+            canUseBiometrics = true,
             showLogoOnPin = false,
             validatePin = { true },
             attemptsRemaining = 6,
@@ -283,6 +301,7 @@ private fun PreviewPinAttemptLast() {
             onBack = {},
             isBiometricsEnabled = false,
             isBiometrySupported = true,
+            canUseBiometrics = true,
             showLogoOnPin = true,
             validatePin = { true },
             attemptsRemaining = 1,

@@ -79,6 +79,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
@@ -547,13 +548,12 @@ class LightningRepo @Inject constructor(
                     scope.launch { sparkRepo.start(walletIndex) }
                     dropStoppedNode()
                     initialLifecycleState = _lightningState.value.nodeLifecycleState
-                    if (initialLifecycleState.isRunningOrStarting()) {
-                        return@withLock skipStartForRunningNode(
-                            lifecycleState = initialLifecycleState,
-                            customServerUrl = customServerUrl,
-                            customRgsServerUrl = customRgsServerUrl,
-                        )
-                    }
+                    existingNodeStartResult(
+                        initialLifecycleState,
+                        channelMigration,
+                        customServerUrl,
+                        customRgsServerUrl,
+                    )?.let { return@withLock it }
 
                     // A changed config starts only a node it built itself, never a handle another start left behind.
                     if (isConfigChange && lightningService.node != null) {
@@ -772,7 +772,7 @@ class LightningRepo @Inject constructor(
         runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.isSuccess
 
     private suspend fun startRefusal(stopRequestsSeen: Long?, yieldsToPendingStop: Boolean): Throwable? {
-        if (isWiping) return WipeInProgressError()
+        if (isWipeGateUp()) return WipeInProgressError()
         // A stop that ran since the caller checked wins, including one that found the node already stopped.
         if (isStopRequestedSince(stopRequestsSeen, yieldsToPendingStop)) {
             Logger.info("Skipped start because a stop was requested", context = TAG)
@@ -823,11 +823,17 @@ class LightningRepo @Inject constructor(
         _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
     }
 
-    private suspend fun skipStartForRunningNode(
+    private suspend fun existingNodeStartResult(
         lifecycleState: NodeLifecycleState,
+        channelMigration: ChannelDataMigration?,
         customServerUrl: String?,
         customRgsServerUrl: String?,
-    ): Result<Unit> {
+    ): Result<Unit>? {
+        // A successful migration start acknowledges receipt of the only local channel files.
+        if (channelMigration != null && (lifecycleState.isRunningOrStarting() || lightningService.node != null)) {
+            return Result.failure(ChannelMigrationNotAppliedError())
+        }
+        if (!lifecycleState.isRunningOrStarting()) return null
         if (customServerUrl != null || customRgsServerUrl != null) {
             // A node that is already up was not built with this config, so reporting success would
             // let the caller persist a server that never started.
@@ -986,6 +992,8 @@ class LightningRepo @Inject constructor(
         isWiping = enabled
         sparkRepo.setWiping(enabled)
     }
+
+    private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
 
     fun setInitNodeLifecycleState() {
         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Initializing) }
@@ -4207,6 +4215,8 @@ class NodeSetupError : AppError("Unknown node setup error")
 class NodeStopTimeoutError : AppError("Timeout waiting for node to stop")
 class NodeStartYieldedToStopError(cause: Throwable?) :
     AppError("Node start retry skipped because a stop was requested", cause)
+class ChannelMigrationNotAppliedError : AppError("Existing node did not apply the channel migration")
+
 class NodeConfigNotAppliedError : AppError("Node already running, requested config was not applied")
 class NodeRunTimeoutError(opName: String) : AppError("Timeout waiting for node to run and execute: '$opName'")
 class NodeNotRunningError(opName: String, state: NodeLifecycleState) :

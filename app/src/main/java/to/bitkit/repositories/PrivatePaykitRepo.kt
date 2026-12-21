@@ -627,6 +627,11 @@ class PrivatePaykitRepo @Inject constructor(
         }
     }
 
+    /** An abandoned withdrawal may still own the publication lock when the remote wait ends. */
+    internal suspend fun awaitPublicationIdle() {
+        publicationMutex.withLock { }
+    }
+
     /** Native sign-out already reset the SDK; complete only the local state owned by this removal. */
     internal suspend fun finishProfileRemoval(pause: ProfileDeletionPause): Result<Unit> =
         withContext(serializedDispatcher) {

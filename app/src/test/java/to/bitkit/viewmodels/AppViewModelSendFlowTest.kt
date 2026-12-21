@@ -129,6 +129,7 @@ import to.bitkit.data.dto.PlatformDetails
 import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
@@ -257,6 +258,10 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.parseUsdtPaymentRequest
+import to.bitkit.security.PinResult
+import to.bitkit.security.PinVerifier
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.services.ActivityService
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.AppUpdaterService
@@ -370,6 +375,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val clipboardManager = mock<ClipboardManager>()
     private val toastManager = mock<ToastQueueManager>()
     private val toastState = MutableStateFlow<Toast?>(null)
+    private val pinVerifier = mock<PinVerifier>()
+    private val wipeCoordinator = mock<WipeCoordinator>()
+    private val wipeState = MutableStateFlow<WipeState>(WipeState.Idle)
 
     private val balanceState = MutableStateFlow(BalanceState())
     private val connectivityState = MutableStateFlow(ConnectivityState.CONNECTED)
@@ -495,6 +503,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `recovery PIN exhaustion stays bounded without automatic wipe`() = test {
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(context.getString(R.string.security__recovery_pin_exhausted)).thenReturn("No PIN attempts left")
+        clearInvocations(toastManager)
         val access = mock<Keychain.BlockingAccess>()
         whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
             it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
@@ -508,13 +519,64 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }.whenever(access).upsert(eq(Keychain.Key.PIN_ATTEMPTS_REMAINING.name), any())
         sut.mainScreenEffect.test {
             assertFalse(sut.validateRecoveryPin("wrong"))
-            assertEquals("0", attempts)
+            assertEquals(RECOVERY_PIN_EXHAUSTED, attempts)
+            verify(toastManager).enqueue(check { assertEquals("No PIN attempts left", it.description) })
             assertFalse(sut.validateRecoveryPin("test-pin"))
             assertFalse(sut.validateRecoveryPin("wrong"))
+            verify(toastManager, times(3)).enqueue(check { assertEquals("No PIN attempts left", it.description) })
             runCurrent()
             expectNoEvents()
             verify(access, times(1)).upsert(eq(Keychain.Key.PIN_ATTEMPTS_REMAINING.name), any())
+            verify(access, never()).delete(any())
         }
+    }
+
+    @Test
+    fun `correct final recovery PIN survives a failed counter reset`() = test {
+        val access = mock<Keychain.BlockingAccess>()
+        whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
+            it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
+        }
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        whenever(access.load(Keychain.Key.PIN.name)).thenReturn("test-pin".toByteArray())
+        var attempts: String? = "1"
+        whenever(access.load(counter)).thenAnswer { attempts?.toByteArray() }
+        doAnswer {
+            val value = it.getArgument<ByteArray>(1).decodeToString()
+            if (value == Env.PIN_ATTEMPTS.toString() && attempts == RECOVERY_PIN_EXHAUSTED) {
+                error("failed counter reset")
+            }
+            attempts = value
+            Unit
+        }.whenever(access).upsert(eq(counter), any())
+        doAnswer {
+            attempts = null
+            Unit
+        }.whenever(access).delete(counter)
+
+        assertTrue(sut.validateRecoveryPin("test-pin"))
+        assertEquals(null, attempts)
+        verify(access).delete(counter)
+        assertTrue(sut.validateRecoveryPin("test-pin"))
+        assertEquals(Env.PIN_ATTEMPTS.toString(), attempts)
+    }
+
+    @Test
+    fun `recovery PIN refuses access when counter cleanup cannot be verified`() = test {
+        val access = mock<Keychain.BlockingAccess>()
+        whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
+            it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
+        }
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        whenever(access.load(Keychain.Key.PIN.name)).thenReturn("test-pin".toByteArray())
+        whenever(access.load(counter)).thenReturn("1".toByteArray(), RECOVERY_PIN_EXHAUSTED.toByteArray())
+        doAnswer {
+            check(it.getArgument<ByteArray>(1).decodeToString() == RECOVERY_PIN_EXHAUSTED)
+        }.whenever(access).upsert(eq(counter), any())
+
+        assertFalse(sut.validateRecoveryPin("test-pin"))
+        verify(access).delete(counter)
+        verify(access, times(2)).load(counter)
     }
 
     @Test
@@ -543,7 +605,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(access, never()).upsert(any(), any())
         whenever(access.load(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)).thenReturn("2".toByteArray())
         assertTrue(sut.validateRecoveryPin("test-pin"))
-        verify(access).upsert(eq(Keychain.Key.PIN_ATTEMPTS_REMAINING.name), any())
+        val writes = argumentCaptor<ByteArray>()
+        verify(access, times(2)).upsert(eq(Keychain.Key.PIN_ATTEMPTS_REMAINING.name), writes.capture())
+        assertEquals(listOf("1", Env.PIN_ATTEMPTS.toString()), writes.allValues.map { it.decodeToString() })
     }
 
     @Test
@@ -890,6 +954,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(connectionRecovery.isCurrentGeneration(anyOrNull())).thenAnswer {
             it.getArgument<Long?>(0) == walletGeneration
         }
+        wipeState.value = WipeState.Idle
+        whenever(wipeCoordinator.state).thenReturn(wipeState)
+        whenever(pinVerifier.canUseBiometrics).thenReturn(flowOf(true))
+        whenever(pinVerifier.storedAttempts).thenReturn(flowOf(Env.PIN_ATTEMPTS))
         doReturn({ true }).whenever(pubkyRepo).storedIdentityGuard()
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(context.getString(any())).thenReturn("")
@@ -1139,6 +1207,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         keychain = keychain,
         connectionRecovery = connectionRecovery,
+        pinVerifier = pinVerifier,
+        wipeCoordinator = wipeCoordinator,
         lightningRepo = lightningRepo,
         pendingPaymentRepo = pendingPaymentRepo,
         walletRepo = walletRepo,
@@ -14988,6 +15058,134 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `resetIsAuthenticatedState keeps the app locked while the wipe gate is up`() = test {
+        settingsData.value = SettingsData(isPinEnabled = false)
+        wipeState.value = WipeState.Running
+
+        sut.resetIsAuthenticatedState()
+        advanceUntilIdle()
+
+        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `a wipe clears the locked wallet receipt and refuses new receipts until it completes`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        val details = NewTransactionSheetDetails(
+            type = NewTransactionSheetType.LIGHTNING,
+            direction = NewTransactionSheetDirection.RECEIVED,
+            paymentHashOrTxId = "payment-hash",
+            sats = 1L,
+        )
+        sut.showTransactionSheet(details).join()
+        assertEquals(details, sut.transactionSheet.value)
+        wipeState.value = WipeState.Running
+        runCurrent()
+        sut.showTransactionSheet(details).join()
+        settingsData.value = SettingsData(isPinEnabled = false)
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `backgrounding a blocked app does not reread an unavailable keychain`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        wipeState.value = WipeState.Blocked(RuntimeException("keychain unreadable"))
+        whenever(walletRepo.walletExists()).thenThrow(IllegalStateException("keychain unreadable"))
+
+        sut.lockOnBackground()
+
+        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `raising the wipe gate locks an unlocked session`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+
+        wipeState.value = WipeState.Running
+        advanceUntilIdle()
+
+        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `setIsAuthenticated cannot unlock while the wipe state is unknown`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        wipeState.value = WipeState.Blocked(RuntimeException("keychain unreadable"))
+
+        sut.setIsAuthenticated(true)
+
+        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `lowering the wipe gate without a wipe unlocks a wallet without a PIN`() = test {
+        settingsData.value = SettingsData(isPinEnabled = false)
+        wipeState.value = WipeState.Blocked(RuntimeException("keychain unreadable"))
+        advanceUntilIdle()
+        assertFalse(sut.isAuthenticated.value)
+
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+
+        assertTrue(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `lowering the wipe gate without a wipe keeps a PIN-protected wallet locked`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        wipeState.value = WipeState.Blocked(RuntimeException("keychain unreadable"))
+        advanceUntilIdle()
+
+        wipeState.value = WipeState.Idle
+        advanceUntilIdle()
+
+        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `validatePin succeeds only when the verifier accepts the PIN`() = test {
+        whenever(pinVerifier.verify("1234")).thenReturn(PinResult.Correct)
+        whenever(pinVerifier.verify("0000")).thenReturn(PinResult.LockedOut)
+        whenever(pinVerifier.verify("1111")).thenReturn(PinResult.Incorrect(attemptsRemaining = 3))
+        whenever(pinVerifier.verify("2222")).thenReturn(PinResult.Unavailable)
+        clearInvocations(toastManager)
+
+        assertTrue(sut.validatePin("1234"))
+        assertFalse(sut.validatePin("0000"))
+        assertFalse(sut.validatePin("1111"))
+        assertFalse(sut.validatePin("2222"))
+        verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.ERROR, it.type) })
+    }
+
+    @Test
+    fun `a PIN check that ends after the app was locked does not unlock it`() = test {
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        val releaseCheck = CompletableDeferred<Unit>()
+        whenever(pinVerifier.verify("1234")).doSuspendableAnswer {
+            releaseCheck.await()
+            PinResult.Correct
+        }
+        val check = async { sut.validatePin("1234") }
+        runCurrent()
+
+        sut.lockOnBackground()
+        releaseCheck.complete(Unit)
+
+        assertFalse(check.await())
+        verify(pinVerifier).verify("1234")
+        whenever(pinVerifier.verify("1234")).thenReturn(PinResult.Correct)
+        assertTrue(sut.validatePin("1234"))
     }
 
     @Test

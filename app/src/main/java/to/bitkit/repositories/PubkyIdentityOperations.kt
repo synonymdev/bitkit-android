@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.utils.AppError
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -85,7 +86,7 @@ internal class PubkyIdentityOperations(
         var wiped = false
         try {
             beforeWipeDrain()
-            draining.forEach { it.drained.await() }
+            awaitWipeDrain { draining.forEach { it.drained.await() } }
             val operation = synchronized(lock) {
                 Operation(this).also {
                     active.add(it)

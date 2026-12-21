@@ -95,9 +95,11 @@ import com.synonym.paykit.pubkySecretKeyFromBip39Mnemonic
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -116,6 +118,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.BaseCoroutineScope
+import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
@@ -128,6 +131,7 @@ import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.ext.withWipeLock
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaimCodec
 import to.bitkit.models.PubkyAuthRequest
@@ -214,6 +218,9 @@ enum class PaykitReadLane {
 
 /** A public Pubky read that ran out of the timeout its caller gave it once it held a read slot. */
 class PaykitReadTimeoutError(timeout: Duration) : AppError("Public Pubky read timed out after $timeout")
+
+/** A Paykit setup whose caller was cancelled before it finished. */
+class PaykitSetupInterrupted(cause: Throwable) : AppError("Paykit setup was interrupted", cause)
 
 private class TimedRead<T>(val value: T)
 
@@ -364,9 +371,11 @@ class PaykitSdkService @Inject constructor(
                 publicRecoverySetup = true
                 // Preserve the barrier that callers may already be awaiting on a cold start.
                 isSetup.complete(Unit)
+            } catch (error: CancellationException) {
+                failSetup(PaykitSetupInterrupted(error))
+                throw error
             } catch (error: Throwable) {
-                setupFailed = true
-                isSetup.completeExceptionally(error)
+                failSetup(error)
                 throw error
             }
         }
@@ -520,6 +529,7 @@ class PaykitSdkService @Inject constructor(
             // A cleanup permit authorizes the original operation, never restoration/publication of saved access.
             profileRemovalStore.requireNoPending()
             if (isSetup.isCompleted && !setupFailed && !publicRecoverySetup) return
+            if (setupFailed && operationLock.isWipeInProgress) return isSetup.await()
             val promotingPublicSetup = publicRecoverySetup
             if (setupFailed || promotingPublicSetup) {
                 isSetup = CompletableDeferred()
@@ -534,12 +544,20 @@ class PaykitSdkService @Inject constructor(
                 }
                 isSetup.complete(Unit)
                 launch { republishIdentityIfNeeded() }
+            } catch (e: CancellationException) {
+                // A stored cancellation would reach every waiter as if the waiter itself had been cancelled
+                failSetup(PaykitSetupInterrupted(e))
+                throw e
             } catch (t: Throwable) {
-                setupFailed = true
-                isSetup.completeExceptionally(t)
+                failSetup(t)
                 throw t
             }
         }
+    }
+
+    private fun failSetup(failure: Throwable) {
+        setupFailed = true
+        isSetup.completeExceptionally(failure)
     }
 
     private suspend fun initializeRuntime() {
@@ -2163,19 +2181,27 @@ class PaykitSdkService @Inject constructor(
     suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
         revokeProfileLogout()
         // Drain setup before closing admission, so cleanup cannot await setup queued behind its own barrier.
-        operationLock.withWipeSetup {
-            runSuspendCatching { initialize() }
-                .onFailure {
-                    Logger.warn("Failed to initialize Paykit before wallet wipe", it, context = TAG)
-                    runSuspendCatching { preparePublicProfileRecovery() }
-                        .onFailure {
-                            Logger.warn("Failed to prepare public access before wallet wipe", it, context = TAG)
-                        }
-                }
+        val setup = async(start = CoroutineStart.UNDISPATCHED) {
+            operationLock.withWipeSetup {
+                runSuspendCatching { initialize() }
+                    .onFailure {
+                        Logger.warn("Failed to initialize Paykit before wallet wipe", it, context = TAG)
+                        if (it !is ProfileRemovalPending) return@onFailure
+                        runSuspendCatching { preparePublicProfileRecovery() }
+                            .onFailure {
+                                Logger.warn("Failed to prepare public access before wallet wipe", it, context = TAG)
+                            }
+                    }
+            }
         }
-        return operationLock.withWalletWipe {
+        runSuspendCatching { withTimeoutOrNull(WALLET_WIPE_SETUP_TIMEOUT) { setup.await() } }
+            .onSuccess {
+                if (it == null) Logger.warn("Timed out initializing Paykit before wallet wipe", context = TAG)
+            }
+            .onFailure { Logger.warn("Failed to initialize Paykit before wallet wipe", it, context = TAG) }
+        return operationLock.withWalletWipe(acquireTimeout = WALLET_WIPE_LOCK_TIMEOUT) {
             // Removal has drained. Bootstrap publication never waits for the SDK lock.
-            identityRepublishMutex.withLock {
+            identityRepublishMutex.withWipeLock {
                 resetRuntime()
                 try {
                     operation()
@@ -2229,6 +2255,7 @@ class PaykitSdkService @Inject constructor(
     private suspend fun paykitKey(root: PubkyLocalSecretKey): PaykitIdentitySecretKey {
         val publicKey = pubkyPublicKeyFromSecret(root)
         val generation = completeSdkCall { handle().paykitAppRegistry(publicKey) }?.keyGeneration ?: 1uL
+        operationLock.checkWipeOwnership()
         val storageKey = "${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey"
         val saved = keychain.loadString(storageKey)?.toULong()
         operationLock.checkProfileRemoval()
@@ -2335,6 +2362,7 @@ class PaykitSdkService @Inject constructor(
         refreshPaykitKey()
         operationLock.checkProfileRemoval()
         if (Env.isDebug) Logger.debug("Prepared Paykit key duration='${started.elapsedNow()}'", context = TAG)
+        operationLock.checkWipeOwnership()
         return runSuspendCatching { block(handle()) }
             .onFailure(::invalidatePaykitKeyIfNeeded)
             .getOrThrow()
@@ -2494,6 +2522,12 @@ class PaykitSdkService @Inject constructor(
 
         /** Maximum duration of a public payment-request capability lookup. */
         private val PAYMENT_REQUEST_DISCOVERY_TIMEOUT = 5.seconds
+
+        /** Maximum time a wallet wipe waits for Paykit setup before closing admission. */
+        private val WALLET_WIPE_SETUP_TIMEOUT = 15.seconds
+
+        /** Maximum time a wallet wipe waits for the SDK operation that holds the lock once admission is closed. */
+        private val WALLET_WIPE_LOCK_TIMEOUT = 15.seconds
 
         /** Maximum concurrent public Pubky reads that run outside the operation lock. */
         private const val PUBLIC_READ_PERMITS = 6

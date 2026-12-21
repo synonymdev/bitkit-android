@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.runSuspendCatching
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
@@ -21,6 +22,25 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PubkyIdentityOperationsTest {
+    @Test
+    fun `a stalled restore fails wipe admission before local work and permits a retry`() = runTest {
+        val operations = PubkyIdentityOperations()
+        val release = CompletableDeferred<Unit>()
+        val restore = launch {
+            runSuspendCatching {
+                operations.transition(cancelOnWipe = true) {
+                    withContext(NonCancellable) { release.await() }
+                }
+            }
+        }
+        runCurrent()
+
+        assertFailsWith<WipeDrainTimeout> { operations.wipe { error("cleanup began") } }
+        release.complete(Unit)
+        restore.join()
+        assertTrue(operations.wipe { true })
+    }
+
     @Test
     fun `a wipe ends what it began after it fails as well as after it succeeds`() = runTest {
         var began = 0
