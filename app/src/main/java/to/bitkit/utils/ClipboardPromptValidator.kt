@@ -2,7 +2,6 @@ package to.bitkit.utils
 
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.nfc.decoderInput
-import to.bitkit.nfc.hasRequiredParam
 import to.bitkit.nfc.isRefusedScan
 
 object ClipboardPromptValidator {
@@ -17,7 +16,7 @@ object ClipboardPromptValidator {
         // The text the decoder reads, after every wrapper it strips in any case. Fetching remote metadata must wait
         // for the user's OK tap.
         val payload = decoderInput(input)
-        if (resolvesAddresslessLnurl(payload)) return !hasRefusedField(payload)
+        if (resolvesAddresslessLnurl(payload)) return hasAcceptedFields(payload, decode)
         if (!payload.startsWith("bitcoin:", ignoreCase = true) &&
             (lnurlPattern.containsMatchIn(payload) || lightningAddressPattern.matches(payload))
         ) {
@@ -44,22 +43,22 @@ object ClipboardPromptValidator {
     }
 
     /**
-     * Whether bitkit-core refuses [uri], a `bitcoin:` URI with an LNURL, for its other fields: a required (`req-`)
-     * parameter, a repeated [SINGLETON_KEYS] key, or an `amount` that is malformed or zero. It does so before it
-     * resolves the LNURL, so the request would only fail after the user's OK tap.
+     * Whether bitkit-core accepts the other fields of [uri], a `bitcoin:` URI without an address that has an LNURL.
+     * [decode] gets it with [PLACEHOLDER_ADDRESS], which bitkit-core reads locally with the same field checks. It
+     * skips the `amount` there, so that is checked here.
      */
-    private fun hasRefusedField(uri: String): Boolean {
-        val fields = uri.substringAfter('?').split('&')
-            .map { it.substringBefore('=').lowercase() to it.substringAfter('=', missingDelimiterValue = "") }
-        val singletons = fields.map { it.first }.filter { it in SINGLETON_KEYS }
-        val amount = fields.firstOrNull { it.first == "amount" }?.second.orEmpty()
-        return hasRequiredParam(uri) ||
-            singletons.size != singletons.toSet().size ||
-            amount.isNotEmpty() && !POSITIVE_AMOUNT.matches(amount)
+    private suspend fun hasAcceptedFields(uri: String, decode: suspend (String) -> Unit): Boolean {
+        val query = uri.substringAfter('?')
+        val amount = query.split('&').firstOrNull { it.substringBefore('=').equals("amount", ignoreCase = true) }
+            ?.substringAfter('=', missingDelimiterValue = "").orEmpty()
+        if (amount.isNotEmpty() && !POSITIVE_AMOUNT.matches(amount)) return false
+        return runSuspendCatching { decode("bitcoin:$PLACEHOLDER_ADDRESS?$query") }.isSuccess
     }
 
     private val SEGWIT_KEYS = setOf("bc", "tb", "bcrt")
-    private val SINGLETON_KEYS = setOf("amount", "label", "message", "pop")
+
+    /** The example address of BIP 173. Nothing is paid to it: the decoded result is dropped. */
+    private const val PLACEHOLDER_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
 
     /** A decimal BTC amount above zero, in whole millisatoshis. Possessive, so a long run of zeros stays cheap. */
     private val POSITIVE_AMOUNT = Regex("(?=.*[1-9])0*+[0-9]{0,8}+(\\.[0-9]{0,11}+0*+)?")
