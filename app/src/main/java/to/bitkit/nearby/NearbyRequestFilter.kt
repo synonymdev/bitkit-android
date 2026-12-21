@@ -67,13 +67,14 @@ private fun hasPayableAddress(uri: String): Boolean {
  * since accepting it would close the scanner on an error, and a `bitcoin:` URI whose Lightning request is not a
  * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose. A URI without an address and
  * with a segwit fallback (`bc`, `tb`, `bcrt`) is refused too, since its address is not checked against the network
- * here. bitkit-core checks the amount of a URI without an address against its invoice.
+ * here. bitkit-core checks the amount of a URI without an address against its invoice, so one that differs passes
+ * here and is refused with an error when it is decoded.
  */
 fun isNearbyPaymentRequest(request: String): Boolean {
     val trimmed = request.trim()
     val lowercase = trimmed.lowercase()
     return when {
-        // No Bitkit flow fulfils a required (`req-`) parameter, and the decoder ignores one next to an address.
+        // No Bitkit flow fulfils a required (`req-`) parameter, and the decoder refuses one.
         hasRequiredParam(lowercase) -> false
         // The app decodes a unified URI's Lightning request, and decoding an LNURL contacts its server.
         // Every Lightning value is checked, since the decoder keeps the last one with an address and the first without.

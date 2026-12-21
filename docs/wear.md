@@ -735,8 +735,8 @@ A tap on a tag whose first record is a payment link opens the send flow, also wh
 - **Reading.** `LaunchRequest` reads the tag as the phone's reader does. When the intent carries the tag's message
   (`EXTRA_NDEF_MESSAGES`), `NdefCodec` decodes its URI, Text and absolute-URI records and takes the one request they
   hold; a tag with several different requests asks for nothing. Without the message, as for an intent sent with
-  `adb`, the intent's data is the request. Then the phone's `nfcPaymentRequest`: `bitcoin:?lightning=<invoice>`
-  becomes `lightning:<invoice>`, and a `bitcoin:` request with a required (`req-`) parameter is refused. A tag
+  `adb`, the intent's data is the request. Then the phone's `nfcPaymentRequest`: a `bitcoin:` request with a required
+  (`req-`) parameter is refused, and `bitcoin:?lightning=<invoice>` goes to bitkit-core as it is. A tag
   the watch refuses, as that one, a tag with several different requests or one whose records it cannot read, ends
   on one line, "Not supported" (`WatchTagRefused`), with the reject haptic and OK (`WatchSendClose`), as the send
   flow's refusals: Android already brought Bitkit to the front for it. Without a wallet or during the restore it
