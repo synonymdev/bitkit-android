@@ -112,9 +112,6 @@
     <string name="contacts__nav_title">Contacten</string>
     <string name="contacts__not_saved">Dit contact is niet meer opgeslagen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__signer_takeover_confirm">Dit apparaat gebruiken</string>
-    <string name="contacts__signer_takeover_text">Je profiel is ingesteld voor betalingen op een ander apparaat of een eerdere installatie. In plaats daarvan op dit apparaat gebruiken? Het andere stopt met betalen en ontvangen.</string>
-    <string name="contacts__signer_takeover_title">Dit apparaat gebruiken?</string>
     <string name="fee__custom__description">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__duration">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__shortDescription">Afhankelijk van de vergoeding</string>
@@ -1573,7 +1570,6 @@
     <string name="profile__delete_confirm_description">Als u uw profiel verwijdert, wordt het van Pubky verwijderd. Contacten kunnen eerder gedeelde profiel- en betaalgegevens nog bewaren.</string>
     <string name="profile__delete_confirm_title">Profiel verwijderen?</string>
     <string name="profile__delete_error_description">We konden uw profielgegevens niet verwijderen. Probeer het opnieuw, of ontkoppel deze pubky van Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">Deze telefoon is nog niet de telefoon die vanuit uw contacten betaalt. Open Contacten en bevestig dat hij het overneemt, en verwijder het profiel daarna opnieuw.</string>
     <string name="profile__delete_error_title">Kan profiel niet verwijderen</string>
     <string name="profile__delete_profile">Profiel verwijderen</string>
     <string name="profile__delete_success">Profiel verwijderd</string>

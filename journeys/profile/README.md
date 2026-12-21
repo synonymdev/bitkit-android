@@ -7,9 +7,8 @@ the user asks for, profile deletion included; a failed removal is logged and doe
 sign-out. Checking the remote files needs remote storage access beyond the UI journey.
 
 Profile deletion deletes every contact (each ends blocked), deletes the pubky.app profile (not for a
-Ring identity) and the Bitkit profile copy, then signs out. On a phone that isn't the Paykit signer
-yet it stops before deleting anything and its failure dialog asks to open Contacts, confirm the
-takeover and delete again.
+Ring identity) and the Bitkit profile copy, then signs out. Bitkit's Paykit data stays on the phone,
+so the same identity signs in again without a new enrollment.
 
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
 

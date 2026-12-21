@@ -80,7 +80,6 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
-import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -1401,8 +1400,6 @@ class PubkyRepo @Inject constructor(
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
-        // Signing must move to this phone first: a fresh session changes nothing, so the error is the result.
-        if (initialResult.exceptionOrNull() is PaykitSignerTakeoverNeededError) return@withContext initialResult
 
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (!isStillOn(signIn)) return@withContext Result.failure(PubkyContactError.SignInChanged)
@@ -1422,8 +1419,7 @@ class PubkyRepo @Inject constructor(
     /**
      * Deletes the profile of [signIn] and signs it out. Once that sign-in ends, each later step is skipped and it
      * fails with [PubkyContactError.SignInChanged], so the next identity keeps its profile and stays signed in.
-     * Without a sign-in, as while a deferred restore waits, it changes nothing and fails: with
-     * [PaykitSignerTakeoverNeededError] when signing must move to this phone first, else
+     * Without a sign-in, as while a deferred restore waits, it changes nothing and fails with
      * [PubkyIdentityUnavailableError], so the profile and contacts are never left behind by a bare sign-out.
      * Each destructive step runs through [whileSignedIn], so none acts on an identity this deletion did not start on.
      */
@@ -1449,10 +1445,7 @@ class PubkyRepo @Inject constructor(
     private class SignOutFailure(val error: Throwable) : AppError(error.message, error)
 
     private suspend fun deleteProfileAndSignOut(signIn: PubkySignIn?) {
-        if (signIn == null) {
-            if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
-            throw PubkyIdentityUnavailableError
-        }
+        if (signIn == null) throw PubkyIdentityUnavailableError
         withContext(ioDispatcher) {
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
@@ -1497,12 +1490,9 @@ class PubkyRepo @Inject constructor(
         // than leave them kept. One that can't (Paykit off, no Dispatch, a Ring or session-only key) holds none.
         val canOpen = paykitWalletService.canOpen()
         if (canOpen) {
-            // Only the contacts list asks to take signing over, so the wallet waited for here would never open.
-            if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
             val isOpen = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { awaitContactsAvailable() } == true
             if (!isOpen) {
                 requireCurrentAfterFailure(signIn)
-                if (paykitWalletService.signerTakeoverNeeded.value) throw PaykitSignerTakeoverNeededError()
                 throw PaykitWalletClosedError()
             }
             requireCurrent(signIn)
@@ -2008,18 +1998,17 @@ class PubkyRepo @Inject constructor(
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
-     * a Ring-adopted identity, whose wallet can't open here, and while the user is asked to take signing over, which
-     * only the contacts list asks; false too when the start ends without opening it, or the identity changes.
+     * a Ring-adopted identity, whose wallet can't open here; false too when the start ends without opening it, or the
+     * identity changes. The user asked for the contacts, so the start may restore the signer.
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
         if (isWalletOpen()) return true
         if (isRingAdoptedIdentity()) return false
-        // Read after the suspension above, so a takeover question a start raised meanwhile starts nothing.
-        if (paykitWalletService.signerTakeoverNeeded.value) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
+        paykitWalletService.allowSignerRestore()
         paykitWalletService.launchStart().join()
         return isWalletOpen() && _signIn.value == owner
     }
@@ -3158,10 +3147,8 @@ class PubkyRepo @Inject constructor(
 
     /** The Paykit wallet runs on the identity's key and session, so it stops before they go or change. */
     private suspend fun stopPaykitWallet() {
-        val first = runSuspendCatching { paykitWalletService.forgetIdentity() }
-        val stopped = if (first.isSuccess) first else runSuspendCatching { paykitWalletService.forgetIdentity() }
-        // A marker left behind names this identity, so the next open of another one deletes it and its store.
-        stopped.onFailure { Logger.error("Failed to drop the Paykit enrollment", it, context = TAG) }
+        runSuspendCatching { paykitWalletService.signOut() }
+            .onFailure { Logger.error("Failed to stop the Paykit wallet", it, context = TAG) }
     }
 
     private suspend fun clearLocalState() = withContext(ioDispatcher) {

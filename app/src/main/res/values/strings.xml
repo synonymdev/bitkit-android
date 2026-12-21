@@ -150,9 +150,6 @@
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
-    <string name="contacts__signer_takeover_confirm">Use This Device</string>
-    <string name="contacts__signer_takeover_text">Your profile is set up for payments on another device or an earlier install. Use it on this device instead? The other one stops paying and receiving.</string>
-    <string name="contacts__signer_takeover_title">Use This Device?</string>
     <string name="fee__custom__description">Depends on the fee</string>
     <string name="fee__custom__duration">Depends on the fee</string>
     <string name="fee__custom__shortDescription">Depends on the fee</string>
@@ -843,7 +840,6 @@
     <string name="profile__delete_confirm_description">Deleting your profile removes it from Pubky. Contacts may still retain profile and payment information previously shared with them.</string>
     <string name="profile__delete_confirm_title">Delete Profile?</string>
     <string name="profile__delete_error_description">We couldn\'t delete your profile data. Retry, or disconnect this pubky from Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">This phone isn\'t the one that pays from your contacts yet. Open Contacts and confirm it takes over, then delete the profile again.</string>
     <string name="profile__delete_error_title">Unable to Delete Profile</string>
     <string name="profile__delete_profile">Delete Profile</string>
     <string name="profile__delete_success">Profile deleted</string>

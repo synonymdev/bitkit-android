@@ -120,9 +120,6 @@
     <string name="contacts__nav_title">Контакты</string>
     <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__signer_takeover_confirm">Использовать это устройство</string>
-    <string name="contacts__signer_takeover_text">Ваш профиль настроен для платежей на другом устройстве или в прежней установке. Использовать его на этом устройстве? Другое перестанет платить и получать.</string>
-    <string name="contacts__signer_takeover_title">Использовать это устройство?</string>
     <string name="fee__custom__description">Зависит от комиссии</string>
     <string name="fee__custom__duration">Зависит от комиссии</string>
     <string name="fee__custom__shortDescription">Зависит от комиссии</string>
@@ -1588,7 +1585,6 @@
     <string name="profile__delete_confirm_description">Удаление профиля удалит его из Pubky. У контактов могут остаться данные профиля и платёжные данные, которыми вы делились ранее.</string>
     <string name="profile__delete_confirm_title">Удалить Профиль?</string>
     <string name="profile__delete_error_description">Не удалось удалить данные вашего профиля. Повторите попытку или отключите этот pubky от Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">Этот телефон пока не тот, который платит из ваших контактов. Откройте Контакты и подтвердите, что он берёт это на себя, затем снова удалите профиль.</string>
     <string name="profile__delete_error_title">Не Удалось Удалить Профиль</string>
     <string name="profile__delete_profile">Удалить Профиль</string>
     <string name="profile__delete_success">Профиль удалён</string>

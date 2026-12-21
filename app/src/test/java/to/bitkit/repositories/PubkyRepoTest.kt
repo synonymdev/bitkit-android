@@ -97,7 +97,6 @@ import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
-import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -151,7 +150,6 @@ class PubkyRepoTest : BaseUnitTest() {
     private var adoptedSource: String? = null
     private val walletOpenToken = MutableStateFlow(0L)
     private var walletOpens = 0L
-    private val signerTakeoverNeeded = MutableStateFlow(false)
     private var walletStart: () -> Job = { Job().apply { complete() } }
     private val clock = object : Clock {
         override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
@@ -162,7 +160,6 @@ class PubkyRepoTest : BaseUnitTest() {
         adoptedSource = null
         settingsFlow.value = SettingsData()
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
-        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
@@ -957,7 +954,7 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.restoreSessionBackupState(null).getOrThrow()
 
         val order = inOrder(paykitWalletService, pubkyService)
-        order.verify(paykitWalletService).forgetIdentity()
+        order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).clearSessionAccess()
     }
 
@@ -1369,7 +1366,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val order = inOrder(paykitWalletService, pubkyService)
         order.verify(paykitWalletService).shutdown()
         order.verify(pubkyService).signOut()
-        order.verify(paykitWalletService).forgetIdentity()
+        order.verify(paykitWalletService).signOut()
     }
 
     @Test
@@ -1419,14 +1416,13 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
+    fun `signOut signs out even when stopping the Paykit wallet fails`() = test {
         authenticateForTesting()
-        whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
+        whenever(paykitWalletService.signOut()).thenAnswer { throw TestAppError("storage") }
 
         val result = sut.signOut()
 
         assertTrue(result.isSuccess)
-        verifyBlocking(paykitWalletService, times(2)) { forgetIdentity() }
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         assertNull(sut.signIn.value)
     }
@@ -1442,7 +1438,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         verifyBlocking(paykitWalletService) { shutdown() }
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(paykitWalletService, never()) { signOut() }
         verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         // Still signed in, under a new sign-in, so its wallet starts again.
         assertNotEquals(before, sut.signIn.value)
@@ -1459,7 +1455,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
     }
 
     @Test
@@ -2784,7 +2780,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertNull(adoptedSource)
         verifyBlocking(sharedPubkyClient, never()) { ringCredential(any()) }
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(paykitWalletService, never()) { signOut() }
     }
 
     @Test
@@ -2804,7 +2800,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
@@ -2824,7 +2820,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { signOut() }
         // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
         verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { signOut() }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
@@ -3782,35 +3778,24 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `contacts start no wallet when a takeover question opens while the identity is checked`() = test {
+    fun `contacts allow the start one signer restore and wait no longer once it ends without opening`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer {
-            signerTakeoverNeeded.value = true
-            null
-        }
 
         assertFalse(sut.awaitContactsAvailable())
-        verify(paykitWalletService, never()).launchStart()
+
+        val order = inOrder(paykitWalletService)
+        order.verify(paykitWalletService).allowSignerRestore()
+        order.verify(paykitWalletService).launchStart()
     }
 
     @Test
-    fun `contacts wait no longer once a start ends without opening the wallet`() = test {
+    fun `contacts start no wallet and allow no signer restore for a Ring identity`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-
-        assertFalse(sut.awaitContactsAvailable())
-        verify(paykitWalletService).launchStart()
-    }
-
-    @Test
-    fun `contacts start no wallet while the takeover question is open, nor for a Ring identity`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        signerTakeoverNeeded.value = true
-        assertFalse(sut.awaitContactsAvailable())
-
-        signerTakeoverNeeded.value = false
         stubAdoptedRingSource()
+
         assertFalse(sut.awaitContactsAvailable())
 
+        verify(paykitWalletService, never()).allowSignerRestore()
         verify(paykitWalletService, never()).launchStart()
     }
 
@@ -3922,20 +3907,6 @@ class PubkyRepoTest : BaseUnitTest() {
         advanceTimeBy(PubkyRepo.CONTACTS_WALLET_OPEN_TIMEOUT + 1.seconds)
 
         assertIs<PaykitWalletClosedError>(deletion.await().exceptionOrNull())
-        verify(paykitWalletService, never()).deleteAllContacts()
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-    }
-
-    @Test
-    fun `a profile deletion on a phone asked to take signing over fails at once and names that`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(paykitWalletService.canOpen()).thenReturn(true)
-        signerTakeoverNeeded.value = true
-
-        val result = sut.deleteProfile()
-
-        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
-        verify(paykitWalletService, never()).launchStart()
         verify(paykitWalletService, never()).deleteAllContacts()
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
@@ -4084,18 +4055,6 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
         verifyBlocking(pubkyService, never()) { signOut() }
         verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
-    }
-
-    @Test
-    fun `a profile deletion while the session restore waits asks to move signing here first when needed`() = test {
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
-        signerTakeoverNeeded.value = true
-
-        val result = sut.deleteProfileWithSessionRetry(signIn = null)
-
-        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
-        verify(paykitWalletService, never()).deleteAllContacts()
-        verifyBlocking(pubkyService, never()) { signOut() }
     }
 
     @Test
@@ -6961,23 +6920,6 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
-    }
-
-    @Test
-    fun `deleteProfileWithSessionRetry on a phone asked to take signing over neither refreshes nor retries`() = test {
-        val secretKey = "local_secret"
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
-        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        whenever(paykitWalletService.canOpen()).thenReturn(true)
-        signerTakeoverNeeded.value = true
-
-        val result = sut.deleteProfileWithSessionRetry()
-
-        assertIs<PaykitSignerTakeoverNeededError>(result.exceptionOrNull())
-        verifyBlocking(pubkyService, never()) { signIn(any()) }
-        verify(paykitWalletService, never()).deleteAllContacts()
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
 
     @Test

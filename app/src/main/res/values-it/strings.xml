@@ -112,9 +112,6 @@
     <string name="contacts__nav_title">Contatti</string>
     <string name="contacts__not_saved">Questo contatto non è più salvato</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__signer_takeover_confirm">Usa questo dispositivo</string>
-    <string name="contacts__signer_takeover_text">Il tuo profilo è configurato per i pagamenti su un altro dispositivo o in un\'installazione precedente. Vuoi usarlo su questo dispositivo? L\'altro smetterà di pagare e ricevere.</string>
-    <string name="contacts__signer_takeover_title">Usare questo dispositivo?</string>
     <string name="fee__custom__description">Dipende dalle fee</string>
     <string name="fee__custom__duration">Dipende dalle fee</string>
     <string name="fee__custom__shortDescription">Dipende dalle fee</string>
@@ -1575,7 +1572,6 @@
     <string name="profile__delete_confirm_description">Eliminando il profilo lo rimuovi da Pubky. I contatti potrebbero conservare le informazioni di profilo e di pagamento condivise in precedenza con loro.</string>
     <string name="profile__delete_confirm_title">Eliminare il Profilo?</string>
     <string name="profile__delete_error_description">Non è stato possibile eliminare i dati del tuo profilo. Riprova, oppure disconnetti questo pubky da Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">Questo telefono non è ancora quello che paga dai tuoi contatti. Apri Contatti e conferma che subentri, poi elimina di nuovo il profilo.</string>
     <string name="profile__delete_error_title">Impossibile Eliminare il Profilo</string>
     <string name="profile__delete_profile">Elimina Profilo</string>
     <string name="profile__delete_success">Profilo eliminato</string>

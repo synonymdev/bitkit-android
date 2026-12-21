@@ -24,9 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -271,14 +269,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `forgetIdentity stops the wallet and drops its enrollment but keeps the store`() = test {
+    fun `a sign-out stops the wallet and keeps its enrollment and store`() = test {
         val wallet = runningWallet()
 
-        sut.forgetIdentity()
+        sut.signOut()
 
         verifyBlocking(wallet) { shutdown() }
-        verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verifyBlocking(keychain, never()) { delete(any()) }
         verify(store, never()).delete()
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a wipe stops the wallet and deletes its store`() = test {
+        val wallet = runningWallet()
+
+        sut.wipe()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(store).delete()
         assertNull(sut.nativeWallet)
     }
 
@@ -319,26 +328,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(1.minutes)
 
         assertEquals(1, reads)
-    }
-
-    @Test
-    fun `a yes counts its start as under way before the question closes`() = test {
-        // The start the yes launches waits on this dispatcher, so the count is read before it runs.
-        val service = createSut(StandardTestDispatcher(testScheduler))
-        service.confirmSignerTakeover()
-        assertTrue(service.signerTakeoverNeeded.value)
-        val startsAsItCloses = mutableListOf<Int>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            service.signerTakeoverNeeded.drop(1).collect {
-                if (!it) startsAsItCloses += service.startsInProgress.value
-            }
-        }
-
-        service.answerSignerTakeover(true)
-
-        assertEquals(listOf(1), startsAsItCloses)
-        advanceUntilIdle()
-        assertEquals(0, service.startsInProgress.value)
     }
 
     @Test
@@ -612,169 +601,62 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signer takeover is asked for and allowed only in the start a yes triggers`() = test {
-        assertFalse(sut.confirmSignerTakeover())
-        assertTrue(sut.signerTakeoverNeeded.value)
+    fun `the signer is restored once for each time the user asks for the wallet`() = test {
+        // A process started in the background, as by a push.
+        assertFalse(sut.mayRestoreSigner { true })
 
-        sut.answerSignerTakeover(false) { error("a no starts nothing") }
-        assertFalse(sut.signerTakeoverNeeded.value)
-        assertFalse(sut.confirmSignerTakeover())
+        sut.allowSignerRestore()
+        assertTrue(sut.mayRestoreSigner { true })
+        assertFalse(sut.mayRestoreSigner { true })
 
-        var confirmedInStart = false
-        sut.answerSignerTakeover(true) { confirmedInStart = sut.confirmSignerTakeover(takeoverConsent = it) }
-        assertTrue(confirmedInStart)
-        assertFalse(sut.confirmSignerTakeover())
+        sut.allowSignerRestore()
+        assertTrue(sut.mayRestoreSigner { true })
     }
 
     @Test
-    fun `a start while the takeover question is open opens nothing, before or after the session is extended`() = test {
+    fun `a stop during the enrollment ends it before the signer is restored, and keeps the restore`() = test {
+        sut.allowSignerRestore()
+
+        assertFalse(sut.mayRestoreSigner { false })
+
+        assertTrue(sut.mayRestoreSigner { true })
+    }
+
+    @Test
+    fun `an identity signed in after a sign-out or a wipe can restore its signer`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+            sut.allowSignerRestore()
+            assertTrue(sut.mayRestoreSigner { true })
+
+            end()
+
+            assertTrue(sut.mayRestoreSigner { true })
+        }
+    }
+
+    @Test
+    fun `a Ring identity neither enrolls nor touches the enrollment of bitkit's own`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
-        sut.confirmSignerTakeover()
+        whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
+        val state =
+            PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        whenever(store.exists).thenReturn(true)
+        sut.allowSignerRestore()
 
         sut.start(DISPATCH_ORIGIN)
+        sut.signOut()
 
+        // The session comes before the enrollment, so a start that asks for none approves and restores nothing.
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
-
-        sut.answerSignerTakeover(false)
-        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
-            // A start ahead of this one asks meanwhile.
-            sut.confirmSignerTakeover()
-            Result.success(Unit)
-        }
-
-        sut.start(DISPATCH_ORIGIN)
-
         verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verifyBlocking(keychain, never()) { delete(any()) }
+        verify(store, never()).delete()
         assertNull(sut.nativeWallet)
-    }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `a start right after a yes neither takes over nor asks again`() = test {
-        // The start the yes launches waits on this dispatcher, so the other start checks before it runs.
-        val service = createSut(StandardTestDispatcher(testScheduler))
-        service.confirmSignerTakeover()
-
-        service.answerSignerTakeover(true)
-
-        assertFalse(service.confirmSignerTakeover())
-        assertFalse(service.signerTakeoverNeeded.value)
-    }
-
-    @Test
-    fun `only the start a yes launched takes over with it, and only once`() = test {
-        sut.confirmSignerTakeover()
-        var confirmedInOther = true
-        var confirmedInYesStart = false
-        var confirmedAgain = true
-
-        sut.answerSignerTakeover(true) { consent ->
-            // A reconnect or foreground start that reaches the takeover first.
-            confirmedInOther = sut.confirmSignerTakeover()
-            confirmedInYesStart = sut.confirmSignerTakeover(takeoverConsent = consent)
-            confirmedAgain = sut.confirmSignerTakeover(takeoverConsent = consent)
-        }
-
-        assertFalse(confirmedInOther)
-        assertTrue(confirmedInYesStart)
-        assertFalse(confirmedAgain)
-    }
-
-    @Test
-    fun `a second yes that ends first leaves the first start's yes in place`() = test {
-        val firstStarted = CompletableDeferred<Unit>()
-        val finishFirst = CompletableDeferred<Unit>()
-        var confirmedInFirst = false
-        val first = launch {
-            sut.answerSignerTakeover(true) {
-                firstStarted.complete(Unit)
-                finishFirst.await()
-                confirmedInFirst = sut.confirmSignerTakeover(takeoverConsent = it)
-            }
-        }
-        firstStarted.await()
-
-        sut.answerSignerTakeover(true) {}
-        finishFirst.complete(Unit)
-        first.join()
-
-        assertTrue(confirmedInFirst)
-        assertFalse(sut.confirmSignerTakeover())
-    }
-
-    @Test
-    fun `a yes whose start still runs after a sign-out holds for no later start`() = test {
-        val started = CompletableDeferred<Unit>()
-        val finish = CompletableDeferred<Unit>()
-        val takeover = launch {
-            sut.answerSignerTakeover(true) {
-                started.complete(Unit)
-                finish.await()
-            }
-        }
-        started.await()
-
-        sut.forgetIdentity()
-
-        assertFalse(sut.confirmSignerTakeover())
-        finish.complete(Unit)
-        takeover.join()
-        assertFalse(sut.confirmSignerTakeover())
-    }
-
-    @Test
-    fun `a start that began before the answer does not ask again`() = test {
-        val answersAtStart = sut.takeoverAnswers.get()
-
-        sut.answerSignerTakeover(false) { error("a no starts nothing") }
-
-        assertFalse(sut.confirmSignerTakeover(answersAtStart))
-        assertFalse(sut.signerTakeoverNeeded.value)
-    }
-
-    @Test
-    fun `a no counts once, so a start that begins right after it can still ask`() = test {
-        sut.confirmSignerTakeover()
-
-        sut.answerSignerTakeover(false)
-        val answersAtStart = sut.takeoverAnswers.get()
-
-        assertEquals(1L, answersAtStart)
-        assertFalse(sut.confirmSignerTakeover(answersAtStart))
-        assertTrue(sut.signerTakeoverNeeded.value)
-    }
-
-    @Test
-    fun `an opened wallet drops a pending takeover question`() = test {
-        sut.confirmSignerTakeover()
-        assertTrue(sut.signerTakeoverNeeded.value)
-
-        runningWallet()
-
-        assertFalse(sut.signerTakeoverNeeded.value)
-    }
-
-    @Test
-    fun `a wipe drops a pending takeover question`() = test {
-        sut.confirmSignerTakeover()
-        assertTrue(sut.signerTakeoverNeeded.value)
-
-        sut.wipe()
-
-        assertFalse(sut.signerTakeoverNeeded.value)
-    }
-
-    @Test
-    fun `a failed start or a stop voids the yes`() = test {
-        assertFailsWith<IllegalStateException> { sut.answerSignerTakeover(true) { error("offline") } }
-        assertFalse(sut.confirmSignerTakeover())
-
-        var confirmedAfterStop = true
-        sut.answerSignerTakeover(true) {
-            sut.shutdown()
-            confirmedAfterStop = sut.confirmSignerTakeover(takeoverConsent = it)
-        }
-        assertFalse(confirmedAfterStop)
+        // Back on Bitkit's own identity, the enrollment it left opens again.
+        val resumed = sut.resumableEnrollment(KeychainPaykitEnrollmentStateStore(keychain, Json), ALICE)
+        assertEquals("app", resumed?.appId)
     }
 
     private class MemoryStateStore(private var state: PaykitEnrollmentState?) : PaykitEnrollmentStateStore {

@@ -112,9 +112,6 @@
     <string name="contacts__nav_title">جهات الاتصال</string>
     <string name="contacts__not_saved">لم تعد جهة الاتصال هذه محفوظة</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__signer_takeover_confirm">استخدام هذا الجهاز</string>
-    <string name="contacts__signer_takeover_text">ملفك الشخصي مُعَدّ للمدفوعات على جهاز آخر أو تثبيت سابق. هل تريد استخدامه على هذا الجهاز بدلاً من ذلك؟ سيتوقف الآخر عن الدفع والاستلام.</string>
-    <string name="contacts__signer_takeover_title">استخدام هذا الجهاز؟</string>
     <string name="fee__custom__description">يعتمد على الرسوم</string>
     <string name="fee__custom__duration">يعتمد على الرسوم</string>
     <string name="fee__custom__shortDescription">يعتمد على الرسوم</string>
@@ -1557,7 +1554,6 @@
     <string name="profile__delete_confirm_description">يؤدي حذف ملفك الشخصي إلى إزالته من Pubky. قد تحتفظ جهات الاتصال بمعلومات الملف الشخصي والدفع التي شاركتها معهم سابقًا.</string>
     <string name="profile__delete_confirm_title">حذف الملف الشخصي؟</string>
     <string name="profile__delete_error_description">تعذر علينا حذف بيانات ملفك الشخصي. أعد المحاولة، أو افصل هذا الـ pubky عن Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">هذا الهاتف ليس بعد الهاتف الذي يدفع من جهات اتصالك. افتح جهات الاتصال وأكّد أن يتولى الدفع، ثم احذف الملف الشخصي مرة أخرى.</string>
     <string name="profile__delete_error_title">تعذر حذف الملف الشخصي</string>
     <string name="profile__delete_profile">حذف الملف الشخصي</string>
     <string name="profile__delete_success">تم حذف الملف الشخصي</string>
