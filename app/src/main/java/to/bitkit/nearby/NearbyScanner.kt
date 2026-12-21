@@ -42,6 +42,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 class NearbyScanner(
     private val context: Context,
+    private val checkRequest: suspend (String) -> String? = { payableNearbyRequest(it) },
     private val onRequest: (String) -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -140,7 +141,9 @@ class NearbyScanner(
         finished.close()
         // The session stays set during the check, so no other device is read meanwhile. stop() cancels it.
         checkJob = scope.launch {
-            val payment = request?.let { payableNearbyRequest(it) }
+            val payment = request?.let { checkRequest(it) }
+            // The decoder queue ignores stop()'s cancel, so a restarted scanner may own the session by now.
+            if (session !== finished) return@launch
             if (request != null && payment == null) {
                 Logger.warn("Ignored nearby request that is not a payment", context = TAG)
             }
