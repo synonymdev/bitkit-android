@@ -536,8 +536,8 @@ class PaykitWalletService @Inject constructor(
         // An enrollment for other scopes, even half done, is dropped and Bitkit enrolls anew with its own.
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
         if (loaded != null && state == null) stateStore.delete()
-        // No marker for this identity on this device: the store was copied or restored, or a wipe left another
-        // identity's, so it never goes live; enroll anew.
+        // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
+        // signed in before, so it never goes live; enroll anew.
         if (state == null && store.exists) store.delete()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
