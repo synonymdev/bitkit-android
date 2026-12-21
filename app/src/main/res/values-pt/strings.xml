@@ -674,6 +674,8 @@
     <string name="security__reset_confirm">Sim, Redefinir</string>
     <string name="security__reset_dialog_channel_migration">Os seus canais Lightning da app Bitkit anterior ainda não terminaram de ser transferidos para esta carteira. Os respetivos dados ficam neste dispositivo, mas redefinir agora pode tornar esses fundos mais difíceis de recuperar.</string>
     <string name="security__recovery">Recuperação</string>
+    <string name="security__recovery_pin_exhausted">Esgotou as tentativas de introdução do PIN. A sua carteira está bloqueada. Volte atrás para ver as opções de recuperação.</string>
+    <string name="security__recovery_pin_last_attempt">Última tentativa. Se voltar a introduzir um PIN errado, a sua carteira será bloqueada sem ser reposta.</string>
     <string name="security__recovery_text">Você entrou no modo de recuperação da Bitkit. Aqui estão algumas ações a serem realizadas quando encontrar problemas que impedem o funcionamento completo do aplicativo. Reinicie o aplicativo para iniciar normalmente.</string>
     <string name="security__display_seed">Mostrar Seed</string>
     <string name="security__contact_support">Contactar Suporte</string>

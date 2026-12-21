@@ -703,6 +703,8 @@
     <string name="security__pin_send_title">Введите PIN-код</string>
     <string name="security__pin_use_biometrics">Использовать {biometricsName}</string>
     <string name="security__recovery">Восстановление</string>
+    <string name="security__recovery_pin_exhausted">Попытки ввода PIN-кода закончились. Кошелёк заблокирован. Вернитесь назад, чтобы увидеть варианты восстановления.</string>
+    <string name="security__recovery_pin_last_attempt">Последняя попытка. Если снова ввести неверный PIN-код, кошелёк будет заблокирован без сброса.</string>
     <string name="security__recovery_text">Вы вошли в режим восстановления Bitkit. Здесь вы можете выполнить действия для устранения проблем, мешающих полноценной работе приложения. Перезапустите приложение для нормального запуска.</string>
     <string name="security__reset_button_backup">Создать Резервную Копию</string>
     <string name="security__reset_button_reset">Сбросить Кошелёк</string>

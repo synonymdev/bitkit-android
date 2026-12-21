@@ -690,6 +690,8 @@
     <string name="security__reset_dialog_channel_migration">Sus canales Lightning de la aplicación Bitkit anterior aún no han terminado de trasladarse a este monedero. Sus datos permanecen en este dispositivo, pero restablecer ahora puede dificultar la recuperación de esos fondos.</string>
     <string name="security__pass_recovery">&lt;accent&gt;Passphrase:&lt;/accent&gt; {passphrase}</string>
     <string name="security__recovery">Recuperación</string>
+    <string name="security__recovery_pin_exhausted">No quedan intentos de PIN. Su monedero está bloqueado. Vuelva atrás para ver las opciones de recuperación.</string>
+    <string name="security__recovery_pin_last_attempt">Último intento. Si vuelve a introducir un PIN erróneo, su monedero se bloqueará sin reiniciarse.</string>
     <string name="security__recovery_text">Has entrado en el modo de recuperación de Bitkit. Aquí hay algunas acciones a realizar cuando tengas problemas que impidan que la app funcione correctamente. Reinicia la app para un inicio normal.</string>
     <string name="security__display_seed">Mostrar frase semilla</string>
     <string name="security__contact_support">Contactar con el servicio de asistencia</string>

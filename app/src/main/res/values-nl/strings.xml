@@ -685,6 +685,8 @@
     <string name="security__pin_send_title">Voer pincode in</string>
     <string name="security__pin_use_biometrics">Gebruik {biometricsName}</string>
     <string name="security__recovery">Herstel</string>
+    <string name="security__recovery_pin_exhausted">Je hebt geen pincodepogingen meer. Je wallet is vergrendeld. Ga terug om de herstelopties te bekijken.</string>
+    <string name="security__recovery_pin_last_attempt">Laatste poging. Als je opnieuw een verkeerde pincode invoert, wordt je wallet vergrendeld zonder deze te resetten.</string>
     <string name="security__recovery_text">Je bent in de herstelmodus van Bitkit. Hier zijn enkele acties die je kunt uitvoeren als je problemen ondervindt die de app niet goed laten werken. Herstart de app voor een normale opstart.</string>
     <string name="security__reset_button_backup">Eerst back-up maken</string>
     <string name="security__reset_button_reset">Wallet resetten</string>

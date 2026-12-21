@@ -692,6 +692,8 @@
     <string name="security__pin_send_title">Digitar o código PIN</string>
     <string name="security__pin_use_biometrics">Usar {biometricsName}</string>
     <string name="security__recovery">Recuperação</string>
+    <string name="security__recovery_pin_exhausted">Você esgotou as tentativas de PIN. Sua carteira está bloqueada. Volte para ver as opções de recuperação.</string>
+    <string name="security__recovery_pin_last_attempt">Última tentativa. Se digitar o PIN errado novamente, sua carteira será bloqueada sem ser redefinida.</string>
     <string name="security__recovery_text">Você entrou no modo de recuperação da Bitkit. Aqui estão algumas ações a serem realizadas quando encontrar problemas que impedem o funcionamento completo do aplicativo. Reinicie o aplicativo para iniciar normalmente.</string>
     <string name="security__reset_button_backup">Fazer Backup Primeiro</string>
     <string name="security__reset_button_reset">Redefinir a Carteira</string>

@@ -187,6 +187,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `backup/scheduled-backup-status.xml` | Android-only status regression in the VSS ownership scheduler; iOS #1121 changed VSS admission without changing backup scheduling or its running flag. |
 | `backup/show-mnemonic-long-words.xml` | not ported — the long-word fit is an Android-only change (synonymdev/bitkit-android#633); whether iOS wraps long words at larger text sizes is unchecked |
 | `security/forgot-pin-nav-bar-inset.xml` | not ported — Android-only fix (synonymdev/bitkit-android#1572): the Android sheet host adds no navigation-bar inset, so each sheet screen pads itself. iOS sheets keep their content inside the bottom safe area |
+| `security/wallet-reset-recovery-pin.xml` | Android only. The restricted PIN prompt for an interrupted wallet reset has no equivalent in iOS profile removal. |
 | `deeplinks/pubky-contact.xml` | ported — same contact routing and unlock behavior |
 | `pubky-auth/signin-cold-start.xml` | `pubky-auth/open-signin-link.xml`, adapted — iOS opens the same sign-in link on a terminated app through `bitkit://pubky-auth/signin`. Android only: the raw `pubkyauth` scheme, the "Loading Your Pubky Profile" toast while the session restores, and Authorize through to `PubkyAuthOK` |
 | `pubky-auth/signin-expected-pubky.xml` | ported — same file, journey name and steps; iOS opens the same query through `bitkit://pubky-auth/signin` and its toasts carry the ids `PubkyAuthOtherPubkyToast` and `PubkyAuthInvalidRequestToast` |

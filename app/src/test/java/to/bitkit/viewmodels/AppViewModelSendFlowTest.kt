@@ -503,6 +503,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `recovery PIN exhaustion stays bounded without automatic wipe`() = test {
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(context.getString(R.string.security__recovery_pin_exhausted)).thenReturn("No PIN attempts left")
+        clearInvocations(toastManager)
         val access = mock<Keychain.BlockingAccess>()
         whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
             it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
@@ -517,12 +520,63 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.mainScreenEffect.test {
             assertFalse(sut.validateRecoveryPin("wrong"))
             assertEquals(RECOVERY_PIN_EXHAUSTED, attempts)
+            verify(toastManager).enqueue(check { assertEquals("No PIN attempts left", it.description) })
             assertFalse(sut.validateRecoveryPin("test-pin"))
             assertFalse(sut.validateRecoveryPin("wrong"))
+            verify(toastManager, times(3)).enqueue(check { assertEquals("No PIN attempts left", it.description) })
             runCurrent()
             expectNoEvents()
             verify(access, times(1)).upsert(eq(Keychain.Key.PIN_ATTEMPTS_REMAINING.name), any())
+            verify(access, never()).delete(any())
         }
+    }
+
+    @Test
+    fun `correct final recovery PIN survives a failed counter reset`() = test {
+        val access = mock<Keychain.BlockingAccess>()
+        whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
+            it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
+        }
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        whenever(access.load(Keychain.Key.PIN.name)).thenReturn("test-pin".toByteArray())
+        var attempts: String? = "1"
+        whenever(access.load(counter)).thenAnswer { attempts?.toByteArray() }
+        doAnswer {
+            val value = it.getArgument<ByteArray>(1).decodeToString()
+            if (value == Env.PIN_ATTEMPTS.toString() && attempts == RECOVERY_PIN_EXHAUSTED) {
+                error("failed counter reset")
+            }
+            attempts = value
+            Unit
+        }.whenever(access).upsert(eq(counter), any())
+        doAnswer {
+            attempts = null
+            Unit
+        }.whenever(access).delete(counter)
+
+        assertTrue(sut.validateRecoveryPin("test-pin"))
+        assertEquals(null, attempts)
+        verify(access).delete(counter)
+        assertTrue(sut.validateRecoveryPin("test-pin"))
+        assertEquals(Env.PIN_ATTEMPTS.toString(), attempts)
+    }
+
+    @Test
+    fun `recovery PIN refuses access when counter cleanup cannot be verified`() = test {
+        val access = mock<Keychain.BlockingAccess>()
+        whenever(keychain.accessBlocking<Boolean>(any())).thenAnswer {
+            it.getArgument<Keychain.BlockingAccess.() -> Boolean>(0).invoke(access)
+        }
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        whenever(access.load(Keychain.Key.PIN.name)).thenReturn("test-pin".toByteArray())
+        whenever(access.load(counter)).thenReturn("1".toByteArray(), RECOVERY_PIN_EXHAUSTED.toByteArray())
+        doAnswer {
+            check(it.getArgument<ByteArray>(1).decodeToString() == RECOVERY_PIN_EXHAUSTED)
+        }.whenever(access).upsert(eq(counter), any())
+
+        assertFalse(sut.validateRecoveryPin("test-pin"))
+        verify(access).delete(counter)
+        verify(access, times(2)).load(counter)
     }
 
     @Test

@@ -1011,6 +1011,8 @@
     <string name="security__pin_send_title">Enter PIN Code</string>
     <string name="security__pin_use_biometrics">Use {biometricsName}</string>
     <string name="security__recovery">Recovery</string>
+    <string name="security__recovery_pin_exhausted">No PIN attempts left. Your wallet is locked. Go back to see your recovery options.</string>
+    <string name="security__recovery_pin_last_attempt">Last attempt. Another wrong PIN will lock your wallet without resetting it.</string>
     <string name="security__recovery_text">You\'ve entered Bitkit\'s recovery mode. Here are some actions to perform when running into issues that prevent the app from fully functioning. Restart the app for a normal startup.</string>
     <string name="security__reset_button_backup">Back Up First</string>
     <string name="security__reset_button_reset">Reset Wallet</string>

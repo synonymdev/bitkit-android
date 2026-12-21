@@ -131,7 +131,31 @@ class PinAndResetTest {
         last.assertDoesNotExist()
         attempts.update { 1 }
         last.assertExists()
+        compose.onNodeWithText(compose.activity.getString(R.string.security__pin_last_attempt)).assertExists()
         remaining.assertDoesNotExist()
+    }
+
+    @Test
+    fun `wallet reset recovery warns about lockout and uses recovery validation`() {
+        whenever(app.pinAttemptsRemaining).thenReturn(MutableStateFlow(1))
+        whenever(app.canUseBiometrics).thenReturn(MutableStateFlow(false))
+        whenever(settings.isBiometricEnabled).thenReturn(MutableStateFlow(false))
+        compose.setContent {
+            AppThemeSurface {
+                AuthCheckView(
+                    appViewModel = app,
+                    settingsViewModel = settings,
+                    isBiometrySupported = false,
+                    isResetRecovery = true,
+                )
+            }
+        }
+
+        compose.onNodeWithText(compose.activity.getString(R.string.security__recovery_pin_last_attempt)).assertExists()
+        compose.onNodeWithText(compose.activity.getString(R.string.security__pin_last_attempt)).assertDoesNotExist()
+        repeat(Env.PIN_LENGTH) { compose.onNodeWithTag("N0").performClick() }
+        compose.waitForIdle()
+        verify(app).validateRecoveryPin("0000")
     }
 
     @Test

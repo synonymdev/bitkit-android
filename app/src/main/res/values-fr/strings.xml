@@ -693,6 +693,8 @@
     <string name="security__reset_confirm">Oui, Réinitialiser</string>
     <string name="security__reset_dialog_channel_migration">Vos canaux Lightning de l\'ancienne application Bitkit n\'ont pas encore fini d\'être transférés vers ce portefeuille. Leurs données restent sur cet appareil, mais une réinitialisation maintenant pourrait rendre ces fonds plus difficiles à récupérer.</string>
     <string name="security__recovery">Récupération</string>
+    <string name="security__recovery_pin_exhausted">Il ne reste aucun essai de code PIN. Votre portefeuille est verrouillé. Revenez en arrière pour voir les options de récupération.</string>
+    <string name="security__recovery_pin_last_attempt">Dernière tentative. Un autre code PIN incorrect verrouillera votre portefeuille sans le réinitialiser.</string>
     <string name="security__recovery_text">Vous êtes entré dans le mode de récupération de Bitkit. Voici quelques actions à effectuer lorsque vous rencontrez des problèmes qui empêchent l\'application de fonctionner pleinement. Redémarrez l\'application pour un démarrage normal.</string>
     <string name="security__display_seed">Afficher la phrase de récupération.</string>
     <string name="security__contact_support">Contacter le support</string>

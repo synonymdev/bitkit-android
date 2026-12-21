@@ -693,6 +693,8 @@
     <string name="security__reset_confirm">Ja, zurücksetzen</string>
     <string name="security__reset_dialog_channel_migration">Deine Lightning-Kanäle aus der vorherigen Bitkit-App wurden noch nicht vollständig in dieses Wallet übertragen. Ihre Daten bleiben auf diesem Gerät, aber wenn du jetzt zurücksetzt, kann es schwieriger werden, dieses Guthaben wiederherzustellen.</string>
     <string name="security__recovery">Wiederherstellung</string>
+    <string name="security__recovery_pin_exhausted">Keine PIN-Versuche mehr. Dein Wallet ist gesperrt. Gehe zurück, um die Wiederherstellungsoptionen zu sehen.</string>
+    <string name="security__recovery_pin_last_attempt">Letzter Versuch. Eine weitere falsche PIN sperrt dein Wallet, ohne es zurückzusetzen.</string>
     <string name="security__recovery_text">Du hast den Wiederherstellungsmodus von Bitkit betreten. Hier sind einige Aktionen, die du ausführen kannst, wenn du auf Probleme stößt, die die vollständige Funktion der App verhindern. Starte die App neu für einen normalen Start.</string>
     <string name="security__display_seed">Seed-Phrase anzeigen</string>
     <string name="security__contact_support">Support kontaktieren</string>

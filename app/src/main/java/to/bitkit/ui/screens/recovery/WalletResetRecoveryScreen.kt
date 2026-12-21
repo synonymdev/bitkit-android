@@ -82,7 +82,7 @@ fun WalletResetRecoveryScreen(
                 settingsViewModel = settingsViewModel,
                 onSuccess = onSuccess,
                 onBack = onBack,
-                onValidatePin = appViewModel::validateRecoveryPin,
+                isResetRecovery = true,
                 onClickForgotPin = onBack,
             )
         },

@@ -670,6 +670,8 @@
     <string name="security__pin_send_title">Εισαγωγή κωδικού PIN</string>
     <string name="security__pin_use_biometrics">Χρήση {biometricsName}</string>
     <string name="security__recovery">Ανάκτηση</string>
+    <string name="security__recovery_pin_exhausted">Δεν απομένουν άλλες προσπάθειες εισαγωγής PIN. Το πορτοφόλι σου κλειδώθηκε. Γύρισε πίσω για να δεις τις επιλογές ανάκτησης.</string>
+    <string name="security__recovery_pin_last_attempt">Τελευταία προσπάθεια. Αν εισαγάγεις ξανά λάθος PIN, το πορτοφόλι σου θα κλειδωθεί χωρίς να γίνει επαναφορά.</string>
     <string name="security__recovery_text">Μπήκες στη λειτουργία ανάκτησης του Bitkit. Εδώ υπάρχουν κάποιες ενέργειες για να εκτελέσεις όταν αντιμετωπίζεις προβλήματα που εμποδίζουν την πλήρη λειτουργία της εφαρμογής. Επανεκκίνησε την εφαρμογή για κανονική εκκίνηση.</string>
     <string name="security__reset_button_backup">Αντίγραφο ασφαλείας πρώτα</string>
     <string name="security__reset_button_reset">Επαναφορά πορτοφολιού</string>

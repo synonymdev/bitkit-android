@@ -49,7 +49,7 @@ fun AuthCheckView(
     requirePin: Boolean = false,
     onSuccess: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
-    onValidatePin: (suspend (String) -> Boolean)? = null,
+    isResetRecovery: Boolean = false,
     onClickForgotPin: (() -> Unit)? = null,
 ) {
     val isBiometricsEnabled by settingsViewModel.isBiometricEnabled.collectAsStateWithLifecycle()
@@ -64,7 +64,10 @@ fun AuthCheckView(
         attemptsRemaining = attemptsRemaining,
         requireBiometrics = requireBiometrics,
         requirePin = requirePin,
-        validatePin = onValidatePin ?: appViewModel::validatePin,
+        isResetRecovery = isResetRecovery,
+        validatePin = { pin ->
+            if (isResetRecovery) appViewModel.validateRecoveryPin(pin) else appViewModel.validatePin(pin)
+        },
         onSuccess = onSuccess,
         onBack = onBack,
         onClickForgotPin = onClickForgotPin ?: { appViewModel.setShowForgotPin(true) },
@@ -80,6 +83,7 @@ private fun AuthCheckViewContent(
     attemptsRemaining: Int,
     requireBiometrics: Boolean = false,
     requirePin: Boolean = false,
+    isResetRecovery: Boolean = false,
     validatePin: suspend (String) -> Boolean,
     onSuccess: (() -> Unit)? = null,
     onBack: (() -> Unit)?,
@@ -108,6 +112,7 @@ private fun AuthCheckViewContent(
             PinPad(
                 showLogo = showLogoOnPin,
                 validatePin = validatePin,
+                isResetRecovery = isResetRecovery,
                 attemptsRemaining = attemptsRemaining,
                 allowBiometrics = canUseBiometrics && isBiometricsEnabled && isBiometrySupported && !requirePin,
                 onShowBiometrics = { showBio = true },
@@ -124,6 +129,7 @@ private fun PinPad(
     showLogo: Boolean = false,
     validatePin: suspend (String) -> Boolean,
     attemptsRemaining: Int,
+    isResetRecovery: Boolean,
     allowBiometrics: Boolean,
     onShowBiometrics: () -> Unit,
     onSuccess: (() -> Unit)?,
@@ -165,8 +171,13 @@ private fun PinPad(
 
         if (attemptsRemaining in 1 until Env.PIN_ATTEMPTS) {
             if (isLastAttempt) {
+                val warning = if (isResetRecovery) {
+                    R.string.security__recovery_pin_last_attempt
+                } else {
+                    R.string.security__pin_last_attempt
+                }
                 BodyS(
-                    text = stringResource(R.string.security__pin_last_attempt),
+                    text = stringResource(warning),
                     color = Colors.Brand,
                     textAlign = TextAlign.Center,
                     modifier = Modifier

@@ -670,6 +670,8 @@
     <string name="security__pin_send_title">أدخل رمز PIN</string>
     <string name="security__pin_use_biometrics">استخدم {biometricsName}</string>
     <string name="security__recovery">الاسترداد</string>
+    <string name="security__recovery_pin_exhausted">لم تتبقَّ محاولات لإدخال رمز PIN. محفظتك مقفلة. ارجع لعرض خيارات الاسترداد.</string>
+    <string name="security__recovery_pin_last_attempt">المحاولة الأخيرة. إذا أدخلت رمز PIN خاطئًا مرة أخرى، فسيتم قفل محفظتك دون إعادة تعيينها.</string>
     <string name="security__recovery_text">دخلت وضع استرداد Bitkit. إليك بعض الإجراءات التي يمكن تنفيذها عند مواجهة مشاكل تمنع التطبيق من العمل بشكل كامل. أعد تشغيل التطبيق للبدء العادي.</string>
     <string name="security__reset_button_backup">نسخ احتياطي أولاً</string>
     <string name="security__reset_button_reset">إعادة تعيين المحفظة</string>

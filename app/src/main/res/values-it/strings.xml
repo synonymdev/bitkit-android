@@ -687,6 +687,8 @@
     <string name="security__pin_send_title">Inserisci Codice PIN</string>
     <string name="security__pin_use_biometrics">Utilizza {biometricsName}</string>
     <string name="security__recovery">Recovery</string>
+    <string name="security__recovery_pin_exhausted">Hai esaurito i tentativi per il PIN. Il wallet è bloccato. Torna indietro per vedere le opzioni di recupero.</string>
+    <string name="security__recovery_pin_last_attempt">Ultimo tentativo. Se inserisci di nuovo un PIN errato, il wallet verrà bloccato senza essere resettato.</string>
     <string name="security__recovery_text">Sei entrato nella modalità di ripristino di Bitkit. Ecco alcune azioni da eseguire quando si riscontrano problemi che impediscono il pieno funzionamento dell\'app. Riavvia l\'app per un avvio normale.</string>
     <string name="security__reset_button_backup">Esegui Prima il Backup</string>
     <string name="security__reset_button_reset">Resettare Wallet</string>

@@ -691,6 +691,8 @@
     <string name="security__pin_send_title">Introduzca su PIN</string>
     <string name="security__pin_use_biometrics">Usar {biometricsName}</string>
     <string name="security__recovery">Recuperación</string>
+    <string name="security__recovery_pin_exhausted">No quedan intentos de PIN. Su billetera está bloqueada. Vuelva atrás para ver las opciones de recuperación.</string>
+    <string name="security__recovery_pin_last_attempt">Último intento. Si vuelve a introducir un PIN erróneo, su billetera se bloqueará sin borrarse.</string>
     <string name="security__recovery_text">Has ingresado al modo de recuperación de Bitkit. Aquí tienes algunas acciones para resolver problemas que impiden que la app funcione correctamente. Reinicia la app para iniciar normalmente.</string>
     <string name="security__reset_button_backup">Respaldar primero</string>
     <string name="security__reset_button_reset">Resetear cartera</string>

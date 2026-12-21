@@ -10393,6 +10393,10 @@ class AppViewModel @Inject constructor(
         keychain.accessBlocking {
             val stored = load(Keychain.Key.PIN.name)?.decodeToString() ?: return@accessBlocking false
             val encodedAttempts = load(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)?.decodeToString()
+            if (encodedAttempts == RECOVERY_PIN_EXHAUSTED) {
+                showRecoveryPinExhausted()
+                return@accessBlocking false
+            }
             val remaining = if (encodedAttempts == null) {
                 Env.PIN_ATTEMPTS
             } else {
@@ -10401,13 +10405,38 @@ class AppViewModel @Inject constructor(
             if (remaining !in 1..Env.PIN_ATTEMPTS) return@accessBlocking false
             val next = if (remaining == 1) RECOVERY_PIN_EXHAUSTED else (remaining - 1).toString()
             upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, next.toByteArray())
-            if (stored != pin) return@accessBlocking false
-            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, Env.PIN_ATTEMPTS.toString().toByteArray())
+            if (stored != pin) {
+                if (remaining == 1) showRecoveryPinExhausted()
+                return@accessBlocking false
+            }
+            restoreRecoveryPinAttempts()
             true
         }
     }.getOrElse {
         Logger.warn("Recovery authentication is unavailable", it, context = TAG)
         false
+    }
+
+    private fun Keychain.BlockingAccess.restoreRecoveryPinAttempts() {
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        try {
+            upsert(counter, Env.PIN_ATTEMPTS.toString().toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.warn("Failed to reset recovery PIN attempts", e, context = TAG)
+            // Only after a match, a missing counter restores the full allowance without encryption.
+            delete(counter)
+            check(load(counter) == null)
+        }
+    }
+
+    private fun showRecoveryPinExhausted() {
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.common__error),
+            description = context.getString(R.string.security__recovery_pin_exhausted),
+        )
     }
 
     suspend fun validatePin(pin: String): Boolean {

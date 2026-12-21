@@ -690,6 +690,8 @@
     <string name="security__pin_send_title">Zadejte kód PIN</string>
     <string name="security__pin_use_biometrics">Použít {biometricsName}</string>
     <string name="security__recovery">Obnova</string>
+    <string name="security__recovery_pin_exhausted">Nezbývají žádné pokusy o zadání PINu. Peněženka je uzamčena. Vraťte se zpět a zobrazte možnosti obnovení.</string>
+    <string name="security__recovery_pin_last_attempt">Poslední pokus. Další nesprávný PIN peněženku uzamkne, ale neresetuje ji.</string>
     <string name="security__recovery_text">Vstoupili jste do režimu obnovy Bitkitu. Zde je několik akcí, které je třeba provést když narazíte na problémy, které brání plnému fungování aplikace. Restartujte aplikaci pro normální spuštění.</string>
     <string name="security__reset_button_backup">Nejprve zálohujte</string>
     <string name="security__reset_button_reset">Resetovat peněženku</string>
