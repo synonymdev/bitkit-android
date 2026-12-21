@@ -376,7 +376,10 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Adds contacts as 3.2.0 did: a peer an earlier delete blocked is unblocked, then kept and let connect first. */
+    /**
+     * Adds contacts the user chose: a peer an earlier delete blocked is unblocked, then kept. Being kept alone lets a
+     * peer write first, so it needs no reply grant.
+     */
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
@@ -385,27 +388,19 @@ class PaykitWalletService @Inject constructor(
                 requireStillOpen(wallet)
                 if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
                 wallet.keepPeer(peer)
-                wallet.allowConnect(peer)
             }
         }
     }
 
-    /**
-     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer
-     * kept without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
-     */
+    /** Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
             val list = wallet.allowList()
-            val denied = list.deny.map { it.toList() }.toSet()
-            val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
-            distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
-                val held = kept[peer.toList()]
-                if (held?.reply != null) return@mapNotNull null
+            val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
+            distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                 requireStillOpen(wallet)
-                if (held == null) wallet.keepPeer(peer)
-                wallet.allowConnect(peer)
+                wallet.keepPeer(peer)
                 PubkyPublicKeyFormat.fromBytes(peer)
             }
         }
@@ -415,7 +410,10 @@ class PaykitWalletService @Inject constructor(
     private fun distinctPeers(publicKeys: List<String>): List<ByteArray> =
         publicKeys.map(::peer).distinctBy { it.toList() }
 
-    /** Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. */
+    /**
+     * Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. The block comes before any
+     * reply grant a later send adds, so a deleted contact can't write again until the user adds it back.
+     */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
             removePeer(openWallet(), peer(publicKey))

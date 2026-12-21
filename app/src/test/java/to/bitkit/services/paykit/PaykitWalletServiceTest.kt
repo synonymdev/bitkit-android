@@ -459,7 +459,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `keeping contacts unblocks only a denied peer, then keeps it and lets it connect`() = test {
+    fun `keeping contacts unblocks only a denied peer, then keeps it with no reply grant`() = test {
         val list = allowList(deny = listOf(BOB_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
@@ -467,11 +467,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(wallet)
         order.verify(wallet).keepPeer(ALICE_BYTES)
-        order.verify(wallet).allowConnect(ALICE_BYTES)
         order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
-        order.verify(wallet).allowConnect(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
+        verify(wallet, never()).allowConnect(any())
+    }
+
+    @Test
+    fun `a save cut short after its unblock leaves no contact and finishes when saved again`() = test {
+        var deny = listOf(ALICE_BYTES.copyOf())
+        var peers = emptyList<AllowedPeer>()
+        var isOffline = true
+        runningWallet {
+            whenever(it.allowList()).thenAnswer { allowList(peers, deny) }
+            whenever(it.unblock(ALICE_BYTES)).thenAnswer { deny = emptyList() }
+            whenever(it.keepPeer(ALICE_BYTES)).thenAnswer {
+                if (isOffline) error("offline")
+                peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE)) }
+        assertEquals(emptyList(), sut.contacts())
+
+        isOffline = false
+        sut.keepContacts(listOf(ALICE))
+        assertEquals(listOf(ALICE), sut.contacts())
     }
 
     @Test
@@ -535,20 +556,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, carolUppercase)))
 
         verify(wallet, times(1)).keepPeer(CAROL_BYTES)
-        verify(wallet, times(1)).allowConnect(CAROL_BYTES)
+        verify(wallet, never()).allowConnect(any())
         verify(wallet, never()).keepPeer(ALICE_BYTES)
         verify(wallet, never()).keepPeer(BOB_BYTES)
     }
 
     @Test
-    fun `an import finishes a peer kept without its connect grant`() = test {
+    fun `an import leaves a peer kept without a reply grant as the contact it is`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        assertEquals(listOf(ALICE), sut.importContacts(listOf(ALICE)))
+        assertEquals(emptyList(), sut.importContacts(listOf(ALICE)))
 
-        verify(wallet).allowConnect(ALICE_BYTES)
-        verify(wallet, never()).keepPeer(ALICE_BYTES)
+        verify(wallet, never()).keepPeer(any())
+        verify(wallet, never()).allowConnect(any())
     }
 
     @Test
