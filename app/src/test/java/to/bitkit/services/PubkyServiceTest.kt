@@ -5,7 +5,7 @@ import com.synonym.bitkitcore.PubkyClientConfig
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
@@ -35,6 +35,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class PubkyServiceTest : BaseUnitTest() {
     companion object {
@@ -181,14 +182,15 @@ class PubkyServiceTest : BaseUnitTest() {
     @Test
     fun `a sign-out whose caller stops waiting ends there and keeps the session`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
-        val hang: suspend () -> Unit = { awaitCancellation() }
+        // Ends by itself, so a sign-out that outlives its caller fails the test instead of hanging it.
+        val slow: suspend () -> Unit = { delay(2.seconds) }
 
         // On the real queue, whose own job ignores that the caller gave up.
         val result = ServiceQueue.PUBKY.background {
             @Suppress("UNCHECKED_CAST")
             mockCoreFunctions {
                 if (it.method.name != REVOKE) return@mockCoreFunctions null
-                hang.startCoroutineUninterceptedOrReturn((it as Invocation).rawArguments.last() as Continuation<Unit>)
+                slow.startCoroutineUninterceptedOrReturn((it as Invocation).rawArguments.last() as Continuation<Unit>)
             }.use { withTimeoutOrNull(100.milliseconds) { sut.signOut() } }
         }
 
