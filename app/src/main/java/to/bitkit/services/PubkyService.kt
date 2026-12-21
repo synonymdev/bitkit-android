@@ -177,8 +177,8 @@ class PubkyService @Inject constructor(
 
     fun currentPublicKey(): String? = session?.publicKey
 
-    /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
-    suspend fun signOut(): Unit = pubkyCall {
+    /** Revokes the session, then forgets it. A failed or cancelled revocation keeps it, so a retry revokes it. */
+    suspend fun signOut(): Unit = cancellableCall {
         session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
         clearSessionAccess()
     }
@@ -187,7 +187,7 @@ class PubkyService @Inject constructor(
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
      * keep paying them, and no Bitkit since reads or removes them.
      */
-    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = pubkyCall {
+    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = cancellableCall {
         deleteLegacyPaymentEndpoints(expectedIdentity, requireSessionFor(expectedIdentity))
     }
 
@@ -373,18 +373,18 @@ class PubkyService @Inject constructor(
 
     // region File operations
 
-    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellablePublicRead {
+    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellableCall {
         fetchPubkyFileBounded(uri, maxBytes) ?: throw PubkyFileNotFoundError()
     }
 
     suspend fun listPublicDirectoryPage(uri: String, cursor: String?, limit: UShort): List<String> =
-        cancellablePublicRead { listPubkyDirectoryPage(uri, cursor, limit) }
+        cancellableCall { listPubkyDirectoryPage(uri, cursor, limit) }
 
     // endregion
 
     // region Profile
 
-    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellablePublicRead {
+    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellableCall {
         fetchPubkyProfileWithRevision(publicKey, ownSessionSecret(publicKey))
     }
 
@@ -404,7 +404,7 @@ class PubkyService @Inject constructor(
         pubkyCall { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
 
     /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
-    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellablePublicRead {
+    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellableCall {
         val bytes = when (val secret = ownSessionSecret(publicKey)) {
             null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES)
             else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES)
@@ -428,7 +428,7 @@ class PubkyService @Inject constructor(
         }
     }
 
-    suspend fun getContacts(publicKey: String): List<String> = cancellablePublicRead {
+    suspend fun getContacts(publicKey: String): List<String> = cancellableCall {
         fetchPubkyFollows(publicKey, FOLLOWS_MAX_ENTRIES, ownSessionSecret(publicKey))
     }
 
@@ -507,7 +507,8 @@ class PubkyService @Inject constructor(
     private fun requireSessionFor(expectedIdentity: String): String =
         ownSessionSecret(expectedIdentity) ?: throw PubkyProfileIdentityChangedError()
 
-    private suspend fun <T> cancellablePublicRead(block: suspend CoroutineScope.() -> T): T =
+    /** Ends with its caller, where [pubkyCall] runs on: for reads, and for writes a caller may give up on. */
+    private suspend fun <T> cancellableCall(block: suspend CoroutineScope.() -> T): T =
         pubkyCall(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
 
     private suspend fun <T> pubkyCall(

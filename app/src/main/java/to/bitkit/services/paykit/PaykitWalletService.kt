@@ -19,6 +19,7 @@ import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -343,28 +344,26 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // The generation moves at the call, so even a stop cancelled before it runs ends a start in flight. The rest runs
-    // on the IO dispatcher, as the keychain, store and Keystore calls under it block.
+    // The generation moves at the call, so a start in flight ends. The rest runs in this service's own scope: a caller
+    // that is cancelled or stops waiting leaves it to finish, so the store's writer is released and a later start
+    // waits for it.
     private suspend fun <T> stop(block: suspend () -> T): T {
         generation.incrementAndGet()
-        return withContext(ioDispatcher) { mutex.withLock { block() } }
+        return scope.async { mutex.withLock { block() } }.await()
     }
 
     private suspend fun shutdownLocked() {
-        // A cancelled caller still closes the wallet it cleared, so its store's writer is released.
-        withContext(NonCancellable) {
-            val feed = feedJob
-            feedJob = null
-            feed?.cancel()
-            val wallet = nativeWallet
-            nativeWallet = null
-            if (wallet != null) {
-                runSuspendCatching { wallet.shutdown() }
-                    .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
-            }
-            // A wipe deletes the store next, so the feed must have stopped using it.
-            feed?.join()
+        val feed = feedJob
+        feedJob = null
+        feed?.cancel()
+        val wallet = nativeWallet
+        nativeWallet = null
+        if (wallet != null) {
+            runSuspendCatching { wallet.shutdown() }
+                .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
+        // A wipe deletes the store next, so the feed must have stopped using it.
+        feed?.join()
     }
 
     private fun ownSecretKeyHex(): String? = runCatching {

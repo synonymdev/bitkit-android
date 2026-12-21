@@ -173,8 +173,8 @@ class PubkyRepo @Inject constructor(
         /** Delay after a deferred restore before another attempt may begin. */
         private val DEFERRED_RESTORE_INTERVAL = 5.seconds
 
-        /** Longest a sign-out waits for the homeserver before it ends on this phone alone. */
-        private val REMOTE_SIGN_OUT_TIMEOUT = 15.seconds
+        /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
+        private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
 
         // pubky.app profile limits (pubky-app-specs), applied to a profile written without a base.
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
@@ -1909,21 +1909,21 @@ class PubkyRepo @Inject constructor(
 
     // region Sign out
 
-    /** Always ends on this phone: what the homeserver doesn't take in time stays undone there. */
+    /** Always ends on this phone: what the network doesn't take in time stays undone there. */
     suspend fun signOut(): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
         withInitializedLock {
             val publicKey = _publicKey.value
             runSuspendCatching {
                 tearingDown {
-                    // Before the session it writes through is revoked.
-                    runSuspendCatching { paykitWalletService.shutdown() }
-                        .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
-                    withTimeoutOrNull(REMOTE_SIGN_OUT_TIMEOUT) { signOutRemotely(publicKey) }
-                        ?: Logger.warn("Signed out before the homeserver answered", context = TAG)
+                    withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
+                        // Before the session it writes through is revoked. A slow stop finishes by itself.
+                        stopPaykitWallet()
+                        signOutRemotely(publicKey)
+                    } ?: Logger.warn("Signed out before the network finished", context = TAG)
                     // Forgets a session the homeserver didn't revoke, too.
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to forget Pubky session access", it, context = TAG) }
-                    clearLocalState()
+                    clearLocalState(isPaykitWalletStopped = true)
                 }
             }
         }
@@ -2138,9 +2138,9 @@ class PubkyRepo @Inject constructor(
             .onFailure { Logger.error("Failed to stop the Paykit wallet", it, context = TAG) }
     }
 
-    private suspend fun clearLocalState() = withContext(ioDispatcher) {
+    private suspend fun clearLocalState(isPaykitWalletStopped: Boolean = false) = withContext(ioDispatcher) {
         tearingDown {
-            stopPaykitWallet()
+            if (!isPaykitWalletStopped) stopPaykitWallet()
             // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
             deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }

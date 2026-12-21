@@ -5,9 +5,12 @@ import com.synonym.bitkitcore.PubkyClientConfig
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
+import org.mockito.invocation.Invocation
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
@@ -24,11 +27,14 @@ import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 class PubkyServiceTest : BaseUnitTest() {
     companion object {
@@ -170,6 +176,26 @@ class PubkyServiceTest : BaseUnitTest() {
         assertEquals(3, listings)
         // The repeated page is not listed again, so its endpoint is deleted once.
         assertEquals(listOf("/pub/paykit/v0/onchain"), deleted)
+    }
+
+    @Test
+    fun `a sign-out whose caller stops waiting ends there and keeps the session`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
+        val hang: suspend () -> Unit = { awaitCancellation() }
+
+        // On the real queue, whose own job ignores that the caller gave up.
+        val result = ServiceQueue.PUBKY.background {
+            @Suppress("UNCHECKED_CAST")
+            mockCoreFunctions {
+                if (it.method.name != REVOKE) return@mockCoreFunctions null
+                hang.startCoroutineUninterceptedOrReturn((it as Invocation).rawArguments.last() as Continuation<Unit>)
+            }.use { withTimeoutOrNull(100.milliseconds) { sut.signOut() } }
+        }
+
+        assertNull(result)
+        // Nothing of the abandoned call runs later, when another identity may be signed in.
+        assertEquals("session-secret", sut.sessionSecret(PUBLIC_KEY))
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
     }
 
     @Test

@@ -39,6 +39,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Before
@@ -1206,9 +1207,8 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(pubkyStore) { reset() }
         val order = inOrder(paykitWalletService, pubkyService)
-        order.verify(paykitWalletService).shutdown()
-        order.verify(pubkyService).signOut()
         order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).signOut()
     }
 
     @Test
@@ -1271,21 +1271,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut ends on this phone whatever the homeserver does`() = test {
-        val cases = listOf<Pair<String, suspend () -> Unit>>(
-            "refuses" to { throw TestAppError("offline") },
-            "never answers" to { awaitCancellation() },
+    fun `signOut ends on this phone within seconds whatever the network does`() = test {
+        val cases = listOf<Triple<String, suspend () -> Unit, suspend () -> Unit>>(
+            Triple("homeserver refuses", { throw TestAppError("offline") }, {}),
+            Triple("homeserver never answers", { awaitCancellation() }, {}),
+            Triple("wallet never stops", {}, { awaitCancellation() }),
         )
-        cases.forEachCase({ it.first }) { (case, answer) ->
+        cases.forEachCase({ it.first }) { (case, answer, stopWallet) ->
             resetForCase()
             clearInvocations(paykitWalletService)
             authenticateForTesting(publicKey = VALID_SELF_KEY)
+            whenever(paykitWalletService.signOut()).doSuspendableAnswer { stopWallet() }
+            val startedAt = currentTime
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
             whenever(pubkyService.signOut()).doSuspendableAnswer { answer() }
 
             val result = sut.signOut()
 
             assertTrue(result.isSuccess, case)
+            assertTrue(currentTime - startedAt <= 5_000, case)
             assertNull(sut.publicKey.value, case)
             assertNull(sut.signIn.value, case)
             verifyBlocking(pubkyService) { clearSessionAccess() }

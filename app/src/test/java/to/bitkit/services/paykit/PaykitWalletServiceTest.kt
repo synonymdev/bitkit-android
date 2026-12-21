@@ -220,14 +220,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a shutdown cancelled while the wallet closes still closes it`() = test {
-        var isClosed = false
         val closing = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
         val wallet = mock<NativeWallet>()
         whenever(wallet.shutdown()).doSuspendableAnswer {
             closing.complete(Unit)
             release.await()
-            isClosed = true
+            closed.complete(Unit)
+            Unit
         }
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
@@ -235,11 +236,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val shutdown = launch { sut.shutdown() }
         closing.await()
-        shutdown.cancel()
-        release.complete(Unit)
-        shutdown.join()
+        shutdown.cancelAndJoin()
+        assertFalse(closed.isCompleted)
 
-        assertTrue(isClosed)
+        release.complete(Unit)
+        closed.await()
         assertNull(sut.nativeWallet)
     }
 
