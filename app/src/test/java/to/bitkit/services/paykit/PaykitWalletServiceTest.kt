@@ -452,6 +452,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             on { events } doReturn emptyList()
         }
         whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
 
