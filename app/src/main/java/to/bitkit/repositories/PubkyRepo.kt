@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.PubkyCachedProfile
@@ -171,6 +172,9 @@ class PubkyRepo @Inject constructor(
 
         /** Delay after a deferred restore before another attempt may begin. */
         private val DEFERRED_RESTORE_INTERVAL = 5.seconds
+
+        /** Longest a sign-out waits for the homeserver before it ends on this phone alone. */
+        private val REMOTE_SIGN_OUT_TIMEOUT = 15.seconds
 
         // pubky.app profile limits (pubky-app-specs), applied to a profile written without a base.
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
@@ -1905,29 +1909,36 @@ class PubkyRepo @Inject constructor(
 
     // region Sign out
 
+    /** Always ends on this phone: what the homeserver doesn't take in time stays undone there. */
     suspend fun signOut(): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
         withInitializedLock {
             val publicKey = _publicKey.value
-            tearingDown {
-                // Before the session it writes through is revoked.
-                runSuspendCatching { paykitWalletService.shutdown() }
-                    .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
-                // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled
-                // back adoption or creation never does, as the identity may still be live on another device. A failed
-                // removal stays unrecorded, and the store reset keeps that record, so the next launch retries it.
-                publicKey?.let { key ->
-                    runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
-                        .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
+            runSuspendCatching {
+                tearingDown {
+                    // Before the session it writes through is revoked.
+                    runSuspendCatching { paykitWalletService.shutdown() }
+                        .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
+                    withTimeoutOrNull(REMOTE_SIGN_OUT_TIMEOUT) { signOutRemotely(publicKey) }
+                        ?: Logger.warn("Signed out before the homeserver answered", context = TAG)
+                    // Forgets a session the homeserver didn't revoke, too.
+                    runSuspendCatching { pubkyService.clearSessionAccess() }
+                        .onFailure { Logger.warn("Failed to forget Pubky session access", it, context = TAG) }
+                    clearLocalState()
                 }
-                val result = runSuspendCatching {
-                    pubkyService.signOut()
-                }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
-                // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet
-                // starts again, as long as its session is still there.
-                if (result.isSuccess) clearLocalState() else resumeAfterFailedSignOut(publicKey)
-                result
             }
         }
+    }
+
+    private suspend fun signOutRemotely(publicKey: String?) {
+        // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled back adoption
+        // or creation never does, as the identity may still be live on another device. A failed removal stays
+        // unrecorded, and the store reset keeps that record, so the next launch retries it.
+        publicKey?.let { key ->
+            runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
+                .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
+        }
+        runSuspendCatching { pubkyService.signOut() }
+            .onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
     }
 
     suspend fun forgetUnrestoredIdentity(): Result<Boolean> = withContext(NonCancellable + ioDispatcher) {
@@ -2090,13 +2101,6 @@ class PubkyRepo @Inject constructor(
         val generation = signInGeneration.incrementAndGet()
         _signIn.update { next?.let { PubkySignIn(it, generation) } }
         if (publishesKey) _publicKey.update { next }
-    }
-
-    private suspend fun resumeAfterFailedSignOut(publicKey: String?) {
-        publicKey ?: return
-        val hasSession = runSuspendCatching { pubkyService.currentPublicKey()?.ensurePubkyPrefix() == publicKey }
-            .getOrDefault(false)
-        if (hasSession) moveSignIn(publicKey, publishesKey = true) else clearLocalState()
     }
 
     private fun continueSignIn(publicKey: String) {

@@ -1271,34 +1271,39 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut keeps the identity and its Paykit wallet when the revocation fails`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val before = sut.signIn.value
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
+    fun `signOut ends on this phone whatever the homeserver does`() = test {
+        val cases = listOf<Pair<String, suspend () -> Unit>>(
+            "refuses" to { throw TestAppError("offline") },
+            "never answers" to { awaitCancellation() },
+        )
+        cases.forEachCase({ it.first }) { (case, answer) ->
+            resetForCase()
+            clearInvocations(paykitWalletService)
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
+            whenever(pubkyService.signOut()).doSuspendableAnswer { answer() }
 
-        val result = sut.signOut()
+            val result = sut.signOut()
 
-        assertTrue(result.isFailure)
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { shutdown() }
-        verifyBlocking(paykitWalletService, never()) { signOut() }
-        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        // Still signed in, under a new sign-in, so its wallet starts again.
-        assertNotEquals(before, sut.signIn.value)
-        assertEquals(VALID_SELF_KEY, sut.signIn.value?.publicKey)
+            assertTrue(result.isSuccess, case)
+            assertNull(sut.publicKey.value, case)
+            assertNull(sut.signIn.value, case)
+            verifyBlocking(pubkyService) { clearSessionAccess() }
+            verifyBlocking(paykitWalletService) { signOut() }
+            verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        }
     }
 
     @Test
-    fun `signOut signs out locally when a failed revocation still took the session`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("keychain") }
-        whenever(pubkyService.currentPublicKey()).thenReturn(null)
+    fun `forgetUnrestoredIdentity needs no homeserver`() = test {
+        whenever(pubkyService.signOut()).doSuspendableAnswer { awaitCancellation() }
+        whenever { pubkyService.removeLegacyPaymentEndpoints(any()) }.doSuspendableAnswer { awaitCancellation() }
 
-        assertTrue(sut.signOut().isFailure)
+        assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
 
-        assertNull(sut.signIn.value)
-        assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { signOut() }
+        verifyBlocking(pubkyService) { clearSessionAccess() }
+        verifyBlocking(pubkyService, never()) { signOut() }
+        verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
     @Test
