@@ -267,6 +267,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment still open at a sign-out resumes once the same identity is back`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallets = List(2) { mock<NativeWallet>() }
+        wallets.forEach {
+            stubReads(it, ArrayDeque(listOf(report())))
+            whenever(it.resumePayments()).thenReturn(emptyList())
+        }
+
+        service.runWallet(wallets.first())
+        advanceTimeBy(1.seconds)
+        service.signOut()
+
+        // The payment's record is in the store, which only the kept enrollment opens again.
+        verify(store, never()).delete()
+        verifyBlocking(keychain, never()) { delete(any()) }
+        service.runWallet(wallets.last())
+        advanceTimeBy(1.seconds)
+        verifyBlocking(wallets.last()) { resumePayments() }
+    }
+
+    @Test
     fun `a wipe stops the wallet and deletes its store`() = test {
         val wallet = runningWallet()
 
