@@ -327,7 +327,9 @@ class PaykitSpendingOnchainTest {
             whenever(swaps.isHoldPaymentFailed(HOLD_HASH)).thenReturn(false, true)
 
             assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+            verify(swaps, never()).dropFailedSwap(any())
             assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+            verify(swaps).dropFailedSwap(SWAP_ID)
         }
 
     @Test
@@ -338,6 +340,7 @@ class PaykitSpendingOnchainTest {
         whenever(swaps.isHoldPaymentFailed(HOLD_HASH)).thenReturn(true)
 
         assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+        verify(swaps, never()).dropFailedSwap(any())
     }
 
     @Test
