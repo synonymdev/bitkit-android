@@ -4720,7 +4720,7 @@ class PubkyRepoTest : BaseUnitTest() {
         openWallet()
         advanceUntilIdle()
 
-        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
         assertTrue(store().ringContacts.isEmpty())
         assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().contactProfileOverrides.mapValues { it.value.name })
         assertEquals(listOf("Alice", "Robert"), sut.contacts.value.map { it.name })
@@ -4729,7 +4729,9 @@ class PubkyRepoTest : BaseUnitTest() {
         advanceUntilIdle()
         openWallet()
         advanceUntilIdle()
-        verify(paykitWalletService, times(1)).keepContacts(any())
+        verify(paykitWalletService, times(1)).importContacts(any())
+        // Keeping a contact as the user's own choice lifts a block; the move must not.
+        verify(paykitWalletService, never()).keepContacts(any())
     }
 
     @Test
@@ -4739,9 +4741,10 @@ class PubkyRepoTest : BaseUnitTest() {
         stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
         val kept = CompletableDeferred<Unit>()
         var allowList = emptyList<String>()
-        whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer {
+        whenever(paykitWalletService.importContacts(any())).doSuspendableAnswer {
             kept.await()
             allowList = listOf(VALID_CONTACT_KEY_A)
+            allowList
         }
         whenever(paykitWalletService.contacts()).doSuspendableAnswer { allowList }
 
@@ -4772,20 +4775,54 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contacts the wallet failed to take stay kept for its next open`() = test {
+    fun `contacts the wallet failed to take stay kept and move with a later contact load`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(paykitWalletService.keepContacts(any())).thenAnswer { throw TestAppError("Storage unavailable") }
+        var allowList = emptyList<String>()
+        var isOffline = true
+        whenever(paykitWalletService.importContacts(any())).thenAnswer {
+            if (isOffline) throw TestAppError("offline")
+            allowList = listOf(VALID_CONTACT_KEY_A)
+            allowList
+        }
+        whenever(paykitWalletService.contacts()).thenAnswer { allowList }
 
         openWallet()
         advanceUntilIdle()
 
         assertEquals(listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")), store().ringContacts[VALID_SELF_KEY])
         assertTrue(store().contactProfileOverrides.isEmpty())
+
+        isOffline = false
+        sut.loadContacts()
+
+        assertTrue(store().ringContacts.isEmpty())
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
     }
 
     @Test
-    fun `ring contacts restored while the wallet takes the kept ones stay for its next open`() = test {
+    fun `contacts a restore brings while the wallet is open move with the next contact load`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var allowList = emptyList<String>()
+        whenever(paykitWalletService.importContacts(any())).thenAnswer {
+            allowList = it.getArgument(0)
+            allowList
+        }
+        whenever(paykitWalletService.contacts()).thenAnswer { allowList }
+        openWallet()
+        advanceUntilIdle()
+        val backup = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_B, "Bob")))
+        assertTrue(sut.restoreRingContacts(backup).isSuccess)
+
+        sut.loadContacts()
+
+        assertTrue(store().ringContacts.isEmpty())
+        assertEquals(listOf(VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
+    fun `ring contacts restored while the wallet takes the kept ones stay for the next load`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val lookupStarted = CompletableDeferred<Unit>()
@@ -4803,7 +4840,7 @@ class PubkyRepoTest : BaseUnitTest() {
         finishLookup.complete(Unit)
         advanceUntilIdle()
 
-        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A))
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
         assertEquals(listOf(RingContact(VALID_CONTACT_KEY_B, "Bob")), store().ringContacts[VALID_SELF_KEY])
     }
 

@@ -248,6 +248,7 @@ class PubkyRepo @Inject constructor(
 
     // An edit and a removal of contacts run one at a time, so an edit never writes back a removed contact's override.
     private val contactWriteMutex = Mutex()
+    private val ringContactsMoveMutex = Mutex()
     private var contactsRevision = 0L
     private val sessionContactProfiles = mutableMapOf<String, SessionContactProfile>()
     private var sessionContactProfilesOwner: String? = null
@@ -1950,11 +1951,12 @@ class PubkyRepo @Inject constructor(
     /**
      * Moves the contacts Bitkit kept for the signed-in identity, while it was a Ring identity the wallet could not
      * enroll, onto the open wallet's allow list, then drops them from the store in one write checked against the
-     * sign-in. A failure keeps them for the next open; keeping a contact again is harmless, so a retry is safe. A kept
-     * name becomes the contact's override only where the contact has neither an override nor a profile.
+     * sign-in. One the user blocked stays blocked. A failure keeps them for the next load of the contacts, which skips
+     * those already moved. A kept name becomes the contact's override only where the contact has neither an override
+     * nor a profile.
      */
-    private suspend fun moveRingContactsToWallet() {
-        val signIn = currentSignIn() ?: return
+    private suspend fun moveRingContactsToWallet() = ringContactsMoveMutex.withLock {
+        val signIn = currentSignIn() ?: return@withLock
         val key = ringKey(signIn.publicKey)
         runSuspendCatching {
             withContext(ioDispatcher) {
@@ -1964,10 +1966,10 @@ class PubkyRepo @Inject constructor(
                     .associate { it.publicKey to PubkyProfileData(name = it.name, bio = "") }
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
-                    paykitWalletService.keepContacts(contacts.map { it.publicKey })
+                    paykitWalletService.importContacts(contacts.map { it.publicKey })
                     val moved = contacts.mapTo(mutableSetOf()) { it.publicKey }
                     updateStoreWhile(signIn) { data ->
-                        // Contacts a restore kept for the identity meanwhile stay for the next open.
+                        // Contacts a restore kept for the identity meanwhile stay for the next load.
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
                         data.copy(
                             ownerPublicKey = signIn.publicKey,
@@ -2058,12 +2060,14 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Readies the wallet as [awaitContactsAvailable] does, then waits while the open wallet still moves Ring contacts
-     * onto its allow list and reads its contacts, so [contacts] holds them once it returns.
+     * onto its allow list and reads its contacts, so [contacts] holds them once it returns. Ring contacts still left,
+     * as after a failed move or a restore while the wallet was open, move here.
      */
     suspend fun awaitContactsRead() {
         awaitContactsAvailable()
         combine(paykitWalletService.openToken, contactsReadOpen) { open, read -> open == 0L || open == read }
             .first { it }
+        if (isWalletOpen()) moveRingContactsToWallet()
     }
 
     private suspend fun loadContactRecords(): Boolean {
