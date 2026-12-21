@@ -1107,14 +1107,24 @@ class BackupRepo @Inject constructor(
         }
     }
 
-    // A device that ran Paykit v0.1 holds the v0.1 fields only in its last upload: keep them before replacing it.
+    // A device that ran Paykit v0.1 holds the v0.1 fields only in its last upload: keep them before replacing it. Its
+    // USDT request payments are on the phone too, where one may be newer than that upload.
     private suspend fun captureStoredPaykitLegacyBackup() {
         if (paykitLegacyBackupStore.load() != null) return
         val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
         // A wipe or restore that began during the fetch keeps the old wallet's fields out of the keychain.
         if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
-        val parsed = stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
-        paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
+        val uploaded = PaykitLegacyBackup.from(
+            stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) },
+        )
+        val local = keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)
+        // An entry this build can't read must not hold up every wallet backup.
+        val legacy = local?.let { payments ->
+            runCatching { uploaded.withUsdtPayments(payments) }
+                .onFailure { Logger.warn("Failed to read the Paykit v0.1 USDT payments", it, context = TAG) }
+                .getOrNull()
+        } ?: uploaded
+        paykitLegacyBackupStore.save(legacy)
     }
 
     // A reservation that changes while the snapshot is taken makes it take another, as master did.

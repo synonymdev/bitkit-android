@@ -2781,6 +2781,56 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first wallet backup carries a v0 1 USDT receipt that only this phone held`() = test {
+        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = usdtState(receipt("uploaded"))))
+        stubLegacyUsdtPayments("""{"attempts":[],"receipts":[${localReceipt("local")}]}""")
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        assertEquals(usdtState(receipt("uploaded"), receipt("local")), uploadedPaymentState()?.usdt)
+    }
+
+    @Test
+    fun `unreadable v0 1 USDT payments on this phone do not hold up the wallet backup`() = test {
+        val uploaded = PaykitPaymentStateBackup(usdt = usdtState(receipt("uploaded")))
+        stubWalletBackup(paykitPaymentState = uploaded)
+        stubLegacyUsdtPayments("""{"receipts":[{"wallet":"w"}]}""")
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        assertEquals(uploaded, uploadedPaymentState())
+    }
+
+    private suspend fun stubLegacyUsdtPayments(local: String) {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)).thenReturn(local)
+        var stored: PaykitLegacyBackup? = null
+        whenever(paykitLegacyBackupStore.load()).thenAnswer { stored }
+        whenever { paykitLegacyBackupStore.save(any()) }.doSuspendableAnswer {
+            stored = it.getArgument(0)
+            Unit
+        }
+    }
+
+    private suspend fun uploadedPaymentState(): PaykitPaymentStateBackup? {
+        val data = argumentCaptor<ByteArray>()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), data.capture())
+        return json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString()).paykitPaymentState
+    }
+
+    private fun usdtState(vararg receipts: String) =
+        json.parseToJsonElement("""{"attempts":[],"receipts":[${receipts.joinToString(",")}]}""")
+
+    /** A receipt as the 3.2 wallet backup writes it. */
+    private fun receipt(id: String) = receiptJson(id, """"amountAtomic":42""")
+
+    /** A receipt as 3.2 keeps it on the phone. */
+    private fun localReceipt(id: String) = receiptJson(id, """"amount":{"asset":"USDT","atomic":42}""")
+
+    private fun receiptJson(id: String, amount: String) =
+        """{"wallet":"w","identity":"i","requestId":{"paymentId":"$id"},"paymentId":"$id","proofEventId":"e",""" +
+            """"verified":true,"transferId":"t","receivedAtMillis":1,"underpaid":false,"afterExpiry":false,$amount}"""
+
+    @Test
     fun `restore initializes storage before metadata and retains recovery guards on setup failure`() = test {
         stubPublicAddressRestore("bcrt1qpublic")
         whenever { vssBackupClient.setup() }.thenReturn(
