@@ -1,11 +1,14 @@
 package to.bitkit.nearby
 
 import com.synonym.bitkitcore.validateBitcoinAddress
+import to.bitkit.async.ServiceQueue
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.hasRequiredParam
 import to.bitkit.utils.NetworkValidationHelper
+import com.synonym.bitkitcore.decode as decodeWithCore
 
 private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 private val BECH32_GENERATOR = intArrayOf(0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
@@ -68,8 +71,8 @@ private fun hasPayableAddress(uri: String): Boolean {
  * since accepting it would close the scanner on an error, and a `bitcoin:` URI whose Lightning request is not a
  * BOLT11 invoice, since decoding an LNURL there would contact a server no one chose. A URI without an address and
  * with a segwit fallback (`bc`, `tb`, `bcrt`) is refused too, since its address is not checked against the network
- * here. bitkit-core checks the amount of a URI without an address against its invoice, so one that differs passes
- * here and is refused with an error when it is decoded.
+ * here. What else bitkit-core refuses, such as a repeated `label` or an amount the invoice does not state, is left to
+ * [payableNearbyRequest].
  */
 fun isNearbyPaymentRequest(request: String): Boolean {
     val trimmed = request.trim()
@@ -121,3 +124,16 @@ private val SEGWIT_FALLBACK_KEYS = listOf("bc", "tb", "bcrt")
 
 /** The payment request to hand to the scanner for [request] read over Bluetooth, or null when it is refused. */
 fun nearbyPaymentRequest(request: String): String? = request.trim().takeIf(::isNearbyPaymentRequest)
+
+/**
+ * [nearbyPaymentRequest], and null too when [decode] refuses it, since handing it over closes the scanner. The filter
+ * leaves only what bitkit-core decodes locally. A USDT `ethereum:` request is not decoded, since the app parses it.
+ */
+suspend fun payableNearbyRequest(
+    request: String,
+    decode: suspend (String) -> Unit = { uri -> ServiceQueue.CORE.background { decodeWithCore(uri) } },
+): String? {
+    val payment = nearbyPaymentRequest(request) ?: return null
+    if (payment.startsWith("ethereum:", ignoreCase = true)) return payment
+    return payment.takeIf { runSuspendCatching { decode(it) }.isSuccess }
+}

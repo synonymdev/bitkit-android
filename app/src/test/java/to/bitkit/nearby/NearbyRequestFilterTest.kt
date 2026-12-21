@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.bitkitcore.validateBitcoinAddress
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,5 +169,22 @@ class NearbyRequestFilterTest {
     fun `hands over the payment request unchanged`() {
         assertEquals(PosNfcFixtures.BIP321_URI, nearbyPaymentRequest(PosNfcFixtures.BIP321_URI))
         assertEquals("bitcoin:$address", nearbyPaymentRequest(" bitcoin:$address "))
+    }
+
+    @Test
+    fun `takes a request only when the decoder reads it`() = runTest {
+        val request = "bitcoin:?lightning=$invoice&label=a&label=b"
+        assertEquals(request, payableNearbyRequest(" $request ") { })
+        assertNull(payableNearbyRequest(request) { error("Repeated label") })
+        assertNull(payableNearbyRequest("lightning:$invoice") { error("Invalid invoice") })
+    }
+
+    @Test
+    fun `does not decode a request the filter refuses or a usdt request`() = runTest {
+        var decoded = 0
+        assertNull(payableNearbyRequest("bitcoin:?lightning=lnurl1dp68gurn8ghj7") { decoded++ })
+        val usdt = "ethereum:0xabc@42161/transfer?address=0xdef"
+        assertEquals(usdt, payableNearbyRequest(usdt) { decoded++ })
+        assertEquals(0, decoded)
     }
 }
