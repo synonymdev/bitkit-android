@@ -180,6 +180,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -3879,6 +3880,12 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            showHardwareOnchainOnlyValidationError()
+            return@withContext
+        }
+
         val scanResult = runSuspendCatching {
             val request = input.removeLightningSchemes()
             check(!isRefusedScan(request)) { "Refused request the decoder reads through its LNURL fallback" }
@@ -6173,6 +6180,12 @@ class AppViewModel @Inject constructor(
                 }
                 return@withContext
             }
+        }
+
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            rejectHardwarePaymentTarget()
+            return@withContext
         }
 
         val scan = runSuspendCatching {

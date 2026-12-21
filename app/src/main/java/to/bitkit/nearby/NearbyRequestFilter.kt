@@ -3,6 +3,7 @@ package to.bitkit.nearby
 import com.synonym.bitkitcore.validateBitcoinAddress
 import to.bitkit.env.Env
 import to.bitkit.models.toLdkNetwork
+import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.hasRequiredParam
 import to.bitkit.utils.NetworkValidationHelper
 
@@ -91,6 +92,18 @@ fun isNearbyPaymentRequest(request: String): Boolean {
 
         else -> false
     }
+}
+
+/**
+ * Whether [uri], as the decoder receives it, is a `bitcoin:` URI without an address whose Lightning request, the first
+ * non-empty `lightning` value as bitkit-core reads it, is missing or not a BOLT11 invoice. The decoder would resolve an
+ * LNURL there over the network. A URI with a segwit fallback (`bc`, `tb`, `bcrt`) does not count: the decoder reads it
+ * as that address, locally.
+ */
+fun isAddresslessWithoutInvoice(uri: String): Boolean {
+    val request = decoderInput(uri).lowercase()
+    if (!request.startsWith(BITCOIN_WITHOUT_ADDRESS) || hasSegwitFallback(request)) return false
+    return lightningParams(request).firstOrNull { it.isNotEmpty() }?.let(::isBolt11Invoice) != true
 }
 
 private fun lightningParams(uri: String): List<String> = queryParams(uri)

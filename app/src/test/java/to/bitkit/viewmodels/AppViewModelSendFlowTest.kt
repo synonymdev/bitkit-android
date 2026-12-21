@@ -9168,6 +9168,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `hardware send refuses an lnurl without an address before decoding it`() = test {
+        whenever(context.getString(R.string.hardware__send_onchain_only_title)).thenReturn("On-chain only")
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager, coreService)
+        val inputs = listOf(
+            "bitcoin:?lightning=lnurl1dp68gurn8ghj7",
+            "BITCOIN:?AMOUNT=0.00002&LIGHTNING=LNURL1DP68GURN8GHJ7",
+        )
+
+        inputs.forEach { input ->
+            sut.onScanResult(input)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.AddressChange(input))
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+            assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        }
+
+        verify(coreService, never()).decode(any())
+        verify(toastManager, times(inputs.size * 2)).enqueue(check { assertEquals("On-chain only", it.title) })
+    }
+
+    @Test
     fun `hardware send rejects pasted non-onchain payment requests`() = test {
         val scans = nonOnchainPaymentScans()
         whenever(context.getString(R.string.hardware__send_onchain_only_title)).thenReturn("On-chain only")

@@ -151,6 +151,20 @@ class NearbyRequestFilterTest {
     }
 
     @Test
+    fun `finds a uri without an address or an invoice`() {
+        assertTrue(isAddresslessWithoutInvoice("bitcoin:?lightning=lnurl1dp68gurn8ghj7"))
+        assertTrue(isAddresslessWithoutInvoice("BITCOIN:?LIGHTNING=LNURL1DP68GURN8GHJ7&lightning=$invoice"))
+        assertTrue(isAddresslessWithoutInvoice("lightning:bitcoin:?lightning=alice@example.com"))
+        assertTrue(isAddresslessWithoutInvoice("bitcoin:?amount=0.001"))
+
+        assertFalse(isAddresslessWithoutInvoice(PosNfcFixtures.BIP321_URI))
+        assertFalse(isAddresslessWithoutInvoice("bitcoin:?lightning=&LIGHTNING=${invoice.uppercase()}"))
+        assertFalse(isAddresslessWithoutInvoice("bitcoin:?bcrt=$address&lightning=lnurl1dp68gurn8ghj7"))
+        assertFalse(isAddresslessWithoutInvoice("bitcoin:$address?lightning=lnurl1dp68gurn8ghj7"))
+        assertFalse(isAddresslessWithoutInvoice("lnurl1dp68gurn8ghj7"))
+    }
+
+    @Test
     fun `hands over the payment request unchanged`() {
         assertEquals(PosNfcFixtures.BIP321_URI, nearbyPaymentRequest(PosNfcFixtures.BIP321_URI))
         assertEquals("bitcoin:$address", nearbyPaymentRequest(" bitcoin:$address "))
