@@ -933,14 +933,15 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Resolves [publicKey]'s pubky.app profile once, without retrying, for display only. A null or failed result is
-     * not proof that the profile does not exist.
+     * Resolves [publicKey]'s profile once, without retrying, for display only: the pubky.app one, or Bitkit's copy for
+     * an identity that never published one there. A null or failed result is not proof that the profile does not exist.
      */
     suspend fun fetchDisplayProfile(publicKey: String): Result<PubkyProfile?> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
             pubkyService.fetchPubkyProfileWithRevision(prefixedKey)
                 ?.let { PubkyProfile.fromPubkyProfile(prefixedKey, it.profile) }
+                ?: pubkyService.fetchBitkitProfileCopy(prefixedKey)?.toPubkyProfile(prefixedKey)
         }
     }.onFailure { Logger.warn("Failed to fetch display profile '${redacted(publicKey)}'", it, context = TAG) }
 
@@ -1932,7 +1933,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun signOutRemotely(publicKey: String?) {
         // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled back adoption
         // or creation never does, as the identity may still be live on another device. A failed removal stays
-        // unrecorded, and the store reset keeps that record, so the next launch retries it.
+        // unrecorded, so the next sign-in as this identity retries it.
         publicKey?.let { key ->
             runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
                 .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }

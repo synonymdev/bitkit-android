@@ -1225,15 +1225,33 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a sign-out whose paykit v0_1 removal fails still signs out and the next launch retries it`() = test {
+    fun `the Ring picker names an identity from Bitkit's copy only when pubky_app has no profile`() = test {
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(createProfileCopy("Copy"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        assertEquals("Copy", sut.fetchDisplayProfile(VALID_SELF_KEY).getOrThrow()?.name)
+
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Published")))
+        assertEquals("Published", sut.fetchDisplayProfile(VALID_SELF_KEY).getOrThrow()?.name)
+
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a paykit v0_1 removal that fails at sign-out is retried by the next sign-in, not by a launch`() = test {
         val stored = MutableStateFlow(PubkyStoreData())
         whenever(pubkyStore.data).thenReturn(stored)
         whenever { pubkyStore.update(any()) }.thenAnswer {
             stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
             Unit
         }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        var session: String? = "saved_session"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
+        whenever { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }.thenAnswer {
+            session = null
+            Unit
+        }
+        whenever(pubkyService.importSession(any())).thenReturn(VALID_SELF_KEY)
         whenever { pubkyStore.reset() }.thenAnswer {
             stored.value = PubkyStoreData(legacyPaykitEndpointsRemoved = stored.value.legacyPaykitEndpointsRemoved)
             Unit
@@ -1252,7 +1270,12 @@ class PubkyRepoTest : BaseUnitTest() {
         offline = false
         sut = createSut()
         advanceUntilIdle()
-        // Startup, the sign-out, then the next startup.
+        // Startup and the sign-out: the next launch has no session to try with.
+        verifyBlocking(pubkyService, times(2)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+
+        session = "new_session"
+        sut = createSut()
+        advanceUntilIdle()
         verifyBlocking(pubkyService, times(3)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
         assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
     }
