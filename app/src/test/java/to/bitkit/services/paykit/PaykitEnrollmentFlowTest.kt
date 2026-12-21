@@ -76,17 +76,50 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signer takeover runs only after the user agrees`() = test {
+    fun `an identity whose signer isn't on this device is restored and enrolled in one start`() = test {
+        steps.signerRestoreRequired = true
+
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true })
+
+        assertEquals(1, steps.signerRestores)
+        assertEquals(2, steps.approvals)
+        assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+    }
+
+    @Test
+    fun `an enrollment that may not restore the signer fails without restoring it`() = test {
         steps.signerRestoreRequired = true
 
         assertFailsWith<WalletException.SignerRestoreRequired> {
             sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false }
         }
-        assertEquals(0, steps.signerRestores)
 
-        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true })
+        assertEquals(0, steps.signerRestores)
+        assertEquals(1, steps.approvals)
+    }
+
+    @Test
+    fun `an enrollment restores the signer once, even when the approval asks for it again`() = test {
+        steps.signerRestoreRequired = true
+        steps.restoreIsLost = true
+
+        assertFailsWith<WalletException.SignerRestoreRequired> {
+            sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+        }
+
         assertEquals(1, steps.signerRestores)
-        assertTrue(steps.approvals >= 2)
+        assertEquals(2, steps.approvals)
+    }
+
+    @Test
+    fun `an approval that fails for another reason neither restores the signer nor uses up the restore`() = test {
+        steps.approvalError = WalletException.ApprovalRefused()
+
+        assertFailsWith<WalletException.ApprovalRefused> {
+            sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") }
+        }
+
+        assertEquals(0, steps.signerRestores)
     }
 
     @Test
@@ -140,6 +173,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         val closed = mutableListOf<String>()
         var failAccept = false
         var signerRestoreRequired = false
+        var restoreIsLost = false
+        var approvalError: WalletException? = null
         var signerRestores = 0
         var approvals = 0
         val references = mutableListOf<String>()
@@ -178,7 +213,10 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             approvals++
             clientKeys += clientKey.toHex()
             authSecrets += authSecret.toHex()
-            if (signerRestoreRequired && signerRestores == 0) throw WalletException.SignerRestoreRequired()
+            approvalError?.let { throw it }
+            if (signerRestoreRequired && (restoreIsLost || signerRestores == 0)) {
+                throw WalletException.SignerRestoreRequired()
+            }
             return SelfEnrollmentApproval(ByteArray(32), byteArrayOf(2), capabilities)
         }
 

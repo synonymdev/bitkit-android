@@ -166,14 +166,14 @@ class PaykitEnrollmentFlow<W>(
     private val random: (Int) -> ByteArray = PaykitEnrollmentState::secureRandom,
 ) {
     /**
-     * Enrolls [identity], whose key is [identitySecret]. [confirmSignerTakeover] asks the user whether this device
-     * takes over signing; only a yes restores the signer.
+     * Enrolls [identity], whose key is [identitySecret]. When this device holds no current signer for it, as after a
+     * reinstall or on a second device, the signer is restored here once, if [mayRestoreSigner] allows it.
      */
     suspend fun enroll(
         identity: String,
         identitySecret: ByteArray,
         dispatchOrigin: String,
-        confirmSignerTakeover: suspend () -> Boolean,
+        mayRestoreSigner: () -> Boolean,
     ): W {
         val state = stateStore.loadFor(identity)
             ?: PaykitEnrollmentState.fresh(identity, random).also { stateStore.save(it) }
@@ -196,7 +196,7 @@ class PaykitEnrollmentFlow<W>(
             )
         }
         val approval = runSuspendCatching { approve() }.getOrElse {
-            if (it !is WalletException.SignerRestoreRequired || !confirmSignerTakeover()) throw it
+            if (it !is WalletException.SignerRestoreRequired || !mayRestoreSigner()) throw it
             steps.restoreOwnSigner(identitySecret)
             approve()
         }

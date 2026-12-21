@@ -15,6 +15,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.models.NodeLifecycleState
@@ -137,9 +138,12 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
 
+        verify(paykitWalletService, never()).allowSignerRestore()
+
         sut.onForeground()
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(3)) { start() }
+        verify(paykitWalletService).allowSignerRestore()
     }
 
     @Test

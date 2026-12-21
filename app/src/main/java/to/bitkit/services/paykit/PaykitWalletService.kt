@@ -38,6 +38,7 @@ import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -240,6 +241,8 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var isTearingDown = false
 
+    private val isSignerRestoreAllowed = AtomicBoolean(false)
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -251,6 +254,16 @@ class PaykitWalletService @Inject constructor(
         val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withContext
         start(dispatchOrigin)
     }
+
+    /**
+     * The user opened the app, so its enrollment may restore the signer once. A retry that runs by itself never
+     * restores it again, so two devices of one identity can't take signing from each other in turns.
+     */
+    fun allowSignerRestore() = isSignerRestoreAllowed.set(true)
+
+    @VisibleForTesting
+    internal fun mayRestoreSigner(isCurrent: () -> Boolean): Boolean =
+        isCurrent() && isSignerRestoreAllowed.compareAndSet(true, false)
 
     @VisibleForTesting
     internal suspend fun start(dispatchOrigin: String) {
@@ -269,7 +282,7 @@ class PaykitWalletService @Inject constructor(
             if (!isCurrent() || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) {
                 return@withLock
             }
-            val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
+            val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin, isCurrent) }
                 .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }
                 .getOrNull() ?: return@withLock
             // A reset that began during the open finds the wallet closed, never running.
@@ -351,7 +364,11 @@ class PaykitWalletService @Inject constructor(
             ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
     }.onFailure { Logger.warn("Failed to read the Pubky identity key for Paykit", it, context = TAG) }.getOrNull()
 
-    private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
+    private suspend fun open(
+        secretKeyHex: String,
+        dispatchOrigin: String,
+        isCurrent: () -> Boolean,
+    ): NativeWallet {
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val loaded = stateStore.loadFor(identity)
@@ -378,8 +395,7 @@ class PaykitWalletService @Inject constructor(
                 stateStore = stateStore,
                 clientId = PubkyService.clientId,
             )
-            // Taking over signing from another device needs the user's yes, which the contacts flow asks for.
-            return flow.enroll(identity, identitySecret, dispatchOrigin, confirmSignerTakeover = { false })
+            return flow.enroll(identity, identitySecret, dispatchOrigin) { mayRestoreSigner(isCurrent) }
         } finally {
             identitySecret.fill(0)
         }

@@ -43,6 +43,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -267,6 +268,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         verify(store, never()).delete()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `the signer is restored once for each time the user opens the app`() = test {
+        // A process started in the background, as by a push.
+        assertFalse(sut.mayRestoreSigner { true })
+
+        sut.allowSignerRestore()
+        assertTrue(sut.mayRestoreSigner { true })
+        assertFalse(sut.mayRestoreSigner { true })
+
+        sut.allowSignerRestore()
+        assertTrue(sut.mayRestoreSigner { true })
+    }
+
+    @Test
+    fun `a stop during the enrollment ends it before the signer is restored, and keeps the restore`() = test {
+        sut.allowSignerRestore()
+
+        assertFalse(sut.mayRestoreSigner { false })
+
+        assertTrue(sut.mayRestoreSigner { true })
     }
 
     @Test
