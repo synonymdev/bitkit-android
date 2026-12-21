@@ -90,6 +90,7 @@ class NearbyRequestFilterTest {
         assertFalse(isNearbyPaymentRequest("bitcoin:$address?amount=0.001&req-pop=callback%3a"))
         assertFalse(isNearbyPaymentRequest("BITCOIN:${address.uppercase()}?REQ-FOO=bar"))
         assertFalse(isNearbyPaymentRequest("bitcoin:$address?lightning=$invoice&req-x"))
+        assertFalse(isNearbyPaymentRequest("bitcoin:?lightning=$invoice&req-x"))
         assertTrue(isNearbyPaymentRequest("bitcoin:$address?amount=0.001&pop=callback%3a"))
     }
 
@@ -97,6 +98,8 @@ class NearbyRequestFilterTest {
     fun `checks every lightning value of a unified uri`() {
         assertFalse(isNearbyPaymentRequest("bitcoin:$address?lightning=$invoice&lightning=LNURL1DP68GURN8GHJ7"))
         assertFalse(isNearbyPaymentRequest("bitcoin:$address?lightning=LNURL1DP68GURN8GHJ7&LIGHTNING=$invoice"))
+        assertFalse(isNearbyPaymentRequest("bitcoin:?lightning=$invoice&lightning=LNURL1DP68GURN8GHJ7"))
+        assertFalse(isNearbyPaymentRequest("bitcoin:?lightning=LNURL1DP68GURN8GHJ7&LIGHTNING=$invoice"))
     }
 
     @Test
