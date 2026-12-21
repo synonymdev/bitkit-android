@@ -318,6 +318,16 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an lnurl in a bitcoin uri is named by its host, not by an address in the uri`() = test {
+        for (param in listOf("label=pay@shop.example", "message=a@b")) {
+            val uri = "bitcoin:?$param&lightning=lnurl1abc"
+            decoder.inputs[uri] = Scanner.LnurlPay(lnurl())
+
+            assertEquals("pay.example", assertIs<SendRequest.Lnurl>(sut.parse(uri).getOrThrow()).payee)
+        }
+    }
+
+    @Test
     fun `an lnurl link loses its scheme, and an uppercase one is read lowercase`() = test {
         decoder.inputs["lnurl1abc"] = Scanner.LnurlPay(lnurl())
 
