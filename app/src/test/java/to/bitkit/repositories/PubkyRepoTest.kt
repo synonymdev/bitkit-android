@@ -3588,6 +3588,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact saved offline or before the wallet opens fails and is not listed`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+
+        for (error in listOf(TestAppError("offline"), PaykitWalletClosedError())) {
+            whenever(paykitWalletService.keepContacts(any())).thenAnswer { throw error }
+
+            assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isFailure)
+            assertTrue(sut.contacts.value.isEmpty())
+        }
+    }
+
+    @Test
     fun `addContact should fail when adding current pubky`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
 
