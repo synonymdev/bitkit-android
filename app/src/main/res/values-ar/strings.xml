@@ -1242,6 +1242,7 @@
     <string name="wallet__payment_request_accepted_methods">قبول الدفع بـ</string>
     <string name="wallet__payment_request_amount">المبلغ</string>
     <string name="wallet__payment_request_choose_recipient">اختر المستلم</string>
+    <string name="wallet__payment_request_date">التاريخ</string>
     <string name="wallet__payment_request_dismiss">تجاهل</string>
     <string name="wallet__payment_request_enter_pubky">أدخل pubky</string>
     <string name="wallet__payment_request_expires">ينتهي خلال</string>
@@ -1257,9 +1258,13 @@
     <string name="wallet__payment_request_note">ملاحظة</string>
     <string name="wallet__payment_request_note_placeholder">ما الغرض من هذه الدفعة؟</string>
     <string name="wallet__payment_request_on_its_way">دفعتك في الطريق.</string>
+    <string name="wallet__payment_request_or_pay">طلب أو دفع</string>
+    <string name="wallet__payment_request_or_pay_description">ادفع لـ %1$s أو اطلب دفعة.</string>
+    <string name="wallet__payment_request_or_pay_headline">اطلب\n&lt;accent&gt;أو ادفع ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">اكتملت دفعتك.</string>
     <string name="wallet__payment_request_pay">دفع</string>
     <string name="wallet__payment_request_pay_from">الدفع من</string>
+    <string name="wallet__payment_request_pending">معلق</string>
     <string name="wallet__payment_request_queued_description">طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا</string>
     <string name="wallet__payment_request_recipient">المستلم</string>
     <string name="wallet__payment_request_recipient_failed">تعذّر التحقق من جهات الاتصال التي يمكنها استلام طلب دفع. تحقق من اتصالك.</string>
@@ -1268,6 +1273,7 @@
     <string name="wallet__payment_request_refused">لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__payment_request_request">طلب</string>
     <string name="wallet__payment_request_request_payment">طلب دفعة</string>
+    <string name="wallet__payment_request_requested_amount">المبلغ المطلوب</string>
     <string name="wallet__payment_request_send">إرسال طلب دفع</string>
     <string name="wallet__payment_request_send_request">إرسال الطلب</string>
     <string name="wallet__payment_request_sending">في قائمة انتظار التسليم</string>
@@ -1275,20 +1281,20 @@
     <string name="wallet__payment_request_sent_headline">تم &lt;accent&gt;طلب الدفع&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">مُرسل</string>
     <string name="wallet__payment_request_spending_onchain_fee">الرسوم إذا دُفعت على السلسلة</string>
-    <string name="wallet__payment_request_status_accepted">مقبول</string>
     <string name="wallet__payment_request_status_canceled">ملغى</string>
     <string name="wallet__payment_request_status_expired">منتهي الصلاحية</string>
     <string name="wallet__payment_request_status_paid">مدفوع</string>
-    <string name="wallet__payment_request_status_pending">معلق</string>
     <string name="wallet__payment_request_status_pending_ask_new">معلق. اطلب إرسال طلب جديد.</string>
     <string name="wallet__payment_request_status_proof_submitted">تم تقديم الإثبات</string>
     <string name="wallet__payment_request_status_rejected">مرفوض</string>
     <string name="wallet__payment_request_status_unavailable">غير متاح</string>
+    <string name="wallet__payment_request_time">الوقت</string>
     <string name="wallet__payment_request_waiting">في انتظار الدفع</string>
     <string name="wallet__payment_requests">طلبات الدفع</string>
     <string name="wallet__payment_requests_earlier">سابقًا</string>
     <string name="wallet__payment_requests_empty_description">لم تُجرِ أي مدفوعات لمزودين وليس لديك أي طلبات دفع بعد.</string>
     <string name="wallet__payment_requests_empty_headline">لا يوجد\n&lt;accent&gt;سجل مدفوعات&lt;/accent&gt;</string>
+    <string name="wallet__payment_requests_not_now">ليس الآن</string>
     <plurals name="wallet__payment_requests_pending_count">
         <item quantity="zero">%1$d طلبات دفع معلقة</item>
         <item quantity="one">%1$d طلب دفع معلق</item>
@@ -1297,7 +1303,13 @@
         <item quantity="many">%1$d طلب دفع معلقًا</item>
         <item quantity="other">%1$d طلب دفع معلق</item>
     </plurals>
+    <string name="wallet__payment_requests_review">راجع كل طلب، ثم ادفع أو تجاهل.</string>
     <string name="wallet__payment_requests_section">طلبات الدفع</string>
+    <string name="wallet__payment_requests_see_all">عرض الكل</string>
+    <string name="wallet__payment_requests_this_month">هذا الشهر</string>
+    <string name="wallet__payment_requests_this_week">هذا الأسبوع</string>
+    <string name="wallet__payment_requests_this_year">هذه السنة</string>
+    <string name="wallet__payment_requests_today">اليوم</string>
     <string name="wallet__payment_restored_invoice">لا يستطيع Bitkit التأكد من أن هذه الفاتورة لم تُدفع قبل استعادة محفظتك. يرجى طلب فاتورة جديدة.</string>
     <string name="wallet__peer_disconnected">انقطع اتصال النظير.</string>
     <string name="wallet__receive">استلام</string>

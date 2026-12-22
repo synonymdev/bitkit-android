@@ -105,6 +105,12 @@ class PaykitRequestTargetsRepo internal constructor(
         if (isNeeded) pubkyRepo.loadContacts()
     }
 
+    /** Whether to offer a request to [publicKey]: a saved contact that may have an app which could receive it. */
+    suspend fun canRequest(publicKey: String): Boolean = withContext(ioDispatcher) {
+        val contact = pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        contact != null && canReceive(contact.publicKey)
+    }
+
     private fun targets(publicKeys: List<String>, status: PaykitPaymentRequestTargetsStatus) =
         PaykitPaymentRequestTargets(publicKeys.map(::PaykitPaymentRequestTarget), status)
 

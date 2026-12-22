@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -20,28 +22,33 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
-import javax.inject.Inject
 
 @HiltViewModel
 class ContactDetailViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val requestTargetsRepo: PaykitRequestTargetsRepo,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "ContactDetailViewModel"
+
+        /** How long a Pay tap waits for the payment request check before it offers both anyway. */
+        private val REQUEST_CHECK_WAIT = 2.seconds
     }
 
     private val publicKey: String = checkNotNull(
@@ -58,6 +65,7 @@ class ContactDetailViewModel @Inject constructor(
     val effects = _effects.asSharedFlow()
 
     private var contactLoad: Job? = null
+    private var payJob: Job? = null
 
     // The sign-in the contact loaded under: a delete or tag change belongs to it, never to one made since.
     private var loadedSignIn: PubkySignIn? = null
@@ -161,6 +169,22 @@ class ContactDetailViewModel @Inject constructor(
                 title = context.getString(R.string.common__copied),
             )
         }
+    }
+
+    /** Asks whether to request or pay, or pays right away when the contact can't get a request. */
+    fun onClickPay() {
+        if (payJob?.isActive == true) return
+        payJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPayLoading = true) }
+            // Sending is what decides, so one that can't be checked in time is offered a request too.
+            val canRequest = withTimeoutOrNull(REQUEST_CHECK_WAIT) { requestTargetsRepo.canRequest(publicKey) } ?: true
+            _uiState.update { it.copy(isPayLoading = false, showRequestOrPaySheet = canRequest) }
+            if (!canRequest) _effects.emit(ContactDetailEffect.OpenPayment(publicKey))
+        }
+    }
+
+    fun dismissRequestOrPaySheet() {
+        _uiState.update { it.copy(showRequestOrPaySheet = false) }
     }
 
     fun showAddTagSheet() {
@@ -305,8 +329,11 @@ data class ContactDetailUiState(
     val showDeleteDialog: Boolean = false,
     /** Whether Pay and Request show: false until the identity is known not to be Pubky Ring's. */
     val canPayOrRequest: Boolean = false,
+    val isPayLoading: Boolean = false,
+    val showRequestOrPaySheet: Boolean = false,
 )
 
 sealed interface ContactDetailEffect {
     data object ContactDeleted : ContactDetailEffect
+    data class OpenPayment(val publicKey: String) : ContactDetailEffect
 }

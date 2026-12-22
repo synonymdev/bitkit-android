@@ -26,6 +26,8 @@ import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     companion object {
@@ -148,6 +150,20 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
 
         publicKey.update { null }
         assertEquals(failed, settled(createSut()))
+    }
+
+    @Test
+    fun `a request is offered to a saved contact unless it shows no app`() = test {
+        save(ANNA, BEN)
+        apps(ANNA, CONNECTED)
+        apps(BEN, NOT_CONNECTED)
+        val sut = createSut()
+
+        assertTrue(sut.canRequest("pubky$ANNA"))
+        assertFalse(sut.canRequest("pubky$BEN"))
+        assertFalse(sut.canRequest("pubky$CARL"))
+        verify(pubkyService, never())
+            .fetchFile(eq("pubky://$CARL/pub/pubky-dispatch/v1/identity.json"), any())
     }
 
     @Test
