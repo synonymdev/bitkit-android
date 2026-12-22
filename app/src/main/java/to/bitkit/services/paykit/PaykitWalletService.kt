@@ -662,7 +662,7 @@ class PaykitWalletService @Inject constructor(
         val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
         if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
         runSuspendCatching { backedUpRecords.get().keep() }
-            .onFailure { Logger.warn("Failed to keep a replaced Paykit store's records", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
     }
 
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
@@ -715,7 +715,7 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
         runSuspendCatching { backedUpRecords.get().restore(wallet) }
-            .onFailure { Logger.warn("Failed to restore the backed up Paykit records", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
         val lookups = launch { lookUpOpenPayments(wallet) }
         readFeed(wallet)
         lookups.cancel()

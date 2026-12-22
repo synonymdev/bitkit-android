@@ -26,8 +26,9 @@ import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.memoryKeychain
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 
 /** `resources/paykit-wallet-backup.json` is the same file in bitkit-ios, with entries of both apps and a later one. */
 class PaykitBackedUpRecordsTest {
@@ -289,10 +290,44 @@ class PaykitBackedUpRecordsTest {
     }
 
     @Test
-    fun `records that can't be read fail the backup instead of leaving it empty`() = runTest {
+    fun `a file that can't be read now fails the backup instead of leaving it empty`() = runTest {
         enroll(IDENTITY)
-        File(folder.root, "sent.json").writeText("not json")
+        for (name in listOf("contacts.json", "receipts.json", "sent.json")) {
+            // A folder in its place is there and can't be read.
+            val file = File(folder.root, name).apply { mkdir() }
 
-        assertFails { sut.snapshot() }
+            assertFailsWith<IOException>(name) { sut.snapshot() }
+            assertFailsWith<IOException>(name) { sut.keep() }
+            file.delete()
+        }
+        assertEquals(PaykitWalletBackup(), saved.load())
+    }
+
+    @Test
+    fun `a damaged file leaves out its own part alone and the saved copy still goes in`() = runTest {
+        enroll(IDENTITY)
+        val order = sampleOrders().last()
+        val files = mapOf(
+            "contacts.json" to "usdtContacts",
+            "receipts.json" to "receipts",
+            "sent.json" to "sentRequests",
+        )
+        for ((name, part) in files) {
+            openStore()
+            folder.root.listFiles().orEmpty().forEach { it.delete() }
+            saved.update { PaykitWalletBackup() }
+            usdtContacts.set("transfer", "contact")
+            receipts.restore(listOf("hash"))
+            orders.save(listOf(order))
+            val whole = json(sut.snapshot())
+            File(folder.root, name).writeText("not json")
+
+            assertEquals(whole - part, json(sut.snapshot()).toMap(), name)
+            saved.update { PaykitWalletBackup(sample) }
+            assertEquals(sample[part], json(sut.snapshot())[part], name)
+            saved.update { PaykitWalletBackup() }
+            sut.keep()
+            assertEquals(whole - part, json(saved.load()).toMap(), name)
+        }
     }
 }

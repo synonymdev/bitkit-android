@@ -4,6 +4,7 @@ import com.synonym.paykit.NativeWallet
 import dagger.Lazy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -12,6 +13,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -135,7 +137,7 @@ class PaykitBackedUpRecords @Inject constructor(
 
     /**
      * What the next wallet backup carries: the records as they are now, with what an earlier or another device's
-     * backup has beyond them. Throws when they can't be read, so an upload never takes that for none.
+     * backup has beyond them. Throws when they can't be read now, so an upload never takes that for none.
      */
     fun snapshot(): PaykitWalletBackup = own() + saved.load()
 
@@ -161,17 +163,28 @@ class PaykitBackedUpRecords @Inject constructor(
     }
 
     private fun own() = PaykitWalletBackup.of(
-        usdtContacts = usdtContacts.get().backup(),
-        receipts = receipts.get().backup(),
-        sentRequests = requests.get().backup().mapValues { requestJson.encodeToJsonElement(it.value) },
+        usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
+        receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
+        sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
+            .mapValues { requestJson.encodeToJsonElement(it.value) },
         identity = identity(),
     )
 
     // Whose requests the store holds: they belong to the identity enrolled here, not to the one signed in.
-    private fun identity(): ByteArray? = enrollment.load()?.identity?.let(PubkyPublicKeyFormat::toBytes)
+    private fun identity(): ByteArray? =
+        decoded("enrollment") { enrollment.load() }?.identity?.let(PubkyPublicKeyFormat::toBytes)
+
+    // Null when what [read] found can't be decoded, which no later try changes: the wallet backup goes without that
+    // part alone. Any other error is thrown, as the next try may read it.
+    private fun <T> decoded(part: String, read: () -> T): T? = try {
+        read()
+    } catch (e: SerializationException) {
+        Logger.warn("Left out the Paykit $part from the wallet backup: '${describe(e)}'", context = TAG)
+        null
+    }
 
     private fun order(id: String, request: JsonElement): PaykitSentRequest? =
         runCatching { requestJson.decodeFromJsonElement<PaykitBackedUpRequest>(request).toOrder(id) }
-            .onFailure { Logger.warn("Failed to read a backed up Paykit request '$id'", it, context = TAG) }
+            .onFailure { Logger.warn("Failed to read a backed up Paykit request: '${describe(it)}'", context = TAG) }
             .getOrNull()
 }
