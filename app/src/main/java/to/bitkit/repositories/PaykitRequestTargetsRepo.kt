@@ -28,6 +28,7 @@ import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.io.encoding.Base64
 import kotlin.time.Duration.Companion.seconds
 
 /** The saved contacts a payment request or subscription can be sent to. */
@@ -47,6 +48,9 @@ class PaykitRequestTargetsRepo internal constructor(
 
         /** Maximum accepted size of that document. */
         const val APPS_MAX_BYTES: ULong = 65_536u
+
+        /** How the document carries its signed body. */
+        private val BODY_ENCODING = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 
         /** How long one contact's document may take before the contact is offered unchecked. */
         private val CHECK_TIMEOUT = 10.seconds
@@ -158,7 +162,8 @@ class PaykitRequestTargetsRepo internal constructor(
         val bytes = runSuspendCatching {
             pubkyService.fetchFile("pubky://${key.removePrefix("pubky")}$APPS_PATH", APPS_MAX_BYTES)
         }.getOrElse { if (it is PubkyFileNotFoundError) return false else throw it }
-        return json.decodeFromString<ConnectedApps>(bytes.decodeToString()).apps.isNotEmpty()
+        val body = json.decodeFromString<SignedDocument>(bytes.decodeToString()).body
+        return json.decodeFromString<ConnectedApps>(BODY_ENCODING.decode(body).decodeToString()).apps.isNotEmpty()
     }
 
     private data class Saved(
@@ -168,6 +173,10 @@ class PaykitRequestTargetsRepo internal constructor(
         val areLoaded: Boolean,
         val isLoading: Boolean,
     )
+
+    /** The signature isn't checked: this only decides whom to offer, and sending checks it. */
+    @Serializable
+    private data class SignedDocument(val body: String)
 
     @Serializable
     private data class ConnectedApps(val apps: List<JsonElement>)
