@@ -1465,6 +1465,31 @@ class SparkRepo @Inject constructor(
     }
 
     /**
+     * Whether a withdrawal paid [address] or still may, by the app's own records alone while Spark can't be asked.
+     * Null while a restored wallet has yet to read Spark's list, as its records can lack withdrawals until then.
+     */
+    suspend fun hasWithdrawnTo(address: String): Boolean? = withContext(bgDispatcher) {
+        if (!sparkService.isSupported) return@withContext false
+        val cache = cacheStore.data.first()
+        if (cache.pendingSparkWithdrawal?.address.equals(address, ignoreCase = true)) return@withContext true
+        val payments = if (canListPayments()) {
+            runSuspendCatching { listPayments() }
+                .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
+                .getOrNull()
+        } else {
+            null
+        }
+        if (payments == null && cache.sparkHistoryUnseededSince != null) return@withContext null
+        val (failed, sent) = payments.orEmpty()
+            .filter { (it.details as? PaymentDetails.Withdraw)?.destinationAddress.equals(address, ignoreCase = true) }
+            .partition { it.status == PaymentStatus.FAILED }
+        val failedTxids = failed.map { (it.details as? PaymentDetails.Withdraw)?.txId }
+        sent.isNotEmpty() || cache.sentSparkWithdrawals.any {
+            it.address.equals(address, ignoreCase = true) && it.txid !in failedTxids
+        }
+    }
+
+    /**
      * Whether [txid] is the sent side of a Spark withdrawal, which LDK never held and so cannot boost. Savings owns the
      * output a withdrawal to it pays, so its receipt, not [isSent], can be boosted.
      */

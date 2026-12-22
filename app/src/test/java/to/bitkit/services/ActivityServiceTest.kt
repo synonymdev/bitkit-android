@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
+import com.synonym.bitkitcore.TxOutput
 import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,7 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.never
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -140,6 +142,36 @@ class ActivityServiceTest : BaseUnitTest() {
                 rows = rows + Activity.Onchain(sweep)
                 assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
                 assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+            }
+        }
+    }
+
+    @Test
+    fun `an address was sent to when an existing activity or its stored transaction pays it`() = test {
+        val sent = activity().v1.copy(txType = PaymentType.SENT, address = "paid")
+        val watched = sent.copy(walletId = "hardware-wallet", txId = "watched", address = "")
+        val outputs = listOf("change", "payee").map { address ->
+            mock<TxOutput> { on { scriptpubkeyAddress } doReturn address }
+        }
+        val details = CoreTransactionDetails("hardware-wallet", "watched", 1L, emptyList(), outputs)
+        val getDetails = binding.getMethod("getTransactionDetails", String::class.java, String::class.java)
+        ServiceQueue.CORE.background {
+            var rows = listOf<Activity>(Activity.Onchain(sent), Activity.Onchain(watched))
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows }
+                native.`when`<CoreTransactionDetails?> { getDetails.invoke(null, "hardware-wallet", "watched") }
+                    .thenReturn(details)
+
+                assertTrue(sut.hasSentOnchainTo("paid"))
+                assertTrue(sut.hasSentOnchainTo("payee"))
+                assertFalse(sut.hasSentOnchainTo("other"))
+                rows = listOf(Activity.Onchain(sent.copy(doesExist = false)))
+                assertFalse(sut.hasSentOnchainTo("paid"))
             }
         }
     }

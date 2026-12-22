@@ -484,6 +484,24 @@ class PaykitLivePaymentRails @Inject constructor(
         return spark.timestampSeconds.toLong() * MS_PER_SECOND
     }
 
+    override suspend fun hasPaid(address: String): Boolean {
+        if (coreService.get().activity.hasSentOnchainTo(address)) return true
+        if (sparkRepo.get().hasWithdrawnTo(address) ?: throw PaykitRailUnavailable()) return true
+        val service = lightningService.get()
+        // Until a restored wallet has synced once, the node lists none of its earlier payments.
+        if (service.status?.latestOnchainWalletSyncTimestamp == null) throw PaykitRailUnavailable()
+        val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
+        val script = PaykitBitcoin.script(address)
+        return payments.filter { it.direction == PaymentDirection.OUTBOUND && it.status != PaymentStatus.FAILED }
+            .mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid }
+            .distinct()
+            .any { txid ->
+                // One the node no longer holds was replaced or dropped, so it paid nothing.
+                service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs.orEmpty()
+                    .any { it.scriptpubkey.equals(script, ignoreCase = true) }
+            }
+    }
+
     override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
         // A send of our own, a self-send to the request's address included, is no payment received.
