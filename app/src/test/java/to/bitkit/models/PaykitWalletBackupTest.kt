@@ -1,6 +1,7 @@
 package to.bitkit.models
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -108,6 +109,55 @@ class PaykitWalletBackupTest {
             Json.encodeToString(merged),
         )
         assertEquals(merged, merged + stored)
+    }
+
+    @Test
+    fun `a name taken over from 3_2 replaces only a missing one and blocked people go`() {
+        val saved = Json.decodeFromString<PaykitWalletBackup>(
+            """{"legacyImport":{"$identityHex":{"names":{"a":"Alice","b":"","c":"Carol"},"later":1},""" +
+                """"$otherHex":{"done":true}},"laterPart":1}"""
+        )
+
+        val names = mapOf("a" to "Alina", "b" to "Bob", "d" to "")
+        val changed = saved.withLegacyNames(identity, names, blocked = setOf("c", "e"))
+
+        assertEquals(mapOf("a" to "Alice", "b" to "Bob", "d" to ""), changed.legacyNames(identity))
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"legacyImport":{"$identityHex":{"names":{"a":"Alice","b":"Bob","d":""},"later":1},""" +
+                    """"$otherHex":{"done":true}},"laterPart":1}"""
+            ),
+            Json.encodeToJsonElement(changed),
+        )
+    }
+
+    @Test
+    fun `an import with nothing to say leaves no entry and a finished one only that`() {
+        val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
+
+        assertTrue(PaykitWalletBackup().withLegacyNames(identity, emptyMap(), blocked = setOf("a")).isEmpty)
+        assertTrue(named.withLegacyNames(identity, emptyMap(), blocked = setOf("a")).isEmpty)
+        assertFalse(named.isLegacyImportDone(identity))
+
+        val done = PaykitWalletBackup().withLegacyImportDone(identity)
+
+        assertEquals("""{"legacyImport":{"$identityHex":{"done":true}}}""", Json.encodeToString(done))
+        assertTrue(done.isLegacyImportDone(identity))
+        assertFalse(done.isLegacyImportDone(other), "Another identity's is never this one's")
+    }
+
+    @Test
+    fun `an import finished on either phone stays finished and both phones' names are kept`() {
+        val own = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
+        val stored = PaykitWalletBackup()
+            .withLegacyNames(identity, mapOf("a" to "Alina", "b" to "Bob"), blocked = emptySet())
+            .withLegacyImportDone(identity)
+
+        val merged = own + stored
+
+        assertTrue(merged.isLegacyImportDone(identity))
+        assertTrue((stored + own).isLegacyImportDone(identity))
+        assertEquals(mapOf("a" to "Alice", "b" to "Bob"), merged.legacyNames(identity))
     }
 
     @Test

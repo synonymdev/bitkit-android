@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -30,6 +31,9 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val USDT_CONTACTS = "usdtContacts"
         private const val RECEIPTS = "receipts"
         private const val SENT_REQUESTS = "sentRequests"
+        private const val LEGACY_IMPORT = "legacyImport"
+        private const val NAMES = "names"
+        private const val DONE = "done"
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
         fun of(
@@ -67,6 +71,43 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun sentRequests(identity: ByteArray): Map<String, JsonElement> =
         ((parts[SENT_REQUESTS] as? JsonObject)?.get(identity.toHex()) as? JsonObject).orEmpty()
 
+    /** The contacts [identity] had in Bitkit 3.2 that were taken over, each with its name there, `""` for none. */
+    fun legacyNames(identity: ByteArray): Map<String, String> =
+        (legacyImport(identity)[NAMES] as? JsonObject).orEmpty()
+            .mapNotNull { (contact, name) -> name.text?.let { contact to it } }.toMap()
+
+    /** Whether all of what Bitkit 3.2 kept for [identity] was taken over, so it is never read again. */
+    fun isLegacyImportDone(identity: ByteArray): Boolean =
+        (legacyImport(identity)[DONE] as? JsonPrimitive)?.booleanOrNull == true
+
+    /** Adds the [names] of contacts being taken over, each replacing only a missing one, and drops [blocked] ones. */
+    fun withLegacyNames(identity: ByteArray, names: Map<String, String>, blocked: Set<String>) =
+        withLegacyImport(identity) { saved ->
+            val known = (saved[NAMES] as? JsonObject).orEmpty()
+            val added = names.filterKeys { known[it]?.text.isNullOrEmpty() }.mapValues { JsonPrimitive(it.value) }
+            val all = JsonObject((known + added) - blocked)
+            if (all.isEmpty()) saved - NAMES else saved + (NAMES to all)
+        }
+
+    fun withLegacyImportDone(identity: ByteArray) = withLegacyImport(identity) { it + (DONE to JsonPrimitive(true)) }
+
+    private fun legacyImport(identity: ByteArray): JsonObject =
+        (parts[LEGACY_IMPORT] as? JsonObject)?.get(identity.toHex()) as? JsonObject ?: JsonObject(emptyMap())
+
+    private fun withLegacyImport(
+        identity: ByteArray,
+        change: (JsonObject) -> Map<String, JsonElement>,
+    ): PaykitWalletBackup {
+        val key = identity.toHex()
+        val saved = (parts[LEGACY_IMPORT] as? JsonObject).orEmpty()
+        val changed = JsonObject(change(legacyImport(identity)))
+        val identities = if (changed.isEmpty()) saved - key else saved + (key to changed)
+        val others = parts - LEGACY_IMPORT
+        return PaykitWalletBackup(
+            JsonObject(if (identities.isEmpty()) others else others + (LEGACY_IMPORT to JsonObject(identities)))
+        )
+    }
+
     /** Which signer of [identity] this wallet is, null when nothing tells. A restored wallet carries on as it. */
     fun signerId(identity: ByteArray): ByteArray? {
         val saved = signerIds?.get(identity.toHex())
@@ -91,8 +132,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
 
     /**
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
-     * and the one saved later stays. USDT contacts and sent requests are added entry by entry and field by field, and
-     * a part this version doesn't know as a whole.
+     * and the one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added
+     * entry by entry and field by field, and a part this version doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -100,7 +141,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name == USDT_CONTACTS || name == SENT_REQUESTS -> own.withMissing(theirs)
+                name in listOf(USDT_CONTACTS, SENT_REQUESTS, LEGACY_IMPORT) -> own.withMissing(theirs)
                 own is JsonNull -> theirs
                 else -> own
             }
