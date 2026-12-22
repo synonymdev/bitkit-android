@@ -56,6 +56,7 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.repositories.UsdtSpendingQuote
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyMSB
@@ -144,6 +145,10 @@ fun UsdtWalletScreen(
     }
     val isAmountFixed = fixedAmountRecipient != null
     var maximumAmount by rememberSaveable { mutableStateOf<String?>(null) }
+    MaximumSpendingAmountEffect(state.spendingQuote, amount, maximumAmount) {
+        amount = it
+        maximumAmount = it
+    }
     val destinations by viewModel.destinations.collectAsStateWithLifecycle()
     val sparkSendableSats by viewModel.spendingSendableSats.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf(UsdtDestination.ARBITRUM) }
@@ -333,6 +338,20 @@ fun UsdtWalletScreen(
                 }
             }
         }
+    }
+}
+
+// A Spending maximum quoted again shows its new figure, so Continue after going back still reuses it.
+@Composable
+private fun MaximumSpendingAmountEffect(
+    spendingQuote: UsdtSpendingQuote?,
+    amount: String,
+    maximumAmount: String?,
+    onAmountChange: (String) -> Unit,
+) {
+    LaunchedEffect(spendingQuote) {
+        val quote = spendingQuote?.takeIf { it.isMaximum } ?: return@LaunchedEffect
+        if (maximumAmount != null && amount == maximumAmount) onAmountChange(usdtFormatAmount(quote.usdtAmount))
     }
 }
 

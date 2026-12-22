@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
+import to.bitkit.ui.appViewModel
 import to.bitkit.ui.screens.wallets.send.SendPinCheckScreen
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
 
@@ -20,7 +22,8 @@ internal fun PaymentAuthentication(
     modifier: Modifier = Modifier,
     @StringRes pinDescriptionRes: Int = R.string.security__pin_send,
 ) {
-    val supported = rememberBiometricAuthSupported()
+    val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
+    val supported = rememberBiometricAuthSupported() && canUseBiometrics
     var fallbackToPin by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         if (useBiometrics && supported && !fallbackToPin) {

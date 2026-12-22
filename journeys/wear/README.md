@@ -965,7 +965,7 @@ builds (`assembleDevRelease` of both apps with a local keystore).
       that the watch is not reachable and the sheet stays); the sheet never shows again, also after Later. The Watch sheet then offers Install on
       Watch (`PairedWatchInstall`), which opens the same listing.
     - 12a. A watch with Bitkit, or no watch: no install sheet (a watch with Bitkit gets the pair prompt, test 14).
-      A mainnet build: no sheet.
+      A mainnet build with Dev Settings › Watch › Enable Watch on Mainnet off: no sheet.
     - Not run yet.
 13. Retired: the watch has no QuickPay limits of its own any more.
 14. **Pair prompt over the Data Layer.** A phone with a wallet and a PIN, no paired watch, and a connected watch with
@@ -974,11 +974,20 @@ builds (`assembleDevRelease` of both apps with a local keystore).
       pairing and the watch app comes to the front on its Pair screen by itself, also with the app closed; the codes
       match, and a watch without a wallet is sent one only after Match, Pair and the PIN.
     - 14a. Later, then restart the phone app: no prompt. Unpair a watch paired from the prompt, restart: no prompt.
-    - 14b. A watch without Bitkit, a watch reached only through the cloud, a paired watch, or a mainnet build: no
-      pair prompt.
+    - 14b. A watch without Bitkit, a watch reached only through the cloud, a paired watch, or a mainnet build with
+      Dev Settings › Watch › Enable Watch on Mainnet off: no pair prompt.
     - 14c. On a phone without a PIN, Pair ends on "Set a PIN in Bitkit first, then pair your watch."; set the PIN
       and restart the phone app: the prompt shows again. With two watches with Bitkit, Pair pairs the one offered.
     - 14d. With the phone on Home and no prompt shown since the app started, connect the watch (Bluetooth on, or
       install Bitkit on it): the prompt shows within a few seconds, without leaving Home. After Later, wipe the
       phone's wallet, create one and restart the phone app: the prompt shows again.
     - Not run yet.
+15. **Switch off with a watch paired (mainnet).** Mainnet builds, the watch's with `WEAR_MAINNET=true`, dev mode on and
+    Dev Settings › Watch › Enable Watch on Mainnet on, paired as in test 2 or 3 with a throwaway wallet without funds.
+    Turn the switch off, then restart the phone app.
+    - Expected: Settings › General › Watch still names the watch, and a settings change such as QuickPay still
+      reaches it. Unpair erases the watch's wallet; then the sheet closes by itself, the row is gone, and no pair
+      prompt shows.
+    - 15a. The same with dev mode turned off instead of the switch.
+    - 15b. Unpair with the watch out of reach, then Stop Waiting: the sheet closes and the row is gone.
+    - Not run yet over the Data Layer.

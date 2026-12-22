@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
@@ -441,8 +442,8 @@ inline fun <reified T : Any> jsonLogOf(value: T): String {
 
     return buildJsonObject {
         jsonElement.forEach { (key, elem) ->
-            if (key == "type") {
-                put("type", value::class.simpleName ?: "Unknown")
+            if (key == "type" && elem is JsonPrimitive && elem.isString) {
+                put("type", elem.content.substringAfterLast('.'))
             } else {
                 put(key, elem)
             }

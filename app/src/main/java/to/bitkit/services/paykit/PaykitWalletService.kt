@@ -19,6 +19,7 @@ import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
@@ -69,6 +71,7 @@ class PaykitWalletService @Inject constructor(
         private const val TAG = "PaykitWalletService"
         private const val FEED_WAIT_SECONDS = 60u
         private val RETRY_DELAY = 30.seconds
+        private val LISTING_DELAY = 1.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -250,6 +253,9 @@ class PaykitWalletService @Inject constructor(
     private var isTearingDown = false
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
+
+    @Volatile
+    private var resumedWallet: NativeWallet? = null
 
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
@@ -483,37 +489,35 @@ class PaykitWalletService @Inject constructor(
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
-            mutex.withLock {}
+            mutex.withWipeLock {}
             block()
         } finally {
             isTearingDown = false
         }
     }
 
-    // The generation moves at the call, so even a stop cancelled before it runs ends a start in flight. The rest runs
-    // on the IO dispatcher, as the keychain, store and Keystore calls under it block.
+    // The generation moves at the call, so a start in flight ends. The rest runs in this service's own scope: a caller
+    // that is cancelled or stops waiting leaves it to finish, so the store's writer is released and a later start
+    // waits for it.
     private suspend fun <T> stop(block: suspend () -> T): T {
         generation.incrementAndGet()
-        return withContext(ioDispatcher) { mutex.withLock { block() } }
+        return scope.async { mutex.withLock { block() } }.await()
     }
 
     private suspend fun shutdownLocked() {
-        // A cancelled caller still closes the wallet it cleared, so its store's writer is released.
-        withContext(NonCancellable) {
-            val feed = feedJob
-            feedJob = null
-            feed?.cancel()
-            val wallet = nativeWallet
-            nativeWallet = null
-            _openToken.update { 0L }
-            if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
-            if (wallet != null) {
-                runSuspendCatching { wallet.shutdown() }
-                    .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
-            }
-            // A wipe deletes the store next, so the feed must have stopped using it.
-            feed?.join()
+        val feed = feedJob
+        feedJob = null
+        feed?.cancel()
+        val wallet = nativeWallet
+        nativeWallet = null
+        _openToken.update { 0L }
+        if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
+        if (wallet != null) {
+            runSuspendCatching { wallet.shutdown() }
+                .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
+        // A wipe deletes the store next, so the feed must have stopped using it.
+        feed?.join()
     }
 
     private fun ownSecretKeyHex(): String? = runCatching {
@@ -577,13 +581,6 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) {
-        runSuspendCatching { wallet.resumePayments() }
-            .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
-            .onFailure {
-                // A wallet shut down under the resume has no feed left to read.
-                if (it is WalletException.Closed) return
-                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
-            }
         while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
@@ -596,10 +593,28 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /** Resumes the payments of an open wallet; a resume that failed is tried again at the next read. */
+    private suspend fun resumePaymentsOnce(wallet: NativeWallet) {
+        if (resumedWallet === wallet) return
+        runSuspendCatching { wallet.resumePayments() }
+            .onSuccess {
+                resumedWallet = wallet
+                Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG)
+            }
+            .onFailure {
+                // A wallet shut down under the resume has no feed left to read.
+                if (it is WalletException.Closed) throw it
+                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
+            }
+    }
+
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
+        // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
+        val isListed = report.recordsUnlisted == null
+        if (isListed && (report.stopped || !report.more)) resumePaymentsOnce(wallet)
         wallet.flush()
         wallet.notices().forEach {
             Logger.info(
@@ -613,6 +628,10 @@ class PaykitWalletService @Inject constructor(
             return true
         }
         if (report.more) return false
+        if (!isListed) {
+            delay(LISTING_DELAY)
+            return false
+        }
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true

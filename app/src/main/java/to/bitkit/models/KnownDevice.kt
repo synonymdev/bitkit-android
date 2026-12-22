@@ -109,22 +109,22 @@ internal fun List<KnownDevice>.findHardwareWalletId(
 }
 
 /**
- * The all-accounts ids of a Jade with [xpubs] that still have data kept under them ([keptWalletIds]) while
- * the wallet now has another [walletId]. A Jade first added by QR code gets its native segwit id, so a name or
- * tags an older version kept under the all-accounts id can be moved over only once a wired connect reads every
- * account. A Jade paired on firmware without taproot kept its data under the id of its other accounts, so that
- * id is tried too.
+ * The all-accounts ids of a Jade with [xpubs] that still have data kept under them ([keptWalletIds], or all when
+ * null) while the wallet now has another [walletId]. A Jade first added by QR code gets its native segwit id, so
+ * a name or tags an older version kept under the all-accounts id can be moved over only once a wired connect
+ * reads every account. A Jade paired on firmware without taproot kept its data under the id of its other
+ * accounts, so that id is tried too.
  */
 internal fun legacyJadeWalletIds(
     xpubs: Map<String, String>,
     walletId: String,
-    keptWalletIds: Set<String>,
+    keptWalletIds: Set<String>?,
     derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, HwWalletVendor.BLOCKSTREAM) },
 ): List<String> = listOf(xpubs, xpubs - HwFundingAddressType.TAPROOT.settingsKey)
     .filter { it.isNotEmpty() }
     .distinct()
     .mapNotNull { accounts ->
-        derive(accounts)?.takeIf { it.isNotBlank() && it != walletId && it in keptWalletIds }
+        derive(accounts)?.takeIf { it.isNotBlank() && it != walletId && keptWalletIds?.contains(it) != false }
     }
     .distinct()
 
@@ -166,6 +166,27 @@ private val FUNDING_KEY = HwFundingAddressType.DEFAULT.settingsKey
 internal fun KnownDevice.isSameWalletAs(xpubs: Map<String, String>): Boolean = when (vendor) {
     HwWalletVendor.BLOCKSTREAM -> xpubs[FUNDING_KEY]?.let { it == this.xpubs[FUNDING_KEY] } == true
     HwWalletVendor.TREZOR -> sharesAccountWith(xpubs)
+}
+
+/**
+ * A stored Jade wallet that a QR export's [xpubs] disagree with. An entry is checked when it shares a key with
+ * the export or holds its native segwit account; it must then hold each key under the same address type and no
+ * other key for a type both carry, and come from the same seed when both name its [masterFingerprint], which
+ * signing takes from the newest entry. A genuine export of a paired Jade always agrees, and one from firmware
+ * without taproot only leaves that type out.
+ */
+internal fun List<KnownDevice>.conflictingJade(xpubs: Map<String, String>, masterFingerprint: String): KnownDevice? {
+    val keys = xpubs.values.toSet()
+    return firstOrNull { device ->
+        device.vendor == HwWalletVendor.BLOCKSTREAM &&
+            (device.xpubs.values.any { it in keys } || device.isSameWalletAs(xpubs)) &&
+            (
+                device.masterFingerprint?.let { !it.equals(masterFingerprint, ignoreCase = true) } == true ||
+                    xpubs.any { (type, xpub) ->
+                        device.xpubs[type]?.let { it != xpub } ?: (xpub in device.xpubs.values)
+                    }
+                )
+    }
 }
 
 internal fun List<KnownDevice>.withHardwareWalletIds(): List<KnownDevice> {

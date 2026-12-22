@@ -21,6 +21,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
@@ -117,6 +118,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             imageLoader = mock<ImageLoader>(),
             imageCacheEpoch = PubkyImageCacheEpoch(),
             pubkyStore = pubkyStore,
+            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
             settingsStore = settingsStore,
             httpClient = mock<HttpClient>(),
             paykitWalletService = paykitWalletService,

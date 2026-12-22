@@ -45,6 +45,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | CriticalUpdateScreen.kt | Update › Forced update |
 | MigrationLoadingScreen.kt | Update › Forced migration |
+| MigrationRecoveryScreen.kt | `todo` |
 | SplashScreen.kt | New user › Splash and loading screen |
 
 ## ui/screens/common
@@ -82,6 +83,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | RecoveryMnemonicScreen.kt | `n/a` |
 | RecoveryModeScreen.kt | `n/a` |
+| WalletResetRecoveryScreen.kt | `todo` |
 
 ## ui/screens/scanner
 
@@ -229,6 +231,12 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | suggestions/SuggestionsPreviewScreen.kt | Widgets › Bitcoin Suggestions |
 | weather/WeatherEditScreen.kt | Widgets › Bitcoin Weather Widget Settings |
 | weather/WeatherPreviewScreen.kt | Widgets › Bitcoin Weather wide |
+
+## ui/screens/wipe
+
+| Android | Figma |
+| - | - |
+| WipeGateScreen.kt | `todo` |
 
 ## ui/settings
 
