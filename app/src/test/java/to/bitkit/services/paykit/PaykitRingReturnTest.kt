@@ -16,6 +16,7 @@ import kotlin.test.assertTrue
 class PaykitRingReturnTest {
     companion object {
         private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        private const val OTHER_IDENTITY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val NONCE = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"
         private const val APPROVAL_LINK = "pubkyauth://signin_grant?caps=%2Fpub%2Fapp%3Arw&secret=abc"
     }
@@ -31,6 +32,23 @@ class PaykitRingReturnTest {
         assertEquals(SENT, PaykitRingReturn.parse(parameters.getValue("x-success"), NONCE))
         assertEquals(CANCELLED, PaykitRingReturn.parse(parameters.getValue("x-cancel"), NONCE))
         assertEquals(REFUSED, returned(parameters.getValue("x-error"), "dispatch-refused/other-pubky"))
+    }
+
+    @Test
+    fun `a link that names its signer keeps that one name`() {
+        val named = "$APPROVAL_LINK&spk=${IDENTITY.removePrefix("pubky")}"
+
+        val link = paykitRingLink(named, IDENTITY, NONCE)
+
+        assertTrue(link.startsWith("$named&x-source="))
+        assertEquals(1, link.split("spk=").size - 1)
+    }
+
+    @Test
+    fun `a link that names another signer never opens Ring`() {
+        val named = "$APPROVAL_LINK&spk=${OTHER_IDENTITY.removePrefix("pubky")}"
+
+        assertFailsWith<IllegalArgumentException> { paykitRingLink(named, IDENTITY, NONCE) }
     }
 
     @Test

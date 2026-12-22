@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.encodeToUrl
 import java.net.URI
@@ -71,13 +72,16 @@ enum class PaykitRingReturn {
 
 /**
  * The link that opens Ring for [approvalLink]: only [identity] may approve it, and Ring returns with [nonce]. All three
- * return links are always there: without the one for errors, Ring reports a refusal as a cancel.
+ * return links are always there: without the one for errors, Ring reports a refusal as a cancel. Ring refuses a link
+ * that names its signer twice, so one that names [identity] already is left at that.
  */
 fun paykitRingLink(approvalLink: String, identity: String, nonce: String): String {
     val signer = requireNotNull(PubkyPublicKeyFormat.canonicalized(identity)) { "Invalid Pubky public key" }
+    val expectedSigner = PubkyAuthRequest.parseExpectedSigner(approvalLink).getOrThrow()
+    require(PubkyAuthRequest.isExpectedSigner(expectedSigner, signer)) { "The link names another signer" }
     val returnLink = { path: String -> "$RETURN_SCHEME://$RETURN_HOST$path?$NONCE=$nonce".encodeToUrl() }
     return approvalLink +
-        "&spk=${signer.removePrefix("pubky")}" +
+        (if (expectedSigner == null) "&spk=${signer.removePrefix("pubky")}" else "") +
         "&x-source=Bitkit" +
         "&x-success=${returnLink(SUCCESS_PATH)}" +
         "&x-cancel=${returnLink(CANCEL_PATH)}" +
