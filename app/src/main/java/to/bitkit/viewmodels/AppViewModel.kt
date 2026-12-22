@@ -2509,8 +2509,8 @@ class AppViewModel @Inject constructor(
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
             return true
         }
-        // A Pubky Ring identity's wallet never opens here: its contacts are the ones Bitkit keeps.
-        if (pubkyRepo.isRingAdoptedIdentity()) return pubkyRepo.refreshContacts()
+        // The contacts Bitkit keeps itself need no wallet.
+        if (pubkyRepo.keepsRingContacts()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
         if (!pubkyRepo.awaitContactsAvailable()) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.

@@ -2207,15 +2207,15 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
-     * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
-     * a Ring-adopted identity, whose wallet can't open here; false too when the start ends without opening it, or the
-     * identity changes.
+     * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once
+     * while Bitkit keeps the contacts itself, see [keepsRingContacts]; false too when the start ends without opening
+     * it, or the identity changes.
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
         val owner = _signIn.value ?: return false
         if (isWalletOpen()) return true
-        if (isRingAdoptedIdentity()) return false
+        if (keepsRingContacts()) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
         paykitWalletService.launchStart().join()
@@ -3645,8 +3645,12 @@ class PubkyRepo @Inject constructor(
         notifyBackupStateChanged()
     }
 
-    // Until its Paykit wallet opens, a Ring identity's contacts live in the store instead of the wallet's allow list.
-    private suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !isWalletOpen()
+    /**
+     * Whether Bitkit keeps the signed-in identity's contacts itself, instead of its Paykit wallet's allow list: a Ring
+     * identity's, until the wallet first opened here.
+     */
+    suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !isWalletOpen() &&
+        !runSuspendCatching { paykitWalletService.canOpen() }.getOrDefault(false)
 
     // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
     private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L
