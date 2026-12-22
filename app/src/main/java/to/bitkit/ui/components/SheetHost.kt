@@ -72,6 +72,9 @@ sealed interface Sheet {
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
 
+    /** The payment requests that wait for the user. */
+    data object PaymentRequests : Sheet
+
     /** Paying a contact without a request. */
     data class ContactPayment(
         val publicKey: String,

@@ -1,9 +1,14 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,10 +67,19 @@ class PaymentRequestPresenter internal constructor(
     private val checkMutex = Mutex()
     private var generation = 0
 
-    private val _payableCount = MutableStateFlow(0)
+    // The incoming requests the user can act on, by key, as of the last check.
+    private val payable = MutableStateFlow<Set<String>>(emptySet())
 
-    /** How many incoming requests the user can act on now, as of the last check. */
-    val payableCount: StateFlow<Int> = _payableCount.asStateFlow()
+    /** How many incoming requests wait for the user; one being paid waits no more. */
+    val payableCount: Flow<Int> = combine(payable, requests.paying) { payable, paying -> (payable - paying).size }
+
+    private val _expired = MutableSharedFlow<List<PaykitIncomingRequest>>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** The requests that expired since the last check, before the user paid or dismissed them. */
+    val expired: SharedFlow<List<PaykitIncomingRequest>> = _expired.asSharedFlow()
 
     val changes = requests.changes
 
@@ -85,10 +99,13 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
                 return
             }
-            synchronized(lock) {
+            val expired = synchronized(lock) {
                 if (generation != started) return
-                _payableCount.update { incoming.count { it.isPayable } }
+                val waiting = payable.getAndUpdate { incoming.filter { it.isPayable }.mapTo(mutableSetOf()) { it.key } }
+                val unopened = waiting - requests.paying.value
+                incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
+            if (expired.isNotEmpty()) _expired.tryEmit(expired)
             // Until the feed was read, the store may still hold requests paid or withdrawn since.
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
@@ -145,7 +162,7 @@ class PaymentRequestPresenter internal constructor(
         generation++
         shown.clear()
         shownFor = null
-        _payableCount.update { 0 }
+        payable.update { emptySet() }
     }
 
     /** Resets, then waits out a check or mark under way, so none saves the shown requests after a wipe. */
