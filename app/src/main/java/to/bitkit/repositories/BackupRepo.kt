@@ -1256,9 +1256,10 @@ class BackupRepo @Inject constructor(
 
     /**
      * This device's copy merged with another device's stored one, keeping this device's own Paykit v0.1 SDK state,
-     * active on-chain send and proofs. Neither device applies those from the other, so a value carried while this
-     * device has none, such as an ended send or the state of a signed-out profile, would come back on every write
-     * after the device that held it cleared it, and a restore would install it.
+     * active on-chain send and proofs, which [mergeStoredPaykitRecords] added the other's to. Neither device applies the
+     * other's send or SDK state, so a value carried while this device has none, such as an ended send or the state of a
+     * signed-out profile, would come back on every write after the device that held it cleared it, and a restore would
+     * install it.
      */
     private fun withStoredWallet(local: ByteArray, stored: ByteArray): ByteArray {
         val merged = vssBackupClient.mergeJson(BackupCategory.WALLET.name, local, stored)
@@ -1267,7 +1268,7 @@ class BackupRepo @Inject constructor(
             .withField(PAYKIT_SDK_STATE, own[PAYKIT_SDK_STATE])
         val payments = result[PAYKIT_PAYMENT_STATE] as? JsonObject ?: return result.toString().toByteArray()
         val ownPayments = own[PAYKIT_PAYMENT_STATE] as? JsonObject
-        // The rules keep this device's proofs but for the one an attempt they hand over brings.
+        // The rules bring the proof of an attempt they hand over.
         val pinned = payments
             .withField(ACTIVE_ONCHAIN_ATTEMPT, ownPayments?.get(ACTIVE_ONCHAIN_ATTEMPT))
             .withField(PENDING_PROOFS, ownPayments?.get(PENDING_PROOFS))
@@ -1324,10 +1325,12 @@ class BackupRepo @Inject constructor(
     private suspend fun mergeStoredPaykitRecords(dataBytes: ByteArray) {
         val legacy = paykitLegacyBackupStore.load() ?: return
         val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject[PAYKIT_PAYMENT_STATE]
-        val records = JsonObject((stored as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT - PENDING_PROOFS)
+        val records = JsonObject((stored as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
             .readAs<PaykitPaymentStateBackup>() ?: return
+        // The other device's send isn't applied, and may have ended here, so its proof stays out as well.
+        val proofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(records.pendingProofs, active = null, json)
         val own = legacy.paymentState ?: PaykitPaymentStateBackup()
-        val merged = own.mergedWith(records)
+        val merged = own.mergedWith(records.copy(pendingProofs = proofs))
         if (merged != own) paykitLegacyBackupStore.save(legacy.copy(paymentState = merged))
     }
 
