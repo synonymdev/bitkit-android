@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
+import org.lightningdevkit.ldknode.OutPoint
+import org.lightningdevkit.ldknode.SpendableUtxo
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -217,6 +219,35 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             ),
             null,
             emptyList(),
+        )
+    }
+
+    @Test
+    fun `the coins whose fee was shown pay the contact, whatever a new selection would pick`() = test {
+        val first = SpendableUtxo(OutPoint("aa".repeat(32), 0u), 300_000uL)
+        val second = SpendableUtxo(OutPoint("bb".repeat(32), 1u), 300_000uL)
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(first), listOf(first, second))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 200_000uL, 7uL, listOf(first)))
+            .thenReturn(Result.success(1_071uL))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 200_000uL, 7uL, listOf(first, second)))
+            .thenReturn(Result.success(1_547uL))
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(first, second)))
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(200_000uL)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            eq(PUBLIC_KEY),
+            argThat { savingsFeeCapSats == 1_071uL && coins == listOf(first.outpoint) },
+            anyOrNull(),
+            any(),
         )
     }
 
