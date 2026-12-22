@@ -1167,6 +1167,8 @@
     <string name="wallet__payment_request_held_after_restore">Cette demande a peut-être été annulée depuis votre sauvegarde.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Les informations de ce contact ne peuvent pas être vérifiées pour le moment. Rien n\'a été envoyé. Réessayez plus tard.</string>
     <string name="wallet__payment_request_needs_check">Ce paiement a peut-être déjà été effectué.</string>
+    <string name="wallet__payment_request_note">Note</string>
+    <string name="wallet__payment_request_note_placeholder">À quoi sert ce paiement ?</string>
     <string name="wallet__payment_request_on_its_way">Votre paiement est en route.</string>
     <string name="wallet__payment_request_paid">Votre paiement a abouti.</string>
     <string name="wallet__payment_request_pay">Payer</string>

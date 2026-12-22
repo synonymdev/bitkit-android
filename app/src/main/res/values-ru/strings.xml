@@ -1287,6 +1287,8 @@
     <string name="wallet__payment_request_held_after_restore">Возможно, этот запрос отменили после создания вашей резервной копии.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Сейчас невозможно проверить данные этого контакта. Ничего не отправлено. Попробуйте позже.</string>
     <string name="wallet__payment_request_needs_check">Возможно, этот платёж уже оплачен.</string>
+    <string name="wallet__payment_request_note">Заметка</string>
+    <string name="wallet__payment_request_note_placeholder">За что этот платёж?</string>
     <string name="wallet__payment_request_on_its_way">Ваш платёж в пути.</string>
     <string name="wallet__payment_request_paid">Ваш платёж прошёл.</string>
     <string name="wallet__payment_request_pay">Оплатить</string>

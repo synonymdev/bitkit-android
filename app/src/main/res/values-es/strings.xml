@@ -1164,6 +1164,8 @@
     <string name="wallet__payment_request_held_after_restore">Puede que se haya cancelado después de tu copia de seguridad.</string>
     <string name="wallet__payment_request_identity_unconfirmed">No se pueden comprobar los datos de este contacto ahora mismo. No se ha enviado nada. Vuelve a intentarlo más tarde.</string>
     <string name="wallet__payment_request_needs_check">Es posible que este pago ya se haya realizado.</string>
+    <string name="wallet__payment_request_note">Nota</string>
+    <string name="wallet__payment_request_note_placeholder">¿Para qué es este pago?</string>
     <string name="wallet__payment_request_on_its_way">Tu pago está en camino.</string>
     <string name="wallet__payment_request_paid">Tu pago se ha completado.</string>
     <string name="wallet__payment_request_pay">Pagar</string>

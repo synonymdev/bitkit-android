@@ -1270,6 +1270,8 @@
     <string name="wallet__payment_request_held_after_restore">Potrebbe essere stata annullata dopo il tuo backup.</string>
     <string name="wallet__payment_request_identity_unconfirmed">I dati di questo contatto non possono essere verificati al momento. Non è stato inviato nulla. Riprova più tardi.</string>
     <string name="wallet__payment_request_needs_check">Questo pagamento potrebbe essere già stato effettuato.</string>
+    <string name="wallet__payment_request_note">Nota</string>
+    <string name="wallet__payment_request_note_placeholder">A cosa serve questo pagamento?</string>
     <string name="wallet__payment_request_on_its_way">Il tuo pagamento è in arrivo.</string>
     <string name="wallet__payment_request_paid">Il tuo pagamento è andato a buon fine.</string>
     <string name="wallet__payment_request_pay">Paga</string>

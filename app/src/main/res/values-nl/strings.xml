@@ -1271,6 +1271,8 @@
     <string name="wallet__payment_request_held_after_restore">Dit is mogelijk geannuleerd sinds je back-up.</string>
     <string name="wallet__payment_request_identity_unconfirmed">De gegevens van dit contact kunnen nu niet worden gecontroleerd. Er is niets verzonden. Probeer het later opnieuw.</string>
     <string name="wallet__payment_request_needs_check">Deze betaling is mogelijk al betaald.</string>
+    <string name="wallet__payment_request_note">Notitie</string>
+    <string name="wallet__payment_request_note_placeholder">Waar is deze betaling voor?</string>
     <string name="wallet__payment_request_on_its_way">Je betaling is onderweg.</string>
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>
     <string name="wallet__payment_request_pay">Betalen</string>

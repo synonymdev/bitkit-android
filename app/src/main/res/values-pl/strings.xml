@@ -1168,6 +1168,8 @@
     <string name="wallet__payment_request_held_after_restore">Od czasu utworzenia kopii zapasowej mogło to zostać anulowane.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Danych tego kontaktu nie można teraz sprawdzić. Nic nie zostało wysłane. Spróbuj ponownie później.</string>
     <string name="wallet__payment_request_needs_check">Ta płatność mogła już zostać zrealizowana.</string>
+    <string name="wallet__payment_request_note">Notatka</string>
+    <string name="wallet__payment_request_note_placeholder">Za co jest ta płatność?</string>
     <string name="wallet__payment_request_on_its_way">Twoja płatność jest w drodze.</string>
     <string name="wallet__payment_request_paid">Twoja płatność doszła.</string>
     <string name="wallet__payment_request_pay">Zapłać</string>

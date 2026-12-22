@@ -1270,6 +1270,8 @@
     <string name="wallet__payment_request_held_after_restore">Pot ser que s\'hagi cancel·lat després de la teva còpia de seguretat.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Ara mateix no es poden comprovar les dades d\'aquest contacte. No s\'ha enviat res. Torna-ho a provar més tard.</string>
     <string name="wallet__payment_request_needs_check">Pot ser que aquest pagament ja s\'hagi fet.</string>
+    <string name="wallet__payment_request_note">Nota</string>
+    <string name="wallet__payment_request_note_placeholder">Per a què és aquest pagament?</string>
     <string name="wallet__payment_request_on_its_way">El teu pagament és en camí.</string>
     <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>
     <string name="wallet__payment_request_pay">Pagar</string>

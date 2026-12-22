@@ -1258,6 +1258,8 @@
     <string name="wallet__payment_request_held_after_restore">Μπορεί να έχει ακυρωθεί μετά το αντίγραφο ασφαλείας σας.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Τα στοιχεία αυτής της επαφής δεν μπορούν να ελεγχθούν αυτή τη στιγμή. Δεν στάλθηκε τίποτα. Δοκιμάστε ξανά αργότερα.</string>
     <string name="wallet__payment_request_needs_check">Αυτή η πληρωμή μπορεί να έχει ήδη γίνει.</string>
+    <string name="wallet__payment_request_note">Σημείωση</string>
+    <string name="wallet__payment_request_note_placeholder">Για τι είναι αυτή η πληρωμή;</string>
     <string name="wallet__payment_request_on_its_way">Η πληρωμή σας είναι καθ\' οδόν.</string>
     <string name="wallet__payment_request_paid">Η πληρωμή σας ολοκληρώθηκε.</string>
     <string name="wallet__payment_request_pay">Πληρωμή</string>

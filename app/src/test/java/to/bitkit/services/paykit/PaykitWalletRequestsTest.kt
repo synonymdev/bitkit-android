@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
@@ -16,6 +17,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
@@ -58,6 +60,9 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import java.io.File
 import kotlin.test.assertEquals
@@ -67,6 +72,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -96,6 +102,8 @@ class PaykitWalletRequestsTest {
         whenever { wallet.receive() }.thenReturn(report)
         sut = createSut()
     }
+
+    private fun bitcoin(sats: ULong) = PaykitRequestPrice(PaykitAmount(PaykitAsset.BTC, sats))
 
     private fun receiveReport(vararg events: WalletEvent) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.toList()
@@ -381,7 +389,7 @@ class PaykitWalletRequestsTest {
 
         val sent = sut.sendRequest(
             PAYER,
-            1_000uL,
+            bitcoin(1_000uL),
             "coffee",
             null,
             listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbc"))
@@ -402,7 +410,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        sut.sendRequest(PAYER, 1uL, "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
 
         assertEquals(setOf(PAYER), payers(createSut(openWallet = { null })))
         assertTrue(sut.hasRequestAddress("bc1"))
@@ -422,30 +430,57 @@ class PaykitWalletRequestsTest {
 
         assertFailsWith<WalletException.Closed> {
             val endpoint = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
-            sut.sendRequest(PAYER, 1uL, "", null, listOf(endpoint))
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(endpoint))
         }
 
         assertFalse(sut.hasRequestAddress("bc1"))
     }
 
     @Test
-    fun `a usdt request asks the usdt amount at this wallet's usdt address`() = runTest {
+    fun `a dollar request carries its rates, and may still be paid a day after it expires`() = runTest {
+        var draft: RequestDraft? = null
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            draft = it.getArgument<RequestDraft>(1)
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+        val rates = listOf(ConversionRate("btc", "0.00001"), ConversionRate("usdt", "1"))
+        val expiresAtMs = 1_800_000_000_000L
+
+        val sent = sut.sendRequest(
+            PAYER,
+            PaykitRequestPrice(PaykitAmount(PaykitAsset.USD, 2_550uL), rates),
+            "coffee",
+            expiresAtMs,
+            listOf(sut.usdtEndpoint()),
+        )
+
+        val sentDraft = checkNotNull(draft)
+        assertEquals(Amount("usd", "25.5"), sentDraft.amount)
+        assertEquals(RequestConversion.Fixed(rates), sentDraft.conversion)
+        assertEquals(expiresAtMs.toULong(), sentDraft.proposalExpiresAtMs)
+        assertEquals((expiresAtMs + 24.hours.inWholeMilliseconds).toULong(), sentDraft.paymentDeadlineMs)
+        assertEquals(
+            RequestDestination.Endpoints(listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc"))),
+            sentDraft.destination,
+        )
+        assertEquals(PaykitAmount(PaykitAsset.USD, 2_550uL), sent.amount)
+        assertEquals(25_500uL, sent.sats)
+    }
+
+    @Test
+    fun `a bitcoin request has no payment deadline and no rates`() = runTest {
         var draft: RequestDraft? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             draft = it.getArgument<RequestDraft>(1)
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        val sent = sut.sendUsdtRequest(PAYER, 1_500_000uL, "coffee", null)
+        sut.sendRequest(PAYER, bitcoin(1_000uL), "coffee", 1_800_000_000_000L, emptyList())
 
         val sentDraft = checkNotNull(draft)
-        assertEquals(PaykitUsdtProfile.amount(1_500_000uL), sentDraft.amount)
-        assertEquals(
-            RequestDestination.Endpoints(listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc"))),
-            sentDraft.destination,
-        )
-        assertEquals(1_500_000uL, sent.usdtUnits)
-        assertEquals(PaykitSentRequest.Status.REQUESTED, sent.status)
+        assertEquals(PaykitBitcoin.amount(1_000uL), sentDraft.amount)
+        assertNull(sentDraft.paymentDeadlineMs)
+        assertNull(sentDraft.conversion)
     }
 
     @Test
@@ -455,7 +490,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        val sent = sut.sendRequest(PAYER, 1_000uL, "coffee", null, emptyList())
+        val sent = sut.sendRequest(PAYER, bitcoin(1_000uL), "coffee", null, emptyList())
 
         assertEquals(PaykitSentRequest.Status.PAID, sent.status)
         assertEquals("followed", sent.requestHash)
@@ -469,7 +504,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        val sent = sut.sendRequest(PAYER, 1_000uL, "", null, emptyList())
+        val sent = sut.sendRequest(PAYER, bitcoin(1_000uL), "", null, emptyList())
 
         val sentReference = checkNotNull(reference)
         assertTrue(sentReference.length in 1..256)
@@ -484,7 +519,7 @@ class PaykitWalletRequestsTest {
         val error = WalletException.NotSent(failure("blocked"))
         whenever(wallet.sendRequest(any(), any())).thenThrow(error)
 
-        assertFailsWith<WalletException.NotSent> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.NotSent> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
 
         assertTrue(orders.load().isEmpty())
     }
@@ -494,7 +529,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.sendRequest(any(), any()))
             .thenThrow(WalletException.NotSent(failure("dispatch_not_admitted")))
         assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
-            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
         }
         assertTrue(orders.load().isEmpty())
 
@@ -502,7 +537,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.sendRequest(any(), any()))
             .thenThrow(WalletException.NeedsUser(failure("counterparty_blocked")))
         assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
-            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+            sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
         }
         assertTrue(orders.load().isEmpty())
     }
@@ -513,7 +548,7 @@ class PaykitWalletRequestsTest {
             throw WalletException.RetryLater(failure("record_read_owed"))
         }
 
-        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
 
         assertTrue(orders.load().isEmpty())
     }
@@ -531,7 +566,7 @@ class PaykitWalletRequestsTest {
             val changes = changesSeen()
 
             errors.forEach { error ->
-                val thrown = assertFailsWith<WalletException> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+                val thrown = assertFailsWith<WalletException> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
                 assertEquals(error, thrown)
                 assertTrue(orders.load().isEmpty())
             }
@@ -548,7 +583,7 @@ class PaykitWalletRequestsTest {
             throw WalletException.Closed()
         }
 
-        assertFailsWith<WalletException.Closed> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.Closed> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
 
         assertTrue(orders.load().isEmpty())
     }
@@ -557,7 +592,7 @@ class PaykitWalletRequestsTest {
     fun `a request that may have gone out keeps its order`() = runTest {
         whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.RetryLater(failure("not_now")) }
 
-        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
 
         assertEquals(1, orders.load().size)
     }
@@ -576,7 +611,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
         val changes = changesSeen()
 
-        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
 
         assertEquals(2, calls)
         verify(wallet).paymentOutcomes()
@@ -605,7 +640,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
 
         assertEquals(2, calls)
         verify(wallet, times(1)).receive()
@@ -644,7 +679,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", queued, RequestId(PAYER_BYTES, HASH))
         }
 
-        assertEquals(PaykitSentRequest.Status.SENDING, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+        assertEquals(PaykitSentRequest.Status.SENDING, sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()).status)
 
         whenever(wallet.messageDelivery("msg")).thenReturn(queued)
         sut.followOrders(wallet)
@@ -672,7 +707,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Failed("unknown", 1uL), RequestId(PAYER_BYTES, HASH)),
         )
 
-        assertEquals(PaykitSentRequest.Status.FAILED, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+        assertEquals(PaykitSentRequest.Status.FAILED, sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()).status)
         sut.followOrders(wallet)
         assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
 
@@ -818,7 +853,7 @@ class PaykitWalletRequestsTest {
     fun `a wallet closed meanwhile writes nothing into the orders`() = runTest {
         val error = WalletException.OutcomeUnknown(failure("timeout"))
         whenever(wallet.sendRequest(any(), any())).thenThrow(error)
-        assertFailsWith<WalletException.OutcomeUnknown> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.OutcomeUnknown> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
         val activity = listOf(payee(PayeeStatus.REQUESTED))
         val closed = mock<NativeWallet> { onBlocking { payeeActivity() } doReturn activity }
 
@@ -832,7 +867,7 @@ class PaykitWalletRequestsTest {
         val error = WalletException.OutcomeUnknown(failure("timeout"))
         whenever(wallet.sendRequest(any(), any())).thenThrow(error)
 
-        assertFailsWith<WalletException.OutcomeUnknown> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+        assertFailsWith<WalletException.OutcomeUnknown> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
         assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
 
         whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))

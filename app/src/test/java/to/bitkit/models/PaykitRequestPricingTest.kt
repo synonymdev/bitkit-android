@@ -3,9 +3,12 @@ package to.bitkit.models
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.RequestConversion
 import org.junit.Test
+import java.math.RoundingMode
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -278,4 +281,44 @@ class PaykitRequestPricingTest {
         val endpoints: List<String>,
         val expected: ULong,
     )
+
+    @Test
+    fun `a dollar request's bitcoin rate gives whole sats on chain and over lightning`() {
+        val endpoints = listOf(MethodId.Bolt11, MethodId.P2wpkh, MethodId.UsdtArbitrum).map { it.rawValue }
+        listOf("6", "0.01", "33.33", "25.5", "999999.99").forEach { dollars ->
+            listOf("99999.99", "63127.43", "6", "1234567.891").forEach { price ->
+                val requested = PaykitAmount.parse(PaykitAsset.USD, dollars)
+                val market = PaykitExchangeRate(price, now.toEpochMilliseconds())
+
+                val sut = PaykitRequestPrice.at(requested, endpoints, market, now)
+
+                val sats = checkNotNull(sut.sats)
+                assertEquals(requested.convertedTo(PaykitAsset.BTC, market, now.toEpochMilliseconds()).atomic, sats)
+                val rate = sut.rates.single { it.asset == "btc" }.value.toBigDecimal()
+                // The payer rounds up to the rail's smallest unit: a millisat over Lightning.
+                val msats = (dollars.toBigDecimal() * rate).movePointRight(11).setScale(0, RoundingMode.CEILING)
+                assertEquals((sats * 1_000uL).toString(), msats.toPlainString(), "$dollars at $price")
+                assertEquals("1", sut.rates.single { it.asset == "usdt" }.value)
+            }
+        }
+    }
+
+    @Test
+    fun `a bitcoin request needs a rate only when it also accepts USDT`() {
+        val requested = PaykitAmount(PaykitAsset.BTC, 25_000uL)
+        val bitcoinOnly = listOf(MethodId.Bolt11.rawValue)
+
+        assertEquals(PaykitRequestPrice(requested), PaykitRequestPrice.at(requested, bitcoinOnly, null, now))
+        assertEquals(25_000uL, PaykitRequestPrice(requested).sats)
+        assertFailsWith<PaykitAmountError.RateUnavailable> {
+            PaykitRequestPrice.at(requested, bitcoinOnly + MethodId.UsdtArbitrum.rawValue, null, now)
+        }
+    }
+
+    @Test
+    fun `a dollar request paid only in USDT comes to no sats`() {
+        val requested = PaykitAmount(PaykitAsset.USD, 100uL)
+
+        assertNull(PaykitRequestPrice.at(requested, listOf(MethodId.UsdtArbitrum.rawValue), null, now).sats)
+    }
 }

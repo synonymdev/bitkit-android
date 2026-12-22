@@ -25,6 +25,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableSet
 import org.junit.Rule
 import org.junit.Test
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitPaymentRequestDraft
@@ -51,7 +52,7 @@ class CreatePaymentRequestScreenTest {
             payer = PUBLIC_KEY,
             amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
             note = "Dinner",
-            canReceiveLightning = true,
+            receivingMethods = persistentListOf(MethodId.Bolt11.rawValue, MethodId.P2wpkh.rawValue),
         )
 
         val draft = PaykitPaymentRequestDraft(
@@ -77,7 +78,7 @@ class CreatePaymentRequestScreenTest {
                     onEditAmount = {},
                     onNoteChange = {},
                     onExpirationChange = {},
-                    onToggleRail = {},
+                    onToggleMethod = {},
                     onSend = {},
                 )
             }
@@ -90,9 +91,12 @@ class CreatePaymentRequestScreenTest {
     }
 
     @Test
-    fun acceptedRailsCanBeRemovedIndependentlyAndRequireASelection() {
-        var uiState by mutableStateOf(state)
-        var sends = 0
+    fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
+        val savings = MethodId.P2wpkh.rawValue
+        val spending = MethodId.Bolt11.rawValue
+        val usdt = MethodId.UsdtArbitrum.rawValue
+        var uiState by mutableStateOf(state.copy(receivingMethods = persistentListOf(savings, spending, usdt)))
+        var submitted: List<String>? = null
         composeTestRule.setContent {
             AppThemeSurface {
                 PaymentRequestDetailsContent(
@@ -102,30 +106,35 @@ class CreatePaymentRequestScreenTest {
                     onEditAmount = {},
                     onNoteChange = {},
                     onExpirationChange = {},
-                    onToggleRail = { rail ->
-                        val excluded = uiState.excludedRails
+                    onToggleMethod = { option ->
+                        val excluded = uiState.excludedMethods
                         uiState = uiState.copy(
-                            excludedRails = (if (rail in excluded) excluded - rail else excluded + rail).toImmutableSet()
+                            excludedMethods = (if (option in excluded) excluded - option else excluded + option)
+                                .toImmutableSet()
                         )
                     },
-                    onSend = { sends++ },
+                    onSend = { submitted = uiState.selectedMethods },
                 )
             }
         }
-
         composeTestRule.onNodeWithTag("PaymentRequestAccept-savings")
-            .performScrollTo().assertIsSelected().performClick().assertIsNotSelected()
+            .performScrollTo().assertIsSelected().performClick()
         composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").assertIsSelected()
-        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsEnabled()
+        composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
+        assertEquals(listOf(spending, usdt), submitted)
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").performClick().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").assertIsSelected()
+        SystemClock.sleep(600)
+        composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
+        assertEquals(listOf(usdt), submitted)
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").performClick().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
         // Chip clicks use a 500 ms real-clock debounce, independent of the Compose test clock.
         SystemClock.sleep(600)
-        composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").performClick().assertIsNotSelected()
-        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
-        SystemClock.sleep(600)
         composeTestRule.onNodeWithTag("PaymentRequestAccept-savings").performClick().assertIsSelected()
+        SystemClock.sleep(600)
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsEnabled().performClick()
-        composeTestRule.runOnIdle { assertEquals(listOf(PaymentRequestRail.Savings), uiState.selectedRails) }
-        assertEquals(1, sends)
+        assertEquals(listOf(savings), submitted)
     }
 
     @Test

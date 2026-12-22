@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
 
 /** A one-time request a contact sent this identity, as Paykit holds it. */
 data class PaykitIncomingRequest(
@@ -154,6 +156,7 @@ interface PaykitContactPayWallet {
 data class PaykitSentRequest(
     val id: String,
     val payer: String,
+    /** The sats asked for, at the request's own rate when its amount is in dollars; 0 when it accepts no bitcoin. */
     val sats: ULong,
     val note: String,
     val createdAtMs: Long,
@@ -163,13 +166,17 @@ data class PaykitSentRequest(
     val requestHash: String? = null,
     val record: String? = null,
     val status: Status = Status.SENDING,
-    /** A USDT request's amount in atomic units; [sats] is then 0. */
-    val usdtUnits: ULong? = null,
+    /** The cents a request in dollars asks for, null for one in bitcoin. */
+    val usdCents: ULong? = null,
     /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
     val msgId: String? = null,
 ) {
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }
+
+    /** The amount as it was asked for. */
+    val amount: PaykitAmount
+        get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
 }
 
 /** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */

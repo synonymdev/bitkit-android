@@ -1274,6 +1274,8 @@
     <string name="wallet__payment_request_held_after_restore">Od vaší zálohy to mohlo být zrušeno.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Údaje tohoto kontaktu teď nelze ověřit. Nic nebylo odesláno. Zkuste to znovu později.</string>
     <string name="wallet__payment_request_needs_check">Tato platba už možná byla zaplacena.</string>
+    <string name="wallet__payment_request_note">Poznámka</string>
+    <string name="wallet__payment_request_note_placeholder">Za co je tato platba?</string>
     <string name="wallet__payment_request_on_its_way">Vaše platba je na cestě.</string>
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>
     <string name="wallet__payment_request_pay">Zaplatit</string>

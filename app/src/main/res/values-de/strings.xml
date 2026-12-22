@@ -1167,6 +1167,8 @@
     <string name="wallet__payment_request_held_after_restore">Diese Anfrage wurde seit deinem Backup möglicherweise storniert.</string>
     <string name="wallet__payment_request_identity_unconfirmed">Die Daten dieses Kontakts können gerade nicht geprüft werden. Es wurde nichts gesendet. Versuche es später erneut.</string>
     <string name="wallet__payment_request_needs_check">Diese Zahlung wurde möglicherweise bereits bezahlt.</string>
+    <string name="wallet__payment_request_note">Notiz</string>
+    <string name="wallet__payment_request_note_placeholder">Wofür ist diese Zahlung?</string>
     <string name="wallet__payment_request_on_its_way">Deine Zahlung ist unterwegs.</string>
     <string name="wallet__payment_request_paid">Deine Zahlung ist durchgegangen.</string>
     <string name="wallet__payment_request_pay">Bezahlen</string>

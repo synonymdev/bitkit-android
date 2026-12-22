@@ -19,9 +19,6 @@ internal fun Amount.toPaykitAmount(): PaykitAmount? {
     return PaykitBitcoin.satsRoundedUp(this)?.let { PaykitAmount(PaykitAsset.BTC, it) }
 }
 
-internal val PaykitSentRequest.paykitAmount: PaykitAmount
-    get() = usdtUnits?.let { PaykitAmount(PaykitAsset.USDT, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
-
 internal fun List<PubkyProfile>.contactFor(publicKey: String): PubkyProfile =
     firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) } ?: PubkyProfile.placeholder(publicKey)
 

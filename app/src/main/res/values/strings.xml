@@ -1587,6 +1587,8 @@
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
     <string name="wallet__payment_request_expires_at">Expires</string>
     <string name="wallet__payment_request_identity_unconfirmed">Can\'t check this contact\'s details now. Nothing was sent. Try again later.</string>
+    <string name="wallet__payment_request_note">Note</string>
+    <string name="wallet__payment_request_note_placeholder">What is this payment for?</string>
     <string name="wallet__payment_request_queued_description">Your payment request is queued and will send automatically</string>
     <string name="wallet__payment_request_status_pending_ask_new">Pending. Ask for a new request.</string>
     <string name="wallet__payment_restored_invoice">Bitkit can\'t confirm this invoice wasn\'t paid before you restored your wallet. Please request a new invoice.</string>

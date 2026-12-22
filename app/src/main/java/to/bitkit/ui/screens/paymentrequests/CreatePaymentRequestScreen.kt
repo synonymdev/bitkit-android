@@ -42,7 +42,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -66,6 +65,7 @@ import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.nowMillis
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
 import to.bitkit.models.PaykitAsset
@@ -91,8 +91,10 @@ import to.bitkit.ui.components.NumberPadActionButton
 import to.bitkit.ui.components.NumberPadAmountText
 import to.bitkit.ui.components.NumberPadTextField
 import to.bitkit.ui.components.NumberPadType
+import to.bitkit.ui.components.PaykitAcceptedMethods
 import to.bitkit.ui.components.PaykitAmountCell
 import to.bitkit.ui.components.PaykitAmountDisplay
+import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.PubkyContactRow
@@ -153,11 +155,6 @@ fun PaymentRequestAmountScreen(
             expiresAt = Clock.System.now() + uiState.expiration.duration,
         ),
         contact = uiState.payer?.let { contacts.contactFor(it) },
-        allowedAssets = if (uiState.isUsdtEnabled) {
-            persistentListOf(PaykitAsset.BTC, PaykitAsset.USDT)
-        } else {
-            persistentListOf(PaykitAsset.BTC)
-        },
         onBack = onBack,
         onContinue = {
             viewModel.setAmount(it.amount)
@@ -420,7 +417,7 @@ fun PaymentRequestDetailsScreen(
         onEditAmount = onEditAmount,
         onNoteChange = viewModel::setNote,
         onExpirationChange = viewModel::setExpiration,
-        onToggleRail = viewModel::toggleRail,
+        onToggleMethod = viewModel::toggleMethod,
         onSend = viewModel::send,
     )
 }
@@ -433,7 +430,7 @@ internal fun PaymentRequestDetailsContent(
     onEditAmount: () -> Unit,
     onNoteChange: (String) -> Unit,
     onExpirationChange: (PaymentRequestExpiration) -> Unit,
-    onToggleRail: (PaymentRequestRail) -> Unit,
+    onToggleMethod: (PaykitPaymentOption) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -480,7 +477,7 @@ internal fun PaymentRequestDetailsContent(
             }
             VerticalSpacer(32.dp)
             Caption13Up(
-                text = stringResource(R.string.wallet__note),
+                text = stringResource(R.string.wallet__payment_request_note),
                 color = Colors.White64,
                 style = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
             )
@@ -488,7 +485,7 @@ internal fun PaymentRequestDetailsContent(
             TextInput(
                 value = uiState.note,
                 onValueChange = onNoteChange,
-                placeholder = stringResource(R.string.wallet__receive_note_placeholder),
+                placeholder = stringResource(R.string.wallet__payment_request_note_placeholder),
                 maxLines = 2,
                 enabled = !uiState.isSending,
                 modifier = Modifier
@@ -527,13 +524,14 @@ internal fun PaymentRequestDetailsContent(
                     }
                 }
             }
-            if (uiState.availableRails.isNotEmpty()) {
+            if (uiState.availableMethods.isNotEmpty()) {
                 VerticalSpacer(32.dp)
-                AcceptedRails(
-                    rails = uiState.availableRails.toImmutableList(),
-                    selected = uiState.selectedRails.toImmutableList(),
-                    onToggle = onToggleRail,
-                    enabled = !uiState.isSending,
+                PaykitAcceptedMethods(
+                    title = stringResource(R.string.wallet__payment_request_accepted_methods),
+                    availableMethods = uiState.availableMethods,
+                    selectedMethods = uiState.selectedMethods,
+                    testTagPrefix = "PaymentRequest",
+                    onClickMethod = onToggleMethod,
                 )
             }
             VerticalSpacer(32.dp)
@@ -554,44 +552,6 @@ internal fun PaymentRequestDetailsContent(
             modifier = Modifier.testTag("PaymentRequestSend"),
         )
         VerticalSpacer(16.dp)
-    }
-}
-
-@Composable
-private fun AcceptedRails(
-    rails: ImmutableList<PaymentRequestRail>,
-    selected: ImmutableList<PaymentRequestRail>,
-    onToggle: (PaymentRequestRail) -> Unit,
-    enabled: Boolean = true,
-) {
-    Caption13Up(text = stringResource(R.string.wallet__payment_request_accepted_methods), color = Colors.White64)
-    VerticalSpacer(8.dp)
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        rails.forEach { rail ->
-            val isSelected = rail in selected
-            NumberPadActionButton(
-                text = when (rail) {
-                    PaymentRequestRail.Savings -> stringResource(R.string.wallet__savings__title)
-                    PaymentRequestRail.Spending -> stringResource(R.string.wallet__spending__title)
-                },
-                color = when (rail) {
-                    PaymentRequestRail.Savings -> Colors.Brand
-                    PaymentRequestRail.Spending -> Colors.Purple
-                },
-                outlined = true,
-                textStyle = AppTextStyles.CaptionM.copy(letterSpacing = 1.sp),
-                trailingIcon = if (isSelected) R.drawable.ic_x else R.drawable.ic_plus_small,
-                onClick = { onToggle(rail) },
-                enabled = enabled,
-                modifier = Modifier
-                    .alpha(if (isSelected) 1f else 0.5f)
-                    .semantics { this.selected = isSelected }
-                    .testTag("PaymentRequestAccept-${rail.id}")
-            )
-        }
     }
 }
 
@@ -636,11 +596,11 @@ fun PaymentRequestRecipientScreen(
 ) {
     val context = LocalContext.current
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val targets by viewModel.targets.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.loadContactsIfNeeded() }
     PaymentRequestRecipientContent(
-        targets = remember(contacts) {
-            contacts.map { PaykitPaymentRequestTarget(it.publicKey) }.toImmutableList()
-        },
-        targetsStatus = PaykitPaymentRequestTargetsStatus.Loaded,
+        targets = targets.targets.toImmutableList(),
+        targetsStatus = targets.status,
         contacts = contacts.toImmutableList(),
         onBack = onBack,
         onPaste = { context.getClipboardText()?.trim().orEmpty() },
@@ -907,7 +867,7 @@ internal fun PaymentRequestSentContent(
                 VerticalSpacer(8.dp)
                 RecipientCard(
                     contact = contact,
-                    amount = sent.paykitAmount,
+                    amount = sent.amount,
                     subtitle = sent.note,
                     status = stringResource(PaymentRequestDisplay.statusRes(sent)),
                     modifier = Modifier.testTag("PaymentRequestSentCard"),
@@ -935,6 +895,7 @@ internal fun PaymentRequestExpiration.title(): String = stringResource(
 )
 
 private const val PREVIEW_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+private val PREVIEW_METHODS = persistentListOf(MethodId.Bolt11.rawValue, MethodId.P2wpkh.rawValue)
 
 @Preview(showSystemUi = true)
 @Composable
@@ -946,14 +907,14 @@ private fun PaymentRequestDetailsPreview() {
                     payer = PREVIEW_KEY,
                     amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
                     note = "Dinner",
-                    canReceiveLightning = true,
+                    receivingMethods = PREVIEW_METHODS,
                 ),
                 contact = PubkyProfile.placeholder(PREVIEW_KEY),
                 onBack = {},
                 onEditAmount = {},
                 onNoteChange = {},
                 onExpirationChange = {},
-                onToggleRail = {},
+                onToggleMethod = {},
                 onSend = {},
                 modifier = Modifier.sheetHeight(),
             )

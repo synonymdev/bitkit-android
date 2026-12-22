@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
@@ -14,6 +15,7 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
@@ -47,6 +49,8 @@ import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -56,6 +60,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 
 /** The user's choice for the next payment, shared by the request flows and the payment method's rails. */
@@ -87,6 +92,9 @@ class PaykitWalletRequests internal constructor(
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
+
+        /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
+        private val DOLLAR_PAYMENT_GRACE = 24.hours
 
         /** Refusals of a send that say the contact takes no request from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -345,10 +353,10 @@ class PaykitWalletRequests internal constructor(
 
     // region Payee
 
-    /** Sends a request to [payer] for [sats], payable to [endpoints], and keeps the order. */
+    /** Sends a request to [payer] for [price], payable to [endpoints], and keeps the order. */
     suspend fun sendRequest(
         payer: String,
-        sats: ULong,
+        price: PaykitRequestPrice,
         note: String,
         expiresAtMs: Long?,
         endpoints: List<ListEndpoint>,
@@ -356,43 +364,25 @@ class PaykitWalletRequests internal constructor(
         val order = PaykitSentRequest(
             id = UUID.randomUUID().toString(),
             payer = payer,
-            sats = sats,
+            sats = price.sats ?: 0uL,
             note = note,
             createdAtMs = clock.nowMs(),
             expiresAtMs = expiresAtMs,
             invoice = endpoints.firstOrNull { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }?.payload,
             address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
+            usdCents = price.amount.atomic.takeIf { price.amount.asset == PaykitAsset.USD },
         )
-        send(order, PaykitBitcoin.amount(sats), endpoints)
+        send(order, price.rates, endpoints)
     }
 
-    /** Sends a request to [payer] for [usdtUnits] of USDT, payable to this wallet's USDT address. */
-    suspend fun sendUsdtRequest(
-        payer: String,
-        usdtUnits: ULong,
-        note: String,
-        expiresAtMs: Long?,
-    ): PaykitSentRequest = withContext(ioDispatcher) {
-        val address = usdtAddress()
-        val order = PaykitSentRequest(
-            id = UUID.randomUUID().toString(),
-            payer = payer,
-            sats = 0uL,
-            note = note,
-            createdAtMs = clock.nowMs(),
-            expiresAtMs = expiresAtMs,
-            usdtUnits = usdtUnits,
-        )
-        send(
-            order,
-            PaykitUsdtProfile.amount(usdtUnits),
-            listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, address)),
-        )
+    /** Where a request asks for USDT: this wallet's own address, the same for every request. */
+    suspend fun usdtEndpoint(): ListEndpoint = withContext(ioDispatcher) {
+        ListEndpoint(PaykitUsdtProfile.IDENTIFIER, usdtAddress())
     }
 
     private suspend fun send(
         order: PaykitSentRequest,
-        amount: Amount,
+        rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>,
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
@@ -401,13 +391,15 @@ class PaykitWalletRequests internal constructor(
         // "Selling with a request").
         mutateOrders(wallet) { it + order }
         val draft = RequestDraft(
-            amount = amount,
+            amount = amountOf(order),
             destination = RequestDestination.Endpoints(endpoints),
             paymentReference = PaykitPaymentReference.of(order.note, order.id),
             proposalExpiresAtMs = order.expiresAtMs?.toULong(),
-            paymentDeadlineMs = null,
+            // Bitcoin has none: Paykit credits no payment after it, and an on-chain one is dated by its block.
+            paymentDeadlineMs = order.expiresAtMs?.takeIf { order.usdCents != null }
+                ?.let { (it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds).toULong() },
             acceptedEndpointIdentifiers = null,
-            conversion = null,
+            conversion = rates.takeIf { it.isNotEmpty() }?.let { RequestConversion.Fixed(it) },
             recurrence = null,
             periodDeadlineS = null,
             perPeriodEndpoints = false,
@@ -597,11 +589,11 @@ class PaykitWalletRequests internal constructor(
     ): String? {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: return null
         val isAmbiguous = orders.any {
-            it.id != order.id && it.requestHash == null && it.sats == order.sats && it.usdtUnits == order.usdtUnits &&
+            it.id != order.id && it.requestHash == null && it.amount == order.amount &&
                 PubkyPublicKeyFormat.toBytes(it.payer).contentEquals(peer)
         }
         if (isAmbiguous) return null
-        val amount = order.usdtUnits?.let(PaykitUsdtProfile::amount) ?: PaykitBitcoin.amount(order.sats)
+        val amount = amountOf(order)
         val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
         val matches = records.filter {
             val hash = it.requestHash?.toHex()
@@ -609,6 +601,8 @@ class PaykitWalletRequests internal constructor(
         }
         return matches.singleOrNull()?.requestHash?.toHex()
     }
+
+    private fun amountOf(order: PaykitSentRequest) = Amount(order.amount.asset.code, order.amount.value)
 
     // endregion
 

@@ -134,6 +134,45 @@ data class PaykitRequestPricing(
     }
 }
 
+/** What a new request asks for: an amount in bitcoin or dollars, and a fixed rate for each other asset it accepts. */
+data class PaykitRequestPrice(val amount: PaykitAmount, val rates: List<ConversionRate> = emptyList()) {
+    companion object {
+        /** The most fraction digits a rate carries. */
+        private const val RATE_FRACTION_DIGITS = 18
+
+        /**
+         * The price of a request for [amount] that accepts [endpoints], at the [market] rate. Bitcoin's rate is set so
+         * that a dollar amount comes to whole sats, which an invoice and an on-chain payment can both pay exactly.
+         */
+        fun at(
+            amount: PaykitAmount,
+            endpoints: List<String>,
+            market: PaykitExchangeRate?,
+            now: Instant,
+        ) = PaykitRequestPrice(
+            amount = amount,
+            rates = PaykitRequestPricing.rates(amount.asset, endpoints, market, now).map {
+                if (it.asset != PaykitAsset.BTC.code) return@map it
+                it.copy(value = wholeSatsRate(amount, market, now))
+            },
+        )
+
+        // Rounded down in a digit no amount reaches: the payer rounds the product up, which gives the sats meant.
+        private fun wholeSatsRate(amount: PaykitAmount, market: PaykitExchangeRate?, now: Instant): String =
+            amount.convertedTo(PaykitAsset.BTC, market, now.toEpochMilliseconds()).value.toBigDecimal()
+                .divide(amount.value.toBigDecimal(), RATE_FRACTION_DIGITS, RoundingMode.DOWN)
+                .stripTrailingZeros().toPlainString()
+    }
+
+    /** The sats it comes to, null when it accepts no bitcoin. */
+    val sats: ULong?
+        get() = when (amount.asset) {
+            PaykitAsset.BTC -> amount.atomic
+            else -> rates.firstOrNull { it.asset == PaykitAsset.BTC.code }
+                ?.let { amount.quotedTo(PaykitAsset.BTC, it.value).atomic }
+        }
+}
+
 /** By when a request must be paid: at a time of its own, or so long after its billing period began. */
 sealed interface PaykitPaymentDeadline {
     data class At(val timestamp: Instant) : PaykitPaymentDeadline
