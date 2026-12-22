@@ -1315,7 +1315,7 @@ class BackupRepo @Inject constructor(
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
-        mergeStoredPaykitRecords(dataBytes)
+        paykitLegacyBackupStore.exclusively { mergeStoredPaykitRecords(dataBytes) }
     }
 
     // Another device may still run Paykit v0.1 and go on adding to its records. They join the copy this device keeps,
@@ -1895,10 +1895,12 @@ class BackupRepo @Inject constructor(
         val uploaded = PaykitLegacyBackup.from(
             stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) },
         )
-        val legacy = localPaykitRecords().fold(uploaded) { backup, records ->
-            backup.copy(paymentState = records.mergedWith(backup.paymentState ?: PaykitPaymentStateBackup()))
+        paykitLegacyBackupStore.exclusively {
+            val legacy = localPaykitRecords().fold(uploaded) { backup, records ->
+                backup.copy(paymentState = records.mergedWith(backup.paymentState ?: PaykitPaymentStateBackup()))
+            }
+            paykitLegacyBackupStore.save(legacy)
         }
-        paykitLegacyBackupStore.save(legacy)
     }
 
     private fun localPaykitRecords(): List<PaykitPaymentStateBackup> {

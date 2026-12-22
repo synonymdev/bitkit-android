@@ -300,6 +300,8 @@ class BackupRepoTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk()
         }.thenReturn(Result.success(Unit))
         whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
+        whenever { paykitLegacyBackupStore.exclusively<Any?>(any()) }
+            .doSuspendableAnswer { it.getArgument<suspend () -> Any?>(0)() }
 
         whenever { vssBackupClient.listKeys() }.thenReturn(Result.success(emptyList()))
         whenever { sparkRepo.exitBackup() }.thenReturn(Result.success(null))
@@ -5737,6 +5739,7 @@ class BackupRepoTest : BaseUnitTest() {
         backupCache: CacheStore = cacheStore,
         dispatcher: CoroutineDispatcher = testDispatcher,
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
+        legacyBackupStore: PaykitLegacyBackupStore = paykitLegacyBackupStore,
     ) = BackupRepo(
         context = context,
         ioDispatcher = dispatcher,
@@ -5756,7 +5759,7 @@ class BackupRepoTest : BaseUnitTest() {
         keychain = keychain,
         onchainSendAttemptStore = onchainSendAttemptStore,
         privatePaykitAddressReservationRepo = Provider { reservationRepo },
-        paykitLegacyBackupStore = paykitLegacyBackupStore,
+        paykitLegacyBackupStore = legacyBackupStore,
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
@@ -6473,7 +6476,7 @@ class BackupRepoTest : BaseUnitTest() {
         val send = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
         val uploads = listOf(
             send to others + started,
-            // The send went through or was released, or another one took its place.
+            // The send was released, or another one took its place.
             null to others,
             send.copy(requestId = null, payerIdentity = null) to others,
         )
@@ -6491,6 +6494,39 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(uploads.map { it.second }, proofs)
         // The phone's own store keeps the proof.
         verifyBlocking(paykitLegacyBackupStore, never()) { save(any()) }
+    }
+
+    @Test
+    fun `a proof settled during the first wallet backup stays settled`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt).copy(status = "accepted")
+        val accepted = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        val proofsKey = Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS.name
+        val local = JsonObject(state.pendingProofs.single().jsonObject + ("kind" to JsonPrimitive("Onchain")))
+        val saved = mutableMapOf(proofsKey to JsonObject(mapOf("proofs" to JsonArray(listOf(local)))).toString())
+        val legacyStore = PaykitLegacyBackupStore(keychain, json)
+        var isSettling = false
+        whenever(keychain.loadString(any())).thenAnswer { call ->
+            val read = saved[call.getArgument(0)]
+            // The send finishes right after the upload has read the proof as started.
+            if (call.getArgument<String>(0) == proofsKey && !isSettling) {
+                isSettling = true
+                launch(start = CoroutineStart.UNDISPATCHED) { legacyStore.settleProof(accepted) }
+            }
+            read
+        }
+        whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
+            saved[it.getArgument(0)] = it.getArgument(1)
+        }
+        stubWalletBackup(paykitPaymentState = state)
+
+        createSut(legacyBackupStore = legacyStore).triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        assertTrue(isSettling)
+        val kept = legacyStore.load()?.paymentState?.pendingProofs?.single()?.jsonObject
+        assertEquals(JsonPrimitive(true), kept?.get("onchainAcceptanceVerified"))
+        assertEquals(JsonPrimitive(accepted.txid), kept?.get("proofData"))
     }
 
     @Test

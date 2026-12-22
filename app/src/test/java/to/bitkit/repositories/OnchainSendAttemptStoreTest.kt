@@ -7,6 +7,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -18,8 +23,14 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.di.json
 import to.bitkit.models.ActiveOnchainAttemptBackup
+import to.bitkit.models.PaykitLegacyBackup
+import to.bitkit.models.PaykitLegacyRecords
+import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.WalletBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
@@ -36,6 +47,7 @@ private val lenientJson = Json { ignoreUnknownKeys = true }
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainSendAttemptStoreTest : BaseUnitTest() {
     private val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
+    private val pendingProofsKey = Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS.name
 
     @get:Rule
     val temporaryFolder = TemporaryFolder()
@@ -494,6 +506,67 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         store.restoreActive(accepted.copy(evidence = OnchainSendEvidence.Unknown))
         assertEquals(completed, store.current())
         assertFalse(requireNotNull(store.current()).isUnresolved)
+    }
+
+    @Test
+    fun `an accepted request send leaves a proof 3 2 reads as paid and a released one leaves none`() = test {
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
+        val state = requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
+        val wire = requireNotNull(state.activeOnchainAttempt).copy(status = "accepted")
+        val accepted = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        val txid = JsonPrimitive(accepted.txid)
+        val started = state.pendingProofs.single().jsonObject + ("paymentIdentifier" to JsonNull)
+        val another = JsonObject(started + ("identity" to JsonPrimitive("another payer")))
+        val settled = mapOf("paymentIdentifier" to txid, "proofData" to txid)
+        val paid = JsonObject(started + settled + ("onchainAcceptanceVerified" to JsonPrimitive(true)))
+        val proofs = listOf(another, JsonObject(started))
+        val released = accepted.copy(evidence = OnchainSendEvidence.Unknown)
+
+        // After an update the send can finish before the first upload captures what 3.2 kept.
+        for ((isCaptured, send) in listOf(true to accepted, false to accepted, true to released, false to released)) {
+            val saved = mutableMapOf<String, String>()
+            val keychain = mock<Keychain>()
+            whenever(keychain.loadString(any())).thenAnswer { saved[it.getArgument(0)] }
+            whenever(keychain.loadString(any(), any())).thenAnswer { saved[it.getArgument(0)] }
+            whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
+                saved[it.getArgument(0)] = it.getArgument(1)
+            }
+            whenever { keychain.upsertString(any(), any(), any()) }.doSuspendableAnswer {
+                saved[it.getArgument(0)] = it.getArgument(1)
+            }
+            whenever { keychain.delete(any(), any()) }.doSuspendableAnswer {
+                saved.remove(it.getArgument<String>(0))
+                Unit
+            }
+            val legacyStore = PaykitLegacyBackupStore(keychain, json)
+            if (isCaptured) {
+                legacyStore.save(PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup(pendingProofs = proofs)))
+            } else {
+                val local = proofs.map { JsonObject(it + ("kind" to JsonPrimitive("Onchain"))) }
+                saved[pendingProofsKey] = JsonObject(mapOf("proofs" to JsonArray(local))).toString()
+            }
+            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), Clock.System, legacyStore)
+            store.restoreActive(send)
+
+            if (send == accepted) {
+                store.markLocalFollowupComplete(accepted.attemptId, 0)
+            } else {
+                assertTrue(store.abandonUnbroadcast(requireNotNull(store.current())) { true })
+            }
+
+            assertNull(store.backupSnapshot(0))
+            val kept = legacyStore.load()?.paymentState ?: PaykitLegacyRecords.paymentProofs(
+                json.parseToJsonElement(saved.getValue(pendingProofsKey)).jsonObject,
+            )
+            val uploaded = ActiveOnchainAttemptBackup.legacyProofsWithSend(kept.pendingProofs, active = null, json)
+            if (send == accepted) {
+                assertEquals(listOf(another, paid), kept.pendingProofs, "captured: $isCaptured")
+                assertEquals(listOf(paid), uploaded)
+            } else {
+                assertEquals(proofs, kept.pendingProofs, "captured: $isCaptured")
+                assertEquals(emptyList(), uploaded)
+            }
+        }
     }
 
     @Test
