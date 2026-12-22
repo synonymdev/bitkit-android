@@ -364,11 +364,12 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     }
 }
 
+/** How the USDT that arrived for a sent request counts and how much it was, null when none did. */
 @Composable
-private fun paymentRequestAmountStatus(request: PaymentRequestItem): String? {
-    val status = request.amountStatusRes?.let { stringResource(it) } ?: return null
-    val units = request.receivedUsdtUnits ?: return status
-    return "$status · ${usdtExactAmount(units)} USDT"
+internal fun paymentRequestUsdtStatus(request: PaymentRequestItem): String? {
+    val units = request.receivedUsdtUnits ?: return null
+    val status = request.amountStatusRes ?: return null
+    return "${stringResource(status)} · ${usdtExactAmount(units)} USDT"
 }
 
 /** [amountStatus] takes the place of the amount's value in the other currency. */
@@ -378,7 +379,7 @@ internal fun PaymentRequestCard(
     contact: PubkyProfile,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    amountStatus: String? = paymentRequestAmountStatus(request),
+    amountStatus: String? = paymentRequestUsdtStatus(request) ?: request.amountStatusRes?.let { stringResource(it) },
     onClick: (() -> Unit)? = null,
     onPay: (PaykitIncomingRequest) -> Unit = {},
     onDismiss: (PaykitIncomingRequest) -> Unit = {},

@@ -41,8 +41,11 @@ in the foreground unless a step says otherwise.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
   Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request paid without a
   payment proof has no receipt.
-- USDT that arrived for a sent request is shown under the request's amount in the list, as Payment verified,
-  Received · Underpaid, Received · After expiry or Received · Before request, with the exact amount.
+- USDT that arrived for a sent request is shown under the request's amount in the list and as the status in
+  its details, as Payment verified, Received · Underpaid, Received · After expiry or Received · Before
+  request, with the exact amount.
+- A request's details quote why the other side rejected or canceled it (`PaymentRequestStopReason`), once
+  Paykit tells it.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay; it and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). Otherwise the picker is hidden and Contact Detail shows Request in Pay's place.
 
@@ -104,7 +107,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   and `PaymentRequestRow-<sentId>` (sent), `PaymentRequestPay-<requestHash>`,
   `PaymentRequestDismiss-<requestHash>`, empty state `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestCreate`
 - Request details: `PaymentRequestDetailsScreen`, `PaymentRequestDetailsStatus`, `PaymentRequestAddTag`,
-  `PaymentRequestDetailsDismiss`, `PaymentRequestDetailsPay`
+  `PaymentRequestDetailsDismiss`, `PaymentRequestDetailsPay`, the other side's reason `PaymentRequestStopReason`
 - Payment Request sheet: `PaymentRequestSheet`, `PaymentRequestFrom`, `PaymentRequestFor`,
   `PaymentRequestExpiry`, `PaymentRequestHeldAfterRestore`, `PaymentRequestPayFrom-spending` and
   `-savings`, `PaymentRequestFee` or `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`

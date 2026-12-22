@@ -45,6 +45,8 @@ data class PaymentRequestItem(
     val isBusy: Boolean = false,
     /** From a shop, which is paid rather than a contact. */
     val isMerchantRequest: Boolean = false,
+    /** Why the other side ended it, in its own words. */
+    val stopReason: String? = null,
 ) {
     companion object {
         fun from(
@@ -74,6 +76,7 @@ data class PaymentRequestItem(
                 payable = request.takeIf { isPayable && !isUnavailable },
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
+                stopReason = request.stopReason,
             )
         }
 
@@ -96,6 +99,7 @@ data class PaymentRequestItem(
                     ?: R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
                 receivedUsdtUnits = request.usdtReceived?.units?.takeIf { usdtResult != null },
                 paidWith = request.paidWith ?: PaykitMethodAttempt.Rail.USDT.takeIf { usdtResult != null },
+                stopReason = request.stopReason,
             )
         }
 

@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
@@ -41,6 +42,8 @@ data class PaykitIncomingRequest(
     val createdAtMs: Long? = null,
     /** How this wallet paid it, null while it didn't. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
+    val stopReason: String? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -80,6 +83,7 @@ data class PaykitIncomingRequest(
             manualOnly = request.manualOnly,
             held = request.held,
             isMerchantRequest = request.label != null,
+            stopReason = PaykitStopReason.of(request.stopReason),
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -156,6 +160,22 @@ interface PaykitContactPayWallet {
     ): List<PaykitPublicEndpoint>
 }
 
+/** Why the other side ended a request, in its own words. */
+object PaykitStopReason {
+    /** The most characters of it that are kept. */
+    private const val MAX_LENGTH = 1024
+
+    fun of(text: String?): String? = text?.trim()?.take(MAX_LENGTH)?.takeIf { it.isNotEmpty() }
+}
+
+/** Paykit tells why the payee canceled a request in a later release; until then nothing. */
+@Suppress("UnusedReceiverParameter")
+internal val OneTimeRequest.stopReason: String? get() = null
+
+/** Paykit tells why the payer rejected or canceled a request in the same release. */
+@Suppress("UnusedReceiverParameter")
+internal val PayeeRequest.stopReason: String? get() = null
+
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
 data class PaykitSentRequest(
@@ -185,6 +205,8 @@ data class PaykitSentRequest(
     val attemptId: String? = null,
     /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
     val usdtReceived: PaykitUsdtReceived? = null,
+    /** What the payer said when it rejected or canceled the request: its own words, as any text. */
+    val stopReason: String? = null,
 ) {
     companion object {
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */

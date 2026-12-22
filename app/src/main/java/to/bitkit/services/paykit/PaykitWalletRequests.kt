@@ -641,6 +641,7 @@ class PaykitWalletRequests internal constructor(
                     record = record.record.toHex(),
                     status = status,
                     attemptId = record.attemptId ?: order.attemptId,
+                    stopReason = PaykitStopReason.of(record.stopReason),
                 )
                 updated.toMutableList().apply { set(index, followed) }
             }

@@ -7,6 +7,7 @@ import to.bitkit.R
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitStopReason
 import to.bitkit.services.paykit.PaykitUsdtReceived
 import java.time.Instant
 import java.time.ZoneOffset
@@ -105,6 +106,14 @@ class PaymentRequestPresentationTest {
         assertNull(expired.amountStatusRes)
         assertFalse(expired.isActive)
         assertEquals(R.string.wallet__payment_request_status_expired, expired.statusRes)
+    }
+
+    @Test
+    fun `the other side's reason is trimmed, held to its length and left out when empty`() {
+        assertEquals("Sold out", PaykitStopReason.of(" Sold out\n"))
+        assertEquals(1024, PaykitStopReason.of("a".repeat(5_000))?.length)
+        assertNull(PaykitStopReason.of("  "))
+        assertNull(PaykitStopReason.of(null))
     }
 
     @Test

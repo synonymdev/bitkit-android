@@ -137,6 +137,17 @@ internal fun IncomingPaymentRequestDetailsContent(
             DateAndTime(request)
             VerticalSpacer(20.dp)
             Counterparty(request, contact)
+            request.stopReason?.let {
+                VerticalSpacer(16.dp)
+                Caption13Up(
+                    text = contact.name,
+                    color = Colors.White64,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                VerticalSpacer(8.dp)
+                BodyM(text = "“$it”", modifier = Modifier.testTag("PaymentRequestStopReason"))
+            }
             VerticalSpacer(16.dp)
             HorizontalDivider(color = Colors.White10)
             VerticalSpacer(16.dp)
@@ -202,7 +213,7 @@ private fun AmountAndStatus(request: PaymentRequestItem, contact: PubkyProfile) 
         }
     }
     BodyM(
-        text = stringResource(request.statusRes),
+        text = paymentRequestUsdtStatus(request) ?: stringResource(request.statusRes),
         color = Colors.White64,
         modifier = Modifier.testTag("PaymentRequestDetailsStatus")
     )
