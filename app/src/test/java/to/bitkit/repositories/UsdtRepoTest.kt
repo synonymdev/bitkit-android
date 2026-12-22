@@ -424,12 +424,13 @@ class UsdtRepoTest : BaseUnitTest() {
             status = UsdtTransferStatus.PENDING,
             txHash = null,
         )
-        whenever(service.send("quote-id", null)).thenAnswer { throw error }
+        val deadline = Instant.fromEpochSeconds(1_800_000_000)
+        whenever(service.send("quote-id", deadline)).thenAnswer { throw error }
         whenever(service.wallet()).thenReturn(wallet)
         whenever(wallet.history()).thenReturn(listOf(queued))
         val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
 
-        assertEquals(error, repo.sendQuoted("quote-id").exceptionOrNull())
+        assertEquals(error, repo.sendQuoted("quote-id", deadline).exceptionOrNull())
         assertEquals(listOf(queued), repo.state.value.transfers)
     }
 

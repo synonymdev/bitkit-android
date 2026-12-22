@@ -274,8 +274,8 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
-    @Volatile
-    private var resumedWallet: NativeWallet? = null
+    // The open wallet once its payments resumed, which they do only after its records are listed.
+    private val resumedWallet = MutableStateFlow<NativeWallet?>(null)
 
     // Doubles while the records stay unlisted, up to the usual retry delay.
     private var listingDelay = LISTING_DELAY
@@ -706,11 +706,13 @@ class PaykitWalletService @Inject constructor(
 
     // Once `pay` answered that a payment is pending, Paykit asks how it ended only when told to. So while one is open
     // it is looked up again, soon at first and then less and less often. Once it ended that goes on until Paykit has
-    // finished it too: Paykit may have stopped waiting for the answer that ended it, or failed to write its outcome.
+    // finished it too: Paykit may have stopped waiting for the answer that ended it, or failed to write its outcome,
+    // also before a restart, when none is open here any more.
     private suspend fun lookUpOpenPayments(wallet: NativeWallet) {
+        resumedWallet.first { it === wallet }
         val open = requests.get().openPayments()
         var known = emptySet<String>()
-        var isFinished = true
+        var isFinished = false
         var pause = FIRST_LOOKUP_PAUSE
         while (true) {
             val current = open.first { it.isNotEmpty() || !isFinished }
@@ -719,8 +721,7 @@ class PaykitWalletService @Inject constructor(
             known = current
             // A payment that is new or just ended doesn't wait out the long pause of an older one.
             val hasChanged = withTimeoutOrNull(pause) { open.first { it != current } } != null
-            // Payments can't resume before the feed did it first, once the records are listed.
-            if (hasChanged || resumedWallet !== wallet) continue
+            if (hasChanged) continue
             // Only a wallet shut down fails this.
             runSuspendCatching {
                 isFinished = current.isEmpty() && !hasUnfinishedPayments(wallet)
@@ -753,14 +754,14 @@ class PaykitWalletService @Inject constructor(
 
     /** Resumes the payments of an open wallet; a resume that failed is tried again at the next read. */
     private suspend fun resumePaymentsOnce(wallet: NativeWallet) {
-        if (resumedWallet !== wallet) resumePayments(wallet)
+        if (resumedWallet.value !== wallet) resumePayments(wallet)
     }
 
     /** Lets Paykit ask how its open payments ended and handles what it learned. */
     private suspend fun resumePayments(wallet: NativeWallet) {
         runSuspendCatching {
             val outcomes = wallet.resumePayments()
-            resumedWallet = wallet
+            resumedWallet.value = wallet
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
             requests.get().handleOutcomes(outcomes, wallet)
         }.onFailure {

@@ -3,10 +3,12 @@ package to.bitkit.repositories
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -56,6 +58,7 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         on { contactsLoadVersion } doReturn loadVersion
         on { isLoadingContacts } doReturn isLoading
     }
+    private var contactSave = 1L
     private val pubkyService = mock<PubkyService>()
     private val settingsStore = mock<SettingsStore> { on { isPaykitEnabled } doReturn flowOf(true) }
 
@@ -63,6 +66,9 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     fun setUp() {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever { pubkyRepo.hasIdentity() }.thenReturn(true)
+        whenever(pubkyRepo.contactSave(any())).thenAnswer { call ->
+            contactSave.takeIf { contacts.value.any { it.publicKey == call.getArgument<String>(0) } }
+        }
     }
 
     private fun createSut(arePaymentsAvailable: Boolean = true) = PaykitRequestTargetsRepo(
@@ -190,6 +196,42 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         assertFalse(sut.canRequest("pubky$CARL"))
         verify(pubkyService, never())
             .fetchFile(eq("pubky://$CARL/pub/pubky-dispatch/v1/identity.json"), any())
+    }
+
+    @Test
+    fun `a contact removed and saved again is checked anew`() = test {
+        save(ANNA)
+        apps(ANNA, CONNECTED)
+        val sut = createSut()
+        assertEquals(targets(ANNA), settled(sut).targets)
+
+        save()
+        contactSave++
+        save(ANNA)
+        apps(ANNA, NOT_CONNECTED)
+
+        assertEquals(NONE, settled(sut))
+        assertFalse(sut.canRequest("pubky$ANNA"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a check of a removed contact tells nothing of it saved again`() = test {
+        save(ANNA)
+        val answer = CompletableDeferred<ByteArray>()
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { answer.await() }
+        val sut = createSut()
+        val check = async { sut.canRequest("pubky$ANNA") }
+        runCurrent()
+
+        save()
+        contactSave++
+        save(ANNA)
+        answer.complete(CONNECTED.encodeToByteArray())
+        check.await()
+        apps(ANNA, NOT_CONNECTED)
+
+        assertFalse(sut.canRequest("pubky$ANNA"))
     }
 
     @Test

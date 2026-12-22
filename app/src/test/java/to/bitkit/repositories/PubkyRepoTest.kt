@@ -4051,6 +4051,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact removed and saved again is told from the one before`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val first = assertNotNull(sut.contactSave(VALID_CONTACT_KEY_A))
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = alice).isSuccess)
+        assertEquals(first, sut.contactSave(VALID_CONTACT_KEY_A))
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+        assertNull(sut.contactSave(VALID_CONTACT_KEY_A))
+        assertTrue(sut.importContacts(listOf(alice)).isSuccess)
+        val second = assertNotNull(sut.contactSave(VALID_CONTACT_KEY_A))
+        assertNotEquals(first, second)
+
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.contactSave(VALID_CONTACT_KEY_A))
+    }
+
+    @Test
     fun `addContact finishes its save after its caller is cancelled`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
