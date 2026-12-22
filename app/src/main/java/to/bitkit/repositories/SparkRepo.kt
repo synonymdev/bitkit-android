@@ -3127,8 +3127,11 @@ class SparkRepo @Inject constructor(
             return false
         }
         val existing = (stored as? Activity.Onchain)?.v1?.takeIf { it.txType == PaymentType.SENT }
-        val journal = cacheStore.data.first().pendingSparkWithdrawal?.takeIf { it.matches(payment) }
+        val cache = cacheStore.data.first()
+        val journal = cache.pendingSparkWithdrawal?.takeIf { it.matches(payment) }
         if (existing == null && journal == null) return true
+        // A Paykit payment's withdrawal carries no contact: its payee is kept once Paykit reports it.
+        val payee = cache.paidContact(txid).takeUnless { cache.isContactDetached(txid, WalletScope.default) }
         val activity = OnchainActivity.create(
             id = txid,
             txType = PaymentType.SENT,
@@ -3140,7 +3143,7 @@ class SparkRepo @Inject constructor(
             // Spark completes a withdrawal before its payout is mined, so only the chain confirms it.
             confirmed = existing?.confirmed == true,
             doesExist = payment.status != PaymentStatus.FAILED,
-            contact = existing?.contact ?: journal?.contact,
+            contact = existing?.contact ?: journal?.contact ?: payee,
             seenAt = existing?.seenAt,
         )
         // The journal stays until the activity is saved, so a failed save is retried from Spark's list and on refresh.
