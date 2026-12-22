@@ -48,7 +48,6 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
-import org.mockito.kotlin.timeout
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -493,6 +492,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `records that stay unlisted are asked for less and less often, and anew once listed`() = test {
+        val wallet = mock<NativeWallet>()
+        val readAt = mutableListOf<Long>()
+        var isListed = false
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        stubReads(wallet) {
+            if (readAt.size == 11) awaitCancellation()
+            readAt += testScheduler.currentTime / 1_000
+            report(recordsUnlisted = if (isListed) null else "retry").also { isListed = false }
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(100.seconds)
+        assertEquals(listOf<Long>(0, 1, 3, 7, 15, 31, 61, 91), readAt)
+
+        isListed = true
+        advanceTimeBy(24.seconds)
+        assertEquals(listOf<Long>(121, 121, 122), readAt.drop(8))
+    }
+
+    @Test
     fun `the requests count as synced only once a new enrollment's records are listed`() = test {
         val wallet = mock<NativeWallet>()
         val left = ArrayDeque(listOf(report(recordsUnlisted = "retry"), report()))
@@ -677,7 +697,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `keeping contacts unblocks only a denied peer, then keeps it and lets it connect`() = test {
+    fun `keeping contacts unblocks only a denied peer, then keeps it with no reply grant`() = test {
         val list = allowList(deny = listOf(BOB_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
@@ -685,15 +705,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(wallet)
         order.verify(wallet).keepPeer(ALICE_BYTES)
-        order.verify(wallet).allowConnect(ALICE_BYTES)
         order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
-        order.verify(wallet).allowConnect(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
+        verify(wallet, never()).allowConnect(any())
     }
 
     @Test
-    fun `deleting a contact drops both reasons it was admitted and blocks it`() = test {
+    fun `a save cut short after its unblock leaves no contact and finishes when saved again`() = test {
+        var deny = listOf(ALICE_BYTES.copyOf())
+        var peers = emptyList<AllowedPeer>()
+        var isOffline = true
+        runningWallet {
+            whenever(it.allowList()).thenAnswer { allowList(peers, deny) }
+            whenever(it.unblock(ALICE_BYTES)).thenAnswer { deny = emptyList() }
+            whenever(it.keepPeer(ALICE_BYTES)).thenAnswer {
+                if (isOffline) error("offline")
+                peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE)) }
+        assertEquals(emptyList(), sut.contacts())
+
+        isOffline = false
+        sut.keepContacts(listOf(ALICE))
+        assertEquals(listOf(ALICE), sut.contacts())
+    }
+
+    @Test
+    fun `deleting a contact drops both reasons it was admitted and blocks no one`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
@@ -701,26 +742,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(wallet)
         order.verify(wallet).removeReply(ALICE_BYTES)
-        order.verify(wallet).block(ALICE_BYTES)
         order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet, never()).block(any())
     }
 
     @Test
     fun `deleting all contacts again finishes a peer whose deletion failed after its reply went`() = test {
         val kept = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
-        var blocks = 0
+        val replyGone = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        var removals = 0
         val wallet = runningWallet {
-            whenever(it.allowList()).thenReturn(kept)
-            whenever(it.block(ALICE_BYTES)).thenAnswer { if (++blocks == 1) error("offline") }
+            whenever(it.allowList()).thenReturn(kept, kept, replyGone)
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { if (++removals == 1) error("offline") }
         }
 
         assertFailsWith<IllegalStateException> { sut.deleteAllContacts() }
-        verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
 
         sut.deleteAllContacts()
 
-        verify(wallet, times(2)).block(ALICE_BYTES)
-        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).removeReply(ALICE_BYTES)
+        verify(wallet, times(2)).removeKeptPeer(ALICE_BYTES)
     }
 
     @Test
@@ -734,8 +775,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.deleteContact(ALICE)
         sut.deleteContact(BOB)
 
-        verify(wallet).block(ALICE_BYTES)
-        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet, never()).block(any())
         verify(wallet, never()).removeKeptPeer(any())
         verify(wallet, never()).removeReply(any())
     }
@@ -753,20 +793,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, carolUppercase)))
 
         verify(wallet, times(1)).keepPeer(CAROL_BYTES)
-        verify(wallet, times(1)).allowConnect(CAROL_BYTES)
+        verify(wallet, never()).allowConnect(any())
         verify(wallet, never()).keepPeer(ALICE_BYTES)
         verify(wallet, never()).keepPeer(BOB_BYTES)
     }
 
     @Test
-    fun `an import finishes a peer kept without its connect grant`() = test {
+    fun `an import leaves a peer kept without a reply grant as the contact it is`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        assertEquals(listOf(ALICE), sut.importContacts(listOf(ALICE)))
+        assertEquals(emptyList(), sut.importContacts(listOf(ALICE)))
 
-        verify(wallet).allowConnect(ALICE_BYTES)
-        verify(wallet, never()).keepPeer(ALICE_BYTES)
+        verify(wallet, never()).keepPeer(any())
+        verify(wallet, never()).allowConnect(any())
     }
 
     @Test
@@ -909,8 +949,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     /** The feed takes one of [reports] at each read, then waits. */
-    private suspend fun stubReads(wallet: NativeWallet, reports: ArrayDeque<WalletReceiveReport>) {
-        whenever(wallet.receive()).doSuspendableAnswer { reports.removeFirstOrNull() ?: awaitCancellation() }
+    private suspend fun stubReads(wallet: NativeWallet, reports: ArrayDeque<WalletReceiveReport>) =
+        stubReads(wallet) { reports.removeFirstOrNull() ?: awaitCancellation() }
+
+    private suspend fun stubReads(wallet: NativeWallet, read: suspend () -> WalletReceiveReport) {
+        whenever(wallet.receive()).doSuspendableAnswer { read() }
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)

@@ -1,12 +1,11 @@
 # Contacts
 
-On Paykit v0.2 a contact is a peer the open Paykit wallet keeps: adding one unblocks it, keeps it and
-allows it to connect, and deleting one removes the kept peer and its reply permission and blocks it,
-so a re-add unblocks it again. Contacts need the open wallet: while it is closed the list is empty
-and adding or deleting fails. A Pubky Ring identity can't enroll in Paykit on v0.2 yet, so Bitkit
-keeps its contacts itself: the list, detail, edit, removal and add work, and the contacts move to the
-wallet's allow list once it opens for that identity. When another device holds this identity's
-wallet, Contacts shows "Use This Device?" first.
+On Paykit v0.2 a contact is a peer the open Paykit wallet keeps: adding one keeps it, and deleting one
+removes the kept peer and its reply permission but blocks no one. The Shop import skips a seller
+deleted on this device until they are added again. Contacts change only in the open wallet: while it is
+closed the list shows the contacts last read, and adding or deleting fails. A Pubky Ring identity can't
+enroll in Paykit on v0.2 yet, so Bitkit keeps its contacts itself: the list, detail, edit, removal and add
+work, and the contacts move to the wallet's allow list once it opens for that identity.
 
 Every journey here needs a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true; with it
 off, Contacts and its screens show Coming Soon. Use identities created in Bitkit, not Ring, except for
@@ -41,7 +40,7 @@ The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
 `import-friend-count.xml`) start from the import overview, which opens after a Pubky Ring sign-in
 whose identity has a profile and follows other pubkys, or from Import from Pubky
 (`ContactsImportFromPubky`) on the empty contacts list of a signed-in Ring identity. A finished import
-opens the Profile screen. The imported contacts stay in Bitkit until the identity's Paykit wallet
+opens Let Your Contacts Pay You. The imported contacts stay in Bitkit until the identity's Paykit wallet
 opens.
 
 `import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one

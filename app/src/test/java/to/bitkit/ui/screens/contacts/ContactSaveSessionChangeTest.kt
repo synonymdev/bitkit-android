@@ -118,11 +118,11 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             imageLoader = mock<ImageLoader>(),
             imageCacheEpoch = PubkyImageCacheEpoch(),
             pubkyStore = pubkyStore,
+            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
             settingsStore = settingsStore,
             httpClient = mock<HttpClient>(),
             paykitWalletService = paykitWalletService,
             clock = clock,
-            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
         )
     }
 

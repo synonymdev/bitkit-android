@@ -66,11 +66,23 @@ data class PaykitIncomingRequest(
     companion object {
         fun key(id: RequestId): String = "${id.payee.toHex()}:${id.requestHash.toHex()}"
 
-        /** The request as it is at [nowMs]: Paykit itself calls it expired only once it hears of a later time. */
-        fun from(request: OneTimeRequest, payee: String, nowMs: Long): PaykitIncomingRequest {
+        /**
+         * The request as it is at [nowMs]: Paykit itself calls it expired only once it hears of a later time. One
+         * [isBeingPaid] is shown so, whatever its expiry, while Paykit still reads it open.
+         */
+        fun from(
+            request: OneTimeRequest,
+            payee: String,
+            nowMs: Long,
+            isBeingPaid: Boolean = false,
+        ): PaykitIncomingRequest {
             val listed = from(request, payee)
-            val isExpired = listed.isPayable && listed.expiresAtMs?.let { it <= nowMs } == true
-            return if (isExpired) listed.copy(status = Status.EXPIRED) else listed
+            return when {
+                !listed.isPayable -> listed
+                isBeingPaid -> listed.copy(status = Status.BEING_PAID)
+                listed.expiresAtMs?.let { it <= nowMs } == true -> listed.copy(status = Status.EXPIRED)
+                else -> listed
+            }
         }
 
         private fun from(request: OneTimeRequest, payee: String) = PaykitIncomingRequest(

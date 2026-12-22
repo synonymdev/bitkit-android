@@ -231,6 +231,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import com.synonym.bitkitcore.Activity as BitkitActivity
@@ -284,6 +285,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private val balanceState = MutableStateFlow(BalanceState())
     private val connectivityState = MutableStateFlow(ConnectivityState.CONNECTED)
+    private val pubkyContactsLoadVersion = MutableStateFlow(0L)
     private val hwReceivedTxs = MutableSharedFlow<HwWalletReceivedTx>()
     private val hwWallets = MutableStateFlow(persistentListOf<HwWallet>())
     private val needsPairingCode = MutableStateFlow(false)
@@ -712,6 +714,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
             pubkyPublicKey.value == it.getArgument<PubkySignIn>(0).publicKey
         }
+        whenever(pubkyRepo.contactsLoadVersion).thenReturn(pubkyContactsLoadVersion)
+        whenever { pubkyRepo.importShopContacts() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.republishIdentityIfNeeded() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.hasIdentity() }.thenAnswer { pubkyPublicKey.value != null }
         whenever { pubkyRepo.awaitIdentityReady() }.thenAnswer {
@@ -12691,20 +12695,221 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val grantSignupAuthUrl = "pubkyauth://signup_grant?hs=homeserver&st=invite&cid=shop.pubky.app"
 
     @Test
-    fun `app resume and connectivity restoration republish the Pubky identity`() = test {
+    fun `foreground refreshes contacts once and repeats only after resume or reconnect`() = test {
         pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
+        try {
+            sut.startPubkyMaintenance()
+            runCurrent()
+            sut.startPubkyMaintenance()
+            advanceTimeBy(30.seconds)
+            runCurrent()
+            verifyBlocking(pubkyRepo) { refreshContacts() }
+
+            connectivityState.value = ConnectivityState.DISCONNECTED
+            runCurrent()
+            connectivityState.value = ConnectivityState.CONNECTED
+            runCurrent()
+            verifyBlocking(pubkyRepo, times(2)) { refreshContacts() }
+
+            sut.stopPubkyMaintenance()
+            runCurrent()
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verifyBlocking(pubkyRepo, times(3)) { refreshContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `backgrounding cancels pending contact refresh and resume retries`() = test {
+        pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
+        var cancelled = false
+        var importCancelled = false
+        whenever { pubkyRepo.refreshContacts() }.doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled = true
+            }
+        }
+        whenever { pubkyRepo.importShopContacts() }.doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                importCancelled = true
+            }
+        }
+        try {
+            sut.startPubkyMaintenance()
+            runCurrent()
+            sut.stopPubkyMaintenance()
+            runCurrent()
+            assertTrue(cancelled)
+            assertTrue(importCancelled)
+
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verifyBlocking(pubkyRepo, times(2)) { refreshContacts() }
+            verifyBlocking(pubkyRepo, times(2)) { importShopContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `new Shop contacts import every ten seconds while the app is open`() = test {
+        pubkyPublicKey.value = testPublicKey
+        val imported = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.importShopContacts() }.doSuspendableAnswer {
+            imported.await()
+            Result.success(Unit)
+        }
+        try {
+            sut.startPubkyMaintenance()
+            runCurrent()
+            // Until the saved contacts are read, there is no list to add a seller to.
+            verifyBlocking(pubkyRepo, never()) { importShopContacts() }
+
+            pubkyContactsLoadVersion.value = 1L
+            advanceTimeBy(30.seconds)
+            runCurrent()
+            verifyBlocking(pubkyRepo) { importShopContacts() }
+
+            imported.complete(Unit)
+            runCurrent()
+            advanceTimeBy(10.seconds)
+            runCurrent()
+            verifyBlocking(pubkyRepo, times(2)) { importShopContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `foreground starts identity republish once and restarts after stopping`() = test {
+        try {
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verify(pubkyRepo).republishIdentityIfNeeded()
+
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verify(pubkyRepo).republishIdentityIfNeeded()
+
+            sut.stopPubkyMaintenance()
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verify(pubkyRepo, times(2)).republishIdentityIfNeeded()
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `network restoration republishes identity and retries the saved session`() = test {
+        pubkyPublicKey.value = testPublicKey
+        sut.startPubkyMaintenance()
+        try {
+            advanceTimeBy(30.seconds)
+            runCurrent()
+            clearInvocations(pubkyRepo)
+
+            connectivityState.value = ConnectivityState.DISCONNECTED
+            runCurrent()
+            advanceTimeBy(110.seconds)
+            runCurrent()
+            verify(pubkyRepo, never()).republishIdentityIfNeeded()
+
+            connectivityState.value = ConnectivityState.CONNECTED
+            runCurrent()
+            verify(pubkyRepo).republishIdentityIfNeeded()
+            verify(pubkyRepo).retryDeferredSessionRestoration()
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `session restore and identity republish follow maintenance intervals`() = test {
+        pubkyPublicKey.value = testPublicKey
+        sut.startPubkyMaintenance()
+        try {
+            for (interval in listOf(30.seconds, 60.seconds, 60.seconds, 60.seconds)) {
+                runCurrent()
+                clearInvocations(pubkyRepo)
+                advanceTimeBy(interval - 1.milliseconds)
+                runCurrent()
+                verify(pubkyRepo, never()).republishIdentityIfNeeded()
+                verify(pubkyRepo, never()).restoreSessionIfNeeded()
+
+                advanceTimeBy(1.milliseconds)
+                runCurrent()
+                verify(pubkyRepo).republishIdentityIfNeeded()
+                verify(pubkyRepo).restoreSessionIfNeeded()
+            }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `slow Shop import does not delay identity maintenance`() = test {
+        pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
+        whenever { pubkyRepo.importShopContacts() }.doSuspendableAnswer { awaitCancellation() }
+        sut.startPubkyMaintenance()
+        try {
+            runCurrent()
+            clearInvocations(pubkyRepo)
+            advanceTimeBy(30.seconds)
+            runCurrent()
+            verify(pubkyRepo).republishIdentityIfNeeded()
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `offline maintenance skips the identity, the session and the contacts`() = test {
+        pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
+        connectivityState.value = ConnectivityState.DISCONNECTED
+        runCurrent()
         clearInvocations(pubkyRepo)
 
-        sut.onAppResumed()
-        advanceUntilIdle()
-        verify(pubkyRepo).republishIdentityIfNeeded()
+        sut.startPubkyMaintenance()
+        try {
+            advanceTimeBy(210.seconds)
+            runCurrent()
+            verify(pubkyRepo, never()).republishIdentityIfNeeded()
+            verify(pubkyRepo, never()).restoreSessionIfNeeded()
+            verify(pubkyRepo, never()).retryDeferredSessionRestoration()
+            verifyBlocking(pubkyRepo, never()) { refreshContacts() }
+            verifyBlocking(pubkyRepo, never()) { importShopContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `stopped maintenance skips reconnect and identity republish`() = test {
+        sut.startPubkyMaintenance()
+        runCurrent()
+        sut.stopPubkyMaintenance()
+        clearInvocations(pubkyRepo)
 
         connectivityState.value = ConnectivityState.DISCONNECTED
-        advanceUntilIdle()
+        runCurrent()
         connectivityState.value = ConnectivityState.CONNECTED
-        advanceUntilIdle()
-        verify(pubkyRepo, times(2)).republishIdentityIfNeeded()
-        verify(pubkyRepo).retryDeferredSessionRestoration()
+        runCurrent()
+        verify(pubkyRepo, never()).republishIdentityIfNeeded()
+
+        advanceTimeBy(210.seconds)
+        runCurrent()
+        verify(pubkyRepo, never()).republishIdentityIfNeeded()
     }
 
     @Test

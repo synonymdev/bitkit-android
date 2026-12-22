@@ -68,6 +68,7 @@ fun PubkyChoiceScreen(
     viewModel: PubkyChoiceViewModel,
     onNavigateToCreateProfile: () -> Unit,
     onNavigateToContactImportOverview: () -> Unit,
+    onNavigateToPayContacts: () -> Unit,
     onNavigateToProfile: () -> Unit,
     onBackClick: () -> Unit,
 ) {
@@ -78,7 +79,7 @@ fun PubkyChoiceScreen(
             when (it) {
                 PubkyChoiceEffect.NavigateToCreateProfile -> onNavigateToCreateProfile()
                 PubkyChoiceEffect.NavigateToContactImportOverview -> onNavigateToContactImportOverview()
-                PubkyChoiceEffect.NavigateToProfile -> onNavigateToProfile()
+                PubkyChoiceEffect.NavigateToPayContacts -> onNavigateToPayContacts()
             }
         }
     }

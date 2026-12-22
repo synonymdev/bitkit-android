@@ -276,6 +276,9 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var resumedWallet: NativeWallet? = null
 
+    // Doubles while the records stay unlisted, up to the usual retry delay.
+    private var listingDelay = LISTING_DELAY
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -453,6 +456,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        listingDelay = LISTING_DELAY
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
@@ -471,7 +475,10 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Adds contacts as 3.2.0 did: a peer an earlier delete blocked is unblocked, then kept and let connect first. */
+    /**
+     * Adds contacts the user chose: a blocked peer is unblocked, then kept. Being kept alone lets a peer write first,
+     * so it needs no reply grant.
+     */
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
@@ -480,27 +487,19 @@ class PaykitWalletService @Inject constructor(
                 requireStillOpen(wallet)
                 if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
                 wallet.keepPeer(peer)
-                wallet.allowConnect(peer)
             }
         }
     }
 
-    /**
-     * Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. A peer
-     * kept without its connect grant, as a failure between the two writes leaves it, is finished and returned too.
-     */
+    /** Adds those of [publicKeys] that are neither contacts nor blocked, as an import does, and returns them. */
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
             val list = wallet.allowList()
-            val denied = list.deny.map { it.toList() }.toSet()
-            val kept = list.peers.filter { it.kept }.associateBy { it.pubky.toList() }
-            distinctPeers(publicKeys).filter { it.toList() !in denied }.mapNotNull { peer ->
-                val held = kept[peer.toList()]
-                if (held?.reply != null) return@mapNotNull null
+            val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
+            distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                 requireStillOpen(wallet)
-                if (held == null) wallet.keepPeer(peer)
-                wallet.allowConnect(peer)
+                wallet.keepPeer(peer)
                 PubkyPublicKeyFormat.fromBytes(peer)
             }
         }
@@ -510,14 +509,17 @@ class PaykitWalletService @Inject constructor(
     private fun distinctPeers(publicKeys: List<String>): List<ByteArray> =
         publicKeys.map(::peer).distinctBy { it.toList() }
 
-    /** Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. */
+    /**
+     * Deletes a contact: both reasons it was admitted go, so it can't write first until the user adds it back. It is
+     * not blocked, so a request it sent before can still be paid.
+     */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
             removePeer(openWallet(), peer(publicKey))
         }
     }
 
-    /** Deletes every contact, as deleting the profile does; each is blocked like a single delete. */
+    /** Deletes every contact, as deleting the profile does. */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
@@ -528,11 +530,8 @@ class PaykitWalletService @Inject constructor(
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
         requireStillOpen(wallet)
-        val list = wallet.allowList()
-        val allowed = list.peers.firstOrNull { it.pubky.contentEquals(peer) }
+        val allowed = wallet.allowList().peers.firstOrNull { it.pubky.contentEquals(peer) }
         if (allowed?.reply != null) wallet.removeReply(peer)
-        requireStillOpen(wallet)
-        if (list.deny.none { it.contentEquals(peer) }) wallet.block(peer)
         requireStillOpen(wallet)
         // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
         if (allowed?.kept == true) wallet.removeKeptPeer(peer)
@@ -781,9 +780,11 @@ class PaykitWalletService @Inject constructor(
         }
         if (report.more) return false
         if (!isListed) {
-            delay(LISTING_DELAY)
+            delay(listingDelay)
+            listingDelay = minOf(listingDelay * 2, RETRY_DELAY)
             return false
         }
+        listingDelay = LISTING_DELAY
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true
