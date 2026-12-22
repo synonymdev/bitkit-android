@@ -651,7 +651,7 @@ class PaykitWalletService @Inject constructor(
 
     private fun host(method: PaymentMethod) = WalletHost(
         store,
-        PaykitHomeserver(pubkyService::sessionSecret),
+        PaykitHomeserver(scope, pubkyService::sessionSecret),
         method,
         PaykitWalletPaymentMethod.declaration,
         PaykitWalletPaymentMethod.endpoints(Env.isUsdtEnabled),
