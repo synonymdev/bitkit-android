@@ -821,6 +821,18 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an address is paid from all spending holds, past what lightning can send`() {
+        rails.spendable = PaykitSpendable(lightning = 9_000uL, onchain = 0uL, spendingOnchain = 10_000uL)
+        val address = listOf(candidate(1u, onchain))
+
+        rails.plan = PaykitPaymentPlan.spending(sats = 9_700uL, onchainFeeCapSats = 300uL)
+        assertEquals(listOf(1u), sut.selectEndpoints(address, PaykitBitcoin.amount(9_700uL)).payable)
+
+        rails.plan = PaykitPaymentPlan.spending(sats = 9_701uL, onchainFeeCapSats = 300uL)
+        assertEquals(emptyList(), sut.selectEndpoints(address, PaykitBitcoin.amount(9_701uL)).payable)
+    }
+
+    @Test
     fun `a spending send that ended unsent fails the attempt`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 0uL)
         rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
@@ -1611,6 +1623,7 @@ class PaykitWalletPaymentMethodTest {
             attemptId: String,
             note: String,
             savings: PaykitSavingsChoice,
+            payee: String?,
             beforeSubmit: () -> Unit,
             onTxid: suspend (String) -> Unit,
         ): String {

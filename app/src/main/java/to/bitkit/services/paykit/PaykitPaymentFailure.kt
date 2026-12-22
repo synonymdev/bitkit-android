@@ -35,6 +35,7 @@ enum class PaykitPaymentFailure(
 
     /** Savings sends one payment at a time, and the one before isn't settled. */
     EARLIER_SEND_OPEN(R.string.wallet__send_pending__blocked_new_send),
+    WITHDRAWAL_SETTLING(R.string.wallet__send_paykit_withdrawal_settling__description),
     USDT_BALANCE_TOO_LOW(R.string.usdt__error_balance),
     USDT_QUOTE_EXPIRED(R.string.usdt__error_expired),
     USDT_PENDING(R.string.usdt__error_pending),
@@ -61,6 +62,7 @@ enum class PaykitPaymentFailure(
             is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
             is SparkError.WithdrawalFeeChanged, is OnchainSendChangedError -> FEE_CHANGED
             is OnchainSendBlockedError -> EARLIER_SEND_OPEN
+            is SparkError.WithdrawalPending -> WITHDRAWAL_SETTLING
             is UsdtException.InsufficientBalance -> USDT_BALANCE_TOO_LOW
             is UsdtException.QuoteExpired -> USDT_QUOTE_EXPIRED
             is UsdtException.PendingTransfer -> USDT_PENDING

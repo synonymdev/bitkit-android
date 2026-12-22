@@ -97,11 +97,11 @@ class PaykitSpendingOnchain(
     }
 
     /**
-     * What an on-chain payment of [sats] to [address] from spending costs now, or why spending can't pay it: Spark's
+     * What an on-chain payment of [sats] to [address] of [contact] from spending costs now, or why it can't: Spark's
      * withdrawal fee when Spark covers the amount and that fee, else the Pubky Swap's own fee plus the most its
      * Lightning funding may pay in routing fees. Only asks for quotes: it reserves and commits nothing.
      */
-    suspend fun quote(address: String, sats: ULong): PaykitSpendingQuote {
+    suspend fun quote(address: String, sats: ULong, contact: String? = null): PaykitSpendingQuote {
         val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return PaykitSpendingQuote.NoRoute
         val endpoint = PaykitEndpoint(identifier, address)
         val withdrawal = sparkRepo.withdrawalRouteLeg(endpoint, sats)
@@ -110,9 +110,7 @@ class PaykitSpendingOnchain(
             return PaykitSpendingQuote.Fee(it.debitSat.safe() - sats.safe(), swapProvider = null)
         }
         val error = withdrawal.exceptionOrNull()
-        // While a withdrawal to this address may still settle, a swap could pay it a second time.
-        val isSettlingHere = error is SparkError.WithdrawalPending && error.address.let { it == null || it == address }
-        val swap = if (isSettlingHere || !swaps.isEnabled) null else swapQuote(endpoint, sats)
+        val swap = if (!swaps.isEnabled || isSettlingHere(address, contact)) null else swapQuote(endpoint, sats)
         swap?.let { return PaykitSpendingQuote.Fee(reviewedFeeSats(it, sats), it.providerPubky) }
         val isShort = error is SparkError.WithdrawalOverBalance ||
             sats > holds.lightningSpendableSats() && !sparkRepo.canWithdraw(sats)
@@ -123,13 +121,18 @@ class PaykitSpendingOnchain(
         }
     }
 
+    // While an earlier withdrawal to the payee may still arrive, a swap could pay them a second time.
+    private suspend fun isSettlingHere(address: String, contact: String?): Boolean =
+        sparkRepo.isWithdrawalSettling(address, contact)
+
     // The swap's own fee plus the most its hold payment may pay in routing fees.
     private fun reviewedFeeSats(quote: PubkySwapRouteQuote, sats: ULong): ULong =
         (quote.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(quote.debitSat).safe()
 
     /**
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
-     * shows, and [tags] are those of the activity. [beforeSubmit] runs right before money leaves; when it throws,
+     * shows, [tags] are those of the activity and [contact] is whom it pays. No swap goes out while an earlier
+     * withdrawal to them may still arrive. [beforeSubmit] runs right before money leaves; when it throws,
      * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
@@ -140,16 +143,21 @@ class PaykitSpendingOnchain(
         attemptId: String,
         note: String,
         tags: List<String> = emptyList(),
+        contact: String? = null,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
         val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
-        if (sparkRepo.state.value.canSend(sats)) {
-            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, tags, beforeSubmit, onTxid) }
-                .onSuccess { return it }
+        if (sparkRepo.canWithdraw(sats)) {
+            runSuspendCatching {
+                sendThroughSpark(address, sats, maxDebitSats, attemptId, tags, contact, beforeSubmit, onTxid)
+            }.onSuccess { return it }
                 // Only a withdrawal Spark never sent falls back to a swap, so the payee is never paid twice.
                 .onFailure { if (it !is PaykitRailNotSent || !swaps.isEnabled) throw it }
+        }
+        if (isSettlingHere(address, contact)) {
+            throw PaykitRailNotSent("spark withdrawal settling", PaykitPaymentFailure.WITHDRAWAL_SETTLING)
         }
         // Asked here too, so no provider commits a swap for a payment that can't be made any more.
         beforeSubmit()
@@ -163,6 +171,7 @@ class PaykitSpendingOnchain(
         maxDebitSats: ULong?,
         attemptId: String,
         tags: List<String>,
+        contact: String?,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -174,7 +183,7 @@ class PaykitSpendingOnchain(
         val sent = sparkRepo.withdraw(
             address = address,
             amountSats = sats,
-            contact = null,
+            contact = contact,
             maxDebitSats = maxDebitSats,
             tags = tags,
             recheckBeforeSend = {

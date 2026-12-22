@@ -460,7 +460,7 @@ class PaykitWalletRequestsTest {
 
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, reviewed) { true })
         assertEquals(listOf(reviewed), paid)
-        assertEquals(plan, staged?.copy(request = null))
+        assertEquals(plan.copy(payee = PAYER), staged?.copy(request = null))
         verify(wallet, never()).payRequest(any(), any())
     }
 

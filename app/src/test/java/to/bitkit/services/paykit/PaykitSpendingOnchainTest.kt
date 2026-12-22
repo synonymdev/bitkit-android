@@ -52,6 +52,7 @@ class PaykitSpendingOnchainTest {
         private const val PROVIDER = "provider"
         private val SWAP_QUOTE = PaykitSpendingQuote.Fee(SWAP_QUOTE_FEE, PROVIDER)
         private const val ATTEMPT = "attempt"
+        private const val CONTACT = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val SWAP_ID = "swap"
         private const val HOLD = "lnbcrt1hold"
         private const val HOLD_HASH = "hold-hash"
@@ -70,7 +71,10 @@ class PaykitSpendingOnchainTest {
     val folder = TemporaryFolder()
 
     private val sparkState = MutableStateFlow(SparkState())
-    private val sparkRepo = mock<SparkRepo> { on { state } doReturn sparkState }
+    private val sparkRepo = mock<SparkRepo> {
+        on { state } doReturn sparkState
+        onBlocking { isWithdrawalSettling(any(), anyOrNull()) } doReturn false
+    }
     private val swaps = mock<PubkySwapsRouteRepo>()
     private val holds = mock<PaykitHoldPayer> {
         onBlocking { payHold(any(), anyOrNull(), any(), any()) } doAnswer {
@@ -99,8 +103,9 @@ class PaykitSpendingOnchainTest {
     private suspend fun send(
         maxFeeSats: ULong? = null,
         tags: List<String> = emptyList(),
+        contact: String? = null,
         beforeSubmit: () -> Unit = {},
-    ) = sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE, tags, beforeSubmit) { onTxid += it }
+    ) = sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE, tags, contact, beforeSubmit) { onTxid += it }
 
     @Test
     fun `a savings send is saved before it goes out and keeps the txid it broadcast`() = runTest {
@@ -184,6 +189,35 @@ class PaykitSpendingOnchainTest {
         }
         verify(swaps).watchHold(SWAP_ID, HOLD_HASH)
         assertEquals(PaykitRailOnchainSend.Route.SWAP, sends().send(ATTEMPT)?.route)
+    }
+
+    @Test
+    fun `a payment to whom an earlier withdrawal may still reach goes out by no swap`() = runTest {
+        stubSwap()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.failure(SparkError.WithdrawalPending()))
+        whenever(sparkRepo.isWithdrawalSettling(ADDRESS, CONTACT)).thenReturn(true)
+
+        for (balanceSats in listOf(SATS * 2uL, SATS - 1uL)) {
+            sparkReady(balanceSats)
+            val error = assertFailsWith<PaykitRailNotSent> { send(contact = CONTACT) }
+            assertEquals(PaykitPaymentFailure.WITHDRAWAL_SETTLING, error.failure)
+        }
+
+        verify(swaps, never()).commit(any())
+        verify(holds, never()).payHold(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal names whom it pays`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.success(TXID))
+
+        send(contact = CONTACT)
+
+        verify(sparkRepo)
+            .withdraw(eq(ADDRESS), eq(SATS), eq(CONTACT), anyOrNull(), any(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -523,14 +557,12 @@ class PaykitSpendingOnchainTest {
             sparkReady()
             stubSwap()
 
-            stubWithdrawal(Result.failure(SparkError.WithdrawalPending(address = ADDRESS)))
-            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))
             stubWithdrawal(Result.failure(SparkError.WithdrawalPending()))
-            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))
+            whenever(sparkRepo.isWithdrawalSettling(ADDRESS, CONTACT)).thenReturn(true)
+            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS, CONTACT))
             verify(swaps, never()).route(any(), any(), any(), any())
 
             // One to someone else leaves this payment to a swap.
-            stubWithdrawal(Result.failure(SparkError.WithdrawalPending(address = "bcrt1qother")))
             assertEquals(SWAP_QUOTE, sut.quote(ADDRESS, SATS))
             whenever(swaps.isEnabled).thenReturn(false)
             assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))

@@ -2966,7 +2966,7 @@ class AppViewModel @Inject constructor(
         val sats = route.onchainSats
         val generation = sendStateGeneration
         _sendUiState.update { it.copy(isLoading = true) }
-        val quote = sats?.let { paykitRails.spendingOnchainQuote(state.address, it) }
+        val quote = sats?.let { paykitRails.spendingOnchainQuote(state.address, it, payment.publicKey) }
         // The quote of a payment closed, replaced or moved to another balance meanwhile never lands on the next one.
         if (generation != sendStateGeneration || activeContactPayment !== payment) return PaykitRouteOutcome.STALE
         if (_sendUiState.value.payMethod != state.payMethod || _sendUiState.value.amount != state.amount) {
@@ -2996,7 +2996,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun toastSpendingRefusal(route: PaykitRouteUi, quote: PaykitSpendingQuote?) {
         val asked = route.lightningSats ?: route.onchainSats ?: 0uL
-        val isBalanceShort = quote is PaykitSpendingQuote.BalanceShort || asked > spendingCapacitySats(asked)
+        val isBalanceShort = quote is PaykitSpendingQuote.BalanceShort || !canSpendingCover(route, asked)
         val lnurl = route.lnurl
         if (!isBalanceShort && lnurl != null && !lnurl.accepts(asked)) {
             validateLnurlAmount(lnurl, asked)
@@ -4139,7 +4139,7 @@ class AppViewModel @Inject constructor(
                 val route = _sendUiState.value.paykitRoute
                 if (route != null && !_sendUiState.value.isPaymentRequest) {
                     // Continue finds how Spending reaches the contact, so only the balance counts here.
-                    return amount <= spendingCapacitySats(amount, routingFee)
+                    return canSpendingCover(route, amount, routingFee)
                 }
                 if (route != null) return route.spendingOnchain != null || canPayLightning(route)
                 val maxSendable = maxSendableLightningSats(routingFee)
@@ -4207,6 +4207,14 @@ class AppViewModel @Inject constructor(
         val cached = maxSendableLightningSats(fee)
         return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
     }
+
+    /** Whether Spending holds [sats] for a contact. An address takes a Spark withdrawal past the Lightning limit. */
+    private fun canSpendingCover(
+        route: PaykitRouteUi,
+        sats: ULong,
+        fee: ULong = _sendUiState.value.estimatedRoutingFee,
+    ): Boolean = sats <= spendingCapacitySats(sats, fee) ||
+        route.onchainSats != null && lightningRepo.canWithdrawWithSpark(sats)
 
     private fun onPasteClick() {
         val data = context.getClipboardText()?.trim()
@@ -5480,6 +5488,11 @@ class AppViewModel @Inject constructor(
             return
         }
 
+        // An invoice is paid at its own amount, so one that asks for another than the review showed is refused.
+        if (_sendUiState.value.run { fixedLightningAmount != null && fixedLightningAmount != amount }) {
+            toastPaykitRefusal(PaykitRefusal.CHANGED)
+            return
+        }
         // Paying again an invoice already paid sends nothing: its earlier send of the same invoice is the receipt, with
         // the amount it paid. A repeat nothing backs, as with another invoice sharing the payment hash, is refused.
         val repeat = lightningRepeat()

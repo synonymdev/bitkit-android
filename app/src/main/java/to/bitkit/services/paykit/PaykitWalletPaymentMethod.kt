@@ -81,7 +81,8 @@ interface PaykitPaymentRails {
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
      * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
-     * [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for none.
+     * [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for none, and
+     * [payee] whom it pays, never by two ways at once.
      * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
      * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
      */
@@ -95,6 +96,7 @@ interface PaykitPaymentRails {
         attemptId: String,
         note: String,
         savings: PaykitSavingsChoice = PaykitSavingsChoice(),
+        payee: String? = null,
         beforeSubmit: () -> Unit = {},
         onTxid: suspend (String) -> Unit,
     ): String
@@ -137,7 +139,12 @@ interface PaykitPaymentRails {
     suspend fun receivedOnchain(script: String, sats: ULong): Long?
 }
 
-data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
+data class PaykitSpendable(
+    val lightning: ULong,
+    val onchain: ULong,
+    /** What spending can pay to an address, fees included: a Spark withdrawal may take its whole balance. */
+    val spendingOnchain: ULong = lightning,
+)
 
 data class PaykitRailPayment(
     val status: Status,
@@ -246,6 +253,8 @@ data class PaykitPaymentPlan(
     val signedTransaction: PaykitSignedTransaction? = null,
     /** What the payment is for; null when nobody asked for it. */
     val request: PaykitReviewedRequest? = null,
+    /** The public key of whom it pays. */
+    val payee: String? = null,
 ) {
     companion object {
         /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
@@ -432,7 +441,11 @@ class PaykitWalletPaymentMethod(
         val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan.viaSpending
         val fee = plan.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
         val needed = sats.safe() + fee.safe()
-        val available = if (isSpending) balances.lightning else balances.onchain
+        val available = when {
+            !isSpending -> balances.onchain
+            rail == PaykitMethodAttempt.Rail.ONCHAIN -> balances.spendingOnchain
+            else -> balances.lightning
+        }
         return if (needed < ULong.MAX_VALUE && available >= needed) null else "balance too low"
     }
 
@@ -506,7 +519,7 @@ class PaykitWalletPaymentMethod(
                     attempt = attempt,
                     msats = msats,
                     note = PaykitPaymentReference.note(payment.paymentReference.orEmpty()),
-                    request = plan.request,
+                    plan = plan,
                 )
             }
         }
@@ -597,7 +610,7 @@ class PaykitWalletPaymentMethod(
         attempt: PaykitMethodAttempt,
         msats: ULong,
         note: String,
-        request: PaykitReviewedRequest?,
+        plan: PaykitPaymentPlan,
     ): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
@@ -619,7 +632,7 @@ class PaykitWalletPaymentMethod(
         val txid = runSuspendCatching {
             if (signed != null) {
                 return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId) {
-                    ensurePayable(request)
+                    ensurePayable(plan.request)
                 }
             }
             rails.sendOnchain(
@@ -631,7 +644,8 @@ class PaykitWalletPaymentMethod(
                 attemptId = attempt.attemptId,
                 note = note,
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
-                beforeSubmit = { ensurePayable(request) },
+                payee = plan.payee,
+                beforeSubmit = { ensurePayable(plan.request) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)

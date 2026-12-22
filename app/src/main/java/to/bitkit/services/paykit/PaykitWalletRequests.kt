@@ -339,7 +339,10 @@ class PaykitWalletRequests internal constructor(
         isShown: () -> Boolean,
     ): PaykitPayment = paying(id, plan) { wallet ->
         val payer = openDestinations()
-        payReviewed(plan.copy(request = reviewed(id, wallet)), wallet, isShown) { payer.payRequest(id, destination) }
+        val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
+        payReviewed(plan.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
+            payer.payRequest(id, destination)
+        }
     }
 
     /** Pays the request, staging [plan] for the method. [held] is the request's own, which the user was told about. */
@@ -457,7 +460,9 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val payer = openContactDestinations()
-        payReviewed(plan, openWallet(), isShown) { payer.payWithoutRequest(payee, destination) }
+        payReviewed(plan.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), openWallet(), isShown) {
+            payer.payWithoutRequest(payee, destination)
+        }
     }
 
     /** The public endpoints a contact may be paid at now. */
