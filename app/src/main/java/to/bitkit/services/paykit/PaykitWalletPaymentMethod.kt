@@ -442,9 +442,9 @@ class PaykitWalletPaymentMethod(
 
     // region Paying
 
-    // Paykit can stop waiting at any moment, on a thread of its own. That never cuts a payment short: it runs to its
-    // end in [scope], saves how it ended, and [payment] tells. Started at once, so its attempt is saved before Paykit
-    // can ask for it.
+    // Paykit can stop waiting at any moment, on a thread of its own. That never cuts a payment short, so this isn't
+    // [runPaykitCall], which would cancel it: it runs to its end in [scope], saves how it ended, and [payment] tells.
+    // Started at once, so its attempt is saved before Paykit can ask for it.
     override suspend fun pay(payment: MethodPayment): MethodOutcome =
         scope.async(start = CoroutineStart.UNDISPATCHED) { payToTheEnd(payment) }.await()
 
@@ -663,7 +663,9 @@ class PaykitWalletPaymentMethod(
         return MethodOutcome.Pending
     }
 
-    override suspend fun payment(attemptId: String): MethodOutcome? {
+    override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) { lookUp(attemptId) }
+
+    private suspend fun lookUp(attemptId: String): MethodOutcome? {
         val since = running.events()
         // An unreadable journal may hide a send that went out, so the attempt stays open.
         val attempt = runSuspendCatching { journal.attempt(attemptId) }.getOrElse { return MethodOutcome.Pending }
@@ -783,7 +785,9 @@ class PaykitWalletPaymentMethod(
 
     // region Payee side
 
-    override suspend fun verify(proof: MethodProof): ULong? {
+    override suspend fun verify(proof: MethodProof): ULong? = runPaykitCall(scope) { receivedAtMs(proof) }
+
+    private suspend fun receivedAtMs(proof: MethodProof): ULong? {
         if (proof.endpoint == PaykitUsdtProfile.IDENTIFIER) return verifyUsdt(proof)
         val received = when (val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)) {
             is PaykitBitcoin.Proof.Lightning if rail(proof.endpoint) == PaykitMethodAttempt.Rail.LIGHTNING ->

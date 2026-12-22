@@ -7,11 +7,13 @@ import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.MethodProof
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
@@ -27,10 +29,15 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.whenever
 import to.bitkit.async.appScope
+import to.bitkit.async.newSingleThreadDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
 import to.bitkit.repositories.OnchainSendInput
 import java.io.File
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -80,16 +87,19 @@ class PaykitWalletPaymentMethodTest {
         PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
     )
 
-    private fun method(usdt: PaykitUsdtRail? = null, isUsdtEnabled: () -> Boolean = { true }) =
-        PaykitWalletPaymentMethod(
-            rails = rails,
-            usdt = usdt,
-            journal = journal,
-            scope = scope,
-            lightningWait = 50.milliseconds,
-            lightningPoll = 10.milliseconds,
-            isUsdtEnabled = { isUsdtEnabled() },
-        )
+    private fun method(
+        usdt: PaykitUsdtRail? = null,
+        scope: CoroutineScope = this.scope,
+        isUsdtEnabled: () -> Boolean = { true },
+    ) = PaykitWalletPaymentMethod(
+        rails = rails,
+        usdt = usdt,
+        journal = journal,
+        scope = scope,
+        lightningWait = 50.milliseconds,
+        lightningPoll = 10.milliseconds,
+        isUsdtEnabled = { isUsdtEnabled() },
+    )
 
     private fun payment(
         endpoint: String,
@@ -300,6 +310,43 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(1, rails.lightningSends)
         assertIs<MethodOutcome.Paid>(reopened.payment("attempt"))
         assertEquals(PaykitMethodAttempt.State.PAID, journal.attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `a lookup or a check Paykit gives up is cancelled on a thread of the app`() {
+        val dispatcher = newSingleThreadDispatcher("app")
+        val sut = method(scope = appScope(dispatcher, "PaykitWalletPaymentMethodTest"))
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "attempt",
+                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                payload = INVOICE,
+                amountValue = "1000",
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 0L,
+                paymentHash = HASH,
+            )
+        )
+        listOf<suspend () -> Unit>(
+            { sut.payment("attempt") },
+            { sut.verify(onchainProof(ADDRESS)) },
+        ).forEach { paykitCall ->
+            val asked = CountDownLatch(1)
+            val cancelledOn = CompletableFuture<String>()
+            rails.onRead = {
+                suspendCancellableCoroutine {
+                    it.invokeOnCancellation { cancelledOn.complete(Thread.currentThread().name) }
+                    asked.countDown()
+                }
+            }
+            val call = CoroutineScope(Dispatchers.Default).launch { paykitCall() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+
+            thread(name = "paykit") { call.cancel() }
+
+            assertEquals("app-queue", cancelledOn.get(10, TimeUnit.SECONDS).substringBefore(" @"))
+        }
+        dispatcher.close()
     }
 
     @Test
@@ -1378,6 +1425,7 @@ class PaykitWalletPaymentMethodTest {
         // By script, the sats received so far and when.
         val receivedOnchain = mutableMapOf<String, Pair<ULong, Long>>()
         var receivedError: Throwable? = null
+        var onRead: suspend () -> Unit = {}
 
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
@@ -1407,7 +1455,10 @@ class PaykitWalletPaymentMethodTest {
             payError?.let { throw it }
         }
 
-        override suspend fun lightningPayment(paymentHash: String) = lightning
+        override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
+            onRead()
+            return lightning
+        }
 
         override suspend fun sendOnchain(
             address: String,
@@ -1459,6 +1510,7 @@ class PaykitWalletPaymentMethodTest {
         }
 
         override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
+            onRead()
             receivedError?.let { throw it }
             return receivedOnchain[script]?.takeIf { it.first >= sats }?.second
         }
