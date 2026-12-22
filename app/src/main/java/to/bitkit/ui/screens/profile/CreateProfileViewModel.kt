@@ -26,6 +26,7 @@ import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -67,7 +68,7 @@ class CreateProfileViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__auth_error_title),
-                        description = it.message,
+                        description = it.toastDescription(context),
                     )
                 }
         }
@@ -105,7 +106,7 @@ class CreateProfileViewModel @Inject constructor(
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),
-                    description = error.message,
+                    description = error.toastDescription(context),
                 )
             }
     }
@@ -217,7 +218,7 @@ class CreateProfileViewModel @Inject constructor(
                     description = if (changed) {
                         context.getString(R.string.profile__edit_changed_error)
                     } else {
-                        it.message
+                        it.toastDescription(context)
                     },
                 )
                 if (changed) deriveAndCheckRemote()

@@ -48,6 +48,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -358,7 +359,7 @@ class EditProfileViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__disconnect_error),
-                        description = result.exceptionOrNull()?.message,
+                        description = result.exceptionOrNull()?.toastDescription(context),
                     )
                 }
             } finally {
@@ -504,5 +505,5 @@ internal fun Throwable.profileSaveErrorText(context: Context): String? = when (t
     is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
     // Its message is internal; the error's title says enough.
     PubkyContactError.SignInChanged -> null
-    else -> message
+    else -> toastDescription(context)
 }

@@ -33,6 +33,7 @@ import com.synonym.bitkitcore.ValidationResult
 import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CancellationException
@@ -321,6 +322,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val contactImportFailure = MutableStateFlow<Throwable?>(null)
     private val requestChanges = MutableSharedFlow<Unit>()
     private val expiredRequests = MutableSharedFlow<List<PaykitIncomingRequest>>()
     private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
@@ -730,7 +732,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
-        whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.contactImportFailure).thenReturn(contactImportFailure)
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf()))
         whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
@@ -12823,6 +12825,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         } finally {
             sut.stopPubkyMaintenance()
         }
+    }
+
+    @Test
+    fun `a paykit error of a contact import or any other action shows a retry hint`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        clearInvocations(toastManager)
+
+        contactImportFailure.value = WalletException.Closed()
+        advanceUntilIdle()
+        sut.toast(WalletException.Closed())
+
+        verify(toastManager, times(2)).enqueue(check { assertEquals("Please try again.", it.description) })
     }
 
     @Test

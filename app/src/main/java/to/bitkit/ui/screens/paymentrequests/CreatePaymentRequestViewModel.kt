@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -213,14 +214,19 @@ class CreatePaymentRequestViewModel @Inject constructor(
 
     private suspend fun showSendError(error: Throwable) {
         val description = when (error) {
-            is PaykitRequestsError.RecipientUnavailable -> R.string.wallet__payment_request_recipient_unavailable
-            is PaykitAmountError.RateUnavailable -> R.string.wallet__payment_request_rate_unavailable
-            else -> return ToastEventBus.send(error)
+            is PaykitRequestsError.RecipientUnavailable ->
+                context.getString(R.string.wallet__payment_request_recipient_unavailable)
+
+            is PaykitAmountError.RateUnavailable ->
+                context.getString(R.string.wallet__payment_request_rate_unavailable)
+
+            else -> error.toastDescription(context)?.takeIf { it.isNotBlank() }
+                ?: context.getString(R.string.common__error_body)
         }
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.common__error),
-            description = context.getString(description),
+            description = description,
         )
     }
 

@@ -255,6 +255,7 @@ import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.removeAccentTags
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ClipboardPromptValidator
@@ -934,7 +935,7 @@ class AppViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.common__error),
-                        description = error.message,
+                        description = error.toastDescription(context),
                     )
                     pubkyRepo.clearContactImportFailure()
                 }
@@ -7287,7 +7288,8 @@ class AppViewModel @Inject constructor(
 
     fun toast(error: Throwable) {
         if (error.isHwUserCancellation()) return
-        val description = error.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.common__error_body)
+        val description = error.toastDescription(context)?.takeIf { it.isNotBlank() }
+            ?: context.getString(R.string.common__error_body)
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.common__error),
