@@ -1,9 +1,14 @@
 package to.bitkit.services.paykit
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.repositories.OnchainSendInput
 import java.io.File
 
 /**
@@ -19,6 +24,8 @@ data class PaykitMethodAttempt(
     val rail: Rail,
     val createdAtMs: Long,
     val state: State = State.SUBMITTING,
+    /** Why it ended unpaid, as the user is told; null when there is no more to say than that. */
+    val failure: PaykitPaymentFailure? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
@@ -33,8 +40,19 @@ data class PaykitMethodAttempt(
     val spendingFeeCapSats: ULong? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
+    /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
+    val lightningFeeCapMsats: ULong? = null,
+    /** The coins the user picked for a payment from savings; null when the wallet picks them. */
+    val coins: List<OnchainSendInput>? = null,
+    /** A payment of everything in savings. */
+    val sendMax: Boolean = false,
+    val tags: List<String> = emptyList(),
+    /** The transaction a hardware wallet signed for this payment, the only one it is ever made with. */
+    val signedTransaction: PaykitSignedTransaction? = null,
     /** The most a USDT payment may pay in fees, in atomic units, as the user reviewed it. */
     val usdtFeeCap: ULong? = null,
+    /** The USDT quote the user reviewed, the only one sent; null when the payment is quoted as it is made. */
+    val usdtQuoteId: String? = null,
     /** The USDT transfer sent, saved before it is sent. */
     val usdtTransferId: String? = null,
     /** The USDT proof's JSON once the transfer confirmed. */
@@ -91,26 +109,107 @@ class PaykitJsonFile<T>(
 class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAttempt>>) {
     private val lock = Any()
 
-    fun attempt(attemptId: String): PaykitMethodAttempt? =
-        synchronized(lock) { file.load().firstOrNull { it.attemptId == attemptId } }
+    /** The attempts being paid now. Kept here, as a payment can outlast the wallet that asked for it. */
+    val running = PaykitRunningPays()
 
-    fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { file.load() }
+    private val _open = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The IDs of the attempts neither known paid nor unpaid, as of the last read or write. */
+    val open: StateFlow<Set<String>> = _open.asStateFlow()
+
+    fun attempt(attemptId: String): PaykitMethodAttempt? =
+        synchronized(lock) { load().firstOrNull { it.attemptId == attemptId } }
+
+    fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { load() }
+
+    private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
+
+    private fun save(attempts: List<PaykitMethodAttempt>) {
+        file.save(attempts)
+        follow(attempts)
+    }
+
+    private fun follow(attempts: List<PaykitMethodAttempt>) = _open.update {
+        attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING }.map { it.attemptId }.toSet()
+    }
 
     /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
     fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = synchronized(lock) {
-        val attempts = file.load()
+        val attempts = load()
         attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return it to false }
-        file.save(attempts + attempt)
+        save(attempts + attempt)
         attempt to true
     }
 
+    /**
+     * Saves that [attemptId] is about to pay [bolt11], once it is the only attempt that may: an invoice is paid once,
+     * so what a rail shows of it is the payment of the one attempt that sent it. Throws [PaykitRailNotSent] when
+     * another attempt paid it or still may.
+     */
+    fun claimInvoice(attemptId: String, bolt11: String, paymentHash: String): PaykitMethodAttempt? =
+        synchronized(lock) {
+            val others = load().filter {
+                it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
+                    it.paymentHash.equals(paymentHash, ignoreCase = true)
+            }
+            if (others.any { it.state == PaykitMethodAttempt.State.PAID }) {
+                throw PaykitRailNotSent("invoice already paid", PaykitPaymentFailure.ALREADY_PAID)
+            }
+            if (others.isNotEmpty()) throw PaykitRailNotSent("invoice being paid by another attempt")
+            update(attemptId) {
+                if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@update it
+                it.copy(bolt11 = bolt11, paymentHash = paymentHash)
+            }
+        }
+
     fun update(attemptId: String, change: (PaykitMethodAttempt) -> PaykitMethodAttempt): PaykitMethodAttempt? =
         synchronized(lock) {
-            val attempts = file.load()
+            val attempts = load()
             val index = attempts.indexOfFirst { it.attemptId == attemptId }
             if (index < 0) return null
             val changed = change(attempts[index])
-            file.save(attempts.toMutableList().also { it[index] = changed })
+            save(attempts.toMutableList().also { it[index] = changed })
             changed
         }
+}
+
+/** The attempts whose `pay` runs in this process, and when each last started or ended. */
+class PaykitRunningPays {
+    // Counted per call: a repeated `pay` never ends the mark of one still sending.
+    private val counts = mutableMapOf<String, Int>()
+    private val lastEvent = mutableMapOf<String, Long>()
+    private val requests = mutableMapOf<String, PaykitReviewedRequest>()
+    private var events = 0L
+
+    @Synchronized
+    fun start(attemptId: String, request: PaykitReviewedRequest? = null) {
+        counts[attemptId] = (counts[attemptId] ?: 0) + 1
+        lastEvent[attemptId] = ++events
+        request?.let { requests[attemptId] = it }
+    }
+
+    @Synchronized
+    fun end(attemptId: String) {
+        val count = (counts[attemptId] ?: 0) - 1
+        if (count > 0) {
+            counts[attemptId] = count
+        } else {
+            counts.remove(attemptId)
+            requests.remove(attemptId)
+        }
+        lastEvent[attemptId] = ++events
+    }
+
+    /** The requests and billing periods being paid now. */
+    @Synchronized
+    fun requests(): List<PaykitReviewedRequest> = requests.values.toList()
+
+    /** The count of starts and ends so far, to pass to [isMoving]. */
+    @Synchronized
+    fun events(): Long = events
+
+    /** Whether more than [ownCalls] pay the attempt now, or one started or ended after [since]. */
+    @Synchronized
+    fun isMoving(attemptId: String, since: Long, ownCalls: Int): Boolean =
+        (counts[attemptId] ?: 0) > ownCalls || (lastEvent[attemptId] ?: 0L) > since
 }

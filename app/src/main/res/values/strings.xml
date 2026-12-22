@@ -1655,6 +1655,7 @@
     <string name="wallet__payment_request_status_proof_submitted">Proof submitted</string>
     <string name="wallet__payment_request_status_rejected">Rejected</string>
     <string name="wallet__payment_request_status_unavailable">Unavailable</string>
+    <string name="wallet__payment_request_unavailable">The payment request is no longer available.</string>
     <string name="wallet__payment_request_waiting">Waiting for payment</string>
     <string name="wallet__payment_requests">Payment Requests</string>
     <string name="wallet__payment_requests_earlier">Earlier</string>

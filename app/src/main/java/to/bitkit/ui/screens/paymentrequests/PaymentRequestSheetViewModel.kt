@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
@@ -34,6 +35,7 @@ import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -110,7 +112,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
      */
     private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
         val sats = request.payableSats ?: return
-        val fee = rails.spendingOnchainFeeSats(sats) ?: return
+        // An output as large as any payee's, whose address is known only once Paykit picks the endpoint.
+        val quote = rails.spendingOnchainQuote(PaykitSavingsFee.placeholderAddress(Env.network), sats)
+        val fee = (quote as? PaykitSpendingQuote.Fee)?.sats ?: return
         _uiState.update { if (it.request?.key == request.key) it.copy(spendingOnchainFeeSats = fee) else it }
     }
 
@@ -137,13 +141,14 @@ class PaymentRequestSheetViewModel @Inject constructor(
         showsError: Boolean = false,
     ): Boolean {
         val sats = request.sats ?: return false
-        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate)
-        if (fee == null) {
+        val quote = PaykitSavingsFee.quote(lightningRepo, sats, rate)
+        if (quote == null) {
             if (showsError) showFeeQuoteFailed()
             return false
         }
         _uiState.update {
-            if (it.request?.key == request.key && it.savingsFeeSats == null) it.copy(savingsFeeSats = fee) else it
+            val isUnquoted = it.request?.key == request.key && it.savingsFeeSats == null
+            if (isUnquoted) it.copy(savingsFeeSats = quote.feeSats, savingsCoins = quote.coins) else it
         }
         return true
     }
@@ -235,7 +240,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
             val settings = settingsStore.data.first()
             if (!settings.requiresPaymentAuth) return@launch payReviewed()
             // Checked before the PIN too, so a fee that rose is shown before the user authorizes it.
-            if (!isSavingsFeeKept(state.request, plan)) {
+            reviewed = withSavingsCoins(state.request, plan) ?: run {
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
@@ -285,10 +290,10 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     private fun payReviewed() {
         val request = _uiState.value.request ?: return
-        val plan = reviewed ?: return
+        val reviewedPlan = reviewed ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
-            if (!isSavingsFeeKept(request, plan)) {
+            val plan = withSavingsCoins(request, reviewedPlan) ?: run {
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
@@ -302,25 +307,28 @@ class PaymentRequestSheetViewModel @Inject constructor(
         }
     }
 
-    // Quotes a savings payment again before paying: a fee above the reviewed one is shown for a new review instead.
-    private suspend fun isSavingsFeeKept(request: PaykitIncomingRequest, plan: PaykitPaymentPlan): Boolean {
-        val cap = plan.savingsFeeCapSats ?: return true
-        val rate = plan.satsPerVbyte ?: return true
-        val fee = PaykitSavingsFee.quote(lightningRepo, plan.amountSats, rate.toULong())
-        if (fee == null) {
+    // A savings payment is paid from the coins whose fee the user saw. Once one of them was spent, others pay it for no
+    // higher fee; a higher one is shown for a new review instead, and nothing is paid.
+    private suspend fun withSavingsCoins(request: PaykitIncomingRequest, plan: PaykitPaymentPlan): PaykitPaymentPlan? {
+        val cap = plan.savingsFeeCapSats ?: return plan
+        val quote = PaykitSavingsFee.requote(lightningRepo, plan)
+        if (quote == null) {
             // Unquoted now, as while the node restarts: the reviewed fee stays, and Pay can be tried again.
             showFeeQuoteFailed()
-            return false
+            return null
         }
-        if (fee <= cap) return true
+        if (quote.feeSats <= cap) return plan.copy(coins = quote.coins)
         reviewed = null
-        _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
+        _uiState.update {
+            if (it.request?.key != request.key) return@update it
+            it.copy(savingsFeeSats = quote.feeSats, savingsCoins = quote.coins)
+        }
         ToastEventBus.send(
             type = Toast.ToastType.WARNING,
             title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
             description = context.getString(R.string.wallet__send_fee_changed_not_sent),
         )
-        return false
+        return null
     }
 
     private suspend fun onPayResult(result: PaykitPayResult) = when (result) {
@@ -383,6 +391,8 @@ data class PaymentRequestSheetUiState(
     val satsPerVbyte: UInt? = null,
     /** The network fee paying from savings costs, quoted from the inputs coin selection picks. */
     val savingsFeeSats: ULong? = null,
+    /** The coins [savingsFeeSats] is for, which pay the request; null when none were picked. */
+    val savingsCoins: List<OutPoint>? = null,
     val usdtFeeCap: ULong? = null,
     /** The most paying from spending costs when the payee takes only on-chain, as shown for review. */
     val spendingOnchainFeeSats: ULong? = null,
@@ -428,6 +438,7 @@ data class PaymentRequestSheetUiState(
                         amountSats = sats,
                         satsPerVbyte = rate,
                         savingsFeeCapSats = fee,
+                        coins = savingsCoins,
                     )
                 }
 

@@ -18,9 +18,11 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
+import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
@@ -36,6 +38,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPublicEndpoint
 import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestDisplay
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
@@ -104,6 +107,7 @@ class ContactPaymentViewModel @Inject constructor(
                 publicEndpoint = null,
                 spendingOnchainFeeSats = null,
                 savingsFeeSats = null,
+                savingsCoins = null,
                 step = ContactPaymentStep.REVIEW,
             )
         }
@@ -117,13 +121,18 @@ class ContactPaymentViewModel @Inject constructor(
     // holds the payment to it.
     private suspend fun loadSavingsFee(sats: ULong) {
         val rate = _uiState.mapNotNull { it.satsPerVbyte }.first()
-        val fee = PaykitSavingsFee.quote(lightningRepo, sats, rate.toULong()) ?: return
-        _uiState.update { if (it.sats == sats && it.savingsFeeSats == null) it.copy(savingsFeeSats = fee) else it }
+        val quote = PaykitSavingsFee.quote(lightningRepo, sats, rate.toULong()) ?: return
+        _uiState.update {
+            val isUnquoted = it.sats == sats && it.savingsFeeSats == null
+            if (isUnquoted) it.copy(savingsFeeSats = quote.feeSats, savingsCoins = quote.coins) else it
+        }
     }
 
     /** What paying an on-chain endpoint from spending costs now: a Spark withdrawal, else a Pubky Swap. */
     private suspend fun loadSpendingOnchainFee(sats: ULong) {
-        val fee = rails.spendingOnchainFeeSats(sats) ?: return
+        // An output as large as any payee's, whose address is known only once Paykit picks the endpoint.
+        val quote = rails.spendingOnchainQuote(PaykitSavingsFee.placeholderAddress(Env.network), sats)
+        val fee = (quote as? PaykitSpendingQuote.Fee)?.sats ?: return
         // A public Lightning endpoint chosen meanwhile is paid from spending with no on-chain fee.
         _uiState.update {
             if (it.sats == sats && it.publicEndpoint == null) it.copy(spendingOnchainFeeSats = fee) else it
@@ -196,12 +205,12 @@ class ContactPaymentViewModel @Inject constructor(
         savingsQuoteJob?.cancel()
         _uiState.update { it.copy(isPaying = true) }
         savingsQuoteJob = viewModelScope.launch {
-            val fee = state.satsPerVbyte?.toULong()?.let { PaykitSavingsFee.quote(lightningRepo, state.sats, it) }
+            val quote = state.satsPerVbyte?.toULong()?.let { PaykitSavingsFee.quote(lightningRepo, state.sats, it) }
                 ?: quoteWithFreshRate(state)
-            if (fee == null) showFeeQuoteFailed()
+            if (quote == null) showFeeQuoteFailed()
             _uiState.update {
-                if (it.sats == state.sats && it.savingsFeeSats == null && fee != null) {
-                    it.copy(savingsFeeSats = fee, isPaying = false)
+                if (it.sats == state.sats && it.savingsFeeSats == null && quote != null) {
+                    it.copy(savingsFeeSats = quote.feeSats, savingsCoins = quote.coins, isPaying = false)
                 } else {
                     it.copy(isPaying = false)
                 }
@@ -209,7 +218,7 @@ class ContactPaymentViewModel @Inject constructor(
         }
     }
 
-    private suspend fun quoteWithFreshRate(state: ContactPaymentUiState): ULong? {
+    private suspend fun quoteWithFreshRate(state: ContactPaymentUiState): PaykitSavingsFee.Quote? {
         if (state.satsPerVbyte != null) return null
         val speed = settingsStore.data.first().defaultTransactionSpeed
         val fetched = lightningRepo.getFeeRateForSpeed(speed).getOrNull() ?: return null
@@ -228,23 +237,25 @@ class ContactPaymentViewModel @Inject constructor(
     )
 
     /**
-     * Quotes a savings payment from the inputs coin selection picks, and holds it to that fee. A fee above the one
-     * shown is shown instead, and nothing is paid.
+     * Pays a savings payment from the coins whose fee the user saw. Once one of them was spent, others pay it for no
+     * higher fee; a higher one is shown instead, and nothing is paid.
      */
     private suspend fun withSavingsFee(state: ContactPaymentUiState): ContactPaymentUiState? {
         val plan = state.plan ?: return null
         if (plan.rail != PaykitMethodAttempt.Rail.ONCHAIN || plan.viaSpending) return state
-        val rate = state.satsPerVbyte ?: return null
         val shown = state.estimatedFeeSats ?: return null
-        val fee = PaykitSavingsFee.quote(lightningRepo, state.sats, rate.toULong())
-        if (fee == null) {
+        val quote = PaykitSavingsFee.requote(lightningRepo, plan)
+        if (quote == null) {
             // Unquoted now, as while the node restarts: the fee shown stays, and Pay can be tried again.
             showFeeQuoteFailed()
             return null
         }
         // Held to the fee shown, never a lower quote, so a re-check after the PIN still allows up to what was shown.
-        if (fee <= shown) return state
-        _uiState.update { if (it.sats == state.sats) it.copy(savingsFeeSats = fee) else it }
+        if (quote.feeSats <= shown) return state.copy(savingsCoins = quote.coins)
+        _uiState.update {
+            if (it.sats != state.sats) return@update it
+            it.copy(savingsFeeSats = quote.feeSats, savingsCoins = quote.coins)
+        }
         ToastEventBus.send(
             type = Toast.ToastType.WARNING,
             title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
@@ -377,6 +388,8 @@ data class ContactPaymentUiState(
     val satsPerVbyte: UInt? = null,
     /** The savings fee quoted from the inputs coin selection picks, once the review or Pay quoted it. */
     val savingsFeeSats: ULong? = null,
+    /** The coins [savingsFeeSats] is for, which pay the contact; null when none were picked. */
+    val savingsCoins: List<OutPoint>? = null,
     /** The most paying an on-chain endpoint from spending costs, as shown for review. */
     val spendingOnchainFeeSats: ULong? = null,
     val publicEndpoint: PaykitPublicEndpoint? = null,
@@ -408,6 +421,7 @@ data class ContactPaymentUiState(
                         amountSats = sats,
                         satsPerVbyte = rate,
                         savingsFeeCapSats = fee,
+                        coins = savingsCoins,
                     )
                 }
 

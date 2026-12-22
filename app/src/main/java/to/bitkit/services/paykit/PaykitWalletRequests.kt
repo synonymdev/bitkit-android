@@ -104,6 +104,12 @@ class PaykitWalletRequests internal constructor(
         /** Tells the payer's app, in the same words from every Bitkit, why a request that was paid is closed. */
         private const val PAID_OUTSIDE_REASON = "Paid outside Paykit"
 
+        private val ENDED = setOf(
+            OneTimeRequestStatus.CANCELLED,
+            OneTimeRequestStatus.REJECTED,
+            OneTimeRequestStatus.PAID,
+        )
+
         /** Refusals of a send that say the contact takes no request from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
             setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
@@ -268,6 +274,7 @@ class PaykitWalletRequests internal constructor(
         plan: PaykitPaymentPlan,
         held: PaymentRefusal? = null,
     ): PaykitPayResult = withContext(ioDispatcher) {
+        if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(id)
         _paying.update { it + key }
@@ -292,7 +299,11 @@ class PaykitWalletRequests internal constructor(
             unconfirmedIdentityConfirmed = false,
             confirmedRefusals = listOfNotNull(held),
         )
-        val result = unlessUnknown { plans.during(plan) { wallet.payRequest(id, options) } }
+        val key = PaykitIncomingRequest.key(id)
+        val expiresAtMs = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+            ?.proposalExpiresAtMs?.toLong()
+        val reviewed = plan.copy(request = PaykitReviewedRequest(key, expiresAtMs, clock))
+        val result = unlessUnknown { plans.during(reviewed) { wallet.payRequest(id, options) } }
             ?: return PaykitPayResult.Pending
         return decide(result, wallet)
     }
@@ -391,8 +402,26 @@ class PaykitWalletRequests internal constructor(
     /** Declines the request, to the end even when the screen that asked for it closes. */
     suspend fun decline(id: RequestId) = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
+        // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
+        val key = PaykitIncomingRequest.key(id)
+        closeRequests { it == key }
         PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
         notifyChanged()
+    }
+
+    private fun beingPaid(): List<PaykitReviewedRequest> =
+        listOfNotNull(plans.current?.request) + journal.running.requests()
+
+    private fun closeRequests(isEnded: (key: String) -> Boolean) =
+        beingPaid().filter { isEnded(it.key) }.forEach { it.close() }
+
+    // Paykit waits only so long for a payment, so what it learns afterwards can still stop one that is being prepared.
+    private suspend fun closeEndedRequests(wallet: NativeWallet) {
+        if (beingPaid().isEmpty()) return
+        val ended = wallet.requests().filter { it.status in ENDED }.map { PaykitIncomingRequest.key(it.id) }.toSet()
+        closeRequests { it in ended }
+        val blocked = wallet.allowList().deny.map { it.toHex() }
+        closeRequests { key -> blocked.any(key::startsWith) }
     }
 
     // endregion
@@ -500,6 +529,9 @@ class PaykitWalletRequests internal constructor(
      * incoming requests or change their status.
      */
     suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
+        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
+            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
@@ -545,6 +577,13 @@ class PaykitWalletRequests internal constructor(
         )
         handler.handle(outcomes)
         notifyChanged()
+    }
+
+    /** The attempts whose payment isn't known to have ended, read anew as the store may be another one by now. */
+    fun openPayments(): StateFlow<Set<String>> {
+        runCatching { journal.attempts() }
+            .onFailure { Logger.warn("Failed to read the Paykit payments still open", it, context = TAG) }
+        return journal.open
     }
 
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
@@ -772,6 +811,7 @@ interface PaykitOutcomeEffects {
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
+    class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }

@@ -1309,6 +1309,7 @@
     <string name="wallet__payment_request_status_rejected">Odmítnuto</string>
     <string name="wallet__payment_request_status_unavailable">Nedostupné</string>
     <string name="wallet__payment_request_time">Čas</string>
+    <string name="wallet__payment_request_unavailable">Žádost o platbu již není k dispozici.</string>
     <string name="wallet__payment_request_waiting">Čeká se na platbu</string>
     <string name="wallet__payment_requests">Žádosti o platbu</string>
     <string name="wallet__payment_requests_earlier">Dříve</string>

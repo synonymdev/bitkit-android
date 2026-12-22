@@ -1310,6 +1310,7 @@
     <string name="wallet__payment_request_status_rejected">Rejeitada</string>
     <string name="wallet__payment_request_status_unavailable">Indisponível</string>
     <string name="wallet__payment_request_time">Hora</string>
+    <string name="wallet__payment_request_unavailable">A solicitação de pagamento não está mais disponível.</string>
     <string name="wallet__payment_request_waiting">Aguardando pagamento</string>
     <string name="wallet__payment_requests">Solicitações de Pagamento</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>

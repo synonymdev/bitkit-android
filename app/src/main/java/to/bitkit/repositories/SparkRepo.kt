@@ -1395,14 +1395,6 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    /** The fee [withdraw] pays now for [amountSats] to [address] at medium speed, broadcast fee included. */
-    suspend fun withdrawalFeeSats(address: String, amountSats: ULong): Result<ULong> = withContext(bgDispatcher) {
-        runSuspendCatching {
-            val speed = sparkService.prepareSend(address, amountSats).withdrawalQuote().speedMedium
-            speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()
-        }
-    }
-
     private suspend fun prepareWithdrawAll(address: String): PreparedWithdrawal {
         // A held quote is reused, as asking for a second one took minutes on regtest.
         val balanceSats = sparkService.getInfo().balanceSats
@@ -2665,9 +2657,13 @@ class SparkRepo @Inject constructor(
         it.paymentType != SparkPaymentType.SEND || hash == null || latestSend(hash)?.id == it.id
     }
 
-    /** The sats of each Lightning payment Spark received, by lowercase payment hash. */
-    suspend fun receivedLightning(): Map<String, SparkReceivedLightning> = withContext(bgDispatcher) {
-        if (!sparkService.isConnected) return@withContext emptyMap()
+    /**
+     * The sats of each Lightning payment Spark received, by lowercase payment hash; empty where Spark is unsupported
+     * and null while it can't list its payments.
+     */
+    suspend fun receivedLightning(): Map<String, SparkReceivedLightning>? = withContext(bgDispatcher) {
+        if (!sparkService.isSupported) return@withContext emptyMap()
+        if (!sparkService.isConnected) return@withContext null
         runSuspendCatching { listPayments() }
             .onFailure { Logger.warn("Failed to list Spark payments", it, context = TAG) }
             .getOrNull()
@@ -2677,7 +2673,6 @@ class SparkRepo @Inject constructor(
                     ?.let { it to SparkReceivedLightning(payment.amount.toLong().toULong(), payment.timestamp) }
             }
             ?.toMap()
-            .orEmpty()
     }
 
     /**

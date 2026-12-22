@@ -1293,6 +1293,7 @@
     <string name="wallet__payment_request_status_rejected">Απορρίφθηκε</string>
     <string name="wallet__payment_request_status_unavailable">Μη διαθέσιμο</string>
     <string name="wallet__payment_request_time">Ώρα</string>
+    <string name="wallet__payment_request_unavailable">Το αίτημα πληρωμής δεν είναι πλέον διαθέσιμο.</string>
     <string name="wallet__payment_request_waiting">Αναμονή πληρωμής</string>
     <string name="wallet__payment_requests">Αιτήματα πληρωμής</string>
     <string name="wallet__payment_requests_earlier">Νωρίτερα</string>

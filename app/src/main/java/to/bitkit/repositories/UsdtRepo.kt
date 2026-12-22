@@ -41,6 +41,7 @@ import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import java.text.DecimalFormatSymbols
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -64,6 +65,9 @@ class UsdtRepo @Inject constructor(
     private val displayCacheNetwork = MessageDigest.getInstance("SHA-256")
         .digest("${Env.network}:${Env.usdtRpcUrl}:${Env.usdtBundlerUrl}".encodeToByteArray()).contentToString()
     private val mutex = Mutex()
+
+    /** Core gives a quote once, so those given since the app started are kept for a payment made later on one. */
+    private val quotes = ConcurrentHashMap<String, UsdtQuote>()
 
     @Volatile var isSendPresented = false
 
@@ -304,6 +308,7 @@ class UsdtRepo @Inject constructor(
             clearDisplayBalance()
             clearCredentials()
             runSuspendCatching { service.wipe() }.also {
+                quotes.clear()
                 _state.update { UsdtWalletState() }
                 restoreReceiptsSince = null
                 nextRefresh = 0L
@@ -329,13 +334,22 @@ class UsdtRepo @Inject constructor(
             recipient,
             usdtParseAmount(amount.replace(DecimalFormatSymbols.getInstance(locale).decimalSeparator, '.')),
             destination
-        )
+        ).also(::keep)
     }
 
     suspend fun quoteMaximum(recipient: String, destination: UsdtDestination) = paymentOperation {
         val wallet = wallet()
         if (recipient.trim().equals(wallet.receiveAddress(), ignoreCase = true)) throw UsdtSelfSendError()
-        wallet.quoteMaxTransfer(recipient, destination)
+        wallet.quoteMaxTransfer(recipient, destination).also(::keep)
+    }
+
+    /** The quote given under [quoteId] since the app started, null for an unknown one. */
+    fun quoted(quoteId: String): UsdtQuote? = quotes[quoteId]
+
+    fun keep(quote: UsdtQuote) {
+        val now = clock.now().epochSeconds.toULong()
+        quotes.values.removeIf { it.expiresAt <= now }
+        quotes[quote.id] = quote
     }
 
     suspend fun send(
@@ -357,8 +371,12 @@ class UsdtRepo @Inject constructor(
         }.onFailure { publishHistory() }.getOrThrow()
     }
 
-    /** Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). */
-    suspend fun sendQuoted(quoteId: String) = paymentOperation {
+    /**
+     * Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). [beforeSend] runs once
+     * the wallet's earlier work is done, right before the transfer is sent; nothing is sent when it throws.
+     */
+    suspend fun sendQuoted(quoteId: String, beforeSend: () -> Unit = {}) = paymentOperation {
+        beforeSend()
         runSuspendCatching {
             this.send(quoteId).also { transfer ->
                 _state.update {

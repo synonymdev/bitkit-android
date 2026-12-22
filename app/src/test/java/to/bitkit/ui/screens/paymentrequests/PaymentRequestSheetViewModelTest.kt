@@ -14,8 +14,12 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
+import org.lightningdevkit.ldknode.OutPoint
+import org.lightningdevkit.ldknode.SpendableUtxo
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -26,6 +30,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.env.Env
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
@@ -37,6 +42,8 @@ import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitUsdtQuote
@@ -51,6 +58,11 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestSheetViewModelTest : BaseUnitTest() {
+    companion object {
+        // What the fee is quoted to, as the payee's address isn't known yet.
+        private val OUTPUT = PaykitSavingsFee.placeholderAddress(Env.network)
+    }
+
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests>()
     private val walletRepo = mock<WalletRepo> {
@@ -406,8 +418,8 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         val paid = CompletableDeferred<PaykitPayResult>()
         whenever(requests.pay(any(), any(), anyOrNull())).doSuspendableAnswer { paid.await() }
         val sut = createSut()
@@ -418,7 +430,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.decline()
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
         advanceUntilIdle()
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
         sut.onAuthorized()
         advanceUntilIdle()
@@ -441,15 +453,15 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `a fee quoted for an earlier request never lands on the next one`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         val next = request.copy(id = RequestId(ByteArray(32), ByteArray(32) { 2 }), amount = Amount("btc", "0.0005"))
         val sut = createSut()
         sut.load(request)
         advanceUntilIdle()
 
         sut.load(next)
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
 
         assertEquals(next, sut.uiState.value.request)
@@ -459,7 +471,8 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `spending carries the spark withdrawal fee quoted to the wallet's own address`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL))
+            .thenReturn(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         val sut = createSut()
 
         sut.load(request)
@@ -497,6 +510,105 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             ),
             null,
         )
+    }
+
+    @Test
+    fun `the coins whose fee was shown pay at the first tap, whatever a new selection would pick`() = test {
+        val (shown, _) = stubCoins()
+        whenever(requests.pay(any(), any(), anyOrNull()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+        assertEquals(153uL, sut.uiState.value.estimatedFeeSats)
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).pay(
+            request.id,
+            PaykitPaymentPlan(
+                PaykitMethodAttempt.Rail.ONCHAIN,
+                amountSats = 25_000uL,
+                satsPerVbyte = 1u,
+                savingsFeeCapSats = 153uL,
+                coins = listOf(shown.outpoint),
+            ),
+            null,
+        )
+    }
+
+    @Test
+    fun `a coin spent since the review shows the new fee, and the next tap pays it from the new coins`() = test {
+        val (spent, left) = stubCoins()
+        whenever(requests.pay(any(), any(), anyOrNull()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        val received = SpendableUtxo(OutPoint("cc".repeat(32), 0u), 20_000uL)
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(left, received)))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(left, received))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 25_000uL, 1uL, listOf(left, received)))
+            .thenReturn(Result.success(221uL))
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).pay(any(), any(), anyOrNull())
+        assertEquals(221uL, sut.uiState.value.estimatedFeeSats)
+        assertFalse(sut.uiState.value.isPaying)
+
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).pay(
+            eq(request.id),
+            argThat {
+                savingsFeeCapSats == 221uL && coins == listOf(left.outpoint, received.outpoint) &&
+                    spent.outpoint !in coins.orEmpty()
+            },
+            anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `a coin spent since the review is replaced without a question while the fee is no higher`() = test {
+        val (_, left) = stubCoins()
+        whenever(requests.pay(any(), any(), anyOrNull()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
+
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(left)))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(left))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 25_000uL, 1uL, listOf(left)))
+            .thenReturn(Result.success(153uL))
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).pay(
+            eq(request.id),
+            argThat { savingsFeeCapSats == 153uL && coins == listOf(left.outpoint) },
+            anyOrNull(),
+        )
+    }
+
+    // Two coins of which coin selection takes one at the review and both the next time, as it may for one amount.
+    private suspend fun stubCoins(): Pair<SpendableUtxo, SpendableUtxo> {
+        val first = SpendableUtxo(OutPoint("aa".repeat(32), 0u), 30_000uL)
+        val second = SpendableUtxo(OutPoint("bb".repeat(32), 1u), 30_000uL)
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(1uL))
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(listOf(first), listOf(first, second))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 25_000uL, 1uL, listOf(first)))
+            .thenReturn(Result.success(153uL))
+        whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 25_000uL, 1uL, listOf(first, second)))
+            .thenReturn(Result.success(221uL))
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(first, second)))
+        return first to second
     }
 
     @Test

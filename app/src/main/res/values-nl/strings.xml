@@ -1306,6 +1306,7 @@
     <string name="wallet__payment_request_status_rejected">Geweigerd</string>
     <string name="wallet__payment_request_status_unavailable">Niet beschikbaar</string>
     <string name="wallet__payment_request_time">Tijd</string>
+    <string name="wallet__payment_request_unavailable">Het betaalverzoek is niet meer beschikbaar.</string>
     <string name="wallet__payment_request_waiting">Wachten op betaling</string>
     <string name="wallet__payment_requests">Betaalverzoeken</string>
     <string name="wallet__payment_requests_earlier">Eerder</string>
