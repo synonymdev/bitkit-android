@@ -431,10 +431,12 @@ class PaykitWalletPaymentMethod(
     private fun notNow(candidate: EndpointCandidate, reason: String) =
         EndpointFailure(candidate.id, MethodException.NotSubmitted(reason))
 
-    // A price in another currency can't be told from the plan's amount here: Paykit works out what each endpoint gets
-    // for it next, and pays no other amount than the reviewed one.
-    private fun isSelecting(plan: PaykitPaymentPlan, amount: Amount?): Boolean =
-        plan.isFor(amount) || amount != null && amount.asset !in setOf(PaykitBitcoin.ASSET, PaykitUsdtProfile.ASSET)
+    private fun isSelecting(plan: PaykitPaymentPlan, amount: Amount?): Boolean {
+        if (plan.isFor(amount)) return true
+        // Paykit works out what each endpoint gets for a price in another currency only after this, and then pays no
+        // other amount than the reviewed one.
+        return amount != null && amount.asset !in setOf(PaykitBitcoin.ASSET, PaykitUsdtProfile.ASSET)
+    }
 
     // Where a payment can go before the user picks a balance: every endpoint this wallet pays, also one no balance
     // covers now, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain.
@@ -452,7 +454,6 @@ class PaykitWalletPaymentMethod(
         return payable.sortedWith(compareBy({ order(it) }, { rank(it.identifier) })).map { it.id }
     }
 
-    // Whether this wallet pays [amount] to the endpoint, whatever its balances.
     private fun isPayable(candidate: EndpointCandidate, amount: Amount?): Boolean {
         val rail = rail(candidate.identifier)
         val takesAmount = when (amount?.asset) {
@@ -487,12 +488,11 @@ class PaykitWalletPaymentMethod(
     private fun isAddress(identifier: String, payload: String): Boolean =
         PaykitBitcoin.onchainIdentifier(payload) == identifier && PaykitBitcoin.script(payload) != null
 
-    // Whether the user chose to pay this way, which a transaction a hardware wallet signed fixes to its address.
     private fun isChosen(candidate: EndpointCandidate, plan: PaykitPaymentPlan): Boolean =
         rail(candidate.identifier)?.let(plan::covers) == true &&
+            // A transaction a hardware wallet signed pays its own address only.
             plan.signedTransaction?.pays(candidate.payload, plan.amountSats) != false
 
-    // A balance that isn't known yet, as while the node starts, reads as too low.
     private fun hasBalance(candidate: EndpointCandidate, plan: PaykitPaymentPlan): Boolean {
         // A hardware wallet's own coins pay, so this wallet's balance doesn't matter.
         if (plan.signedTransaction != null) return true
@@ -508,6 +508,7 @@ class PaykitWalletPaymentMethod(
     }
 
     private fun isEnough(balance: ULong?, amount: ULong?, fee: ULong? = 0uL): Boolean {
+        // A balance that isn't known yet, as while the node starts, reads as too low.
         if (balance == null || amount == null || fee == null) return false
         // A sum too large to hold is refused, never wrapped round to a small one.
         val needed = amount.safe() + fee.safe()

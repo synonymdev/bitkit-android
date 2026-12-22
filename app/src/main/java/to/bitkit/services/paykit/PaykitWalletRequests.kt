@@ -607,8 +607,8 @@ class PaykitWalletRequests internal constructor(
         else -> hasBegun && failure(error) == null
     }
 
-    // A request also when the wallet stopped before it could write that it went out.
     private fun mayHaveSent(error: WalletException) =
+        // The wallet may have stopped before it could write that the request went out.
         error is WalletException.Recovery || mayHavePaid(error, hasBegun = false)
 
     // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
@@ -661,10 +661,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
-        try {
-            wallet.rejectRequest(id, null)
-        } catch (error: WalletException.NotSent) {
-            if (error.failure.code() != USAGE) throw error
+        runSuspendCatching { wallet.rejectRequest(id, null) }.getOrElse {
+            if (refusalCode(it) != USAGE) throw it
             wallet.cancelRequest(id, null)
         }
     }
@@ -828,15 +826,15 @@ class PaykitWalletRequests internal constructor(
         return order.linkedTo(record)
     }
 
-    /** What this wallet sold. Unless [isComplete], Paykit holds a record it can't open, which may be any request's. */
     private class SoldActivity(val records: List<PayeeRequest>, val isComplete: Boolean)
 
-    // Once the feed was read to its end; null while something may still be missing.
+    // What this wallet sold, once its feed was read to the end; null while something may still be missing.
     private suspend fun activityOfWholeFeed(wallet: NativeWallet): SoldActivity? {
         repeat(MAX_FEED_READS) {
             when (readFeed(wallet, followsOrders = false)) {
                 PaykitFeedReadEnd.COMPLETE -> {
-                    // Counted first, so that a record opened between the two reads is in the activity.
+                    // Records Paykit can't open, each of which may be any request's. Counted first, so that one opened
+                    // between the two reads is in the activity.
                     val leftOut = wallet.payeeActivityLeftOut()
                     return SoldActivity(ownActivity(wallet), isComplete = leftOut == 0uL)
                 }
