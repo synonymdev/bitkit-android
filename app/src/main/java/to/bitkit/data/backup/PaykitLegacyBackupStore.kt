@@ -56,7 +56,8 @@ class PaykitLegacyBackupStore @Inject constructor(
         keychain.upsertString(key, JsonObject(records + ("proofs" to JsonArray(settled(proofs)))).toString())
     }
 
-    // What can't be decoded can't be backed up either, so it never holds up the payment. The error would quote the value.
+    // What can't be decoded can't be backed up either, so it never holds up the payment.
+    // The error isn't logged, because it would quote the value.
     private fun <T> decodeOrNull(decode: () -> T): T? = runCatching { decode() }
         .onFailure { Logger.warn("Failed to decode the kept Paykit v0.1 proofs", context = TAG) }
         .getOrNull()
