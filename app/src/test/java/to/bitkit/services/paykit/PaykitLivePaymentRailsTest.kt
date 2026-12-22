@@ -54,6 +54,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -678,6 +679,36 @@ class PaykitLivePaymentRailsTest {
         assertEquals(listOf(false), answers)
         assertEquals(0 to 0, submissions to admissions, "the request neither claimed the invoice nor set its tags")
         assertNull(refused.failure, "it isn't paid yet")
+    }
+
+    @Test
+    fun `a payment and a swap's hold are checked again before spark repeats a try`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = spy(rails(repo))
+        doReturn(HASH).whenever(sut).paymentHash("bolt11")
+        doReturn(1_000uL).whenever(sut).invoiceMsats("bolt11")
+        val sends = listOf<suspend (() -> Unit) -> Unit>(
+            { check -> sut.payLightning("bolt11", 1_000uL, null, emptyList(), check) },
+            { check -> sut.payHold("bolt11", null, emptyList(), check) },
+        )
+
+        for (send in sends) {
+            var isEnded = false
+            var answers = emptyList<Boolean>()
+            whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+                .doSuspendableAnswer {
+                    val mayLeave = it.getArgument<suspend () -> Boolean>(ON_BEFORE_SEND)
+                    answers = listOf(mayLeave(), mayLeave())
+                    isEnded = true
+                    answers += mayLeave()
+                    Result.success(HASH)
+                }
+
+            send { if (isEnded) throw PaykitRailNotSent("request ended") }
+
+            assertEquals(listOf(true, true, false), answers)
+        }
     }
 
     @Test
