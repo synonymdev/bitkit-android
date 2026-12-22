@@ -676,7 +676,8 @@ class PaykitWalletService @Inject constructor(
         secretKeyHex?.let { IdentityKey(it, ringPubky) }
     }.onFailure { Logger.warn("Failed to read the Pubky identity key for Paykit", it, context = TAG) }.getOrNull()
 
-    private fun ringPubky(): String? =
+    /** The pubky of the signed-in identity when it is one of Pubky Ring's. */
+    fun ringPubky(): String? =
         SharedPubkyContract.ringPubky(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name))
 
     /**

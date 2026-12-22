@@ -18,6 +18,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -50,7 +51,7 @@ class RingSignInRepo @Inject constructor(
 
     private val _isWaitingForRing = MutableStateFlow(false)
 
-    /** Whether [signIn] opened Ring and waits for its approval. */
+    /** Whether [signIn] or [retryPaykitWallet] opened Ring and waits for its approval. */
     val isWaitingForRing: StateFlow<Boolean> = _isWaitingForRing.asStateFlow()
 
     /**
@@ -70,13 +71,20 @@ class RingSignInRepo @Inject constructor(
                 val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
                 if (!leaveToRing()) return@runSuspendCatching hasProfile
             }
-            openRing(pubky).getOrThrow()
-            _isWaitingForRing.update { true }
-            try {
-                awaitRing(pubky, knownProfile)
-            } finally {
-                _isWaitingForRing.update { false }
-            }
+            if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
+        }
+    }
+
+    /**
+     * Opens the wallet of the signed-in Ring identity again, on the user's tap. When Ring manages the identity, it is
+     * asked as in [signIn], and the identity stays signed in meanwhile.
+     */
+    suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
+            resuming?.cancelAndJoin()
+            if (!paykitWalletService.ringSignIn.isOpenFor(pubky) && !isManagedByRing()) return@runSuspendCatching
+            if (askRing(pubky)) paykitWalletService.launchStart()
         }
     }
 
@@ -100,35 +108,52 @@ class RingSignInRepo @Inject constructor(
         val ringSignIn = paykitWalletService.ringSignIn
         val pubky = ringSignIn.identity() ?: return
         pubkyRepo.awaitInitialization()
-        // The identity signed in meanwhile replaced it, or is the approved one, whose wallet installs the app.
-        if (pubkyRepo.identityExists.filterNotNull().first()) {
-            if (!ringSignIn.isApprovedFor(pubky)) ringSignIn.cancel()
+        if (!pubkyRepo.identityExists.filterNotNull().first()) {
+            if (awaitApproval()) adoptApproved(pubky)
             return
         }
-        awaitRing(pubky)
+        // The wallet of the approved identity installs the app.
+        if (ringSignIn.isApprovedFor(pubky)) return
+        // Another identity signed in meanwhile replaced it. The same one asked Ring in a retry.
+        if (!PubkyPublicKeyFormat.matches(paykitWalletService.ringPubky(), pubky)) return ringSignIn.cancel()
+        if (awaitApproval()) paykitWalletService.launchStart()
     }
 
     // Whole once started, so a caller that stops never leaves an identity signed in that Ring still has to approve.
-    // No answer in time, or a wallet that can't open now, counts as no: it opens later.
     private suspend fun leaveToRing(): Boolean = withContext(NonCancellable) {
-        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withContext false
         val signIn = pubkyRepo.currentSignIn()
-        val isRingManaged = withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
+        val isRingManaged = isManagedByRing()
         if (isRingManaged && signIn != null) pubkyRepo.abandonRingIdentity(signIn).getOrThrow()
         isRingManaged
     }
 
-    private suspend fun awaitRing(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean? =
-        when (paykitWalletService.ringSignIn.await()) {
-            is PaykitRingSignInResult.Approved -> {
-                val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
-                paykitWalletService.launchStart()
-                hasProfile
-            }
+    // Opens the wallet to find out. No answer in time, or a wallet that can't open now, counts as no: it opens later.
+    private suspend fun isManagedByRing(): Boolean =
+        lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
+            withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
 
-            PaykitRingSignInResult.Cancelled -> null
-            PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()
+    private suspend fun askRing(pubky: String): Boolean {
+        openRing(pubky).getOrThrow()
+        _isWaitingForRing.update { true }
+        return try {
+            awaitApproval()
+        } finally {
+            _isWaitingForRing.update { false }
         }
+    }
+
+    // Waits for Ring's answer: false when the user cancelled there.
+    private suspend fun awaitApproval(): Boolean = when (paykitWalletService.ringSignIn.await()) {
+        is PaykitRingSignInResult.Approved -> true
+        PaykitRingSignInResult.Cancelled -> false
+        PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()
+    }
+
+    private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean {
+        val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
+        paykitWalletService.launchStart()
+        return hasProfile
+    }
 }
 
 /** Ring didn't approve the sign-in. */

@@ -225,6 +225,63 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry opens the wallet, or asks ring when it manages the identity, which stays signed in`() = test {
+        whenever(paykitWalletService.start()).thenReturn(false)
+        assertTrue(sut.retryPaykitWallet().isSuccess)
+        verify(paykitWalletService, never()).start()
+
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        assertTrue(sut.retryPaykitWallet().isSuccess)
+        verify(sharedPubkyClient, never()).openRing(any())
+
+        whenever(paykitWalletService.start()).thenReturn(true)
+        val result = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        assertTrue(sut.isWaitingForRing.value)
+        verify(paykitWalletService, never()).launchStart()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertTrue(result.await().isSuccess)
+        verify(paykitWalletService).launchStart()
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `a retry ring didn't approve opens no wallet, and is an error only when ring refused`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.start()).thenReturn(true)
+
+        ending = PaykitRingSignInResult.Cancelled
+        assertTrue(sut.retryPaykitWallet().isSuccess)
+
+        ending = PaykitRingSignInResult.Refused
+        assertIs<RingSignInError>(sut.retryPaykitWallet().exceptionOrNull())
+
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `a retry goes on after a restart with the identity signed in`() = test {
+        identityExists.value = true
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+
+        sut.resume()
+        runCurrent()
+        verify(ringSignIn, never()).cancel()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        verify(paykitWalletService).launchStart()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+    }
+
+    @Test
     fun `choosing the identity while its sign-in goes on after a restart adopts it once`() = test {
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
         whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
