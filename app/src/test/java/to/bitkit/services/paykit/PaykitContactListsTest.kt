@@ -57,6 +57,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -245,7 +246,6 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         steps.clear()
         read()
-        close(open(createSut()))
         assertEquals(emptyList(), steps)
     }
 
@@ -357,10 +357,44 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         open(reopened)
         assertEquals(emptyList(), seen())
         waiting.clear()
+        now += 1.minutes
         read(reopened)
 
         assertEquals(listOf(ALICE to list(1)), seen())
         assertEquals(1, addresses)
+    }
+
+    @Test
+    fun `a list that can't be sent is tried less and less often, and other contacts' lists go out`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        refusals += "transport"
+        open()
+        assertEquals(listOf(BOB to list(2)), seen())
+
+        for (pause in listOf(1, 2, 4, 8, 16, 32, 60, 60)) {
+            refusals += "transport"
+            now += pause.minutes - 1.seconds
+            read()
+            assertEquals(1, refusals.size, "$pause")
+            now += 1.seconds
+            read()
+            assertEquals(0, refusals.size, "$pause")
+        }
+        now += 1.hours
+        read()
+
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `lists stay with the contacts while the wallet is closed, and none is sent or made at the next open`() = test {
+        close(open())
+        assertEquals(listOf(ALICE to list(1)), seen())
+        steps.clear()
+
+        open(createSut())
+
+        assertEquals(emptyList(), steps)
     }
 
     @Test
