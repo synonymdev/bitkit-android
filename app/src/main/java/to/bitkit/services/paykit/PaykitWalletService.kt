@@ -389,7 +389,7 @@ class PaykitWalletService @Inject constructor(
 
         val host = WalletHost(
             store,
-            PaykitHomeserver(pubkyService::sessionSecret),
+            PaykitHomeserver(scope, pubkyService::sessionSecret),
             PaykitRefusingPaymentMethod(),
             PaykitRefusingPaymentMethod.declaration,
             PaykitRefusingPaymentMethod.endpoints,
