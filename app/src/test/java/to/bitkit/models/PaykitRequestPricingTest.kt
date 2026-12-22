@@ -7,10 +7,56 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 class PaykitRequestPricingTest {
     private val now = Instant.fromEpochSeconds(1_800_000_000)
+
+    @Test
+    fun `subscription methods respect selection and availability`() {
+        val savings = MethodId.P2wpkh.rawValue
+        val spending = MethodId.Bolt11.rawValue
+        val usdt = MethodId.UsdtArbitrum.rawValue
+        val available = listOf(savings, spending, usdt)
+        assertEquals(
+            listOf(spending),
+            PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.BTC, available, listOf(spending, usdt))
+        )
+        assertEquals(
+            listOf(savings),
+            PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.BTC, available, listOf(savings))
+        )
+        assertEquals(listOf(usdt), PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.USD, available, available))
+        assertTrue(PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.BTC, available, emptyList()).isEmpty())
+        assertTrue(
+            PaykitRequestPricing.subscriptionEndpoints(
+                PaykitAsset.USD,
+                listOf(savings, spending),
+                listOf(usdt)
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun `subscriptions keep one payment currency across billing periods`() {
+        val bitcoin = MethodId.P2wpkh.rawValue
+        val lightning = MethodId.Bolt11.rawValue
+        val usdt = MethodId.UsdtArbitrum.rawValue
+        val available = listOf(bitcoin, lightning, usdt)
+        for ((asset, endpoints) in listOf(
+            PaykitAsset.BTC to listOf(bitcoin, lightning),
+            PaykitAsset.USD to listOf(usdt),
+        )) {
+            val selected = PaykitRequestPricing.subscriptionEndpoints(asset, available)
+            assertEquals(endpoints, selected)
+            assertTrue(PaykitRequestPricing.subscriptionEndpoints(asset, available - endpoints.toSet()).isEmpty())
+            // Without a market rate, so no later period is priced at the rate of the day it was proposed.
+            val rates = PaykitRequestPricing.rates(asset, selected, null, now)
+            assertTrue(rates.all { it.value == "1" })
+        }
+        assertTrue(PaykitRequestPricing.subscriptionEndpoints(PaykitAsset.USDT, available).isEmpty())
+    }
 
     @Test
     fun `quoted arithmetic rejects overflow and rounds only once`() {

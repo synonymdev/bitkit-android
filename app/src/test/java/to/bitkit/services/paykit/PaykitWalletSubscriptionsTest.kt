@@ -1,0 +1,797 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AcceptOptions
+import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.ConversionRate
+import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeRequest
+import com.synonym.paykit.PayeeStatus
+import com.synonym.paykit.PaymentDecision
+import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentOptions
+import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.PaymentResult
+import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.PeriodView
+import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.RequestConversion
+import com.synonym.paykit.RequestDestination
+import com.synonym.paykit.RequestDraft
+import com.synonym.paykit.RequestId
+import com.synonym.paykit.SentRequest
+import com.synonym.paykit.ShownDestination
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
+import kotlinx.serialization.builtins.serializer
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockStatic
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.mockito.stubbing.Answer
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.toHex
+import to.bitkit.models.MethodId
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyPublicKeyFormat
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+
+/** The subscriptions a wallet pays and sells: their proposals, acceptance and Billing Periods. */
+@Suppress("LargeClass")
+class PaykitWalletSubscriptionsTest {
+    companion object {
+        private val PAYER_BYTES = ByteArray(32) { 4 }
+        private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
+        private val HASH = ByteArray(32) { 9 }
+        private val RECORD = ByteArray(8) { 7 }
+
+        /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
+        private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
+        private const val DAY = 86_400_000L
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val wallet = mock<NativeWallet>()
+    private val stage = PaykitPaymentPlans()
+    private val orderPayments = mock<PaykitOrderPayments>()
+    private val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+    private val reviewed = PaykitDestination(
+        appId = "aa",
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "payload",
+        payloadHash = "bb",
+        amount = PaykitBitcoin.amount(5uL),
+    )
+    private var nowMs = 0L
+    private val clock = object : Clock {
+        override fun now() = Instant.fromEpochMilliseconds(nowMs)
+    }
+    private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
+    private lateinit var sut: PaykitWalletRequests
+
+    @Before
+    fun setUp() {
+        orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
+            emptyList()
+        }
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever { wallet.receive() }.thenReturn(report)
+        whenever { wallet.payments() }.thenReturn(emptyList())
+        whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
+        whenever { wallet.requests() }.thenReturn(emptyList())
+        whenever { wallet.recurringRequests() }.thenReturn(emptyList())
+        whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
+        sut = createSut()
+    }
+
+    private fun createSut(
+        scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+    ) = PaykitWalletRequests(
+        wallet = { wallet },
+        orders = orders,
+        journal = PaykitMethodJournal(
+            PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                emptyList()
+            },
+        ),
+        ledger = PaykitJsonFile(
+            File(folder.root, "outcomes.json"),
+            MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
+        ) { emptyMap() },
+        dismissed = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
+            emptySet()
+        },
+        subscriptions = PaykitJsonFile(
+            File(folder.root, "subscriptions.json"),
+            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+        ) { emptyMap() },
+        plans = stage,
+        effects = { null },
+        usdtAddress = { "0xabc" },
+        orderPayments = orderPayments,
+        receipts = PaykitReceipts(
+            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
+                emptyList()
+            },
+        ),
+        rails = { mock() },
+        ioDispatcher = Dispatchers.Unconfined,
+        clock = clock,
+        scheduleReminders = scheduleReminders,
+    )
+
+    @Test
+    fun `a subscription is proposed with its terms and metadata and names no invoice or address`() = runTest {
+        var draft: RequestDraft? = null
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            draft = it.getArgument<RequestDraft>(1)
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+        nowMs = DAY
+
+        val sent = sut.sendSubscription(
+            PAYER,
+            PaykitSubscriptionDraft(
+                amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+                name = "Gym",
+                description = "Every week",
+                frequency = SubscriptionFrequency.WEEKLY,
+                expiresIn = 1.days,
+                acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+                iconUri = "pubky://icon",
+            ),
+        )
+
+        val sentDraft = checkNotNull(draft)
+        assertEquals(PaykitBitcoin.amount(1_000uL), sentDraft.amount)
+        assertEquals(RequestDestination.Any, sentDraft.destination)
+        assertEquals(listOf(MethodId.Bolt11.rawValue), sentDraft.acceptedEndpointIdentifiers)
+        assertEquals(SubscriptionFrequency.WEEKLY.recurrence(DAY), sentDraft.recurrence)
+        assertEquals((2 * DAY).toULong(), sentDraft.proposalExpiresAtMs)
+        assertNull(sentDraft.conversion)
+        assertEquals(false, sentDraft.perPeriodEndpoints)
+        val metadata = PaykitSubscriptionMetadata.parse(sentDraft.metadataJson?.decodeToString())
+        assertEquals(
+            PaykitSubscriptionMetadata(name = "Gym", description = "Every week", iconUri = "pubky://icon"),
+            metadata,
+        )
+        assertEquals(listOf(sent), orders.load())
+        assertEquals("Every week", sent.description)
+    }
+
+    @Test
+    fun `a subscription priced in dollars takes usdt at one dollar`() = runTest {
+        var draft: RequestDraft? = null
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            draft = it.getArgument<RequestDraft>(1)
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+
+        val sent = sut.sendSubscription(
+            PAYER,
+            PaykitSubscriptionDraft(
+                amount = PaykitAmount(PaykitAsset.USD, 500uL),
+                name = "Gym",
+                description = "",
+                frequency = SubscriptionFrequency.MONTHLY,
+                expiresIn = 1.days,
+                acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
+            ),
+        )
+
+        val sentDraft = checkNotNull(draft)
+        assertEquals("usd", sentDraft.amount.asset)
+        assertEquals(
+            RequestConversion.Fixed(listOf(ConversionRate(PaykitAsset.USDT.code, "1"))),
+            sentDraft.conversion,
+        )
+        assertEquals(500uL, sent.usdCents)
+        assertEquals(PaykitAmount(PaykitAsset.USD, 500uL), sent.toSubscription()?.amount)
+    }
+
+    @Test
+    fun `a proposal Paykit refuses fails and is kept nowhere`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("blocked")) }
+
+        assertFailsWith<WalletException.NotSent> {
+            sut.sendSubscription(
+                PAYER,
+                PaykitSubscriptionDraft(
+                    amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+                    name = "Gym",
+                    description = "",
+                    frequency = SubscriptionFrequency.WEEKLY,
+                    expiresIn = 1.days,
+                    acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+                ),
+            )
+        }
+
+        assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
+    fun `a proposal that names no way to be paid never goes out as taking any`() = runTest {
+        var accepted: List<String>? = null
+        // Paykit refuses an empty list, and takes none at all as any way to pay.
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            accepted = it.getArgument<RequestDraft>(1).acceptedEndpointIdentifiers
+            throw WalletException.NotSent(failure("invalid_input"))
+        }
+
+        assertFailsWith<WalletException.NotSent> {
+            sut.sendSubscription(
+                PAYER,
+                PaykitSubscriptionDraft(
+                    amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+                    name = "Gym",
+                    description = "",
+                    frequency = SubscriptionFrequency.WEEKLY,
+                    expiresIn = 1.days,
+                    acceptedEndpointIdentifiers = emptyList(),
+                ),
+            )
+        }
+
+        assertEquals(emptyList(), accepted)
+    }
+
+    @Test
+    fun `a paid period of a recurring request is credited by its own record`() = runTest {
+        val periodRecord = ByteArray(8) { 5 }
+        val period = periodView(BillingPeriod(0uL, 10uL), record = periodRecord)
+        val credited = periodView(BillingPeriod(10uL, 20uL), isCredited = true)
+        val recurring = payee(PayeeStatus.ACCEPTED).copy(periods = listOf(period, credited))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(recurring))
+
+        sut.followOrders(wallet)
+
+        verify(wallet).confirmPayment(periodRecord, null)
+        verify(wallet, never()).confirmPayment(RECORD, null)
+    }
+
+    @Test
+    fun `a paid period of a shop's subscription is left for the shop to confirm`() = runTest {
+        val period = periodView(BillingPeriod(0uL, 10uL))
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.ACCEPTED).copy(label = "shop", periods = listOf(period))))
+
+        sut.followOrders(wallet)
+
+        verify(wallet, never()).confirmPayment(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an accepted subscription this identity receives is active until it ends, a shop's never here`() = runTest {
+        val accepted = payee(PayeeStatus.ACCEPTED)
+        listOf(
+            accepted to true,
+            accepted.copy(label = "shop") to false,
+            accepted.copy(recurring = false) to false,
+            accepted.copy(status = PayeeStatus.REQUESTED) to false,
+            accepted.copy(status = PayeeStatus.CANCELLED) to false,
+        ).forEach { (record, isActive) ->
+            whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+
+            assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$record")
+        }
+    }
+
+    @Test
+    fun `a subscription canceled here stays so until the payer's app answers, one the payer ended reads canceled`() {
+        val order = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 5uL,
+            note = "Gym",
+            createdAtMs = 0L,
+            frequency = SubscriptionFrequency.DAILY,
+        )
+        val canceled = order.copy(status = PaykitSentRequest.Status.CANCELLED)
+
+        assertEquals(
+            PaykitSentRequest.Status.CANCELLED,
+            PaykitWalletRequests.status(payee(PayeeStatus.ACCEPTED), canceled),
+        )
+        assertEquals(
+            PaykitSentRequest.Status.ACCEPTED,
+            PaykitWalletRequests.status(payee(PayeeStatus.ACCEPTED), order),
+        )
+        assertEquals(
+            PaykitSentRequest.Status.CANCELLED,
+            PaykitWalletRequests.status(payee(PayeeStatus.CANCELLED).copy(acceptanceCreatedAtMs = 1uL), order),
+        )
+        assertEquals(
+            PaykitSentRequest.Status.DECLINED,
+            PaykitWalletRequests.status(payee(PayeeStatus.CANCELLED), order),
+        )
+    }
+
+    @Test
+    fun `subscribing accepts the subscription and returns the payment due now, which it leaves unpaid`() = runTest {
+        withDays {
+            val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
+            val sut = createSut(scheduleReminders = { scheduled.add(it()) })
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(acceptedAtMs = nowMs)))
+
+            val due = sut.subscribe(proposal(day(2)))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+            assertEquals(day(2), due?.period)
+            assertEquals(true, due?.isPayable)
+            assertEquals(1, scheduled.size)
+            verify(wallet, never()).payPeriod(any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `subscribing before the first period starts leaves nothing to pay`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            val upcoming = subscription(acceptedAtMs = nowMs)
+                .copy(recurrence = SubscriptionFrequency.DAILY.recurrence(4 * DAY))
+            whenever(wallet.recurringRequests()).thenReturn(listOf(upcoming))
+
+            assertNull(sut.subscribe(proposal(day(4))))
+        }
+    }
+
+    @Test
+    fun `each period missed since the user subscribed is due, also after a restart`() = runTest {
+        withDays {
+            nowMs = 5 * DAY + 1
+            whenever(wallet.recurringRequests())
+                .thenReturn(listOf(subscription(paid = listOf(day(2)), acceptedAtMs = 2 * DAY + 1)))
+
+            val due = createSut().duePayments()
+
+            assertEquals(listOf(day(3), day(4), day(5)), due.map { it.period })
+            assertTrue(due.all { it.isPayable })
+        }
+    }
+
+    @Test
+    fun `a subscription that doesn't say when it was accepted is due from its first paid period, or from now`() =
+        runTest {
+            withDays {
+                nowMs = 5 * DAY + 1
+                whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(acceptedAtMs = null)))
+                assertEquals(listOf(day(5)), sut.duePayments().map { it.period })
+
+                nowMs = 6 * DAY + 1
+                whenever(wallet.recurringRequests())
+                    .thenReturn(listOf(subscription(paid = listOf(day(3)), acceptedAtMs = null)))
+                assertEquals(listOf(day(4), day(5), day(6)), sut.duePayments().map { it.period })
+            }
+        }
+
+    @Test
+    fun `dismissed subscription period stays out of queue after refresh`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val scheduled = mutableListOf<List<BillingPeriod>>()
+            val sut = createSut(scheduleReminders = { read -> scheduled += read().flatMap { it.duePeriods } })
+            val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscribed))
+            val due = sut.duePayments()
+            assertEquals(listOf(day(2), day(3)), due.map { it.period })
+
+            sut.dismiss(due.first())
+
+            assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
+            assertEquals(listOf(day(3)), createSut().duePayments().map { it.period })
+            assertEquals(listOf(day(3)), scheduled.last())
+            verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `dismissing a request or a subscription proposal declines it`() = runTest {
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        sut.dismiss(oneTime)
+        sut.dismiss(proposal(day(0)))
+
+        verify(wallet, times(2)).rejectRequest(oneTime.id, null)
+        verify(wallet, never()).cancelRequest(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a due period stays pending while an attempt on it is open`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            PaymentStage.entries.forEach { stage ->
+                val open = paymentEntry(day(1), stage)
+                val other = paymentEntry(day(1), PaymentStage.PAYING, requestHash = ByteArray(32))
+                whenever(wallet.payments()).thenReturn(listOf(open, other))
+
+                val isOver = stage == PaymentStage.FINISHED || stage == PaymentStage.ABANDONED
+                assertEquals(isOver, sut.duePayments().single().isPayable, "$stage")
+            }
+        }
+    }
+
+    @Test
+    fun `subscribing to one held after a restore confirms that refusal and no other`() = runTest {
+        val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+
+        sut.subscribe(proposal(day(0)).copy(held = held))
+
+        val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
+        verify(wallet).acceptSubscription(any(), eq(acceptance))
+    }
+
+    @Test
+    fun `a subscription Paykit refuses isn't subscribed to and tells no screen`() = runTest {
+        val changes = mutableListOf<Unit>()
+        val collector = launch(Dispatchers.Unconfined) { sut.changes.collect { changes += it } }
+        whenever(wallet.acceptSubscription(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NeedsUser(failure("blocked")) }
+
+        assertFailsWith<WalletException.NeedsUser> { sut.subscribe(proposal(day(0))) }
+
+        assertTrue(changes.isEmpty())
+        collector.cancel()
+    }
+
+    @Test
+    fun `a subscription accepted earlier, as on another device, is subscribed to all the same`() = runTest {
+        withDays {
+            whenever(wallet.acceptSubscription(any(), anyOrNull()))
+                .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+
+            assertEquals(day(0), sut.subscribe(proposal(day(0)))?.period)
+        }
+    }
+
+    @Test
+    fun `a subscription whose caller is gone once it was accepted still tells screens and reminders`() = runTest {
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = {
+            yield()
+            reschedules++
+        })
+        val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+
+        val subscribing = launch(start = CoroutineStart.UNDISPATCHED) { sut.subscribe(proposal(day(0))) }
+        subscribing.cancelAndJoin()
+
+        verify(wallet).acceptSubscription(any(), isNull())
+        assertEquals(Unit, withTimeout(1.seconds) { changes.await() })
+        assertEquals(1, reschedules)
+    }
+
+    @Test
+    fun `ending a subscription stops its period being paid before Paykit takes the cancel`() = runTest {
+        val period = PaykitReviewedRequest(duePeriod().key, null)
+        val other = PaykitReviewedRequest("other@0", null)
+        sut.journal.running.start("attempt", period)
+        sut.journal.running.start("other", other)
+        var refusal: PaykitPaymentFailure? = null
+        whenever(wallet.cancelRequest(any(), anyOrNull())).doSuspendableAnswer {
+            refusal = period.refusal
+            "record"
+        }
+
+        sut.endSubscription(duePeriod().id)
+
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
+        assertNull(other.refusal)
+    }
+
+    @Test
+    fun `a decline moves the reminders even when its caller is gone once the cancel went out`() = runTest {
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = {
+            yield()
+            reschedules++
+        })
+
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.decline(RequestId(PAYER_BYTES, HASH)) }
+        declining.cancelAndJoin()
+
+        verify(wallet).rejectRequest(any(), anyOrNull())
+        assertEquals(1, reschedules)
+    }
+
+    @Test
+    fun `a period is shown after the feed is read and paid exactly as shown, never to a public endpoint`() = runTest {
+        val previews = mutableListOf<PaymentOptions>()
+        val paid = mutableListOf<PaymentOptions>()
+        val asked = mutableListOf<BillingPeriod>()
+        whenever(wallet.periodDestinationPreview(any(), any(), any())).doSuspendableAnswer {
+            verify(wallet).receive()
+            asked += it.getArgument<BillingPeriod>(1)
+            previews += it.getArgument<PaymentOptions>(2)
+            listOf(
+                ShownDestination(
+                    appId = reviewed.appId.fromHex(),
+                    identifier = reviewed.endpoint,
+                    payload = reviewed.payload,
+                    payloadHash = reviewed.payloadHash.fromHex(),
+                    amount = reviewed.amount,
+                    confirmations = emptyList(),
+                ),
+            )
+        }
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+            asked += it.getArgument<BillingPeriod>(1)
+            paid += it.getArgument<PaymentOptions>(2)
+            PaymentResult(PaymentDecision.Outcome(outcome), emptyList())
+        }
+        val due = duePeriod()
+
+        val shown = sut.destinationsOf(due).single()
+        val result = sut.payRequest(due, plan, shown) { true }.result
+
+        assertEquals(reviewed, shown)
+        assertEquals(PaykitPayResult.Outcome(outcome), result)
+        assertEquals(listOf(day(0), day(0)), asked)
+        assertFalse(previews.single().publicEndpointsConfirmed)
+        val options = paid.single()
+        assertFalse(options.publicEndpointsConfirmed)
+        assertFalse(options.unconfirmedIdentityConfirmed)
+        assertEquals(reviewed.payloadHash, options.expectedPayloadHash?.toHex())
+        assertEquals(reviewed.amount, options.expectedAmount)
+        inOrder(wallet) {
+            verify(wallet).receive()
+            verify(wallet).payPeriod(any(), any(), any())
+        }
+        verify(wallet, never()).acceptSubscription(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a period whose payee sent no payment list yet is refused, not looked up in public`() = runTest {
+        listOf("waiting_for_list", "waiting_for_list_clock_behind", "no_destination").forEach { code ->
+            val confirmed = mutableListOf<Boolean>()
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+                confirmed += it.getArgument<PaymentOptions>(2).publicEndpointsConfirmed
+                throw WalletException.RetryLater(failure(code))
+            }
+
+            val error = assertFailsWith<WalletException.RetryLater> { sut.destinationsOf(duePeriod()) }
+
+            assertEquals(code, sut.refusalCode(error))
+            assertEquals(listOf(false), confirmed, code)
+        }
+        verify(wallet, never()).payPeriod(any(), any(), any())
+    }
+
+    @Test
+    fun `a period is known to be being paid until its outcome is recorded`() = runTest {
+        var paying = emptySet<String>()
+        whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+            paying = sut.paying.value
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        }
+
+        sut.payPeriod(duePeriod(), plan, reviewed) { true }
+
+        assertEquals(setOf(duePeriod().key), paying)
+        assertTrue(sut.paying.value.isEmpty())
+    }
+
+    @Test
+    fun `a period whose payment may have gone out is pending and never offered again`() = runTest {
+        val errors = listOf(
+            WalletException.OutcomeUnknown(failure("outcome_unknown")) to false,
+            WalletException.Storage(StorageException.Unknown()) to false,
+            WalletException.RestoreQuestionOpen() to false,
+            WalletException.Closed() to true,
+        )
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            for ((error, hasBegun) in errors) {
+                for (isThrown in listOf(true, false)) {
+                    val sut = createSut()
+                    val due = sut.duePayments().single()
+                    assertTrue(due.isPayable)
+                    whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+                        if (hasBegun) stage.began("attempt")
+                        if (isThrown) throw error
+                        PaymentResult(PaymentDecision.Error(error), emptyList())
+                    }
+
+                    val result = sut.payRequest(due, plan, reviewed) { true }.result
+
+                    assertEquals(PaykitPayResult.Pending, result, "$error")
+                    assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$error")
+                    assertEquals(false, sut.current(due)?.isPayable, "$error")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a period whose payment had not begun when the wallet closed is not pending`() = runTest {
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.payPeriod(any(), any(), any())).thenAnswer { throw WalletException.Closed() }
+
+            assertFailsWith<WalletException.Closed> { sut.payPeriod(duePeriod(), plan, reviewed) { true } }
+
+            assertTrue(sut.duePayments().single().isPayable)
+        }
+    }
+
+    @Test
+    fun `a period whose payment outcome is unknown tells screens and moves its reminder`() = runTest {
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = { reschedules++ })
+        val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+        whenever(wallet.payPeriod(any(), any(), any()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("outcome_unknown")) }
+
+        sut.payPeriod(duePeriod(), plan, reviewed) { true }
+
+        assertEquals(Unit, withTimeout(1.seconds) { changes.await() })
+        assertEquals(1, reschedules)
+    }
+
+    @Test
+    fun `a paid period says which way it was paid`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription(paid = listOf(day(0)))))
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+
+            val paid = sut.recurringRequests().single().paidPayments().single()
+
+            assertEquals(day(0), paid.period)
+            assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    private fun failure(code: String) = mock<WalletFailure> { on { code() } doReturn code }
+
+    private fun payee(status: PayeeStatus) = PayeeRequest(
+        record = RECORD,
+        payer = PAYER_BYTES,
+        requestHash = HASH,
+        paymentReference = null,
+        destination = null,
+        amount = PaykitBitcoin.amount(1uL),
+        label = null,
+        attemptId = null,
+        status = status,
+        stopReason = null,
+        divergent = false,
+        recurring = true,
+        recurrence = null,
+        perPeriodEndpoints = false,
+        createdAtMs = null,
+        acceptanceCreatedAtMs = null,
+        proposalExpiresAtMs = null,
+        paymentDeadlineMs = null,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        periods = emptyList(),
+    )
+
+    private fun day(index: Int) = BillingPeriod((index * DAY).toULong(), ((index + 1) * DAY).toULong())
+
+    /** Paykit's `billingPeriodAt` as whole days from 0. */
+    private inline fun withDays(block: () -> Unit) {
+        val answer = Answer<Any?> { call ->
+            if (!call.method.name.startsWith("billingPeriodAt")) return@Answer null
+            day(((call.arguments[1] as Long) / DAY).toInt())
+        }
+        mockStatic(Class.forName(PAYKIT_FUNCTIONS_CLASS), answer).use { block() }
+    }
+
+    private fun periodView(period: BillingPeriod, record: ByteArray = RECORD, isCredited: Boolean = false) =
+        PeriodView(
+            record = record,
+            billingPeriod = period,
+            details = emptyList(),
+            paid = true,
+            mayBePaid = false,
+            credited = isCredited,
+            receipt = null,
+            allowance = null,
+        )
+
+    private fun paymentEntry(period: BillingPeriod, stage: PaymentStage, requestHash: ByteArray = HASH) =
+        mock<PaymentEntry> {
+            on { payee } doReturn PAYER_BYTES
+            on { this.requestHash } doReturn requestHash
+            on { this.period } doReturn period
+            on { this.stage } doReturn stage
+            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
+        }
+
+    private fun subscription(
+        paid: List<BillingPeriod> = emptyList(),
+        acceptedAtMs: Long? = 0L,
+    ) = RecurringRequest(
+        id = RequestId(PAYER_BYTES, HASH),
+        record = RECORD,
+        amount = PaykitBitcoin.amount(5uL),
+        paymentReference = "Gym",
+        label = null,
+        proposalExpiresAtMs = null,
+        createdAtMs = 0uL,
+        acceptanceCreatedAtMs = acceptedAtMs?.toULong(),
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        status = RecurringRequestStatus.SUBSCRIBED,
+        stopReason = null,
+        held = null,
+        manualOnly = true,
+        divergent = false,
+        receipt = null,
+        recurrence = SubscriptionFrequency.DAILY.recurrence(0L),
+        destination = RequestDestination.Any,
+        perPeriodEndpoints = false,
+        periods = paid.map(::periodView),
+    )
+
+    private fun proposal(period: BillingPeriod) = PaykitIncomingRequest(
+        id = RequestId(PAYER_BYTES, HASH),
+        payee = PAYER,
+        amount = PaykitBitcoin.amount(5uL),
+        note = "",
+        createdAtMs = 0L,
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.PAYABLE,
+        manualOnly = false,
+        recurrence = SubscriptionFrequency.DAILY.recurrence(0L),
+        period = period,
+    )
+
+    private fun duePeriod(period: BillingPeriod = day(0)) = proposal(period).copy(isSubscribed = true)
+}

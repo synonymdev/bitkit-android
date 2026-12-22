@@ -29,6 +29,9 @@ const val ID_NOTIFICATION_NODE = 1
 const val ID_NOTIFICATION_WAKE = 2
 const val EXTRA_SPARK_EXIT = "spark_exit"
 
+/** The key of the subscription payment a reminder is for, which its tap opens. */
+const val EXTRA_PAYKIT_DUE_PAYMENT = "paykit_due_payment"
+
 /**
  * The channel of app alerts. The wake gateway posts its fallback alerts to the channel its config names as
  * `android_channel_id`, so that has to be this id for them to land here.

@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.ListEndpoint
@@ -190,6 +191,10 @@ class PaykitWalletRequestsTest {
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
         dismissed = dismissals,
+        subscriptions = PaykitJsonFile(
+            File(folder.root, "subscriptions.json"),
+            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+        ) { emptyMap() },
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
@@ -922,7 +927,7 @@ class PaykitWalletRequestsTest {
         json = Json,
         pubkyRepo = Lazy { mock() },
         lightningRepo = Lazy { mock() },
-        requests = Lazy { mock() },
+        requests = Lazy { mock { onBlocking { activeSubscriptions() } doReturn emptySet() } },
         rails = Lazy { mock() },
         usdtRail = Lazy { mock() },
         paymentChecks = Lazy { mock() },
@@ -930,6 +935,7 @@ class PaykitWalletRequestsTest {
         receipts = Lazy { mock() },
         walletBackup = mock(),
         publicEndpoints = Lazy { mock() },
+        reminders = Lazy { mock() },
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         ioDispatcher = ioDispatcher,
@@ -1973,7 +1979,11 @@ class PaykitWalletRequestsTest {
                 applied += outcome
             }
 
-            override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) = Unit
+            override suspend fun keepUnanswered(
+                attempt: PaykitMethodAttempt,
+                requestHash: ByteArray?,
+                period: BillingPeriod?,
+            ) = Unit
         }
         val concurrent = createSut(effects = effects)
         whenever(wallet.payments()).thenReturn(emptyList())

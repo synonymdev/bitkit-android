@@ -239,9 +239,13 @@ import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.current
+import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.failureMessage
+import to.bitkit.services.paykit.payRequest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
@@ -268,6 +272,7 @@ import to.bitkit.utils.timedsheets.sheets.AppUpdateTimedSheet
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
 import to.bitkit.utils.timedsheets.sheets.HighBalanceTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
+import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
@@ -325,6 +330,7 @@ class AppViewModel @Inject constructor(
     private val backupSheet: BackupTimedSheet,
     private val quickPaySheet: QuickPayTimedSheet,
     private val nfcSheet: NfcTimedSheet,
+    private val notificationsSheet: NotificationsTimedSheet,
     private val usdtSheet: UsdtTimedSheet,
     private val usdtPreferences: UsdtPreferencesRepo,
     private val highBalanceSheet: HighBalanceTimedSheet,
@@ -676,6 +682,7 @@ class AppViewModel @Inject constructor(
         registerSheet(appUpdateSheet)
         registerSheet(usdtSheet)
         registerSheet(backupSheet)
+        registerSheet(notificationsSheet)
         // Registered before QuickPay at the same priority: the NFC sheet includes the QuickPay toggle.
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
@@ -1038,6 +1045,12 @@ class AppViewModel @Inject constructor(
 
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
 
+    /** A subscription reminder was tapped: its payment opens before any other, once the unlocked wallet lists it. */
+    fun onSubscriptionReminderTapped(paymentKey: String) {
+        paymentRequestPresenter.open(paymentKey)
+        presentIncomingPaymentRequest()
+    }
+
     /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
     val isSparkExiting: StateFlow<Boolean> = sparkExitRepo.state.map { it.isExiting }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -1076,6 +1089,11 @@ class AppViewModel @Inject constructor(
         val request = (sheet as? Sheet.Send)?.request
         if (request != null && sheet === currentSheet.value && _isAuthenticated.value) {
             viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markShown(request) }
+        }
+        if (sheet is Sheet.Subscription && sheet === currentSheet.value && _isAuthenticated.value) {
+            val route = sheet.route as? SubscriptionRoute.Review ?: return
+            viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markSubscriptionShown(route.id) }
+            return
         }
         if (sheet is Sheet.TimedSheet && sheet.type == TimedSheetType.USDT) {
             if (sheet === currentSheet.value && _isAuthenticated.value) {
@@ -2593,6 +2611,12 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
         if (!walletRepo.walletExists()) return
+        val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
+            canPresent = ::canPresentPaymentRequest,
+        ) {
+            showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.id)))
+        }
+        if (isSubscriptionShown) return
         paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
             openPaymentRequest(request, persistentListOf(), destinations)
         }
@@ -2756,8 +2780,7 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        val current = runSuspendCatching { paykitRequests.incomingRequests() }.getOrNull()
-            ?.firstOrNull { it.key == request.key } ?: return
+        val current = runSuspendCatching { paykitRequests.current(request) }.getOrNull() ?: return
         if (!current.isOver || reviewedRequest()?.key != request.key) return
         hideSheet()
         val isExpired = current.status == PaykitIncomingRequest.Status.EXPIRED
@@ -2771,7 +2794,7 @@ class AppViewModel @Inject constructor(
     private suspend fun awaitDestinations(sheet: Sheet.Send, request: PaykitIncomingRequest): List<PaykitDestination>? {
         var attempt = 0
         while (currentSheet.value === sheet) {
-            val refusal = runSuspendCatching { paykitRequests.destinations(request.id, request.held) }.fold(
+            val refusal = runSuspendCatching { paykitRequests.destinationsOf(request) }.fold(
                 onSuccess = { return it },
                 onFailure = {
                     Logger.warn("Failed to read where a payment request is paid", it, context = TAG)
@@ -3195,7 +3218,7 @@ class AppViewModel @Inject constructor(
         val isShown = { session == sendSession }
         when (val request = payment.request) {
             null -> paykitRequests.payContact(payment.publicKey, plan, destination, isShown)
-            else -> paykitRequests.pay(request.id, plan, destination, isShown)
+            else -> paykitRequests.payRequest(request, plan, destination, isShown)
         }
     }
 
@@ -3461,7 +3484,7 @@ class AppViewModel @Inject constructor(
             }
         } else {
             _sendUiState.update { it.copy(isLoading = true) }
-            val destinations = runSuspendCatching { paykitRequests.destinations(request.id, request.held) }.getOrElse {
+            val destinations = runSuspendCatching { paykitRequests.destinationsOf(request) }.getOrElse {
                 Logger.warn("Failed to read where a payment request is paid now", it, context = TAG)
                 if (session == sendSession) {
                     hideSheet()

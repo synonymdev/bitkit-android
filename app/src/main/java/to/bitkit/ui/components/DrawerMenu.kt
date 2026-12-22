@@ -165,6 +165,7 @@ fun DrawerMenu(
             onClickWallet = {
                 onOpenWalletHome()
             },
+            showSubscriptions = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable,
         )
     }
 }
@@ -178,6 +179,7 @@ private fun Menu(
     onClickContacts: () -> Unit,
     onClickProfile: () -> Unit,
     onClickWallet: () -> Unit,
+    showSubscriptions: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -214,6 +216,18 @@ private fun Menu(
                 },
                 modifier = Modifier.testTag("DrawerActivity")
             )
+
+            if (showSubscriptions) {
+                DrawerItem(
+                    label = stringResource(R.string.subscriptions__title),
+                    iconRes = R.drawable.ic_arrows_clockwise,
+                    onClick = {
+                        rootNavController.navigateIfNotCurrent(Routes.Subscriptions())
+                        scope.launch { drawerState.close() }
+                    },
+                    modifier = Modifier.testTag("DrawerSubscriptions")
+                )
+            }
 
             DrawerItem(
                 label = stringResource(R.string.wallet__drawer__contacts),

@@ -1,6 +1,7 @@
 package to.bitkit.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -28,8 +29,10 @@ fun PaymentAuthorizationHost(
     content: @Composable () -> Unit,
 ) {
     val currentOnCancel by rememberUpdatedState(onCancel)
+    val activity = LocalActivity.current
     DisposableEffect(Unit) {
-        onDispose { currentOnCancel() }
+        // A rotation keeps the check: the ViewModel waiting for it outlives the screen.
+        onDispose { if (activity?.isChangingConfigurations != true) currentOnCancel() }
     }
     Box(modifier = modifier) {
         Box(modifier = if (useBiometrics == null) Modifier else Modifier.clearAndSetSemantics {}) {

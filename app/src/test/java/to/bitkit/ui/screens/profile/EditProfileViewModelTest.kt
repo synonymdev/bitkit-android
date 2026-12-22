@@ -543,6 +543,20 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a deletion an active subscription refuses names it in its failure`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull()))
+            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.deleteProfile()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        assertEquals(R.string.profile__delete_active_subscription, sut.uiState.value.deleteFailureDescription)
+    }
+
+    @Test
     fun `a sign-out from a screen loaded before the deferred restore signs out the identity it restored`() = test {
         val sut = createSut(signIn = null)
         advanceUntilIdle()

@@ -55,6 +55,16 @@ enum class SheetHandlePlacement {
     ContentOverlay,
 }
 
+/** Answering or ending a subscription, by request key or sent request ID. */
+sealed interface SubscriptionRoute {
+    val id: String
+
+    data class Review(override val id: String) : SubscriptionRoute
+    data class Success(override val id: String) : SubscriptionRoute
+    data class Details(override val id: String) : SubscriptionRoute
+    data class Cancel(override val id: String) : SubscriptionRoute
+}
+
 @Stable
 sealed interface Sheet {
     data class Send(
@@ -71,6 +81,12 @@ sealed interface Sheet {
         val route: ReceiveRoute = ReceiveRoute.QR,
         val initialTab: ReceiveTab? = null,
         val hardwareWalletId: String? = null,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    data class CreateSubscription(val presentationId: String = UUID.randomUUID().toString()) : Sheet
+    data class Subscription(
+        val route: SubscriptionRoute,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
 
@@ -115,6 +131,7 @@ enum class TimedSheetType(val priority: Int) {
     APP_UPDATE(priority = 6),
     USDT(priority = 5),
     BACKUP(priority = 4),
+    NOTIFICATIONS(priority = 3),
     NFC(priority = 2),
     QUICK_PAY(priority = 2),
     HIGH_BALANCE(priority = 1),

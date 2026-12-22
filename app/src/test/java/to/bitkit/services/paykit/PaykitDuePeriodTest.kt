@@ -1,0 +1,192 @@
+package to.bitkit.services.paykit
+
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequest
+import androidx.work.WorkManager
+import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.FeedWake
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.ReconciliationFinish
+import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.RequestDestination
+import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletReceiveReport
+import dagger.Lazy
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockStatic
+import org.mockito.Mockito.mockingDetails
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import org.mockito.stubbing.Answer
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.ext.nowMillis
+import to.bitkit.test.BaseUnitTest
+import java.io.File
+import kotlin.test.assertEquals
+
+/** What reading the feed does with a subscription period that is due, on the wallet's own parts. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaykitDuePeriodTest : BaseUnitTest() {
+    companion object {
+        /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
+        private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
+        private const val DAY = 86_400_000uL
+        private const val HOUR = 3_600_000L
+        private val PAYEE = ByteArray(32) { 1 }
+
+        /** The wallet's calls that only read, among those named after a payment. */
+        private val READS = setOf("payments", "paymentOutcomes", "payeeActivity")
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val startsAt = (nowMillis() - HOUR).toULong()
+    private val dueNow = BillingPeriod(startsAt, startsAt + DAY)
+    private val wallet = mock<NativeWallet>()
+    private val workManager = mock<WorkManager>()
+    private val settingsStore = mock<SettingsStore> {
+        on { data } doReturn flowOf(SettingsData(notificationsGranted = true))
+        on { isPaykitEnabled } doReturn flowOf(true)
+    }
+    private val reminders = PaykitSubscriptionReminders(
+        settingsStore = settingsStore,
+        workManager = { workManager },
+        areNotificationsEnabled = { true },
+        arePaymentsAvailable = true,
+    )
+
+    @Test
+    fun `reading the feed never pays a due subscription period, and its reminders come`() = withDays {
+        test {
+            val running = subscription()
+            val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+            whenever(wallet.receive()).thenReturn(report)
+            whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
+            whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+            whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+            whenever(wallet.payments()).thenReturn(emptyList())
+            whenever(wallet.requests()).thenReturn(emptyList())
+            whenever(wallet.notices()).thenReturn(emptyList())
+            whenever(wallet.recurringRequests()).thenReturn(listOf(running))
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
+            val requests = requests()
+            val service = service(requests)
+
+            repeat(2) { service.readFeedOnce(wallet) }
+
+            assertEquals(listOf(dueNow), requests.recurringRequests().single().duePeriods)
+            val sent = mockingDetails(wallet).invocations.map { it.method.name.substringBefore('-') }
+                .filter { (it.startsWith("pay") && it !in READS) || it.startsWith("accept") }
+            assertEquals(emptyList(), sent)
+            val work = argumentCaptor<OneTimeWorkRequest>()
+            verify(workManager).enqueueUniqueWork(
+                eq("paykit-subscription-${PaykitIncomingRequest.key(running.id)}@${dueNow.endsAt}"),
+                eq(ExistingWorkPolicy.REPLACE),
+                work.capture(),
+            )
+            assertEquals(
+                dueNow.endsAt.toLong(),
+                work.firstValue.workSpec.input.getLong(PaykitSubscriptionReminders.KEY_DUE_AT, 0L),
+            )
+        }
+    }
+
+    private fun subscription() = RecurringRequest(
+        id = RequestId(PAYEE, ByteArray(32) { 2 }),
+        record = ByteArray(0),
+        amount = PaykitBitcoin.amount(1_000uL),
+        paymentReference = "",
+        label = "Gym",
+        proposalExpiresAtMs = null,
+        createdAtMs = startsAt,
+        acceptanceCreatedAtMs = startsAt,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        status = RecurringRequestStatus.SUBSCRIBED,
+        stopReason = null,
+        held = null,
+        manualOnly = false,
+        divergent = false,
+        receipt = null,
+        recurrence = SubscriptionFrequency.DAILY.recurrence(startsAt.toLong()),
+        destination = RequestDestination.Any,
+        perPeriodEndpoints = false,
+        periods = emptyList(),
+    )
+
+    private fun requests() = PaykitWalletRequests(
+        wallet = { wallet },
+        orders = PaykitJsonFile(file("orders"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() },
+        journal = PaykitMethodJournal(
+            PaykitJsonFile(file("journal"), ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
+        ),
+        ledger = PaykitJsonFile(
+            file("outcomes"),
+            MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
+        ) { emptyMap() },
+        dismissed = PaykitJsonFile(file("dismissed"), SetSerializer(String.serializer())) { emptySet() },
+        subscriptions = PaykitJsonFile(
+            file("subscriptions"),
+            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+        ) { emptyMap() },
+        plans = PaykitPaymentPlans(),
+        effects = { null },
+        usdtAddress = { "" },
+        orderPayments = mock(),
+        receipts = mock(),
+        rails = { mock() },
+        ioDispatcher = testDispatcher,
+    )
+
+    private fun service(requests: PaykitWalletRequests) = PaykitWalletService(
+        store = mock(),
+        pubkyService = mock(),
+        keychain = mock(),
+        json = Json,
+        pubkyRepo = Lazy { mock() },
+        lightningRepo = Lazy { mock() },
+        requests = Lazy { requests },
+        rails = Lazy { mock() },
+        usdtRail = Lazy { mock() },
+        paymentChecks = Lazy { mock() },
+        usdtContacts = Lazy { mock() },
+        receipts = Lazy { mock() },
+        walletBackup = mock(),
+        publicEndpoints = Lazy { mock() },
+        reminders = Lazy { reminders },
+        keepContactPaymentsOn = Lazy { mock() },
+        sharedPubkyClient = mock(),
+        ioDispatcher = testDispatcher,
+    )
+
+    private fun file(name: String) = File(folder.root, "$name.json")
+
+    /** Paykit's `billingPeriodAt` as whole days from [startsAt]. */
+    private fun withDays(block: () -> Unit) {
+        val answer = Answer<Any?> { call ->
+            if (!call.method.name.startsWith("billingPeriodAt")) return@Answer null
+            val index = ((call.arguments[1] as Long).toULong() - startsAt) / DAY
+            BillingPeriod(startsAt + index * DAY, startsAt + (index + 1uL) * DAY)
+        }
+        mockStatic(Class.forName(PAYKIT_FUNCTIONS_CLASS), answer).use { block() }
+    }
+}

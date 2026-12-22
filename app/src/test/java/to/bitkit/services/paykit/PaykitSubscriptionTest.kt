@@ -1,0 +1,180 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.RequestId
+import org.junit.Test
+import org.mockito.kotlin.mock
+import to.bitkit.models.MethodId
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.services.paykit.PaykitSubscription.State
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PaykitSubscriptionTest {
+    companion object {
+        private val PERIOD = BillingPeriod(0uL, 10uL)
+    }
+
+    private val request = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
+        payee = "payee",
+        amount = PaykitBitcoin.amount(1_200uL),
+        note = "Gym",
+        createdAtMs = 0L,
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.PAYABLE,
+        manualOnly = false,
+        recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+    )
+
+    private val sent = PaykitSentRequest(
+        id = "sent",
+        payer = "payer",
+        sats = 1_200uL,
+        note = "Gym",
+        createdAtMs = 0L,
+        frequency = SubscriptionFrequency.MONTHLY,
+    )
+
+    @Test
+    fun `metadata a payer reads is what the payee wrote`() {
+        val metadata = PaykitSubscriptionMetadata(
+            name = "Gym \"Fit\"",
+            description = "Every\nweek",
+            benefits = listOf("Sauna"),
+            iconUri = "pubky://icon",
+        )
+
+        assertEquals(metadata, PaykitSubscriptionMetadata.parse(metadata.toJson()))
+    }
+
+    @Test
+    fun `metadata Bitkit can't read is left out`() {
+        val nothing = PaykitSubscriptionMetadata()
+        listOf(null, "", "{", "[]", "\"text\"", "{\"note\":{}}", "{\"note\":\" \"}").forEach {
+            assertEquals(nothing, PaykitSubscriptionMetadata.parse(it), "$it")
+        }
+        val named = PaykitSubscriptionMetadata(name = "Gym")
+        val otherVersion = """{"note":"Gym","subscription":{"version":2,"description":"New"}}"""
+        assertEquals(named, PaykitSubscriptionMetadata.parse(otherVersion))
+        val wrongTypes = """
+            {"note":"Gym","subscription":{"version":1,"description":[],"benefits":"none","icon_uri":"https://icon"}}
+        """
+        assertEquals(named, PaykitSubscriptionMetadata.parse(wrongTypes))
+    }
+
+    @Test
+    fun `metadata longer than Bitkit sends is cut`() {
+        val long = "a".repeat(5_000)
+        val metadata = PaykitSubscriptionMetadata.parse(
+            PaykitSubscriptionMetadata(name = long, description = long, benefits = List(50) { long }).toJson()
+        )
+
+        assertEquals(PaykitSubscriptionMetadata.MAX_NAME_LENGTH, metadata.name?.length)
+        assertEquals(PaykitSubscriptionMetadata.MAX_DESCRIPTION_LENGTH, metadata.description?.length)
+        assertEquals(8, metadata.benefits.size)
+        assertEquals(160, metadata.benefits.first().length)
+    }
+
+    @Test
+    fun `each status of a received request has its state`() {
+        val proposed = mapOf(
+            PaykitIncomingRequest.Status.PAYABLE to State.PROPOSED,
+            PaykitIncomingRequest.Status.HELD to State.PROPOSED,
+            PaykitIncomingRequest.Status.UNAVAILABLE to State.PROPOSED,
+            PaykitIncomingRequest.Status.DECLINED to State.REJECTED,
+            PaykitIncomingRequest.Status.EXPIRED to State.PROPOSAL_EXPIRED,
+            PaykitIncomingRequest.Status.CANCELLED to State.CANCELED,
+        )
+        proposed.forEach { (status, state) ->
+            assertEquals(state, request.copy(status = status).toSubscription()?.state, "$status")
+        }
+        val accepted = mapOf(
+            PaykitIncomingRequest.Status.PAYABLE to State.ACTIVE,
+            PaykitIncomingRequest.Status.BEING_PAID to State.ACTIVE,
+            PaykitIncomingRequest.Status.MAY_BE_PAID to State.ACTIVE,
+            PaykitIncomingRequest.Status.PAID to State.ACTIVE,
+            PaykitIncomingRequest.Status.CANCELLED to State.ENDED,
+        )
+        accepted.forEach { (status, state) ->
+            val subscription = assertNotNull(request.copy(status = status, isSubscribed = true).toSubscription())
+            assertEquals(state, subscription.state, "$status")
+            assertTrue(subscription.wasAccepted)
+        }
+    }
+
+    @Test
+    fun `a one-time request and an amount Bitkit can't show are no subscription`() {
+        assertNull(request.copy(recurrence = null).toSubscription())
+        assertNull(request.copy(amount = Amount("eur", "1")).toSubscription())
+        assertNull(sent.copy(frequency = null).toSubscription())
+    }
+
+    @Test
+    fun `only an amount this wallet can pay is supported`() {
+        val usdt = request.copy(amount = PaykitUsdtProfile.amount(1_000_000uL))
+        val usd = request.copy(amount = Amount("usd", "5"))
+
+        assertEquals(true, request.toSubscription()?.isAmountSupported)
+        assertEquals(true, usdt.toSubscription(isUsdtEnabled = true)?.isAmountSupported)
+        assertEquals(false, usdt.toSubscription(isUsdtEnabled = false)?.isAmountSupported)
+        assertEquals(false, usd.toSubscription(isUsdtEnabled = true)?.isAmountSupported)
+        assertEquals(PaykitAmount(PaykitAsset.USD, 500uL), usd.toSubscription()?.amount)
+    }
+
+    @Test
+    fun `a proposal held after a restore can be answered, a blocked or unrecorded one can't`() {
+        val held = request.copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>())
+        val unavailable = request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE)
+
+        val shown = assertNotNull(held.toSubscription())
+        assertTrue(shown.isAnswerable && shown.isHeldAfterRestore)
+        assertEquals(false, unavailable.toSubscription()?.isAnswerable)
+    }
+
+    @Test
+    fun `the name the payee gave comes before the reference, and a paid period knows its method`() {
+        val subscription = assertNotNull(
+            request.copy(
+                metadata = PaykitSubscriptionMetadata(name = "Fitness"),
+                paidPeriods = listOf(PERIOD),
+                paidEndpoints = mapOf(PERIOD to MethodId.Bolt11.rawValue),
+            ).toSubscription()
+        )
+
+        assertEquals("Fitness", subscription.note)
+        assertEquals("Gym", request.toSubscription()?.note)
+        assertEquals(mapOf(PERIOD.toPaykitBillingPeriod() to MethodId.Bolt11), subscription.paymentMethods)
+        assertTrue(subscription.wasAccepted)
+    }
+
+    @Test
+    fun `each status of a created subscription has its state`() {
+        val states = mapOf(
+            PaykitSentRequest.Status.SENDING to State.PROPOSED,
+            PaykitSentRequest.Status.REQUESTED to State.PROPOSED,
+            PaykitSentRequest.Status.ACCEPTED to State.ACTIVE,
+            PaykitSentRequest.Status.PROOF_RECEIVED to State.ACTIVE,
+            PaykitSentRequest.Status.PAID to State.ACTIVE,
+            PaykitSentRequest.Status.DECLINED to State.REJECTED,
+            PaykitSentRequest.Status.FAILED to State.REJECTED,
+            PaykitSentRequest.Status.CANCELLED to State.CANCELED,
+        )
+        assertEquals(PaykitSentRequest.Status.entries.toSet(), states.keys)
+        states.forEach { (status, state) ->
+            val subscription = assertNotNull(sent.copy(status = status).toSubscription())
+            assertEquals(state, subscription.state, "$status")
+            assertTrue(subscription.isCreatedByUser)
+            val isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED
+            assertEquals(isDelivered, subscription.isDelivered, "$status")
+            assertEquals(status == PaykitSentRequest.Status.FAILED, subscription.hasFailed, "$status")
+        }
+        assertFalse(assertNotNull(sent.toSubscription()).isPayer)
+    }
+}

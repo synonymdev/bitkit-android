@@ -41,6 +41,8 @@ data class PaymentRequestItem(
     /** The USDT units that arrived for it, shown after that status. */
     val receivedUsdtUnits: ULong? = null,
     val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** Whether it is a Billing Period of a subscription, whose name [note] is. */
+    val isSubscription: Boolean = false,
     /** The received request behind it, for the user to pay or dismiss; null when neither is offered. */
     val payable: PaykitIncomingRequest? = null,
     /** A dismissal is under way. */
@@ -60,11 +62,14 @@ data class PaymentRequestItem(
             val isPayable = request.isPayable && !needsCheck
             return PaymentRequestItem(
                 key = request.key,
-                tagId = request.id.requestHash.toHex(),
+                tagId = listOfNotNull(
+                    request.id.requestHash.toHex(),
+                    request.period?.takeIf { request.isDuePeriod }?.startsAt,
+                ).joinToString("-"),
                 counterparty = request.payee,
                 isIncoming = true,
                 amount = request.amount.toPaykitAmount(),
-                note = request.note,
+                note = request.metadata.name ?: request.note,
                 createdAtMs = request.createdAtMs,
                 statusRes = if (needsCheck) {
                     R.string.wallet__payment_request_needs_check
@@ -74,6 +79,7 @@ data class PaymentRequestItem(
                 isActive = isPayable,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
+                isSubscription = request.isDuePeriod,
                 payable = request.takeIf { isPayable },
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,

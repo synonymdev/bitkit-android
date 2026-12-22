@@ -27,10 +27,10 @@ import kotlinx.coroutines.withContext
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -87,14 +87,16 @@ class PaymentRequestsViewModel @Inject constructor(
 
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
-            val incoming = requests.incomingRequests()
-            val sent = requests.sentRequests()
-            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
+            // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
+            val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
+            val incoming = requests.incomingRequests() + periods
+            val sent = requests.sentRequests().filter { it.frequency == null }
+            val openChecks = withContext(bgDispatcher) { checks.all() }
             _uiState.update {
                 it.copy(
                     incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
-                    checkedHashes = checked.toImmutableSet(),
+                    checks = openChecks.toImmutableList(),
                     loadedAtMs = clock.nowMs(),
                 )
             }
@@ -106,7 +108,7 @@ class PaymentRequestsViewModel @Inject constructor(
                 return@onFailure
             }
             _uiState.update {
-                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checks = persistentListOf())
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
@@ -127,7 +129,7 @@ class PaymentRequestsViewModel @Inject constructor(
         if (key in _uiState.value.busyKeys) return false
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
         return try {
-            val declined = runSuspendCatching { requests.decline(request.id) }.onFailure {
+            val declined = runSuspendCatching { requests.dismiss(request) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
                 ToastEventBus.send(it)
             }
@@ -146,18 +148,18 @@ data class PaymentRequestsUiState(
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-    /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
-    val checkedHashes: ImmutableSet<String> = persistentSetOf(),
+    /** The payments that may already have been made and need checking. */
+    val checks: ImmutableList<PaykitPaymentCheck> = persistentListOf(),
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
     val items: ImmutableList<PaymentRequestItem>
         get() = (
-            incoming.map {
+            incoming.map { request ->
                 PaymentRequestItem.from(
-                    request = it,
-                    needsCheck = it.id.requestHash.toHex() in checkedHashes,
-                    isBusy = it.key in busyKeys,
+                    request = request,
+                    needsCheck = checks.any { it.isFor(request) },
+                    isBusy = request.key in busyKeys,
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }
             ).toImmutableList()

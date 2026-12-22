@@ -54,6 +54,7 @@ import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.services.PubkyService
@@ -87,6 +88,7 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
+    private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -520,6 +522,10 @@ class PaykitWalletService @Inject constructor(
                 runSuspendCatching { publicEndpoints.get().watchReceipts { watching.complete(Unit) } }
                 watching.complete(Unit)
             }
+            launch {
+                runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
+                    .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
+            }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
             runFeed(wallet)
@@ -575,12 +581,30 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
+     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: it
+     * ends only when the user ends it.
+     */
+    suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
+        whileOpen {
+            val counterparties = requests.get().activeSubscriptions()
+            val isActive = if (publicKey == null) {
+                counterparties.isNotEmpty()
+            } else {
+                counterparties.any { PubkyPublicKeyFormat.matches(it, publicKey) }
+            }
+            if (isActive) throw PubkyContactError.ActiveSubscription
+        }
+    }
+
+    /**
      * Deletes a contact: both reasons it was admitted go, so it can't write first until the user adds it back. It is
-     * not blocked, so a request it sent before can still be paid.
+     * not blocked, so a request it sent before can still be paid. Refused while a subscription runs with it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
-            removePeer(openWallet(), peer(publicKey))
+            val wallet = openWallet()
+            requireNoActiveSubscription(publicKey)
+            removePeer(wallet, peer(publicKey))
         }
     }
 
@@ -644,12 +668,14 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun signOut() = stop {
         closeLocked()
+        forgetIdentityState()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         closeLocked()
+        forgetIdentityState()
         allowSignerRestore()
         deleteStore()
     }
@@ -669,6 +695,9 @@ class PaykitWalletService @Inject constructor(
                 ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
         }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
     }
+
+    /** The identity's subscription reminders go with its sign-in. */
+    private fun forgetIdentityState() = reminders.get().removeAll()
 
     private suspend fun deleteStore() {
         // The app a sign-in through Ring asks for has its keys in the store.
@@ -918,6 +947,8 @@ class PaykitWalletService @Inject constructor(
         val isListed = report.recordsUnlisted == null
         if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
+        runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
+            .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
         handleNotices(wallet)
         runSuspendCatching { keepContactPaymentsOn.get()() }
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }

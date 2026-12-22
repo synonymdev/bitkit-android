@@ -215,7 +215,7 @@ private fun Content(
     if (uiState.showDeleteFailureDialog) {
         AppAlertDialog(
             title = stringResource(removal.errorTitle),
-            text = stringResource(removal.errorDescription),
+            text = stringResource(uiState.deleteFailureDescription ?: removal.errorDescription),
             confirmText = stringResource(R.string.common__retry),
             dismissText = stringResource(R.string.profile__sign_out),
             onConfirm = onRetryDelete,
