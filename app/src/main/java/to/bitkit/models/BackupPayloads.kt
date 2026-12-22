@@ -9,12 +9,7 @@ import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.RingContact
@@ -59,34 +54,6 @@ data class PaykitLegacyBackup(
     val paykitSdkBackupState: String? = null,
     val paymentState: PaykitPaymentStateBackup? = null,
 ) {
-    /**
-     * Adds the USDT request payments v0.1 kept on this phone, as [local] holds them: one recorded just before the
-     * update may never have been uploaded. For a payment in both, this phone's version stays.
-     */
-    fun withUsdtPayments(local: String): PaykitLegacyBackup {
-        val stored = Json.parseToJsonElement(local).jsonObject
-        val attempts = stored.rows("attempts")
-        val receipts = stored.rows("receipts").map { it.toBackupReceipt() }
-        if (attempts.isEmpty() && receipts.isEmpty()) return this
-        val uploaded = paymentState?.usdt as? JsonObject ?: JsonObject(emptyMap())
-        val usdt = JsonObject(
-            uploaded + mapOf(
-                "attempts" to uploaded.rows("attempts").mergedWith(attempts, id = "quoteId"),
-                "receipts" to uploaded.rows("receipts").mergedWith(receipts, id = "paymentId"),
-            )
-        )
-        return copy(paymentState = (paymentState ?: PaykitPaymentStateBackup()).copy(usdt = usdt))
-    }
-
-    private fun JsonObject.rows(name: String) = this[name]?.jsonArray.orEmpty().map { it.jsonObject }
-
-    private fun List<JsonObject>.mergedWith(local: List<JsonObject>, id: String) =
-        JsonArray((this + local).associateBy { it.getValue("wallet") to it.getValue(id) }.values.toList())
-
-    /** The phone kept the amount with its asset, the backup only the atomic value. */
-    private fun JsonObject.toBackupReceipt() =
-        JsonObject(this - "amount" + ("amountAtomic" to getValue("amount").jsonObject.getValue("atomic")))
-
     companion object {
         fun from(backup: WalletBackupV1?) = PaykitLegacyBackup(
             paykitSdkBackupState = backup?.paykitSdkBackupState,
@@ -105,6 +72,11 @@ data class MetadataBackupV1(
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
     /** Pubky Ring identities' contacts, keyed by identity, as `PubkyStoreData.ringContacts`. Null with none. */
     val pubkyRingContacts: Map<String, List<RingContact>>? = null,
+    /**
+     * The contacts each identity deleted, keyed by its pubky, so the Shop import brings none back on another device.
+     * Null in envelopes written before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val pubkyDeletedContacts: Map<String, Set<String>>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
     /**

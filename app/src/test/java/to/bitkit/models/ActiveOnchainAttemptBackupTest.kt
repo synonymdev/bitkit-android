@@ -284,6 +284,35 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
     }
 
     @Test
+    fun `same golden bytes preserve original proof and remap only validated guard`() {
+        val state = requireNotNull(golden().paykitPaymentState)
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        assertTrue(wire.hasMatchingLegacyProof(state.pendingProofs, json))
+        val restored = wire.restored("regtest", binding, "destination-wallet", 2)
+        assertEquals(2, restored.walletIndex)
+        assertEquals("destination-wallet", restored.walletId)
+        assertEquals(wire.payerIdentity, restored.payerIdentity)
+        assertEquals(wire.requestId, restored.requestId)
+        assertEquals(wire.candidateTxids, restored.candidateTxids)
+        assertEquals(UInt.MAX_VALUE, restored.originalInputs?.single()?.vout)
+        assertEquals("123", restored.backupFollowup?.feeSats)
+        val precise = wire.copy(followup = wire.followup?.copy(createdAtMillis = "1791234000123"))
+        assertEquals(
+            "1791234000123",
+            precise.restored("regtest", binding, "wallet0", 0).backupFollowup?.createdAtMillis
+        )
+        assertEquals(wire.followup?.contact, restored.backupFollowup?.contact)
+        assertFalse(restored.localFollowupComplete)
+        assertEquals(OnchainSendEvidence.Unknown, restored.evidence)
+        WalletScope.pushTestOverride("destination-wallet").use {
+            assertTrue(wire.hasMatchingLegacyProof(state.pendingProofs, json))
+            val rebuilt = ActiveOnchainAttemptBackup.from(restored, "regtest", binding)
+            assertEquals(wire.copy(wallet = wire.wallet.copy(sourceIndex = "2")), rebuilt)
+            assertEquals(rebuilt, json.decodeFromString<ActiveOnchainAttemptBackup>(json.encodeToString(rebuilt)))
+        }
+    }
+
+    @Test
     fun `unsigned active preparation cannot restore a permanent wallet guard`() {
         val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt).copy(
             originalInputs = null,
