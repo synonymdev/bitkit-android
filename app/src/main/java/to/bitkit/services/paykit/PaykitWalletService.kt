@@ -8,6 +8,7 @@ import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentMethod
+import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
@@ -703,23 +704,37 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Once `pay` answered that a payment is pending, Paykit asks how it ended only when told to. So while one is open
-    // it is looked up again, soon at first and then less and less often.
+    // it is looked up again, soon at first and then less and less often. Once it ended that goes on until Paykit has
+    // finished it too: Paykit may have stopped waiting for the answer that ended it, or failed to write its outcome.
     private suspend fun lookUpOpenPayments(wallet: NativeWallet) {
         val open = requests.get().openPayments()
         var known = emptySet<String>()
+        var isFinished = true
         var pause = FIRST_LOOKUP_PAUSE
         while (true) {
-            val current = open.first { it.isNotEmpty() }
-            if (!known.containsAll(current)) pause = FIRST_LOOKUP_PAUSE
+            val current = open.first { it.isNotEmpty() || !isFinished }
+            isFinished = false
+            if (current != known) pause = FIRST_LOOKUP_PAUSE
             known = current
-            // A new payment doesn't wait out the long pause of an older one.
-            val hasNew = withTimeoutOrNull(pause) { open.first { !current.containsAll(it) } } != null
+            // A payment that is new or just ended doesn't wait out the long pause of an older one.
+            val hasChanged = withTimeoutOrNull(pause) { open.first { it != current } } != null
             // Payments can't resume before the feed did it first, once the records are listed.
-            if (hasNew || open.value.isEmpty() || resumedWallet !== wallet) continue
+            if (hasChanged || resumedWallet !== wallet) continue
             // Only a wallet shut down fails this.
-            if (runSuspendCatching { resumePayments(wallet) }.isFailure) return
+            runSuspendCatching {
+                isFinished = current.isEmpty() && !hasUnfinishedPayments(wallet)
+                if (!isFinished) resumePayments(wallet)
+            }.onFailure { return }
             pause = (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
         }
+    }
+
+    private suspend fun hasUnfinishedPayments(wallet: NativeWallet): Boolean = runSuspendCatching {
+        wallet.payments().any { it.stage != PaymentStage.FINISHED && it.stage != PaymentStage.ABANDONED }
+    }.getOrElse {
+        if (it is WalletException.Closed) throw it
+        Logger.warn("Failed to read the Paykit payments: '${describe(it)}'", context = TAG)
+        true
     }
 
     private suspend fun readFeed(wallet: NativeWallet) {

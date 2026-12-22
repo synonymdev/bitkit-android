@@ -317,6 +317,61 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a dollar request too small for savings offers spending only, and can't be sent without it`() = test {
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        val sut = createSut()
+        sut.startFromContacts()
+
+        // A cent is 10 sats.
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+
+        assertEquals(listOf(LIGHTNING), sut.uiState.value.availableMethods)
+        assertTrue(sut.uiState.value.canSend)
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a dollar request is held to the dust limit again as it is built`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress()).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
+            PaykitSentRequest(id = "sent", payer = PAYER, sats = 10uL, note = "", createdAtMs = 0),
+        )
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+        // The rate comes only after the screen was last drawn.
+        val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
+        whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
+
+        sut.send()
+        advanceUntilIdle()
+
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture())
+        assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
+        verify(walletRepo, never()).newRequestAddress()
+    }
+
+    @Test
+    fun `a dollar request left without a way to be paid as it is built is not sent`() = test {
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
+        whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
+
+        sut.send()
+        advanceUntilIdle()
+
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
+        assertFalse(sut.uiState.value.isSending)
+        assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
     fun `a request needs at least one way to be paid`() = test {
         val sut = createSut()
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))

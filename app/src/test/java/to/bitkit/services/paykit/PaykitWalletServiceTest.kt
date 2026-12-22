@@ -11,8 +11,10 @@ import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.StorageException
@@ -42,6 +44,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -897,6 +900,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val offline = WalletException.RetryLater(mock<WalletFailure>())
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.resumePayments()).doSuspendableAnswer {
             lookups += testScheduler.currentTime / 1_000
             if (lookups.size == 2) throw offline
@@ -923,6 +927,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         openAttempts.value = emptySet()
         advanceTimeBy(1.hours)
         assertEquals(emptyList(), seen())
+        service.shutdown()
+    }
+
+    @Test
+    fun `a payment that ended is looked up until paykit wrote how it ended`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val paid = PaymentOutcome.Paid("first", "message")
+        val offline = WalletException.RetryLater(mock<WalletFailure>())
+        var stage = PaymentStage.PAYING
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val lookups = mutableListOf<Long>()
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            lookups += testScheduler.currentTime / 1_000
+            when (lookups.size) {
+                1 -> emptyList()
+                // The look-up saves that the payment settled, but after Paykit stopped waiting for its answer.
+                2 -> emptyList<PaymentOutcome>().also { openAttempts.value = emptySet() }
+                3 -> throw offline
+                else -> listOf(paid).also { stage = PaymentStage.FINISHED }
+            }
+        }
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+
+        openAttempts.value = setOf("first")
+        advanceTimeBy(1.hours)
+
+        // As the wallet opened, five seconds after the payment, five after it ended and ten after the failed one.
+        assertEquals(listOf(0L, 3_605, 3_610, 3_620), lookups)
+        verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
         service.shutdown()
     }
 

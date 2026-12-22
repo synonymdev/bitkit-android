@@ -2110,9 +2110,9 @@ class LightningRepo @Inject constructor(
     )
 
     /**
-     * Like [payInvoice], with [onBeforeSend] run again right before the send is submitted, after the last journal
-     * write on either rail, for a check with no side effects such as a payment request's authorization. When it is
-     * false there, nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
+     * Like [payInvoice], with [onBeforeSend] run again where the send is submitted, after the last journal write: on
+     * the node's queue, or right before Spark sends. It is for a check such as a payment request's authorization. When
+     * it is false there, nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
      */
     suspend fun payInvoiceRecheckedAtSubmission(
         bolt11: String,
@@ -2413,8 +2413,26 @@ class LightningRepo @Inject constructor(
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
             cacheStore.addLdkSendHash(key, invoiceExpiresAt(bolt11))
-            // After the hash write, the last step that suspends before the node's queue.
-            if (rechecksBeforeSend && !onBeforeSend()) {
+            // Both run on the node's queue, after any wait behind its other work.
+            val checkAtSubmission = if (rechecksBeforeSend) {
+                onBeforeSend
+            } else {
+                isAuthorizedAtSubmission?.let { suspend { it() } }
+            }
+            val sent = runCatching {
+                if (checkAtSubmission == null) {
+                    lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat)
+                } else {
+                    lightningService.send(
+                        bolt11,
+                        sats,
+                        paymentDeadlineAt,
+                        maxTotalRoutingFeeMsat,
+                        checkAtSubmission,
+                    )
+                }
+            }
+            if (sent.exceptionOrNull()?.isStoppedAtSubmission() == true) {
                 // Nothing was sent, so only this send's record goes: one another send of the invoice made before or
                 // after it, or still has in flight, stays.
                 ldkSendRecordedAt.computeIfPresent(key) { _, at ->
@@ -2430,23 +2448,9 @@ class LightningRepo @Inject constructor(
                 }
                 return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
             }
-            runCatching {
-                if (isAuthorizedAtSubmission == null) {
-                    lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat)
-                } else {
-                    lightningService.send(
-                        bolt11,
-                        sats,
-                        paymentDeadlineAt,
-                        maxTotalRoutingFeeMsat,
-                        isAuthorizedAtSubmission,
-                    )
-                }
-            }
-                .also {
-                    isCounted = false
-                    uncount()
-                }
+            isCounted = false
+            uncount()
+            sent
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
                 .also { syncState() }
         } finally {
@@ -2789,12 +2793,15 @@ class LightningRepo @Inject constructor(
                         requireWalletRestoreComplete()
                         beforeDispatch()
                         requireWalletRestoreComplete()
+                        // Saving and the wait for the node's queue suspend, so the caller is asked once more, last.
+                        recheckBeforeSubmission()
                         dispatchStarted = true
                     }
                 },
             )
         }.getOrElse { error ->
             if (error is OnchainSendNotDispatchedError) {
+                prepared.release()
                 runSuspendCatching {
                     onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
                 }.onFailure { Logger.warn("Failed to clear unsubmitted preparation", it, context = TAG) }

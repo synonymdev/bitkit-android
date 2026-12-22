@@ -17,6 +17,7 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
+import com.synonym.paykit.Receipt
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestConversion
@@ -278,9 +279,13 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
         assertNull(open.refusal)
 
-        for (status in listOf(OneTimeRequestStatus.CANCELLED, OneTimeRequestStatus.PAID)) {
+        val endings = listOf(
+            incoming(id, OneTimeRequestStatus.CANCELLED),
+            incoming(id, OneTimeRequestStatus.PAID),
+            incoming(id, OneTimeRequestStatus.OPEN, receipt = mock()),
+        )
+        for (request in endings) {
             val ended = start()
-            val request = incoming(id, status)
             whenever(wallet.requests()).thenReturn(listOf(request))
             sut.afterReceive(wallet)
             assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, ended.refusal)
@@ -294,12 +299,17 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
     }
 
-    private fun incoming(id: RequestId, status: OneTimeRequestStatus, expiresAtMs: ULong? = null) =
-        mock<OneTimeRequest> {
-            on { this.id } doReturn id
-            on { this.status } doReturn status
-            on { proposalExpiresAtMs } doReturn expiresAtMs
-        }
+    private fun incoming(
+        id: RequestId,
+        status: OneTimeRequestStatus,
+        expiresAtMs: ULong? = null,
+        receipt: Receipt? = null,
+    ) = mock<OneTimeRequest> {
+        on { this.id } doReturn id
+        on { this.status } doReturn status
+        on { this.receipt } doReturn receipt
+        on { proposalExpiresAtMs } doReturn expiresAtMs
+    }
 
     @Test
     fun `a request is never paid with a send of everything`() = runTest {
@@ -1211,6 +1221,28 @@ class PaykitWalletRequestsTest {
 
         sut.afterReceive(wallet)
 
+        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a proof for a request that reads cancelled is credited, gets its receipt and shows paid`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.CANCELLED)),
+            listOf(payee(PayeeStatus.PROOF_RECEIVED)),
+            listOf(payee(PayeeStatus.RECEIPTED)),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
+        whenever(orderPayments.keys(any())).thenReturn(listOf("hash"))
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
+
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        sut.afterReceive(wallet)
+
+        verify(wallet).confirmPayment(RECORD, null)
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
         assertEquals(mapOf("hash" to PaykitReceiptStatus.SENT), receipts.statuses.first())
     }
 

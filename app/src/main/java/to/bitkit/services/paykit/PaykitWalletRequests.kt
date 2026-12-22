@@ -497,7 +497,9 @@ class PaykitWalletRequests internal constructor(
     // Paykit waits only so long for a payment, so what it learns afterwards can still stop one that is being prepared.
     private suspend fun closeEndedRequests(wallet: NativeWallet) {
         if (beingPaid().isEmpty()) return
-        val ended = wallet.requests().filter { it.status in ENDED }.map { PaykitIncomingRequest.key(it.id) }.toSet()
+        // A payment under way here shows as being paid until it ended, so a paid request was paid another way.
+        val ended = wallet.requests().filter { it.status in ENDED || it.receipt != null }
+            .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
         val blocked = wallet.allowList().deny.map { it.toHex() }
         closeRequests { key -> blocked.any(key::startsWith) }
