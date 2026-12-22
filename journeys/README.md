@@ -154,7 +154,7 @@ that drive them are removed here and come back with the PR that brings their flo
 | `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
 | `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
 | `payment-requests/paid-request-receipt.xml`, `hardware-wallet/shop-onchain-proof.xml` | the receipts, proofs and push PR |
-| `payment-requests/` (`absolute-payment-deadline`, `accepted-device-ownership`, `definite-pre-broadcast-retry`, `expiry-toast`, `fixed-price-bitcoin`, `fixed-quoted-confirmation`, `issuer-interoperability`, `payment-deadline-history`, `requested-resolution-failure`, `unpayable-endpoint`), `paykit-clock-changes.md`, `paykit-quoted-usdt.xml`, `send/onchain-single-activity.xml`, `wallet/ordinary-during-paykit-outage.xml` | not assigned yet: each comes back with the v0.2 PR that restores its behaviour, or is retired if v0.2 drops it |
+| `payment-requests/` (`absolute-payment-deadline`, `accepted-device-ownership`, `definite-pre-broadcast-retry`, `fixed-price-bitcoin`, `fixed-quoted-confirmation`, `issuer-interoperability`, `payment-deadline-history`, `requested-resolution-failure`, `unpayable-endpoint`), `paykit-clock-changes.md`, `send/onchain-single-activity.xml`, `wallet/ordinary-during-paykit-outage.xml` | not assigned yet: each comes back with the v0.2 PR that restores its behaviour, or is retired if v0.2 drops it |
 
 ## Cross-platform
 
