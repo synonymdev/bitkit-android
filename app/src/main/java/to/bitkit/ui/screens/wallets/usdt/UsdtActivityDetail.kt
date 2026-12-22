@@ -110,7 +110,9 @@ private fun paykitContactName(transferId: String): String? {
     val listViewModel = activityListViewModel ?: return null
     val usdtContacts by listViewModel.usdtContacts.collectAsStateWithLifecycle()
     val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
-    return usdtContacts[transferId]?.let { contacts.contactFor(it).name }
+    // A payment made is kept by its quote as it is, a received one by its transfer in lower case.
+    val key = usdtContacts[transferId] ?: usdtContacts[transferId.lowercase()]
+    return key?.let { contacts.contactFor(it).name }
 }
 
 @Composable

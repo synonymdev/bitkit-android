@@ -1260,7 +1260,9 @@
     <string name="wallet__note">Poznámka</string>
     <string name="wallet__payment_received">bitcoin přijatý</string>
     <string name="wallet__payment_request_accepted_methods">Přijmout platbu v</string>
+    <string name="wallet__payment_request_after_expiry">Přijato · Po vypršení</string>
     <string name="wallet__payment_request_amount">Částka</string>
+    <string name="wallet__payment_request_before_request">Přijato · Před žádostí</string>
     <string name="wallet__payment_request_choose_recipient">Vybrat příjemce</string>
     <string name="wallet__payment_request_date">Datum</string>
     <string name="wallet__payment_request_dismiss">Odmítnout</string>
@@ -1284,6 +1286,7 @@
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>
     <string name="wallet__payment_request_pay">Zaplatit</string>
     <string name="wallet__payment_request_pay_from">Platit z</string>
+    <string name="wallet__payment_request_payment_verified">Platba ověřena</string>
     <string name="wallet__payment_request_pending">čeká</string>
     <string name="wallet__payment_request_queued_description">Vaše žádost o platbu je ve frontě a bude odeslána automaticky</string>
     <string name="wallet__payment_request_recipient">PŘÍJEMCE</string>
@@ -1310,6 +1313,7 @@
     <string name="wallet__payment_request_status_unavailable">Nedostupné</string>
     <string name="wallet__payment_request_time">Čas</string>
     <string name="wallet__payment_request_unavailable">Žádost o platbu již není k dispozici.</string>
+    <string name="wallet__payment_request_underpaid">Přijato · Nedoplatek</string>
     <string name="wallet__payment_request_waiting">Čeká se na platbu</string>
     <string name="wallet__payment_requests">Žádosti o platbu</string>
     <string name="wallet__payment_requests_earlier">Dříve</string>

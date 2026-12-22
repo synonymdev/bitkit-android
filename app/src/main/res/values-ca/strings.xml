@@ -1256,7 +1256,9 @@
     <string name="wallet__note">Nota</string>
     <string name="wallet__payment_received">Rebut Bitcoin</string>
     <string name="wallet__payment_request_accepted_methods">Acceptar pagament en</string>
+    <string name="wallet__payment_request_after_expiry">Rebut · Després del venciment</string>
     <string name="wallet__payment_request_amount">Import</string>
+    <string name="wallet__payment_request_before_request">Rebut · Abans de la sol·licitud</string>
     <string name="wallet__payment_request_choose_recipient">Triar destinatari</string>
     <string name="wallet__payment_request_date">Data</string>
     <string name="wallet__payment_request_dismiss">Descartar</string>
@@ -1280,6 +1282,7 @@
     <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
     <string name="wallet__payment_request_pay_from">Paga des de</string>
+    <string name="wallet__payment_request_payment_verified">Pagament verificat</string>
     <string name="wallet__payment_request_pending">pendent</string>
     <string name="wallet__payment_request_queued_description">La teva sol·licitud de pagament està a la cua i s\'enviarà automàticament</string>
     <string name="wallet__payment_request_recipient">DESTINATARI</string>
@@ -1306,6 +1309,7 @@
     <string name="wallet__payment_request_status_unavailable">No disponible</string>
     <string name="wallet__payment_request_time">Temps</string>
     <string name="wallet__payment_request_unavailable">La sol·licitud de pagament ja no està disponible.</string>
+    <string name="wallet__payment_request_underpaid">Rebut · Pagament insuficient</string>
     <string name="wallet__payment_request_waiting">Esperant el pagament</string>
     <string name="wallet__payment_requests">Sol·licituds de pagament</string>
     <string name="wallet__payment_requests_earlier">Anteriors</string>

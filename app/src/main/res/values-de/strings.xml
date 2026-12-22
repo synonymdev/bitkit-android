@@ -1153,7 +1153,9 @@
     <string name="wallet__drawer__status">App Status</string>
     <string name="wallet__drawer__support">Support</string>
     <string name="wallet__payment_request_accepted_methods">Zahlung akzeptieren in</string>
+    <string name="wallet__payment_request_after_expiry">Empfangen · Nach Ablauf</string>
     <string name="wallet__payment_request_amount">Betrag</string>
+    <string name="wallet__payment_request_before_request">Empfangen · Vor der Anforderung</string>
     <string name="wallet__payment_request_choose_recipient">Empfänger wählen</string>
     <string name="wallet__payment_request_date">Datum</string>
     <string name="wallet__payment_request_dismiss">Verwerfen</string>
@@ -1177,6 +1179,7 @@
     <string name="wallet__payment_request_paid">Deine Zahlung ist durchgegangen.</string>
     <string name="wallet__payment_request_pay">Bezahlen</string>
     <string name="wallet__payment_request_pay_from">Bezahlen von</string>
+    <string name="wallet__payment_request_payment_verified">Zahlung verifiziert</string>
     <string name="wallet__payment_request_pending">ausstehend</string>
     <string name="wallet__payment_request_queued_description">Deine Zahlungsanforderung ist in der Warteschlange und wird automatisch gesendet</string>
     <string name="wallet__payment_request_recipient">EMPFÄNGER</string>
@@ -1203,6 +1206,7 @@
     <string name="wallet__payment_request_status_unavailable">Nicht verfügbar</string>
     <string name="wallet__payment_request_time">Zeit</string>
     <string name="wallet__payment_request_unavailable">Die Zahlungsanforderung ist nicht mehr verfügbar.</string>
+    <string name="wallet__payment_request_underpaid">Empfangen · Unterbezahlt</string>
     <string name="wallet__payment_request_waiting">Warte auf Zahlung</string>
     <string name="wallet__payment_requests">Zahlungsanforderungen</string>
     <string name="wallet__payment_requests_earlier">Früher</string>

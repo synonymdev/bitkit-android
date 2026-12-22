@@ -17,6 +17,7 @@ class PaykitOrderPaymentsTest {
         private const val INVOICE = "lnbcrt1invoice"
         private const val HASH = "0909"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        private val RECEIVED = PaykitUsdtReceived("0xab:1", 5_000_000uL, 9L)
     }
 
     private val rails = mock<PaykitPaymentRails> { on { paymentHash(INVOICE) } doReturn HASH }
@@ -41,10 +42,11 @@ class PaykitOrderPaymentsTest {
     }
 
     @Test
-    fun `a request's payment is known by its invoice's hash and its address`() {
+    fun `a request's payment is known by its invoice's hash, its address and its usdt transfer`() {
         assertEquals(listOf(HASH, ADDRESS), sut.keys(order))
         assertEquals(listOf(ADDRESS), sut.keys(order.copy(invoice = null)))
-        assertEquals(emptyList(), sut.keys(order.copy(invoice = null, address = null)))
+        val usdt = order.copy(invoice = null, address = null, usdtReceived = RECEIVED)
+        assertEquals(listOf(RECEIVED.transfer), sut.keys(usdt))
     }
 
     @Test
@@ -81,17 +83,22 @@ class PaykitOrderPaymentsTest {
     }
 
     @Test
-    fun `a request its proof paid was paid in usdt when no bitcoin arrived for it`() = runTest {
+    fun `a request its proof paid is searched for once more, unless usdt paid it`() = runTest {
         val paid = order.copy(status = PaykitSentRequest.Status.PAID)
         assertEquals(emptyMap(), sut.find(listOf(order)))
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
 
-        assertEquals(
-            mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.USDT, null)),
-            sut.find(listOf(paid)),
-        )
+        assertEquals(emptyMap(), sut.find(listOf(paid.copy(usdtReceived = RECEIVED))))
+        assertEquals(setOf("id"), sut.find(listOf(paid)).keys)
+    }
 
-        whenever(rails.receivedLightning(any(), any())).thenThrow(PaykitRailUnavailable())
-        assertEquals(emptyMap(), sut.find(listOf(paid)))
+    @Test
+    fun `too little usdt keeps no bitcoin payment from being found`() = runTest {
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+
+        val underpaid = order.copy(status = PaykitSentRequest.Status.PROOF_RECEIVED, usdtReceived = RECEIVED)
+
+        assertEquals(setOf("id"), sut.find(listOf(underpaid)).keys)
     }
 
     @Test

@@ -1261,7 +1261,9 @@
     <string name="wallet__note">Nota</string>
     <string name="wallet__payment_received">Bitcoin Recebido</string>
     <string name="wallet__payment_request_accepted_methods">Aceitar pagamento em</string>
+    <string name="wallet__payment_request_after_expiry">Recebido · Após o vencimento</string>
     <string name="wallet__payment_request_amount">Valor</string>
+    <string name="wallet__payment_request_before_request">Recebido · Antes da solicitação</string>
     <string name="wallet__payment_request_choose_recipient">Escolher Destinatário</string>
     <string name="wallet__payment_request_date">Data</string>
     <string name="wallet__payment_request_dismiss">Dispensar</string>
@@ -1285,6 +1287,7 @@
     <string name="wallet__payment_request_paid">Seu pagamento foi concluído.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
     <string name="wallet__payment_request_pay_from">Pagar com</string>
+    <string name="wallet__payment_request_payment_verified">Pagamento verificado</string>
     <string name="wallet__payment_request_pending">pendente</string>
     <string name="wallet__payment_request_queued_description">Sua solicitação de pagamento está na fila e será enviada automaticamente</string>
     <string name="wallet__payment_request_recipient">DESTINATÁRIO</string>
@@ -1311,6 +1314,7 @@
     <string name="wallet__payment_request_status_unavailable">Indisponível</string>
     <string name="wallet__payment_request_time">Hora</string>
     <string name="wallet__payment_request_unavailable">A solicitação de pagamento não está mais disponível.</string>
+    <string name="wallet__payment_request_underpaid">Recebido · Pago a menor</string>
     <string name="wallet__payment_request_waiting">Aguardando pagamento</string>
     <string name="wallet__payment_requests">Solicitações de Pagamento</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>

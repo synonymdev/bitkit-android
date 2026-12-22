@@ -4,12 +4,12 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
 import to.bitkit.utils.Logger
 
-/** How a sent request was paid, and when all of its amount had arrived; null when only the payer's proof tells. */
-data class PaykitOrderPayment(val rail: PaykitMethodAttempt.Rail, val paidAtMs: Long?)
+/** The bitcoin payment of a sent request: where it arrived, and when all of its amount had. */
+data class PaykitOrderPayment(val rail: PaykitMethodAttempt.Rail, val paidAtMs: Long)
 
 /**
- * Finds the payments of sent requests by the address and invoice only their payer was given, so a payment counts with
- * the payer's proof or without one, as from another wallet or an exchange.
+ * Finds the bitcoin payments of sent requests by the address and invoice only their payer was given, so a payment
+ * counts with the payer's proof or without one, as from another wallet or an exchange.
  */
 class PaykitOrderPayments(
     private val rails: () -> PaykitPaymentRails,
@@ -21,21 +21,23 @@ class PaykitOrderPayments(
         private const val MSATS_PER_SAT = 1000uL
     }
 
+    /** The payments version of the last complete search, and the requests as they were in it. */
     @Volatile
-    private var searchedVersion: Long? = null
+    private var searched: Pair<Long, Set<PaykitSentRequest>>? = null
 
-    /** What a payment of [order] in bitcoin is known by: its invoice's payment hash and its on-chain address. */
-    fun keys(order: PaykitSentRequest): List<String> = listOfNotNull(paymentHash(order), order.address)
+    /** What the payment of [order] is known by: its invoice's payment hash, its address and its USDT transfer. */
+    fun keys(order: PaykitSentRequest): List<String> =
+        listOfNotNull(paymentHash(order), order.address, order.usdtReceived?.transfer)
 
     /** The payments of [orders] that weren't known yet, by order id. */
     suspend fun find(orders: List<PaykitSentRequest>): Map<String, PaykitOrderPayment> {
         val version = paymentsVersion()
-        val isSearched = version == searchedVersion
-        val open = orders.filter { it.paidWith == null && (!isSearched || it.status == PaykitSentRequest.Status.PAID) }
-        val results = open.map { it.id to runSuspendCatching { payment(it) } }
+        val known = searched?.takeIf { it.first == version }?.second.orEmpty()
+        val results = orders.filter { it.paidWith == null && !it.isPaidInUsdt && it !in known }
+            .map { it.id to runSuspendCatching { payment(it) } }
         val errors = results.mapNotNull { (_, result) -> result.exceptionOrNull() }
         if (errors.isEmpty()) {
-            searchedVersion = version
+            searched = version to orders.toSet()
         } else {
             Logger.warn("Failed to look for payments of '${errors.size}' sent requests", errors.first(), context = TAG)
         }
@@ -48,9 +50,7 @@ class PaykitOrderPayments(
         lightning.getOrNull()?.let { return PaykitOrderPayment(PaykitMethodAttempt.Rail.LIGHTNING, it) }
         receivedOnchain(order)?.let { return PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, it) }
         lightning.getOrThrow()
-        // Paid by its proof, and with no bitcoin of this wallet.
-        return PaykitOrderPayment(PaykitMethodAttempt.Rail.USDT, paidAtMs = null)
-            .takeIf { order.status == PaykitSentRequest.Status.PAID }
+        return null
     }
 
     private suspend fun receivedLightning(order: PaykitSentRequest): Long? {

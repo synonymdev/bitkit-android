@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import kotlin.time.Duration.Companion.hours
 
 /** A one-time request a contact sent this identity, as Paykit holds it. */
 data class PaykitIncomingRequest(
@@ -174,13 +175,27 @@ data class PaykitSentRequest(
     val usdCents: ULong? = null,
     /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
     val msgId: String? = null,
-    /** Where its payment arrived, null while none is known. */
+    /** Where its bitcoin payment arrived, null while none is known. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** When all of a bitcoin payment had arrived: its block's time, or when it settled over Lightning. */
     val paidAtMs: Long? = null,
+    /** The USDT units asked for at the request's own rate, null when it accepts no USDT. */
+    val usdtUnits: ULong? = null,
+    /** The payer's attempt that the payment proof names, null while there is no proof. */
+    val attemptId: String? = null,
+    /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
+    val usdtReceived: PaykitUsdtReceived? = null,
 ) {
+    companion object {
+        /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
+        private val DOLLAR_PAYMENT_GRACE = 24.hours
+    }
+
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }
+
+    /** What a USDT transfer for a request is to it: only a [VERIFIED] one pays it. */
+    enum class UsdtResult { BEFORE_REQUEST, UNDERPAID, AFTER_EXPIRY, VERIFIED }
 
     /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
     val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
@@ -188,6 +203,29 @@ data class PaykitSentRequest(
     /** The amount as it was asked for. */
     val amount: PaykitAmount
         get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
+
+    /**
+     * By when a payment must have arrived. A request in bitcoin has no such time: Paykit credits no payment after it,
+     * and an on-chain one is dated by its block.
+     */
+    val paymentDeadlineMs: Long?
+        get() = expiresAtMs?.takeIf { usdCents != null }?.let { it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds }
+
+    /** Whether its proof, and no bitcoin, paid it. */
+    val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
+
+    /** What [usdtReceived] is to this request, null when none arrived. */
+    val usdtResult: UsdtResult?
+        get() {
+            val received = usdtReceived ?: return null
+            val tolerance = PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs.toLong()
+            return when {
+                received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
+                usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
+                paymentDeadlineMs?.let { received.receivedAtMs > it } == true -> UsdtResult.AFTER_EXPIRY
+                else -> UsdtResult.VERIFIED
+            }
+        }
 }
 
 /** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */

@@ -36,6 +36,8 @@ data class PaymentRequestItem(
     val isPaid: Boolean = false,
     /** The status shown with the amount, in place of its value in the other currency. */
     @StringRes val amountStatusRes: Int? = null,
+    /** The USDT units that arrived for it, shown after that status. */
+    val receivedUsdtUnits: ULong? = null,
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** The received request behind it, for the user to pay or dismiss; null when neither is offered. */
     val payable: PaykitIncomingRequest? = null,
@@ -78,6 +80,7 @@ data class PaymentRequestItem(
         fun from(request: PaykitSentRequest, nowMs: Long): PaymentRequestItem {
             val isActive = PaymentRequestDisplay.isActive(request, nowMs)
             val isUnconfirmed = request.status == PaykitSentRequest.Status.PROOF_RECEIVED
+            val usdtResult = request.usdtResult.takeIf { request.paidWith == null }
             return PaymentRequestItem(
                 key = request.id,
                 tagId = request.id,
@@ -89,9 +92,19 @@ data class PaymentRequestItem(
                 statusRes = PaymentRequestDisplay.statusRes(request, nowMs),
                 isActive = isActive,
                 isPaid = isUnconfirmed || request.status == PaykitSentRequest.Status.PAID,
-                amountStatusRes = R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
-                paidWith = request.paidWith,
+                amountStatusRes = usdtResult?.let(::usdtStatusRes)
+                    ?: R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
+                receivedUsdtUnits = request.usdtReceived?.units?.takeIf { usdtResult != null },
+                paidWith = request.paidWith ?: PaykitMethodAttempt.Rail.USDT.takeIf { usdtResult != null },
             )
+        }
+
+        @StringRes
+        private fun usdtStatusRes(result: PaykitSentRequest.UsdtResult): Int = when (result) {
+            PaykitSentRequest.UsdtResult.BEFORE_REQUEST -> R.string.wallet__payment_request_before_request
+            PaykitSentRequest.UsdtResult.UNDERPAID -> R.string.wallet__payment_request_underpaid
+            PaykitSentRequest.UsdtResult.AFTER_EXPIRY -> R.string.wallet__payment_request_after_expiry
+            PaykitSentRequest.UsdtResult.VERIFIED -> R.string.wallet__payment_request_payment_verified
         }
     }
 

@@ -658,6 +658,10 @@ class PaykitWalletService @Inject constructor(
         journal = requests.get().journal,
         scope = scope,
         isUsdtEnabled = requests.get().isUsdtEnabled,
+        onUsdtReceived = { attemptId, received ->
+            requests.get().onUsdtReceived(attemptId, received)
+                ?.let { payer -> usdtContacts.get().set(received.transfer, payer) }
+        },
     )
 
     private fun host(method: PaymentMethod) = WalletHost(

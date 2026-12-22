@@ -898,6 +898,58 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the usdt a proof names is kept with its request, once, and tells who paid`() = runTest {
+        val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)
+        orders.save(listOf(sent, sent.copy(id = "other", requestHash = "ff", attemptId = "a2")))
+        val received = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            assertEquals(PAYER, sut.onUsdtReceived("a1", received))
+            null
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(listOf(received, null), orders.load().map { it.usdtReceived })
+        assertEquals(PaykitSentRequest.Status.PROOF_RECEIVED, orders.load().first().status)
+        assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, orders.load().first().usdtResult)
+
+        assertEquals(PAYER, sut.onUsdtReceived("a2", received))
+        assertNull(orders.load().last().usdtReceived)
+        assertNull(sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2")))
+    }
+
+    @Test
+    fun `usdt counts only in full, and within the time its request allows`() {
+        val day = 24 * 60 * 60 * 1_000L
+        val request = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 10 * day,
+            expiresAtMs = 11 * day,
+            usdCents = 500uL,
+            usdtUnits = 5_000_000uL,
+        )
+        fun result(units: ULong, atMs: Long, of: PaykitSentRequest = request) =
+            of.copy(usdtReceived = PaykitUsdtReceived("0xab:1", units, atMs)).usdtResult
+
+        assertNull(request.usdtResult)
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 12 * day))
+        assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day))
+        assertEquals(PaykitSentRequest.UsdtResult.AFTER_EXPIRY, result(5_000_000uL, 12 * day + 1))
+        assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day + 1))
+        // A time is taken to be up to two hours off, as the payment method tells Paykit.
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 10 * day - 2 * 60 * 60 * 1_000L))
+        assertEquals(PaykitSentRequest.UsdtResult.BEFORE_REQUEST, result(1uL, 9 * day))
+        assertEquals(
+            PaykitSentRequest.UsdtResult.VERIFIED,
+            result(5_000_000uL, 99 * day, of = request.copy(usdCents = null)),
+        )
+    }
+
+    @Test
     fun `a proof that credits nothing yet leaves no receipt`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)))
@@ -1274,13 +1326,13 @@ class PaykitWalletRequestsTest {
         paidAtMs = paidAtMs,
     )
 
-    private fun payee(status: PayeeStatus, label: String? = null) = PayeeRequest(
+    private fun payee(status: PayeeStatus, label: String? = null, attemptId: String? = null) = PayeeRequest(
         record = RECORD,
         payer = PAYER_BYTES,
         requestHash = HASH,
         amount = PaykitBitcoin.amount(1uL),
         label = label,
-        attemptId = null,
+        attemptId = attemptId,
         status = status,
         divergent = false,
         recurring = false,

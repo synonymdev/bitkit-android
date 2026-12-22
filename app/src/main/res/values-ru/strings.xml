@@ -1273,7 +1273,9 @@
     <string name="wallet__note">Заметка</string>
     <string name="wallet__payment_received">Получен Биткоин</string>
     <string name="wallet__payment_request_accepted_methods">Принимать оплату в</string>
+    <string name="wallet__payment_request_after_expiry">Получено · После истечения</string>
     <string name="wallet__payment_request_amount">Сумма</string>
+    <string name="wallet__payment_request_before_request">Получено · До запроса</string>
     <string name="wallet__payment_request_choose_recipient">Выберите Получателя</string>
     <string name="wallet__payment_request_date">Дата</string>
     <string name="wallet__payment_request_dismiss">Отклонить</string>
@@ -1297,6 +1299,7 @@
     <string name="wallet__payment_request_paid">Ваш платёж прошёл.</string>
     <string name="wallet__payment_request_pay">Оплатить</string>
     <string name="wallet__payment_request_pay_from">Оплатить с</string>
+    <string name="wallet__payment_request_payment_verified">Платёж подтверждён</string>
     <string name="wallet__payment_request_pending">в ожидании</string>
     <string name="wallet__payment_request_queued_description">Ваш запрос на оплату в очереди и будет отправлен автоматически</string>
     <string name="wallet__payment_request_recipient">ПОЛУЧАТЕЛЬ</string>
@@ -1323,6 +1326,7 @@
     <string name="wallet__payment_request_status_unavailable">Недоступен</string>
     <string name="wallet__payment_request_time">Время</string>
     <string name="wallet__payment_request_unavailable">Запрос на оплату больше недоступен.</string>
+    <string name="wallet__payment_request_underpaid">Получено · Недоплата</string>
     <string name="wallet__payment_request_waiting">Ожидание платежа</string>
     <string name="wallet__payment_requests">Запросы на Оплату</string>
     <string name="wallet__payment_requests_earlier">Ранее</string>

@@ -165,12 +165,15 @@ data class PaykitRequestPrice(val amount: PaykitAmount, val rates: List<Conversi
     }
 
     /** The sats it comes to, null when it accepts no bitcoin. */
-    val sats: ULong?
-        get() = when (amount.asset) {
-            PaykitAsset.BTC -> amount.atomic
-            else -> rates.firstOrNull { it.asset == PaykitAsset.BTC.code }
-                ?.let { amount.quotedTo(PaykitAsset.BTC, it.value).atomic }
-        }
+    val sats: ULong? get() = amountIn(PaykitAsset.BTC)
+
+    /** The USDT units it comes to, null when it accepts no USDT. */
+    val usdtUnits: ULong? get() = amountIn(PaykitAsset.USDT)
+
+    private fun amountIn(asset: PaykitAsset): ULong? {
+        if (amount.asset == asset) return amount.atomic
+        return rates.firstOrNull { it.asset == asset.code }?.let { amount.quotedTo(asset, it.value).atomic }
+    }
 }
 
 /** By when a request must be paid: at a time of its own, or so long after its billing period began. */

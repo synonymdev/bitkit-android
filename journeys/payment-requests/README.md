@@ -41,6 +41,8 @@ in the foreground unless a step says otherwise.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
   Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request paid without a
   payment proof has no receipt.
+- USDT that arrived for a sent request is shown under the request's amount in the list, as Payment verified,
+  Received · Underpaid, Received · After expiry or Received · Before request, with the exact amount.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay; it and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). Otherwise the picker is hidden and Contact Detail shows Request in Pay's place.
 
@@ -70,6 +72,8 @@ request's status.
 
 `paid-request-receipt.xml` checks the receipt line, also for a payment that arrived while the
 requester's app was closed.
+
+`usdt-request-status.xml` checks how the list names USDT that arrived for a dollar request.
 
 `paid-outside-paykit.xml` checks that a request paid without a payment proof reads paid and is closed at the payer.
 

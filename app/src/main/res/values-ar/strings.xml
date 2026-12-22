@@ -1240,7 +1240,9 @@
     <string name="wallet__note">ملاحظة</string>
     <string name="wallet__payment_received">تم استلام Bitcoin</string>
     <string name="wallet__payment_request_accepted_methods">قبول الدفع بـ</string>
+    <string name="wallet__payment_request_after_expiry">مستلم · بعد انتهاء الصلاحية</string>
     <string name="wallet__payment_request_amount">المبلغ</string>
+    <string name="wallet__payment_request_before_request">مستلم · قبل الطلب</string>
     <string name="wallet__payment_request_choose_recipient">اختر المستلم</string>
     <string name="wallet__payment_request_date">التاريخ</string>
     <string name="wallet__payment_request_dismiss">تجاهل</string>
@@ -1264,6 +1266,7 @@
     <string name="wallet__payment_request_paid">اكتملت دفعتك.</string>
     <string name="wallet__payment_request_pay">دفع</string>
     <string name="wallet__payment_request_pay_from">الدفع من</string>
+    <string name="wallet__payment_request_payment_verified">تم التحقق من الدفع</string>
     <string name="wallet__payment_request_pending">معلق</string>
     <string name="wallet__payment_request_queued_description">طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا</string>
     <string name="wallet__payment_request_recipient">المستلم</string>
@@ -1290,6 +1293,7 @@
     <string name="wallet__payment_request_status_unavailable">غير متاح</string>
     <string name="wallet__payment_request_time">الوقت</string>
     <string name="wallet__payment_request_unavailable">لم يعد طلب الدفع متاحًا.</string>
+    <string name="wallet__payment_request_underpaid">مستلم · دفع ناقص</string>
     <string name="wallet__payment_request_waiting">في انتظار الدفع</string>
     <string name="wallet__payment_requests">طلبات الدفع</string>
     <string name="wallet__payment_requests_earlier">سابقًا</string>

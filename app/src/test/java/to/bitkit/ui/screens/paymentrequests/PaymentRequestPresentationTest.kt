@@ -5,7 +5,9 @@ import com.synonym.paykit.RequestId
 import org.junit.Test
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitUsdtReceived
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
@@ -103,6 +105,30 @@ class PaymentRequestPresentationTest {
         assertNull(expired.amountStatusRes)
         assertFalse(expired.isActive)
         assertEquals(R.string.wallet__payment_request_status_expired, expired.statusRes)
+    }
+
+    @Test
+    fun `usdt that arrived for a sent request says how it counts and how much it was`() {
+        val request = sent(PaykitSentRequest.Status.PROOF_RECEIVED).copy(usdtUnits = 5_000_000uL)
+        fun item(units: ULong, receivedAtMs: Long = ms(NOW)) = PaymentRequestItem.from(
+            request.copy(usdtReceived = PaykitUsdtReceived("0xab:1", units, receivedAtMs)),
+            ms(NOW),
+        )
+
+        val paid = item(5_000_000uL)
+        assertEquals(R.string.wallet__payment_request_payment_verified, paid.amountStatusRes)
+        assertEquals(5_000_000uL, paid.receivedUsdtUnits)
+        assertEquals(PaykitMethodAttempt.Rail.USDT, paid.paidWith)
+        assertEquals(R.string.wallet__payment_request_underpaid, item(1uL).amountStatusRes)
+        assertEquals(R.string.wallet__payment_request_before_request, item(1uL, receivedAtMs = 0L).amountStatusRes)
+        assertNull(PaymentRequestItem.from(request, ms(NOW)).receivedUsdtUnits)
+
+        val paidInBitcoin = request.copy(
+            status = PaykitSentRequest.Status.PAID,
+            paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
+            usdtReceived = PaykitUsdtReceived("0xab:1", 1uL, ms(NOW)),
+        )
+        assertNull(PaymentRequestItem.from(paidInBitcoin, ms(NOW)).amountStatusRes)
     }
 
     @Test

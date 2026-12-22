@@ -67,6 +67,7 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
@@ -363,6 +364,13 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
+private fun paymentRequestAmountStatus(request: PaymentRequestItem): String? {
+    val status = request.amountStatusRes?.let { stringResource(it) } ?: return null
+    val units = request.receivedUsdtUnits ?: return status
+    return "$status · ${usdtExactAmount(units)} USDT"
+}
+
 /** [amountStatus] takes the place of the amount's value in the other currency. */
 @Composable
 internal fun PaymentRequestCard(
@@ -370,7 +378,7 @@ internal fun PaymentRequestCard(
     contact: PubkyProfile,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    amountStatus: String? = request.amountStatusRes?.let { stringResource(it) },
+    amountStatus: String? = paymentRequestAmountStatus(request),
     onClick: (() -> Unit)? = null,
     onPay: (PaykitIncomingRequest) -> Unit = {},
     onDismiss: (PaykitIncomingRequest) -> Unit = {},

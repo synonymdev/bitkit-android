@@ -1257,7 +1257,9 @@
     <string name="wallet__note">Notitie</string>
     <string name="wallet__payment_received">Bitcoin ontvangen</string>
     <string name="wallet__payment_request_accepted_methods">Betaling accepteren in</string>
+    <string name="wallet__payment_request_after_expiry">Ontvangen · Na vervaldatum</string>
     <string name="wallet__payment_request_amount">Bedrag</string>
+    <string name="wallet__payment_request_before_request">Ontvangen · Vóór het verzoek</string>
     <string name="wallet__payment_request_choose_recipient">Ontvanger kiezen</string>
     <string name="wallet__payment_request_date">Datum</string>
     <string name="wallet__payment_request_dismiss">Negeren</string>
@@ -1281,6 +1283,7 @@
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>
     <string name="wallet__payment_request_pay">Betalen</string>
     <string name="wallet__payment_request_pay_from">Betalen vanaf</string>
+    <string name="wallet__payment_request_payment_verified">Betaling geverifieerd</string>
     <string name="wallet__payment_request_pending">in behandeling</string>
     <string name="wallet__payment_request_queued_description">Uw betaalverzoek staat in de wachtrij en wordt automatisch verzonden</string>
     <string name="wallet__payment_request_recipient">ONTVANGER</string>
@@ -1307,6 +1310,7 @@
     <string name="wallet__payment_request_status_unavailable">Niet beschikbaar</string>
     <string name="wallet__payment_request_time">Tijd</string>
     <string name="wallet__payment_request_unavailable">Het betaalverzoek is niet meer beschikbaar.</string>
+    <string name="wallet__payment_request_underpaid">Ontvangen · Onderbetaald</string>
     <string name="wallet__payment_request_waiting">Wachten op betaling</string>
     <string name="wallet__payment_requests">Betaalverzoeken</string>
     <string name="wallet__payment_requests_earlier">Eerder</string>

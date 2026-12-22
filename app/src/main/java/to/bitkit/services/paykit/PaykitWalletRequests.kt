@@ -95,9 +95,6 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
 
-        /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
-        private val DOLLAR_PAYMENT_GRACE = 24.hours
-
         /** How long the payer's proof may take once the money is here, before the request is closed without it. */
         private val PROOF_WAIT = 1.hours
 
@@ -446,6 +443,7 @@ class PaykitWalletRequests internal constructor(
             invoice = endpoints.firstOrNull { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }?.payload,
             address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
             usdCents = price.amount.atomic.takeIf { price.amount.asset == PaykitAsset.USD },
+            usdtUnits = price.usdtUnits,
         )
         send(order, price.rates, endpoints)
     }
@@ -470,9 +468,7 @@ class PaykitWalletRequests internal constructor(
             destination = RequestDestination.Endpoints(endpoints),
             paymentReference = PaykitPaymentReference.of(order.note, order.id),
             proposalExpiresAtMs = order.expiresAtMs?.toULong(),
-            // Bitcoin has none: Paykit credits no payment after it, and an on-chain one is dated by its block.
-            paymentDeadlineMs = order.expiresAtMs?.takeIf { order.usdCents != null }
-                ?.let { (it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds).toULong() },
+            paymentDeadlineMs = order.paymentDeadlineMs?.toULong(),
             acceptedEndpointIdentifiers = null,
             conversion = rates.takeIf { it.isNotEmpty() }?.let { RequestConversion.Fixed(it) },
             recurrence = null,
@@ -641,10 +637,33 @@ class PaykitWalletRequests internal constructor(
                 } else {
                     status(record.status, order.status)
                 }
-                val followed = order.copy(record = record.record.toHex(), status = status)
+                val followed = order.copy(
+                    record = record.record.toHex(),
+                    status = status,
+                    attemptId = record.attemptId ?: order.attemptId,
+                )
                 updated.toMutableList().apply { set(index, followed) }
             }
         }
+    }
+
+    /**
+     * Keeps the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checked the proof.
+     * Returns the payer of the request it was sent for, null when it was sent for none of this wallet's.
+     */
+    fun onUsdtReceived(attemptId: String, received: PaykitUsdtReceived): String? {
+        val wallet = wallet() ?: return null
+        var payer: String? = null
+        val isChanged = mutateOrders(wallet) { orders ->
+            // One transfer is for one request, whatever other proofs name it.
+            val order = orders.firstOrNull { it.usdtReceived?.transfer == received.transfer }
+                ?: orders.firstOrNull { it.attemptId == attemptId }
+                ?: return@mutateOrders orders
+            payer = order.payer
+            orders.map { if (it.id == order.id) it.copy(usdtReceived = received) else it }
+        }
+        if (isChanged) notifyChanged()
+        return payer
     }
 
     // The payment is credited and its receipt sent already, so a file that can't be written loses only the line.

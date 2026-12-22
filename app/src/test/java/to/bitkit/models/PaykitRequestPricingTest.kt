@@ -310,6 +310,7 @@ class PaykitRequestPricingTest {
 
         assertEquals(PaykitRequestPrice(requested), PaykitRequestPrice.at(requested, bitcoinOnly, null, now))
         assertEquals(25_000uL, PaykitRequestPrice(requested).sats)
+        assertNull(PaykitRequestPrice(requested).usdtUnits)
         assertFailsWith<PaykitAmountError.RateUnavailable> {
             PaykitRequestPrice.at(requested, bitcoinOnly + MethodId.UsdtArbitrum.rawValue, null, now)
         }
@@ -319,6 +320,9 @@ class PaykitRequestPricingTest {
     fun `a dollar request paid only in USDT comes to no sats`() {
         val requested = PaykitAmount(PaykitAsset.USD, 100uL)
 
-        assertNull(PaykitRequestPrice.at(requested, listOf(MethodId.UsdtArbitrum.rawValue), null, now).sats)
+        val sut = PaykitRequestPrice.at(requested, listOf(MethodId.UsdtArbitrum.rawValue), null, now)
+
+        assertNull(sut.sats)
+        assertEquals(1_000_000uL, sut.usdtUnits)
     }
 }

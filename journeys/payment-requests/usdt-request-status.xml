@@ -1,0 +1,11 @@
+<journey name="Payment Request USDT Status">
+  <description>
+    Verifies what the requester's Payment Requests list says about USDT that arrived for a dollar request: how it counts, and the exact amount. Uses the requester's Bitkit from README.md with USDT enabled, the local USDT fixture, and a Paykit client as the payer that can pay less than a request asks for and send its payment proof all the same. Local test funds only.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a Payment Request for 10 USD that accepts only USDT, with an expiry of a day or longer</action>
+    <action>On the payer, pay it in full, then verify the requester's list (testTag "PaymentRequestsScreen") shows the request with the USDT icon, signed with "+", and "Payment verified · 10.00 USDT" under its amount</action>
+    <action>On the requester, open Activity and verify the received USDT row names the payer and shows "Receipt sent" (testTag "PaykitReceiptStatus") after its date</action>
+    <action>Send the payer another request for 10 USD, pay 4 USDT for it with a payment proof, and verify the requester's list shows "Received · Underpaid · 4.00 USDT" under that request's amount and its received USDT row in Activity shows no receipt line</action>
+  </actions>
+</journey>

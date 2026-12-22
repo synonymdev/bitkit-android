@@ -1244,7 +1244,9 @@
     <string name="wallet__note">Σημείωση</string>
     <string name="wallet__payment_received">Ελήφθησαν Bitcoin</string>
     <string name="wallet__payment_request_accepted_methods">Αποδοχή πληρωμής σε</string>
+    <string name="wallet__payment_request_after_expiry">Ελήφθη · Μετά τη λήξη</string>
     <string name="wallet__payment_request_amount">Ποσό</string>
+    <string name="wallet__payment_request_before_request">Ελήφθη · Πριν από το αίτημα</string>
     <string name="wallet__payment_request_choose_recipient">Επιλογή παραλήπτη</string>
     <string name="wallet__payment_request_date">Ημερομηνία</string>
     <string name="wallet__payment_request_dismiss">Απόρριψη</string>
@@ -1268,6 +1270,7 @@
     <string name="wallet__payment_request_paid">Η πληρωμή σας ολοκληρώθηκε.</string>
     <string name="wallet__payment_request_pay">Πληρωμή</string>
     <string name="wallet__payment_request_pay_from">Πληρωμή από</string>
+    <string name="wallet__payment_request_payment_verified">Η πληρωμή επαληθεύτηκε</string>
     <string name="wallet__payment_request_pending">σε εκκρεμότητα</string>
     <string name="wallet__payment_request_queued_description">Το αίτημα πληρωμής σου είναι σε αναμονή και θα σταλεί αυτόματα</string>
     <string name="wallet__payment_request_recipient">ΠΑΡΑΛΗΠΤΗΣ</string>
@@ -1294,6 +1297,7 @@
     <string name="wallet__payment_request_status_unavailable">Μη διαθέσιμο</string>
     <string name="wallet__payment_request_time">Ώρα</string>
     <string name="wallet__payment_request_unavailable">Το αίτημα πληρωμής δεν είναι πλέον διαθέσιμο.</string>
+    <string name="wallet__payment_request_underpaid">Ελήφθη · Ελλιπής πληρωμή</string>
     <string name="wallet__payment_request_waiting">Αναμονή πληρωμής</string>
     <string name="wallet__payment_requests">Αιτήματα πληρωμής</string>
     <string name="wallet__payment_requests_earlier">Νωρίτερα</string>

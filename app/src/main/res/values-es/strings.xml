@@ -1150,7 +1150,9 @@
     <string name="wallet__drawer__support">Soporte</string>
     <string name="wallet__drawer__wallet">Monedero</string>
     <string name="wallet__payment_request_accepted_methods">Aceptar pago en</string>
+    <string name="wallet__payment_request_after_expiry">Recibido · Tras caducar</string>
     <string name="wallet__payment_request_amount">Cantidad</string>
+    <string name="wallet__payment_request_before_request">Recibido · Antes de la solicitud</string>
     <string name="wallet__payment_request_choose_recipient">Elegir destinatario</string>
     <string name="wallet__payment_request_date">Fecha</string>
     <string name="wallet__payment_request_dismiss">Descartar</string>
@@ -1174,6 +1176,7 @@
     <string name="wallet__payment_request_paid">Tu pago se ha completado.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
     <string name="wallet__payment_request_pay_from">Pagar desde</string>
+    <string name="wallet__payment_request_payment_verified">Pago verificado</string>
     <string name="wallet__payment_request_pending">pendiente</string>
     <string name="wallet__payment_request_queued_description">Su solicitud de pago está en cola y se enviará automáticamente</string>
     <string name="wallet__payment_request_recipient">DESTINATARIO</string>
@@ -1200,6 +1203,7 @@
     <string name="wallet__payment_request_status_unavailable">No disponible</string>
     <string name="wallet__payment_request_time">Hora</string>
     <string name="wallet__payment_request_unavailable">La solicitud de pago ya no está disponible.</string>
+    <string name="wallet__payment_request_underpaid">Recibido · Pago insuficiente</string>
     <string name="wallet__payment_request_waiting">Esperando el pago</string>
     <string name="wallet__payment_requests">Solicitudes de pago</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>
