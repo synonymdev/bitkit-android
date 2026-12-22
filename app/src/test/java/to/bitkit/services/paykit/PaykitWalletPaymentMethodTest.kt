@@ -936,21 +936,28 @@ class PaykitWalletPaymentMethodTest {
     fun `an on-chain payment sends the reviewed plan and proves its txid`() = runTest {
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
 
-        val outcome = sut.pay(payment(onchain, ADDRESS, reference = "Lunch"))
+        val outcome = sut.pay(payment(onchain, ADDRESS))
 
         assertIs<MethodOutcome.Paid>(outcome)
         assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, TXID).json, outcome.proofJson)
         assertEquals(Triple(ADDRESS, 1_000uL, 7u), rails.onchainSent)
-        assertEquals("Lunch", rails.onchainNote)
     }
 
     @Test
-    fun `a generated payment reference reaches the on-chain send as no note`() = runTest {
-        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+    fun `an on-chain send carries the note of its request, not the payment reference`() = runTest {
+        val requests = listOf(
+            PaykitReviewedRequest("request", expiresAtMs = null, note = "Lunch") to "Lunch",
+            PaykitReviewedRequest("request", expiresAtMs = null) to "",
+            null to "",
+        )
+        for ((index, case) in requests.withIndex()) {
+            val (request, note) = case
+            rails.plan = savingsPlan().copy(request = request)
 
-        sut.pay(payment(onchain, ADDRESS, reference = "bitkit-0a1b2c3d"))
+            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = "0a1b2c3d"))
 
-        assertEquals("", rails.onchainNote)
+            assertEquals(note, rails.onchainNote)
+        }
     }
 
     @Test

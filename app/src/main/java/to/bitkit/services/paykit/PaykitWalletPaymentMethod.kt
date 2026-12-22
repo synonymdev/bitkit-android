@@ -216,6 +216,8 @@ class PaykitReviewedRequest(
     val key: String,
     private val expiresAtMs: Long?,
     private val clock: Clock = Clock.System,
+    /** What it is for, as [PaykitIncomingRequest.note] says it: the note its payment's activity gets. */
+    val note: String = "",
 ) {
     @Volatile
     private var isClosed = false
@@ -577,12 +579,7 @@ class PaykitWalletPaymentMethod(
 
                 plan.coins?.isEmpty() == true -> markFailed(attempt, "no coins picked")
                 rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats, plan)
-                else -> payOnchain(
-                    attempt = attempt,
-                    msats = msats,
-                    note = PaykitPaymentReference.note(payment.paymentReference.orEmpty()),
-                    plan = plan,
-                )
+                else -> payOnchain(attempt, msats, plan)
             }
         }
     }
@@ -667,7 +664,6 @@ class PaykitWalletPaymentMethod(
     private suspend fun payOnchain(
         attempt: PaykitMethodAttempt,
         msats: ULong,
-        note: String,
         plan: PaykitPaymentPlan,
     ): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
@@ -700,7 +696,7 @@ class PaykitWalletPaymentMethod(
                 viaSpending = attempt.viaSpending,
                 maxFeeSats = if (attempt.viaSpending) attempt.spendingFeeCapSats else attempt.savingsFeeCapSats,
                 attemptId = attempt.attemptId,
-                note = note,
+                note = plan.request?.note.orEmpty(),
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
                 payee = plan.payee,
                 swapProvider = attempt.swapProvider,
