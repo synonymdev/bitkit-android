@@ -57,6 +57,13 @@ class PaymentPendingException(val paymentHash: String) : AppError("Payment pendi
 sealed interface PendingPaymentResolution {
     val paymentHash: String
 
+    /** The variant's name for logs, which R8 would rename if read from the class. */
+    val logName: String
+        get() = when (this) {
+            is Success -> "Success"
+            is Failure -> "Failure"
+        }
+
     data class Success(
         override val paymentHash: String,
         val amountWithFeeSats: Long? = null,

@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.TransactionDetails
 import com.synonym.bitkitcore.TxOutput
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -34,6 +35,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -618,6 +620,35 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeBackup raises ceilings and adds exclusions while keeping assignments`() = test {
+        val assignment = PrivatePaykitStoredAssignmentData(
+            addressType = "nativeSegwit",
+            receiveIndex = 1,
+            address = PRIVATE_ADDRESS,
+        )
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+            contactAssignments = mapOf(CONTACT_KEY to assignment),
+            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
+        )
+
+        assertTrue(sut.mergeBackup(mapOf("nativeSegwit" to 4, "taproot" to 2), setOf("old")).getOrThrow())
+
+        assertEquals(
+            PrivatePaykitReservationData(
+                reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+                contactAssignments = mapOf(CONTACT_KEY to assignment),
+                quarantinedPublicAddresses = setOf("old"),
+                restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6, "nativeSegwit" to 4),
+            ),
+            reservationData.value,
+        )
+        val version = sut.backupStateVersion.value
+        assertFalse(sut.mergeBackup(mapOf("nativeSegwit" to 1), setOf("old")).getOrThrow())
+        assertEquals(version, sut.backupStateVersion.value)
+    }
+
+    @Test
     fun `nextReusableReceiveAddress skips restored private receive indexes`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 2),
@@ -650,6 +681,38 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an issued receive address a ceiling raised later covers is unavailable`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address3", index = 3)),
+        )
+        assertEquals("address3", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertFalse(sut.isUnavailableForReusableReceive("address3"))
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 3), emptySet()).getOrThrow()
+
+        assertTrue(sut.isUnavailableForReusableReceive("address3"))
+        verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a merged ceiling below this device's own reservation still covers the issued receive address`() = test {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address12", index = 12)),
+            Result.success(AddressDerivationInfo(address = "address13", index = 13)),
+        )
+        assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertEquals("address13", sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet()).getOrThrow()
+
+        assertTrue(
+            sut.isUnavailableForReusableReceive("address12"),
+            "Receive still offers index 12, which the other device reserved for a contact",
+        )
+    }
+
+    @Test
     fun `isUnavailableForReusableReceive does not scan restored private receive ceilings by address`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 505),
@@ -659,6 +722,19 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertFalse(result)
         verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `unreadable reservation ledger withholds receive addresses and backup ceilings`() = test {
+        reservationData.value = PrivatePaykitReservationData(receiptSourceReadable = false)
+
+        assertTrue(runCatching { sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS) }.isFailure)
+        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+        assertTrue(sut.nextReusableReceiveAddress(AddressType.P2WPKH).isFailure)
+        assertTrue(sut.backupSnapshot().isFailure)
+        assertTrue(runCatching { sut.quarantinedPublicAddressesSnapshot() }.isFailure)
+        verify(lightningRepo, never()).newAddressInfoForType(any())
+        verify(reservationStore, never()).update(any())
     }
 
     @Test
@@ -825,5 +901,38 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertNull(sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
         assertEquals(savedContactKey, sut.contactPublicKeyForReservedAddress(savedPrivateAddress))
+    }
+
+    @Test
+    fun `failed reservation persistence cannot expose the unacknowledged address on retry`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+        )
+        whenever(reservationStore.update(any())).doSuspendableAnswer { throw IOException("Reservation write refused") }
+        whenever(coreService.isAddressUsed(PRIVATE_ADDRESS)).thenReturn(false)
+        whenever(lightningRepo.getAddressBalance(PRIVATE_ADDRESS)).thenReturn(Result.success(0u))
+
+        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).exceptionOrNull() is IOException)
+        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+        assertTrue(reservationData.value.contactAssignments.isEmpty())
+    }
+
+    @Test
+    fun `lost reservation write acknowledgement reloads committed state without allocating again`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+        )
+        whenever(coreService.isAddressUsed(PRIVATE_ADDRESS)).thenReturn(false)
+        whenever(lightningRepo.getAddressBalance(PRIVATE_ADDRESS)).thenReturn(Result.success(0u))
+        whenever(reservationStore.update(any())).doSuspendableAnswer {
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+            throw CancellationException("Committed write lost its acknowledgement")
+        }
+        assertFailsWith<CancellationException> { sut.currentOrRotatedAddress(CONTACT_KEY) }
+        assertEquals(PRIVATE_ADDRESS, sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+        assertEquals(mapOf("nativeSegwit" to 1), sut.backupSnapshot().getOrThrow())
+        assertTrue(sut.backupStateVersion.value > 0)
+        verify(lightningRepo).newAddressInfoForType(AddressType.P2WPKH)
     }
 }

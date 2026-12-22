@@ -3,8 +3,9 @@
     A phone with no watch connected offers nothing to pair: Settings › General has the Watch row reading "Not
     paired", and the sheet it opens says no watch is connected, with Pair Watch disabled. One phone emulator, with no Wear OS
     watch connected to it and without the debug socket file (journeys/wear/README.md › Phone and watch over the
-    debug socket). Android only: bitkit-ios has no watch app yet. A mainnet build hides the row (unit of
-    `Env.isWatchLinkEnabled`), which no dev build can show.
+    debug socket). Android only: bitkit-ios has no watch app yet. A mainnet build hides the row while
+    no watch is paired and Dev Settings › Watch › Enable Watch on Mainnet is off (`WatchLinkGate`), which no dev
+    build can show.
 
     Precondition: a dev build with a wallet, on Home.
   </description>

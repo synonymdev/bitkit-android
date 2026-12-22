@@ -37,7 +37,7 @@ jobs:
 
       # No Gradle cache is restored here: signing builds must not run state written by other jobs.
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-disabled: true
 
@@ -91,7 +91,10 @@ jobs:
           BREEZ_API_KEY: ${{ secrets.BREEZ_API_KEY }}
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleMainnetRelease :app:bundleMainnetRelease :app:syncNativeDebugSymbolArtifacts --no-daemon --stacktrace
+          # Separate runs: a bundle build turns off ABI splits, which the APKs need (see app/build.gradle.kts).
+          # The APK run goes last so mapping.txt is the APKs' mapping; Play reads its own from the AAB.
+          ./gradlew :app:bundleMainnetRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleMainnetRelease :app:syncNativeDebugSymbolArtifacts --no-daemon --stacktrace
           scripts/create-native-debug-symbols.sh
 
       - name: Remove decoded keystore
@@ -176,6 +179,8 @@ jobs:
           test "${#bundle_paths[@]}" -gt 0
           test "${#apk_paths[@]}" -gt 0
           test "${#symbol_paths[@]}" -gt 0
+          mapping_path="app/build/outputs/mapping/mainnetRelease/mapping.txt"
+          test -s "$mapping_path"
 
           for bundle_path in "${bundle_paths[@]}"; do
             cp "$bundle_path" "$artifact_dir/"
@@ -191,8 +196,9 @@ jobs:
           build_number="${apk_file#bitkit-mainnet-release-}"
           build_number="${build_number%%-*}"
           [[ "$build_number" =~ ^[0-9]+$ ]]
+          cp "$mapping_path" "$artifact_dir/mapping-$build_number.txt"
 
-          (cd "$artifact_dir" && sha256sum -- *.aab *.apk native-debug-symbols-*.zip > SHA256SUMS.txt)
+          (cd "$artifact_dir" && sha256sum -- *.aab *.apk native-debug-symbols-*.zip mapping-*.txt > SHA256SUMS.txt)
           echo "artifact_name=bitkit-release-$build_number-$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           echo "artifact_dir=$artifact_dir" >> "$GITHUB_OUTPUT"
 

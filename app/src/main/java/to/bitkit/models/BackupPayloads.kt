@@ -11,6 +11,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
+import to.bitkit.data.HwWalletRename
 import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WidgetsData
@@ -71,10 +72,21 @@ data class MetadataBackupV1(
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
     /**
+     * The latest rename of each named hardware wallet with its time, keyed by wallet id, so another device's merge
+     * keeps the newest name. Null in envelopes written before this field.
+     */
+    val hwWalletRenames: Map<String, HwWalletRename>? = null,
+    /**
      * The earlier Spark exit addresses each wallet watches, keyed `{network}/wallet{n}` like the cache's
      * `sparkExitNextFundingIndexes`. Null in envelopes written before this field.
      */
     val sparkExitEarlierAddresses: Map<String, List<SparkExitEarlierAddressBackupV1>>? = null,
+    /**
+     * Native segwit ids of Jade wallets removed without keeping their data, so a restore drops what an older version
+     * kept under their all-accounts ids on the first wired connect instead of adopting it. Null in envelopes written
+     * before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val droppedJadeWalletIds: List<String>? = null,
 )
 
 /**

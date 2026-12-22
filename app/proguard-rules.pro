@@ -1,31 +1,50 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.kts.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# R8 keep rules for the app's release builds. Libraries ship their own consumer rules;
+# this file covers what the app and its unpackaged or rule-less dependencies need.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep line numbers so crash reports and the app's log lines retrace with the build's mapping.txt.
+-keepattributes SourceFile,LineNumberTable
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Exception class names show in logs and in the support details of a failed payment.
+-keepnames class * extends java.lang.Throwable
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Compose Navigation finds an enum route argument's class by its name (Class.forName).
+-keepnames enum to.bitkit.**
 
-# btleplug (droidplug) Android Bluetooth support
-# These classes are loaded via JNI from Rust code
+# Event and sheet variants the app names in its logs by their class.
+-keepnames class breez_sdk_spark.SdkEvent, breez_sdk_spark.SdkEvent$*
+-keepnames class com.synonym.bitkitcore.WatcherEvent, com.synonym.bitkitcore.WatcherEvent$*
+-keepnames class to.bitkit.ui.components.Sheet, to.bitkit.ui.components.Sheet$*
+
+# btleplug (droidplug) Android Bluetooth support.
+# These classes are loaded via JNI from Rust code; the local AAR ships no consumer rules.
 -keep class com.nonpolynomial.btleplug.** { *; }
 
-# jni-utils support library for btleplug
+# jni-utils support library for btleplug; the local JAR ships no consumer rules.
 -keep class io.github.gedgygedgy.rust.** { *; }
+
+# Crypto puts the app's BouncyCastle provider first; it loads its service classes by name
+# (KeyStore.BKS among them), all under these packages.
+-keep class org.bouncycastle.jce.provider.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+
+# Breez Spark SDK UniFFI bindings over JNA. Its AAR ships no consumer rules
+# (the same rules as the watch app's, see wear/proguard-rules.pro).
+-keepclassmembers class breez_sdk_spark.** extends com.sun.jna.Structure {
+    <fields>;
+    <init>(...);
+}
+-keepclassmembers class breez_sdk_spark.** implements com.sun.jna.Callback {
+    <methods>;
+}
+-keepclasseswithmembers,includedescriptorclasses class breez_sdk_spark.** {
+    native <methods>;
+}
+-keepattributes RuntimeVisibleAnnotations
+-keep,allowshrinking,allowoptimization class com.sun.jna.Structure$FieldOrder
+-keep,allowshrinking,allowoptimization,allowobfuscation @com.sun.jna.Structure$FieldOrder class breez_sdk_spark.** {
+    <fields>;
+    <init>(...);
+}
 
 # bitkit-core exports Java_to_bitkit_services_RustlsInit_nativeInit, so the class and method keep their names
 -keep class to.bitkit.services.RustlsInit {

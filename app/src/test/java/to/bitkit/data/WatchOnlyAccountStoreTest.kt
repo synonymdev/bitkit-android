@@ -35,6 +35,17 @@ class WatchOnlyAccountStoreTest {
     }
 
     @Test
+    fun `another device's account indexes only raise this device's, under canonical wallet keys`() {
+        val data = WatchOnlyAccountData(highestAccountIndexByWallet = mapOf("0" to 5, "1" to 9))
+
+        val raised = data.raiseHighestAccountIndexes(mapOf("00" to 7, "1" to 3, "-1" to 4, "x" to 4, "2" to 0))
+
+        assertEquals(mapOf("0" to 7, "1" to 9), raised.highestAccountIndexByWallet)
+        assertEquals(8, raised.reserveAccountIndex(walletIndex = 0, requestFingerprint = "next").accountIndex)
+        assertEquals(raised, raised.raiseHighestAccountIndexes(mapOf("0" to 7)))
+    }
+
+    @Test
     fun `persisted accounts restore the allocator high water mark`() {
         val data = WatchOnlyAccountData(accounts = listOf(account(accountIndex = 7)))
         val reservation = data.reserveAccountIndex(walletIndex = 0, requestFingerprint = "next")

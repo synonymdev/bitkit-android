@@ -34,6 +34,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
@@ -315,7 +316,7 @@ class PaykitWalletService @Inject constructor(
         return try {
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
-            mutex.withLock {}
+            mutex.withWipeLock {}
             block()
         } finally {
             isTearingDown = false

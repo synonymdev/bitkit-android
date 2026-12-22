@@ -55,9 +55,10 @@ import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.Network as SparkNetwork
 
 /**
- * The watch's Spark wallet: a slim port of the phone's `SparkService` with the same SDK settings. It holds no
- * lifecycle of its own: `WalletRepo` connects it only while the app is on screen and disconnects it a short while
- * after the app leaves the screen, so closing the watch app stops its Spark instance.
+ * The watch's Spark wallet: a slim port of the phone's `SparkService` with the same SDK settings, except that
+ * leaf optimization stays off (see [configure]). It holds no lifecycle of its own: `WalletRepo` connects it only
+ * while the app is on screen and disconnects it a short while after the app leaves the screen, so closing the watch
+ * app stops its Spark instance.
  */
 @Singleton
 class WatchSparkService @Inject constructor(
@@ -79,6 +80,9 @@ class WatchSparkService @Inject constructor(
         /**
          * Bitkit's settings over the SDK's [defaults], as on the phone. Breez's real-time data sync server, its
          * Lightning address (LNURL) server and its default external input parsers stay off on every network.
+         *
+         * Unlike the phone, the watch never optimizes leaves on its own: the swaps could take leaves out of an
+         * emergency exit the phone runs on the same wallet, which the watch cannot see. The phone optimizes for both.
          */
         internal fun configure(defaults: Config, apiKey: String?): Config = defaults.apply {
             this.apiKey = apiKey
@@ -89,7 +93,7 @@ class WatchSparkService @Inject constructor(
                 onchain = MaxOnchainFee.NetworkRecommended(DEPOSIT_CLAIM_FEE_LEEWAY_SAT_PER_VB),
                 proportionalPpm = null,
             )
-            leafOptimizationConfig = leafOptimizationConfig.copy(autoEnabled = true)
+            leafOptimizationConfig = leafOptimizationConfig.copy(autoEnabled = false)
         }
 
         /** Applies the pinned operator settings and selects the fixture's mempool.space REST API. */
