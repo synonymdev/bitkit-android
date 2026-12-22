@@ -845,10 +845,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `resumed payment outcomes are handed to the request flows`() = test {
         val outcome = PaymentOutcome.Pending("attempt")
-        val wallet = runningWallet { whenever(it.resumePayments()).thenReturn(listOf(outcome)) }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).thenReturn(listOf(outcome))
 
-        verify(requests, timeout(1_000)).handleOutcomes(listOf(outcome), wallet)
-        sut.shutdown()
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        verify(requests).handleOutcomes(listOf(outcome), wallet)
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =

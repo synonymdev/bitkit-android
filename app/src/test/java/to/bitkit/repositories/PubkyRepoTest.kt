@@ -35,7 +35,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -1401,15 +1400,14 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion whose sign-out fails to revoke keeps the sign-out's error`() = test {
+    fun `a profile deletion signs out even when the session can't be revoked`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
-        whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)
 
-        val error = sut.deleteProfileWithSessionRetry().exceptionOrNull()
+        assertTrue(sut.deleteProfileWithSessionRetry().isSuccess)
 
-        assertIs<TestAppError>(error)
-        assertNotNull(sut.signIn.value)
+        verify(pubkyService).clearSessionAccess()
+        assertNull(sut.signIn.value)
     }
 
     @Test
@@ -3061,40 +3059,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a failed sign-out reads as a teardown until it has decided to keep or clear the identity`() = test {
+    fun `a write that fails while a sign-out forgets the session reads as the sign-out's`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
         whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw TestAppError("Wallet busy") }
         var error: Throwable? = null
-        // The session check runs while the sign-out decides; a write failing then must read as the teardown's.
-        whenever(pubkyService.currentPublicKey()).thenAnswer {
+        whenever(pubkyService.clearSessionAccess()).thenAnswer {
             error = runBlocking { sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull() }
-            null
+            Unit
         }
 
-        assertTrue(sut.signOut().isFailure)
+        assertTrue(sut.signOut().isSuccess)
 
         assertEquals(PubkyContactError.SignInChanged, error)
         assertNull(sut.signIn.value)
-    }
-
-    @Test
-    fun `work the sign-in after a failed sign-out starts at once does not read the sign-out as a teardown`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val before = sut.signIn.value
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
-        whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)
-        whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw TestAppError("Wallet busy") }
-        val errors = mutableListOf<Throwable?>()
-        backgroundScope.launch(testDispatcher) {
-            sut.signIn.filterNotNull().filter { it != before }.collect {
-                errors += sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull()
-            }
-        }
-
-        assertTrue(sut.signOut().isFailure)
-
-        assertIs<TestAppError>(errors.single())
     }
 
     @Test
@@ -5713,26 +5691,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact profile refresh of a sign-in a kept sign-out ended applies nothing`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        stubContacts(VALID_CONTACT_KEY_A)
-        val lookup = CompletableDeferred<SdkPubkyProfile?>()
-        stubProfileReads(VALID_CONTACT_KEY_A, { lookup.await() })
-        sut.loadContacts()
-        // A sign-out that can't revoke keeps the identity under a new sign-in of the same key.
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
-        assertTrue(sut.signOut().isFailure)
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-
-        lookup.complete(createPubkyProfile(name = "Alice"))
-        advanceTimeBy(PubkyRepo.CONTACT_REFRESH_BATCH_WINDOW)
-        runCurrent()
-
-        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
-    }
-
-    @Test
-    fun `a kept sign-out stops the contact profile refresh of the sign-in it ended`() = test {
+    fun `a sign-out stops the contact profile refresh of the sign-in it ended`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)
         val stopped = CompletableDeferred<Unit>()
@@ -5746,16 +5705,14 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.loadContacts()
         runCurrent()
         assertFalse(stopped.isCompleted)
-        // A sign-out that can't revoke keeps the identity under a new sign-in of the same key.
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
-        assertTrue(sut.signOut().isFailure)
+        assertTrue(sut.signOut().isSuccess)
         runCurrent()
 
         assertTrue(stopped.isCompleted)
     }
 
     @Test
-    fun `a screen lookup after a kept sign-out looks the contact up for the new sign-in`() = test {
+    fun `a screen lookup after signing in again looks the contact up for the new sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)
         val staleLookup = CompletableDeferred<SdkPubkyProfile?>()
@@ -5769,9 +5726,9 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.loadContacts()
         val staleResolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
         runCurrent()
-        // A sign-out that can't revoke keeps the identity under a new sign-in of the same key.
-        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
-        assertTrue(sut.signOut().isFailure)
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
 
         sut.loadContacts()
         sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
