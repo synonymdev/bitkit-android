@@ -4212,14 +4212,13 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `contacts allow the start one signer restore and wait no longer once it ends without opening`() = test {
+    fun `contacts allow the start no signer restore and wait no longer once it ends without opening`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
 
         assertFalse(sut.awaitContactsAvailable())
 
-        val order = inOrder(paykitWalletService)
-        order.verify(paykitWalletService).allowSignerRestore()
-        order.verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService, never()).allowSignerRestore()
     }
 
     @Test

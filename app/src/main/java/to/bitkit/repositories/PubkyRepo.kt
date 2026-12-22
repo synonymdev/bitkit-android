@@ -2158,7 +2158,7 @@ class PubkyRepo @Inject constructor(
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
      * a Ring-adopted identity, whose wallet can't open here; false too when the start ends without opening it, or the
-     * identity changes. The user asked for the contacts, so the start may restore the signer.
+     * identity changes.
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
@@ -2167,7 +2167,6 @@ class PubkyRepo @Inject constructor(
         if (isRingAdoptedIdentity()) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
-        paykitWalletService.allowSignerRestore()
         paykitWalletService.launchStart().join()
         return isWalletOpen() && _signIn.value == owner
     }
