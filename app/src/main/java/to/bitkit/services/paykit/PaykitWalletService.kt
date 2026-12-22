@@ -566,6 +566,7 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun deleteStore() = requests.get().betweenOutcomes {
         store.delete()
+        requests.get().forgetPayments()
         // The lists drop the requests of the store that went.
         requests.get().onReset()
         paymentChecks.get().reload()

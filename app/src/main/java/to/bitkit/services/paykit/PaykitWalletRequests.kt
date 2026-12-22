@@ -315,6 +315,15 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
+     * The store was deleted: the payments that went out were that store's, and the next one may list their requests as
+     * open again.
+     */
+    fun forgetPayments() = synchronized(sentOutLock) {
+        sentOut.clear()
+        failedAttempts.clear()
+    }
+
+    /**
      * Pays a contact the plan's amount without a request: to its private list, or to [publicEndpoint] when the user
      * chose one of its public endpoints.
      */

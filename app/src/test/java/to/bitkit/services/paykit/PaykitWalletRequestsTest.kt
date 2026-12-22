@@ -586,6 +586,21 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request of a new store isn't held back by a payment of the one before`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val pending = PaymentDecision.Outcome(PaymentOutcome.Pending("attempt"))
+        whenever(wallet.requests()).thenReturn(listOf(open))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(pending, emptyList()))
+        sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
+
+        sut.forgetPayments()
+
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+    }
+
+    @Test
     fun `a failure the feed brings before pay returns leaves the request payable`() = runTest {
         val open = request(9, OneTimeRequestStatus.OPEN)
         val pending = PaymentDecision.Outcome(PaymentOutcome.Pending("attempt"))

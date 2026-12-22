@@ -296,6 +296,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(paymentChecks, never()).reload()
         verify(usdtContacts, never()).reload()
         verify(requests, times(2)).onReset()
+        verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
     }
 
@@ -328,6 +329,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verify(store).delete()
+        verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
     }
 
