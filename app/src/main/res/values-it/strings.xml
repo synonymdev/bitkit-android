@@ -627,6 +627,9 @@
     <string name="profile__create_nav_title">Crea Profilo</string>
     <string name="profile__edit_nav_title">Modifica Profilo</string>
     <string name="profile__nav_title">Profilo</string>
+    <string name="profile__pay_contacts_description">Usa Bitkit con i tuoi contatti per inviare pagamenti direttamente, in qualsiasi momento, ovunque.</string>
+    <string name="profile__pay_contacts_headline">Lascia che\ni tuoi contatti\n&lt;accent&gt;ti paghino&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Paga Contatti</string>
     <string name="profile__retry_load">Riprova</string>
     <string name="profile__suggestions">Consigli</string>
     <string name="profile__suggestions_to_add">Suggerimenti Da Aggiungere</string>

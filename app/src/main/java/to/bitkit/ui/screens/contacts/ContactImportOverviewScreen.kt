@@ -86,8 +86,8 @@ fun ContactImportOverviewScreen(
         }
     }
 
-    LaunchedEffect(uiState.shouldRedirectToProfile) {
-        if (uiState.shouldRedirectToProfile) {
+    LaunchedEffect(uiState.shouldRedirectToPayContacts) {
+        if (uiState.shouldRedirectToPayContacts) {
             onImportComplete()
         }
     }

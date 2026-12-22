@@ -7,6 +7,7 @@
   <actions>
     <action>Open Profile, continue through its introduction if shown, and tap "PubkyChoiceCreate"</action>
     <action>Wait for "CreateProfileUsername", enter "Alice", dismiss the keyboard, and tap "CreateProfileSave"</action>
+    <action>Wait for and tap "PayContactsContinue"</action>
     <action>Open "ProfileEdit" as soon as the profile is visible</action>
     <action>Change the name to "Bob" and the bio to "Notes for E2E"</action>
     <action>Add a Website link to "https://example.org" and the tag "cypherpunk"</action>

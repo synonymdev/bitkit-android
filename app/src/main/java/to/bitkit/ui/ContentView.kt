@@ -117,6 +117,8 @@ import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
 import to.bitkit.ui.screens.profile.EditProfileViewModel
+import to.bitkit.ui.screens.profile.PayContactsScreen
+import to.bitkit.ui.screens.profile.PayContactsViewModel
 import to.bitkit.ui.screens.profile.ProfileIntroScreen
 import to.bitkit.ui.screens.profile.ProfileScreen
 import to.bitkit.ui.screens.profile.ProfileViewModel
@@ -336,11 +338,13 @@ fun ContentView(
                     }
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
+                    appViewModel.startPubkyMaintenance()
                     appViewModel.startSparkExitDriving()
                     appViewModel.startWakePresence()
                 }
 
                 Lifecycle.Event.ON_STOP -> {
+                    appViewModel.stopPubkyMaintenance()
                     appViewModel.stopSparkExitDriving()
                     appViewModel.stopWakePresence()
                     val keptAliveByService = notificationsGranted &&
@@ -358,6 +362,7 @@ fun ContentView(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            appViewModel.stopPubkyMaintenance()
             appViewModel.stopWakePresence()
         }
     }
@@ -1680,7 +1685,7 @@ private fun NavGraphBuilder.contacts(
                 onBackClick = { navController.popBackStack() },
                 onNavigateToSelect = { navController.navigateTo(Routes.ContactImportSelect) },
                 onImportComplete = {
-                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
                 },
             )
         }
@@ -1692,7 +1697,7 @@ private fun NavGraphBuilder.contacts(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
                 onImportComplete = {
-                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
                 },
             )
         }
@@ -1743,6 +1748,9 @@ private fun NavGraphBuilder.profile(
                 onNavigateToContactImportOverview = {
                     navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
                 },
+                onNavigateToPayContacts = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -1755,8 +1763,8 @@ private fun NavGraphBuilder.profile(
             val viewModel: CreateProfileViewModel = hiltViewModel()
             CreateProfileScreen(
                 viewModel = viewModel,
-                onNavigateToProfile = {
-                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                onNavigateToPayContacts = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
                 },
                 onBackClick = { navController.popBackStack() },
             )
@@ -1777,6 +1785,18 @@ private fun NavGraphBuilder.profile(
                     }
                     navController.navigateTo(nextRoute) { popUpTo(Routes.Home) }
                 },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.PayContacts> {
+        PaykitRouteGuard(settingsViewModel, navController) {
+            val viewModel: PayContactsViewModel = hiltViewModel()
+            PayContactsScreen(
+                viewModel = viewModel,
+                onContinue = {
+                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                },
+                onBackClick = { navController.popBackStack() },
             )
         }
     }
@@ -2701,6 +2721,9 @@ sealed interface Routes {
 
     @Serializable
     data object PaymentRequests : Routes.InternalOnly
+
+    @Serializable
+    data object PayContacts : Routes.DeepLinkable
 
     @Serializable
     data object Profile : Routes.DeepLinkable

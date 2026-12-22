@@ -97,6 +97,25 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an empty list counts as unread until the contacts were read once`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        walletStarts.value = 1
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUnread)
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertTrue(sut.uiState.value.isUnread)
+
+        contactsLoadVersion.value = 1L
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertFalse(sut.uiState.value.isUnread)
+    }
+
+    @Test
     fun `search keeps the spaces typed and matches without them`() = test {
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
         backgroundScope.launch { sut.uiState.collect {} }

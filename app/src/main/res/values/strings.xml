@@ -886,6 +886,9 @@
     <string name="profile__link_error_url_invalid">Enter a valid web link, such as example.com.</string>
     <string name="profile__link_error_url_length">Link must be 300 characters or fewer.</string>
     <string name="profile__nav_title">Profile</string>
+    <string name="profile__pay_contacts_description">Use Bitkit with your contacts to send payments directly, anytime, anywhere.</string>
+    <string name="profile__pay_contacts_headline">Let your\ncontacts\n&lt;accent&gt;pay you&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Pay Contacts</string>
     <string name="profile__pubky_copied">pubky copied to clipboard</string>
     <string name="profile__public_key">Public Key</string>
     <string name="profile__restore_nav_title">Restore Profile</string>

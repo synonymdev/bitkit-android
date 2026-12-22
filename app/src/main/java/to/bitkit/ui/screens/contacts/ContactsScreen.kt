@@ -132,6 +132,7 @@ private fun Content(
                 myProfile = uiState.myProfile,
                 canImportFromPubky = uiState.canImportFromPubky,
                 isPreparingImport = uiState.isPreparingImport,
+                isUnread = uiState.isUnread,
                 onClickMyProfile = onClickMyProfile,
                 onAddContact = { showAddContactSheet = true },
                 onImportFromPubky = onImportFromPubky,
@@ -262,6 +263,7 @@ private fun EmptyState(
     myProfile: PubkyProfile?,
     canImportFromPubky: Boolean,
     isPreparingImport: Boolean,
+    isUnread: Boolean,
     onClickMyProfile: () -> Unit,
     onAddContact: () -> Unit,
     onImportFromPubky: () -> Unit,
@@ -296,7 +298,9 @@ private fun EmptyState(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
             BodyM(
-                text = stringResource(R.string.contacts__intro_description),
+                text = stringResource(
+                    if (isUnread) R.string.contacts__detail_empty_state else R.string.contacts__intro_description
+                ),
                 color = Colors.White64,
             )
             PrimaryButton(

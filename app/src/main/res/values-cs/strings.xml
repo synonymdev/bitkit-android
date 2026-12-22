@@ -632,6 +632,9 @@
     <string name="profile__create_nav_title">Vytvořit profil</string>
     <string name="profile__edit_nav_title">Upravit profil</string>
     <string name="profile__nav_title">Profil</string>
+    <string name="profile__pay_contacts_description">Používejte Bitkit se svými kontakty a posílejte platby přímo, kdykoli a kdekoli.</string>
+    <string name="profile__pay_contacts_headline">Nechte své\nkontakty\n&lt;accent&gt;platit vám&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Platby kontaktům</string>
     <string name="profile__retry_load">Zkusit znovu</string>
     <string name="profile__suggestions">Návrhy</string>
     <string name="profile__unlink_confirm">Ano, zrušit propojení</string>
