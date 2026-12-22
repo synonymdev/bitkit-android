@@ -98,34 +98,49 @@ jobs:
           NEW: ${{ runner.temp }}/metadata/verification-metadata.xml
         run: |
           python3 -I - gradle/verification-metadata.xml "$NEW" <<'EOF'
+          import re
           import sys
           import xml.etree.ElementTree as ET
 
           NS = "{https://schema.gradle.org/dependency-verification}"
 
+          def expect(ok, message):
+              if not ok:
+                  sys.exit(message)
+
+          # Gradle matches tag names without namespaces and merges repeated blocks and entries, so anything
+          # outside the exact structure is rejected instead of skipped.
           def load(path):
-              root = ET.parse(path).getroot()
-              configuration = ET.canonicalize(
-                  ET.tostring(root.find(f"{NS}configuration")), strip_text=True)
+              with open(path, encoding="utf-8") as file:
+                  text = file.read()
+              expect("<!" not in text, "Comments, CDATA and DOCTYPE are not allowed.")
+              root = ET.fromstring(text.encode())
+              expect(root.tag == f"{NS}verification-metadata", "Unexpected root element.")
+              expect([node.tag for node in root] == [f"{NS}configuration", f"{NS}components"],
+                     "Expected exactly one <configuration> and one <components> block.")
+              configuration, components = root
               checksums = {}
-              for component in root.iter(f"{NS}component"):
-                  key = tuple(component.get(name) for name in ("group", "name", "version"))
-                  for artifact in component.iter(f"{NS}artifact"):
-                      checksums[key + (artifact.get("name"),)] = [
-                          (node.tag, node.get("value")) for node in artifact.iter() if node.get("value")]
-              return configuration, checksums
+              for component in components:
+                  expect(component.tag == f"{NS}component" and set(component.keys()) == {"group", "name", "version"},
+                         f"Unexpected component: {component.tag} {component.attrib}")
+                  for artifact in component:
+                      key = (component.get("group"), component.get("name"), component.get("version"), artifact.get("name"))
+                      expect(artifact.tag == f"{NS}artifact" and set(artifact.keys()) == {"name"},
+                             f"Unexpected artifact in {key}: {artifact.tag} {artifact.attrib}")
+                      expect(key not in checksums, f"Duplicate entry: {key}")
+                      expect([node.tag for node in artifact] == [f"{NS}sha256"], f"Expected one sha256 in {key}")
+                      checksum = artifact[0]
+                      expect(len(checksum) == 0 and set(checksum.keys()) == {"value", "origin"}
+                             and re.fullmatch("[0-9a-f]{64}", checksum.get("value")), f"Invalid sha256 in {key}")
+                      checksums[key] = checksum.get("value")
+              return ET.canonicalize(ET.tostring(configuration), strip_text=True), checksums
 
           old_configuration, old = load(sys.argv[1])
           new_configuration, new = load(sys.argv[2])
-          if old_configuration != new_configuration:
-              sys.exit("The <configuration> block changed.")
+          expect(old_configuration == new_configuration, "The <configuration> block changed.")
           changed = [key for key, value in old.items() if new.get(key) != value]
-          if changed:
-              sys.exit(f"Recorded checksums changed or disappeared: {changed}")
+          expect(not changed, f"Recorded checksums changed or disappeared: {changed}")
           added = sorted(new.keys() - old.keys())
-          invalid = [key for key in added if [tag for tag, _ in new[key]] != [f"{NS}sha256"]]
-          if invalid:
-              sys.exit(f"New entries without exactly one sha256 checksum: {invalid}")
           print(f"{len(added)} new artifacts:")
           for key in added:
               print("  " + ":".join(key))
