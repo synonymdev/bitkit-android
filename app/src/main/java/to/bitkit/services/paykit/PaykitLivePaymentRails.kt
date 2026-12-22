@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
+import com.synonym.paykit.Amount
 import dagger.Lazy
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.builtins.MapSerializer
@@ -25,6 +26,7 @@ import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
+import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -58,6 +60,7 @@ class PaykitLivePaymentRails @Inject constructor(
     private val coreService: Lazy<CoreService>,
     private val swaps: Lazy<PubkySwapsRouteRepo>,
     private val trezorRepo: Lazy<TrezorRepo>,
+    private val currencyRepo: Lazy<CurrencyRepo>,
     private val chain: SparkPayoutChain,
     private val settingsStore: SettingsStore,
     private val store: PaykitWalletStore,
@@ -152,6 +155,12 @@ class PaykitLivePaymentRails @Inject constructor(
     }
 
     override fun stagedPlan(): PaykitPaymentPlan? = stage.plans.current
+
+    override fun isPreviewing(): Boolean = stage.plans.isPreviewing
+
+    override fun estimatedSats(amount: Amount): ULong? = amount.value.toBigDecimalOrNull()?.let {
+        currencyRepo.get().convertFiatToSats(it, amount.asset.uppercase()).getOrNull()
+    }
 
     override fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash().lowercase() }.getOrNull()

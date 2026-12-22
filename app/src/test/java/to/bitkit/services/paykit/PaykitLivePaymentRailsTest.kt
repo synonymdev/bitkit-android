@@ -40,6 +40,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
+import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
@@ -571,6 +572,7 @@ class PaykitLivePaymentRailsTest {
             coreService = { mock<CoreService> { on { this.onchain } doReturn onchain } },
             swaps = { mock<PubkySwapsRouteRepo>() },
             trezorRepo = { trezor },
+            currencyRepo = { mock<CurrencyRepo>() },
             chain = chain,
             settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) },
             store = store,

@@ -16,6 +16,9 @@ import to.bitkit.models.PaykitUsdt
  */
 object PaykitUsdtProfile {
     const val ASSET = "usdt"
+
+    /** The currency one USDT is worth about one of. */
+    const val PEG = "usd"
     const val IDENTIFIER = "usdt-arbitrum-address"
     const val FRACTION_DIGITS = 6
 

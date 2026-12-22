@@ -39,6 +39,12 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
+    /** Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
+    fun isPreviewing(): Boolean
+
+    /** About what [amount] in another currency is in sats at this wallet's own rate; null when unknown. Never paid. */
+    fun estimatedSats(amount: Amount): ULong?
+
     /** The payment hash of a BOLT11 invoice, lowercase hex, read locally; null for a malformed one. */
     fun paymentHash(bolt11: String): String?
 
@@ -277,6 +283,7 @@ class PaykitWalletPaymentMethod(
     // region Selection
 
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
+        if (rails.isPreviewing()) return SelectedEndpoints(preview(candidates, amount), emptyList())
         val sats = amount?.let(PaykitBitcoin::satsRoundedUp)
         val balances = rails.spendableSats()
         val plan = rails.stagedPlan()?.takeIf { it.isFor(amount) }
@@ -300,6 +307,42 @@ class PaykitWalletPaymentMethod(
             }
         }
         return SelectedEndpoints(payable.sortedBy { it.second }.map { it.first }, failures)
+    }
+
+    // Where a payment can go before the user picks a balance: every endpoint this wallet pays, also one no balance
+    // covers now, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain.
+    private fun preview(candidates: List<EndpointCandidate>, amount: Amount?): List<UInt> {
+        val sats = amount?.let { PaykitBitcoin.satsRoundedUp(it) ?: rails.estimatedSats(it) }
+        val units = amount?.takeIf { it.asset == PaykitUsdtProfile.ASSET || it.asset == PaykitUsdtProfile.PEG }
+            ?.let { PaykitBitcoin.units(it.value, PaykitUsdtProfile.FRACTION_DIGITS) }
+        val isSpendingEnough = sats != null && rails.spendableSats().lightning >= sats
+        val isUsdtEnough = units != null && (usdt?.spendableUnits() ?: 0uL) >= units
+        fun order(candidate: EndpointCandidate): Int = when (rail(candidate.identifier)) {
+            PaykitMethodAttempt.Rail.USDT -> if (isUsdtEnough) 0 else 4
+            PaykitMethodAttempt.Rail.LIGHTNING -> if (isSpendingEnough) 1 else 3
+            else -> 2
+        }
+        return candidates.filter { isPayable(it, amount) }
+            .sortedWith(compareBy({ order(it) }, { rank(it.identifier) }))
+            .map { it.id }
+    }
+
+    private fun isPayable(candidate: EndpointCandidate, amount: Amount?): Boolean {
+        val rail = rail(candidate.identifier)
+        val takesAmount = when (amount?.asset) {
+            PaykitBitcoin.ASSET -> rail != PaykitMethodAttempt.Rail.USDT && PaykitBitcoin.msats(amount) != null
+            PaykitUsdtProfile.ASSET ->
+                rail == PaykitMethodAttempt.Rail.USDT && PaykitUsdtProfile.units(amount) != null
+
+            // Paykit prices it by the rate its request agreed; one without a rate is refused by [transfer].
+            else -> true
+        }
+        return takesAmount && when (rail) {
+            PaykitMethodAttempt.Rail.LIGHTNING -> true
+            PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
+            PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
+            null -> false
+        }
     }
 
     private fun isAddress(identifier: String, payload: String): Boolean =

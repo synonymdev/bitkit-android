@@ -768,6 +768,77 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a preview offers every endpoint this wallet pays, also without the balance`() {
+        rails.plan = null
+        rails.isPreview = true
+        val candidates = listOf(
+            EndpointCandidate(0u, onchain, ADDRESS),
+            EndpointCandidate(1u, PaykitBitcoin.LIGHTNING_LNURL, "lnurl1"),
+            EndpointCandidate(2u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+            EndpointCandidate(3u, "eur-sepa-iban", "DE00"),
+            EndpointCandidate(4u, onchain, "no address"),
+            EndpointCandidate(5u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+        )
+        fun offered() = method(FakeUsdt()).selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+
+        rails.spendable = PaykitSpendable(lightning = 1_000uL, onchain = 0uL)
+        assertEquals(listOf(2u, 1u, 0u), offered().payable)
+
+        rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 0uL)
+        assertEquals(listOf(0u, 2u, 1u), offered().payable)
+        // A failure would keep Paykit from asking the payee for endpoints this wallet can pay.
+        assertTrue(offered().failures.isEmpty())
+    }
+
+    @Test
+    fun `a preview puts usdt first for a usdt or dollar request its balance covers, else last`() {
+        rails.plan = null
+        rails.isPreview = true
+        rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 0uL)
+        rails.estimate = 5_000uL
+        val usdt = FakeUsdt()
+        val candidates = listOf(
+            EndpointCandidate(0u, onchain, ADDRESS),
+            EndpointCandidate(1u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+            EndpointCandidate(2u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+            EndpointCandidate(3u, PaykitUsdtProfile.IDENTIFIER, "no address"),
+        )
+        fun offered(amount: Amount) = method(usdt).selectEndpoints(candidates, amount).payable
+
+        usdt.spendable = 5_000_000uL
+        assertEquals(listOf(2u, 1u, 0u), offered(Amount("usd", "5.00")))
+        assertEquals(listOf(2u), offered(PaykitUsdtProfile.amount(5_000_000uL)))
+
+        usdt.spendable = 4_999_999uL
+        assertEquals(listOf(1u, 0u, 2u), offered(Amount("usd", "5.00")))
+        assertEquals(listOf(2u), offered(PaykitUsdtProfile.amount(5_000_000uL)))
+
+        // Without a rate of its own the wallet can't tell whether spending covers it.
+        rails.estimate = null
+        assertEquals(listOf(0u, 1u, 2u), offered(Amount("eur", "5.00")))
+    }
+
+    @Test
+    fun `a running preview pays nothing`() = runTest {
+        rails.plan = null
+        rails.isPreview = true
+        rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 5_000uL)
+        val usdt = FakeUsdt()
+
+        assertEquals(
+            MethodOutcome.Failed,
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "lightning")),
+        )
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "onchain")))
+        assertEquals(MethodOutcome.Failed, method(usdt).pay(usdtPayment("usdt")))
+
+        assertEquals(0, rails.lightningSends)
+        assertEquals(0, rails.onchainSends)
+        assertTrue(rails.signedSends.isEmpty())
+        assertTrue(usdt.sent.isEmpty())
+    }
+
+    @Test
     fun `usdt is offered only on the rail the user chose with the fee cap covered`() {
         val usdt = FakeUsdt(spendable = 1_100_000uL)
         val sut = method(usdt)
@@ -976,7 +1047,7 @@ class PaykitWalletPaymentMethodTest {
     )
 
     private class FakeUsdt(
-        private val spendable: ULong? = null,
+        var spendable: ULong? = null,
         private val recipient: String = USDT_ADDRESS,
     ) : PaykitUsdtRail {
         val sent = mutableListOf<String>()
@@ -1009,6 +1080,8 @@ class PaykitWalletPaymentMethodTest {
 
     private class FakeRails : PaykitPaymentRails {
         var spendable = PaykitSpendable(0uL, 0uL)
+        var isPreview = false
+        var estimate: ULong? = null
         var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
         var hash: String? = HASH
         var lightning: PaykitRailPayment? = null
@@ -1039,6 +1112,8 @@ class PaykitWalletPaymentMethodTest {
 
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
+        override fun isPreviewing() = isPreview
+        override fun estimatedSats(amount: Amount) = estimate
         override fun paymentHash(bolt11: String) = hash
 
         override suspend fun invoice(lnurl: String, amountMsats: ULong): String {
