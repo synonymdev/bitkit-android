@@ -135,6 +135,7 @@ import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.SamRockPaymentMethod
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.models.Toast
@@ -15006,6 +15007,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = "provider"))
         verifyBlocking(paykitRails) { spendingOnchainQuote(any(), any(), eq(testPublicKey), isRequest = eq(false)) }
+    }
+
+    @Test
+    fun `the review names the provider of a swap when it is a contact`() = test {
+        val provider = PubkyProfile.placeholder(testPublicKey).copy(name = "Swapper")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf(provider)))
+
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = testPublicKey.removePrefix("pubky")))
+
+        assertEquals("Swapper", sut.sendUiState.value.spendingOnchain?.swapProviderName)
     }
 
     @Test

@@ -66,7 +66,6 @@ import to.bitkit.ext.formatInvoiceExpiryRelative
 import to.bitkit.models.FeeRate
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
-import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.appViewModel
@@ -970,8 +969,8 @@ private fun LightningDetails(
         }
 
         uiState.spendingOnchain?.swapProvider?.let { swapProvider ->
-            val isKey = PubkyPublicKeyFormat.normalized(swapProvider) != null
-            val provider = if (isKey) swapProvider.ellipsisMiddle(PROVIDER_KEY_LENGTH) else swapProvider
+            val provider = uiState.spendingOnchain?.swapProviderName?.takeIf { it.isNotBlank() }
+                ?: swapProvider.ellipsisMiddle(PROVIDER_KEY_LENGTH)
             SendCell(caption = stringResource(R.string.wallet__send_swap_route)) {
                 BodySSB(
                     text = stringResource(R.string.wallet__send_swap_route_provider, provider),

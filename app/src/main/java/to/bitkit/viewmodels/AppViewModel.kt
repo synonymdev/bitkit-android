@@ -3004,7 +3004,13 @@ class AppViewModel @Inject constructor(
                 lightningFeeSats = fee?.sats?.toLong(),
                 paykitRoute = route.copy(
                     spendingOnchain = fee?.let { quoted ->
-                        PaykitRouteUi.SpendingOnchain(feeSats = quoted.sats, swapProvider = quoted.swapProvider)
+                        PaykitRouteUi.SpendingOnchain(
+                            feeSats = quoted.sats,
+                            swapProvider = quoted.swapProvider,
+                            swapProviderName = pubkyRepo.contacts.value.firstOrNull { contact ->
+                                PubkyPublicKeyFormat.matches(contact.publicKey, quoted.swapProvider)
+                            }?.name,
+                        )
                     },
                 ),
             )
