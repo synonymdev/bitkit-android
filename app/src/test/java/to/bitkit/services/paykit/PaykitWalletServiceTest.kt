@@ -11,8 +11,10 @@ import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.StorageException
@@ -40,6 +42,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -536,6 +539,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open payment is resumed at each read until it ended, and its failure reaches the request flows`() = test {
+        val failed = PaymentOutcome.Failed("attempt", "on-chain send failed")
+        var stage = PaymentStage.PAYING
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(List(5) { report() })
+        stubReads(wallet, left)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        var resumes = 0
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes < 3) return@doSuspendableAnswer emptyList()
+            stage = PaymentStage.FINISHED
+            listOf(failed)
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(left.isEmpty())
+        assertEquals(3, resumes)
+        verify(requests).handleOutcomes(listOf(failed), wallet)
+    }
+
+    @Test
     fun `a feed stopped at an event waits before it reads again`() = test {
         val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> {
@@ -910,6 +937,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     private suspend fun stubReads(wallet: NativeWallet, read: suspend () -> WalletReceiveReport) {
         whenever(wallet.receive()).doSuspendableAnswer { read() }
+        whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)

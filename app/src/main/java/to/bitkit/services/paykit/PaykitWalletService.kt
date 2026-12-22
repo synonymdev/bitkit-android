@@ -8,6 +8,7 @@ import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentMethod
+import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
@@ -694,9 +695,13 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Resumes the payments of an open wallet; a resume that failed is tried again at the next read. */
-    private suspend fun resumePaymentsOnce(wallet: NativeWallet) {
-        if (resumedWallet === wallet) return
+    /**
+     * Resumes the payments of an open wallet; a resume that failed is tried again at the next read. A payment still
+     * open, such as a swap whose hold fails or whose claim goes out after `pay` answered, learns how it ended only
+     * through a resume, so later reads resume again while there is one.
+     */
+    private suspend fun resumeOpenPayments(wallet: NativeWallet) {
+        if (resumedWallet === wallet && !hasOpenPayments(wallet)) return
         runSuspendCatching {
             val outcomes = wallet.resumePayments()
             resumedWallet = wallet
@@ -709,13 +714,21 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    private suspend fun hasOpenPayments(wallet: NativeWallet): Boolean = runSuspendCatching {
+        wallet.payments().any { it.stage != PaymentStage.FINISHED && it.stage != PaymentStage.ABANDONED }
+    }.getOrElse {
+        if (it is WalletException.Closed) throw it
+        Logger.warn("Failed to read Paykit payments: '${describe(it)}'", context = TAG)
+        false
+    }
+
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
-        if (isListed && (report.stopped || !report.more)) resumePaymentsOnce(wallet)
+        if (isListed && (report.stopped || !report.more)) resumeOpenPayments(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
