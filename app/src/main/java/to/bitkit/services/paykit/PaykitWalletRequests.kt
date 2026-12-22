@@ -787,15 +787,16 @@ class PaykitWalletRequests internal constructor(
         val isRefused = error is WalletException && !mayHaveSent(error)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
-            val records = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
+            val activity = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
                 Logger.warn(
                     "Failed to look up a Paykit request's send: '${PaykitWalletService.describe(it)}'",
                     context = TAG,
                 )
             }.getOrNull()
             val saved = synchronized(ordersLock) { orders.load() }
-            if (records == null || hasTwinInFlight(order, saved)) return order
-            recordOf(order, records, saved)?.let { return link(order, it, wallet) }
+            if (activity == null || hasTwinInFlight(order, saved)) return order
+            recordOf(order, activity.records, saved)?.let { return link(order, it, wallet) }
+            if (!activity.isComplete) return order
         }
         runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
         val isRecipientUnavailable = (error as? WalletException)?.let(::failure)?.code() in RECIPIENT_REFUSALS
@@ -810,11 +811,19 @@ class PaykitWalletRequests internal constructor(
         return order.linkedTo(record)
     }
 
-    // What this wallet sold, once its feed was read to the end; null while something may still be missing.
-    private suspend fun activityOfWholeFeed(wallet: NativeWallet): List<PayeeRequest>? {
+    /** What this wallet sold. Unless [isComplete], Paykit holds a record it can't open, which may be any request's. */
+    private class SoldActivity(val records: List<PayeeRequest>, val isComplete: Boolean)
+
+    // Once the feed was read to its end; null while something may still be missing.
+    private suspend fun activityOfWholeFeed(wallet: NativeWallet): SoldActivity? {
         repeat(MAX_FEED_READS) {
             when (readFeed(wallet, followsOrders = false)) {
-                PaykitFeedReadEnd.COMPLETE -> return ownActivity(wallet)
+                PaykitFeedReadEnd.COMPLETE -> {
+                    // Counted first, so that a record opened between the two reads is in the activity.
+                    val leftOut = wallet.payeeActivityLeftOut()
+                    return SoldActivity(ownActivity(wallet), isComplete = leftOut == 0uL)
+                }
+
                 PaykitFeedReadEnd.INCOMPLETE -> return null
                 PaykitFeedReadEnd.MORE -> Unit
             }
@@ -823,21 +832,22 @@ class PaykitWalletRequests internal constructor(
     }
 
     // Decides the requests whose send ended without an answer, also when the app was closed during it: one with a
-    // record was sent, and one without never was. The feed is read after those sends ended, so none is judged by an
-    // older read.
+    // record was sent, and one without never was, unless Paykit can't open every record. The feed is read after those
+    // sends ended, so none is judged by an older read.
     private suspend fun decideUnclearSends(wallet: NativeWallet) {
         val unclear = synchronized(ordersLock) {
             orders.load().filter { it.isSendUnclear && it.id !in sendsInFlight }.map { it.id }.toSet()
         }
         if (unclear.isEmpty()) return
-        val records = activityOfWholeFeed(wallet) ?: return
+        val activity = activityOfWholeFeed(wallet) ?: return
         val isChanged = mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { decided, index ->
                 val order = decided[index]
                 if (order.id !in unclear || !order.isSendUnclear) return@fold decided
                 // The record found could be the one of a send still under way, so that one takes it first.
                 if (hasTwinInFlight(order, decided)) return@fold decided
-                val record = recordOf(order, records, decided)
+                val record = recordOf(order, activity.records, decided)
+                if (record == null && !activity.isComplete) return@fold decided
                 decided.toMutableList().apply { set(index, record?.let(order::linkedTo) ?: order.neverSent()) }
             }
         }

@@ -133,6 +133,7 @@ class PaykitWalletRequestsTest {
         whenever { wallet.receive() }.thenReturn(report)
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         whenever { wallet.requests() }.thenReturn(emptyList())
+        whenever { wallet.payeeActivityLeftOut() }.thenReturn(0uL)
         sut = createSut()
     }
 
@@ -1984,6 +1985,47 @@ class PaykitWalletRequestsTest {
             listOf(PaykitSentRequest.Status.REQUESTED, PaykitSentRequest.Status.FAILED),
             orders.load().map { it.status },
         )
+    }
+
+    @Test
+    fun `a request whose send ended unclear stays sending while a record can't be opened`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.payeeActivityLeftOut()).thenReturn(1uL)
+        whenever(wallet.sendRequest(any(), any()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+        verify(wallet).sendRequest(any(), any())
+
+        // Its own record says that it went out, whatever the others are.
+        whenever(wallet.payeeActivity()).thenReturn(listOf(sold()))
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+        orders.save(emptyList())
+        assertEquals(PaykitSentRequest.Status.REQUESTED, sendCoffee().status)
+
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc")))
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.payeeActivityLeftOut()).thenReturn(0uL)
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
+    }
+
+    @Test
+    fun `a record opened while the activity is read isn't taken for missing`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc")))
+        var activity = emptyList<PayeeRequest>()
+        whenever(wallet.payeeActivity()).thenAnswer { activity }
+        whenever(wallet.payeeActivityLeftOut()).thenAnswer {
+            activity = listOf(sold())
+            0uL
+        }
+
+        sut.afterReceive(wallet)
+
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
     }
 
     @Test
