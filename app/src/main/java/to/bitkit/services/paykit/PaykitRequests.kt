@@ -24,6 +24,7 @@ data class PaykitIncomingRequest(
     val amount: Amount,
     /** The payee's note, carried as the request's payment reference. */
     val note: String,
+    /** By when it must be paid; null when it doesn't say. */
     val expiresAtMs: Long?,
     val status: Status,
     /** Paid only by hand, never automatically. */
@@ -87,7 +88,7 @@ data class PaykitIncomingRequest(
             payee = payee,
             amount = request.amount,
             note = PaykitPaymentReference.note(request.paymentReference),
-            expiresAtMs = request.proposalExpiresAtMs?.toLong(),
+            expiresAtMs = request.payableUntilMs,
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
             held = request.held,
@@ -139,6 +140,10 @@ data class PaykitIncomingRequest(
     /** The request's identity, as both payee and request hash name it. */
     val key: String get() = key(id)
 }
+
+/** By when it can be paid: the end of its proposal or its payment deadline, whichever comes first. */
+val OneTimeRequest.payableUntilMs: Long?
+    get() = listOfNotNull(proposalExpiresAtMs, paymentDeadlineMs).minOrNull()?.toLong()
 
 /** What paying a request came to. */
 sealed interface PaykitPayResult {

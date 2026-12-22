@@ -176,6 +176,7 @@ class PaykitWalletRequestsTest {
         status: OneTimeRequestStatus,
         held: PaymentRefusal? = null,
         expiresAtMs: ULong? = null,
+        deadlineMs: ULong? = null,
         label: String? = null,
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
@@ -184,6 +185,7 @@ class PaykitWalletRequestsTest {
         on { this.status } doReturn status
         on { this.held } doReturn held
         on { proposalExpiresAtMs } doReturn expiresAtMs
+        on { paymentDeadlineMs } doReturn deadlineMs
         on { this.label } doReturn label
     }
 
@@ -229,20 +231,35 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment ends with the expiry of the request it is for`() = runTest {
+    fun `a payment ends with the first end of the request it is for`() = runTest {
         val id = RequestId(PAYER_BYTES, HASH)
-        val expired = incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = 1uL)
-        whenever(wallet.requests()).thenReturn(listOf(expired))
+        val nowMs = 10_000L
+        val clock = mock<Clock> { on { now() } doReturn Instant.fromEpochMilliseconds(nowMs) }
+        val sut = createSut(clock = clock)
         var staged: PaykitReviewedRequest? = null
         whenever(payer.payRequest(any(), any())).doSuspendableAnswer {
             staged = stage.current?.request
             throw WalletException.OutcomeUnknown(failure("unknown"))
         }
+        val before = nowMs.toULong() - 1uL
+        val after = nowMs.toULong() + 1uL
+        val ends = listOf(
+            incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = before) to true,
+            incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = after, deadlineMs = before) to true,
+            incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = before, deadlineMs = after) to true,
+            incoming(id, OneTimeRequestStatus.OPEN, deadlineMs = before) to true,
+            incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = after, deadlineMs = after) to false,
+            incoming(id, OneTimeRequestStatus.OPEN) to false,
+        )
 
-        sut.pay(id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+        ends.forEachIndexed { index, (request, isEnded) ->
+            whenever(wallet.requests()).thenReturn(listOf(request))
 
-        assertEquals(PaykitIncomingRequest.key(id), staged?.key)
-        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, staged?.refusal)
+            sut.pay(id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+
+            assertEquals(PaykitIncomingRequest.key(id), staged?.key)
+            assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED.takeIf { isEnded }, staged?.refusal, "$index")
+        }
     }
 
     @Test
@@ -303,12 +320,14 @@ class PaykitWalletRequestsTest {
         id: RequestId,
         status: OneTimeRequestStatus,
         expiresAtMs: ULong? = null,
+        deadlineMs: ULong? = null,
         receipt: Receipt? = null,
     ) = mock<OneTimeRequest> {
         on { this.id } doReturn id
         on { this.status } doReturn status
         on { this.receipt } doReturn receipt
         on { proposalExpiresAtMs } doReturn expiresAtMs
+        on { paymentDeadlineMs } doReturn deadlineMs
     }
 
     @Test
@@ -640,7 +659,7 @@ class PaykitWalletRequestsTest {
             override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
         }
         sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
-        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL)
+        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 95_000uL, deadlineMs = 60_000uL)
         val later = request(2, OneTimeRequestStatus.HELD, expiresAtMs = 90_000uL)
         whenever(wallet.requests()).thenReturn(listOf(expiring, later))
         val changes = changesSeen()

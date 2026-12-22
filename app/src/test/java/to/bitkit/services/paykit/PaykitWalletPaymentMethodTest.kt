@@ -480,8 +480,19 @@ class PaykitWalletPaymentMethodTest {
             usdtPlan(feeCap = 100uL) to usdtPayment("usdt"),
         )
         val sut = method(usdt)
+        var now = Instant.fromEpochMilliseconds(1_000L)
 
         for ((plan, payment) in payments) {
+            now = Instant.fromEpochMilliseconds(1_000L)
+            val expiring = PaykitReviewedRequest("request", 1_000L, object : Clock { override fun now() = now })
+            rails.plan = plan.copy(request = expiring)
+            rails.beforeCheck = { now = Instant.fromEpochMilliseconds(1_001L) }
+            usdt.beforeCheck = rails.beforeCheck
+            val expired = payment.copy(attemptId = "${payment.attemptId} expired")
+            assertEquals(MethodOutcome.Failed, sut.pay(expired), expired.attemptId)
+            val reason = journal().attempt(expired.attemptId)?.failure
+            assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, reason, expired.attemptId)
+
             val request = PaykitReviewedRequest("request", expiresAtMs = null)
             rails.plan = plan.copy(request = request)
             rails.beforeCheck = {

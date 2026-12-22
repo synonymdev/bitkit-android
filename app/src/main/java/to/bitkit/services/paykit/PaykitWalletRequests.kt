@@ -375,9 +375,8 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
-        val expiresAtMs = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-            ?.proposalExpiresAtMs?.toLong()
-        return PaykitReviewedRequest(key, expiresAtMs, clock)
+        val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        return PaykitReviewedRequest(key, request?.payableUntilMs, clock)
     }
 
     private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
