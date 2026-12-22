@@ -923,6 +923,14 @@ class PubkyRepo @Inject constructor(
 
     suspend fun ringIdentities(): Result<ImmutableList<String>> = sharedPubkyClient.listRingIdentities()
 
+    /** Hands the [link] Pubky Ring returned with to the sign-in that waits for it. */
+    suspend fun onRingReturn(link: String) {
+        withContext(ioDispatcher) {
+            runSuspendCatching { paykitWalletService.ringSignIn.onReturn(link) }
+                .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
+        }
+    }
+
     fun clearAdoptedSourceLost() {
         _adoptedSourceLost.update { false }
     }

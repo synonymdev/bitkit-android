@@ -641,6 +641,18 @@ class PaykitWalletService @Inject constructor(
         return state
     }
 
+    /** Signs in with an identity whose key Pubky Ring holds. */
+    val ringSignIn: PaykitRingSignIn<NativeWallet> by lazy {
+        PaykitRingSignIn(
+            scope = scope,
+            steps = PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(paymentMethod())),
+            relay = PaykitSdkRingRelay(),
+            signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
+            enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
+            clientId = PubkyService.clientId,
+        )
+    }
+
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
     private fun paymentMethod() = PaykitWalletPaymentMethod(
         rails = rails.get(),
