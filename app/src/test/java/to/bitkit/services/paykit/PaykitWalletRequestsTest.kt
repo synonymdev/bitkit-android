@@ -2002,6 +2002,25 @@ class PaykitWalletRequestsTest {
         )
 
     @Test
+    fun `a request of an app that isn't one of the identity any more never went out`() = runTest {
+        whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("dispatch_not_current")) }
+        val errors = listOf("dispatch_not_current", "gone", "left").map { WalletException.Recovery(failure(it)) } +
+            WalletException.NeedsUser(failure("app_removed"))
+        for (error in errors) {
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }
+
+            assertEquals<Throwable>(error, assertFailsWith<WalletException> { sendCoffee() })
+            assertTrue(orders.load().isEmpty())
+        }
+        verify(wallet, never()).receive()
+
+        // Paykit stopped for another reason, maybe before it could write that the request went out.
+        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.Recovery(failure("alarm")) }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+    }
+
+    @Test
     fun `a request whose send ended unclear is sent when the feed shows its record`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(listOf(sold()))
         for (error in unclearErrors) {
