@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -57,6 +58,7 @@ import to.bitkit.utils.asNodeException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /**
@@ -87,6 +89,9 @@ class PaykitLivePaymentRails @Inject constructor(
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
         private const val ONCHAIN_SENDS_FILE = "paykit-onchain-sends.json"
+
+        /** Well below the 30 seconds Paykit waits for a payment method. */
+        private val ADDRESS_LOOKUP_TIMEOUT = 10.seconds
 
         /** Which of the wallet's calls to a Lightning send's check comes right before the send leaves. */
         private const val LAST_CHECK = 2
@@ -507,9 +512,13 @@ class PaykitLivePaymentRails @Inject constructor(
         return isListed || sparkRepo.get().mayLackPayments() && isUsed(address)
     }
 
+    // A server that takes the question and never answers would outlast Paykit, which then calls a payment nobody sent
+    // pending.
     private suspend fun isUsed(address: String): Boolean {
         val electrumUrl = settingsStore.data.first().electrumServer
-        return coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
+        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) {
+            coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
+        } ?: throw PaykitRailUnavailable()
     }
 
     override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
