@@ -25,6 +25,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -32,6 +33,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
@@ -63,6 +66,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletRequestsTest {
@@ -105,6 +111,8 @@ class PaykitWalletRequestsTest {
         contactPay: PaykitContactPayWallet? = null,
         canPayWithoutRequest: Boolean = false,
         effects: PaykitOutcomeEffects? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        clock: Clock = Clock.System,
         openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -121,17 +129,24 @@ class PaykitWalletRequestsTest {
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = ioDispatcher,
+        clock = clock,
         contactPay = { contactPay },
         canPayWithoutRequest = canPayWithoutRequest,
     )
 
-    private fun request(seed: Byte, status: OneTimeRequestStatus, held: PaymentRefusal? = null) = mock<OneTimeRequest> {
+    private fun request(
+        seed: Byte,
+        status: OneTimeRequestStatus,
+        held: PaymentRefusal? = null,
+        expiresAtMs: ULong? = null,
+    ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
         on { paymentReference } doReturn "Dinner"
         on { this.status } doReturn status
         on { this.held } doReturn held
+        on { proposalExpiresAtMs } doReturn expiresAtMs
     }
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
@@ -297,6 +312,31 @@ class PaykitWalletRequestsTest {
         )
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
+    }
+
+    @Test
+    fun `a listed request reads expired from the moment it expires, and the lists are told then`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL)
+        val later = request(2, OneTimeRequestStatus.HELD, expiresAtMs = 90_000uL)
+        whenever(wallet.requests()).thenReturn(listOf(expiring, later))
+        val changes = changesSeen()
+
+        assertTrue(sut.incomingRequests().all { it.isPayable })
+        advanceTimeBy(60.seconds)
+        assertTrue(changes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, changes.size)
+        val status = sut.incomingRequests().map { it.status }
+        assertEquals(listOf(PaykitIncomingRequest.Status.EXPIRED, PaykitIncomingRequest.Status.HELD), status)
+
+        sut.onReset()
+        advanceTimeBy(60.seconds)
+        assertEquals(2, changes.size)
     }
 
     @Test

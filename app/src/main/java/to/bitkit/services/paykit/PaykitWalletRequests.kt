@@ -20,8 +20,10 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,12 +32,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import to.bitkit.async.appScope
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
@@ -52,6 +56,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 
 /** The user's choice for the next payment, shared by the request flows and the payment method's rails. */
 @Singleton
@@ -148,6 +153,9 @@ class PaykitWalletRequests internal constructor(
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
     )
 
+    private val scope = appScope(ioDispatcher, TAG)
+    private val expiryLock = Any()
+    private var expiryJob: Job? = null
     private val ordersLock = Any()
 
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
@@ -175,8 +183,21 @@ class PaykitWalletRequests internal constructor(
 
     /** The requests this identity received, without the open ones of payees it blocked, as on Bitkit 3.2. */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+        val nowMs = clock.nowMs()
         openWallet().requests().filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
-            PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it) }
+            PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
+        }.also { reloadAtNextExpiry(it, nowMs) }
+    }
+
+    // Nothing arrives when a request expires, so the lists that show it are told at that moment.
+    private fun reloadAtNextExpiry(requests: List<PaykitIncomingRequest>, nowMs: Long) = synchronized(expiryLock) {
+        expiryJob?.cancel()
+        val expiresAtMs = requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }.minOrNull()
+        expiryJob = expiresAtMs?.let {
+            scope.launch {
+                delay((it - nowMs).milliseconds)
+                notifyChanged()
+            }
         }
     }
 
@@ -650,6 +671,7 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
+        synchronized(expiryLock) { expiryJob?.cancel() }
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
     }

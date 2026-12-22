@@ -39,6 +39,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
@@ -409,8 +410,9 @@ class PaykitWalletService @Inject constructor(
                 val report = wallet.receive()
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
+            val nowMs = nowMillis()
             wallet.requests().mapNotNull { request ->
-                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it) }
+                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
         }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
     } finally {
