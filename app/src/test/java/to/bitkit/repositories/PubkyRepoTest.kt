@@ -3934,6 +3934,29 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out during the read of deleted contacts keeps them out`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        val released = CompletableDeferred<Unit>()
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).doSuspendableAnswer {
+            released.await()
+            Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1))
+        }
+
+        val import = async { sut.importShopContacts() }
+        runCurrent()
+        sut.signOut()
+        released.complete(Unit)
+
+        assertTrue(import.await().isFailure)
+        assertNull(sut.snapshotDeletedContacts().getOrThrow())
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
     fun `refreshContacts does not count an older successful read as its own success`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val released = CompletableDeferred<Unit>()

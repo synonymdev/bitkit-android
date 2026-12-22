@@ -2088,7 +2088,7 @@ class PubkyRepo @Inject constructor(
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
         // Before a seller is added, what the user deleted on another device must be known: without it none is added.
         val known = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
-        if (withoutDeleted(signIn, keys).any { it !in known }) readStoredDeletedContacts()
+        if (withoutDeleted(signIn, keys).any { it !in known }) readStoredDeletedContacts(signIn)
         contactWriteMutex.withLock {
             requireContactWritable(signIn)
             val sellers = withoutDeleted(signIn, keys)
@@ -2103,10 +2103,10 @@ class PubkyRepo @Inject constructor(
     }
 
     /** Adds the contacts another device on the same wallet deleted, as its stored metadata backup has them now. */
-    private suspend fun readStoredDeletedContacts() {
+    private suspend fun readStoredDeletedContacts(signIn: PubkySignIn) {
         val stored = vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow() ?: return
         val deleted = json.decodeFromString<StoredDeletedContacts>(stored.value.decodeToString()).pubkyDeletedContacts
-        addDeletedContacts(deleted).getOrThrow()
+        updateStoreWhile(signIn) { it.withDeletedContacts(deleted.orEmpty()) }
     }
 
     private suspend fun addRingContacts(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
@@ -3049,16 +3049,15 @@ class PubkyRepo @Inject constructor(
     suspend fun addDeletedContacts(backup: Map<String, Set<String>>?): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             if (backup.isNullOrEmpty()) return@withContext
-            pubkyStore.update { data ->
-                val identities = data.deletedContacts.keys + backup.keys
-                data.copy(
-                    deletedContacts = identities.associateWith {
-                        data.deletedContacts[it].orEmpty() + backup[it].orEmpty()
-                    },
-                )
-            }
+            pubkyStore.update { it.withDeletedContacts(backup) }
         }
     }
+
+    private fun PubkyStoreData.withDeletedContacts(others: Map<String, Set<String>>) = copy(
+        deletedContacts = (deletedContacts.keys + others.keys).associateWith {
+            deletedContacts[it].orEmpty() + others[it].orEmpty()
+        },
+    )
 
     /**
      * Signs [signIn] in again with its stored key; false without a key. Runs under the initialize lock, which every
