@@ -285,7 +285,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1)),
         )
-        assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)
+        assertTrue(reservations.newListAddress(contact).isFailure)
         assertFalse(storage.data.first().receiptSourceReadable)
         whenever { paykitWalletService.wipe() }.doSuspendableAnswer {
             assertTrue(storage.data.first().receiptSourceReadable)

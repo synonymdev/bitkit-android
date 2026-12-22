@@ -243,7 +243,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("request-address"), output("reserved-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(OTHER_BUYER)
+        reservedAddress(OTHER_BUYER)
 
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
@@ -277,12 +277,12 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("request-address"), output("reserved-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(OTHER_BUYER)
+        reservedAddress(OTHER_BUYER)
         assertFalse(sut.backfillPaykitContacts())
         assertFalse(sut.backfillPaykitContacts())
         assertEquals(1, activityReads)
 
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(null)
+        reservedAddress()
         reservationVersion.value++
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
@@ -297,8 +297,8 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertFalse(sut.backfillPaykitContacts())
         val outputs = listOf(output("request-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
-        whenever(reservations.contactPublicKeyForReservedAddress(any()))
-            .thenThrow(IllegalStateException("unavailable")).thenReturn(null)
+        whenever(reservations.contacts(any()))
+            .thenThrow(IllegalStateException("unavailable")).thenReturn(emptySet())
         assertFailsWith<AppError> { sut.backfillPaykitContacts() }
 
         assertTrue(sut.backfillPaykitContacts())
@@ -329,14 +329,14 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("request-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("request-address" to BUYER)
-        whenever(reservations.contactPublicKeyForReservedAddress(any())).thenAnswer {
+        whenever(reservations.contacts(any())).thenAnswer {
             reservationVersion.value++
-            null
+            emptySet<String>()
         }
 
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
-        whenever(reservations.contactPublicKeyForReservedAddress(any())).thenReturn(null)
+        reservedAddress()
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(2, activityReads)
     }
@@ -383,7 +383,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
     @Test
     fun `local reservation can resolve and attribute a received destination`() = coreTest {
-        whenever(reservations.contactPublicKeyForReservedAddress("reserved-address")).thenReturn(BUYER)
+        reservedAddress(BUYER)
 
         receive("reserved-address")
 
@@ -573,7 +573,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == BUYER })
-        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(reservations, never()).contacts(any())
         verify(contacts, never()).contactsForAddresses(any())
     }
 
@@ -592,7 +592,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == null })
-        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(reservations, never()).contacts(any())
         verify(contacts, never()).contactsForAddresses(any())
     }
 
@@ -618,7 +618,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     fun `payment sync records a payment whose payer can't be read and a later backfill names them`() = coreTest {
         val outputs = listOf(output("wallet-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
-        whenever(reservations.contactPublicKeyForReservedAddress(any()))
+        whenever(reservations.contacts(any()))
             .thenThrow(IllegalStateException("derivation unavailable"))
         sharedAddresses("wallet-address" to BUYER)
 
@@ -633,6 +633,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         rows = updates.toList()
         updates.clear()
         reset(reservations)
+        reservedAddress()
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
@@ -770,9 +771,16 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         ),
     )
 
+    private suspend fun reservedAddress(vararg contacts: String) {
+        whenever(reservations.contacts(any())).thenAnswer {
+            if ("reserved-address" in it.getArgument<Collection<String>>(0)) contacts.toSet() else emptySet()
+        }
+    }
+
     private fun coreTest(block: suspend () -> Unit) = test {
         whenever(requests.receivedPaymentContacts()).thenReturn(contacts)
         whenever(reservations.attributionVersion).thenAnswer { reservationVersion.value }
+        reservedAddress()
         whenever(cacheStore.data).thenReturn(cacheData)
         whenever(cacheStore.update(any())).thenAnswer {
             cacheData.value = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cacheData.value)

@@ -20,7 +20,11 @@ private val Context.privatePaykitReservationDataStore: DataStore<PrivatePaykitRe
     serializer = PrivatePaykitReservationSerializer,
 )
 
-/** Receive addresses Paykit v0.1 gave to contacts and public endpoints, which Receive must never hand out again. */
+/**
+ * Receive addresses another person holds, which Receive must never hand out again: those given to contacts in payment
+ * lists and requests, and those published as public endpoints. Which contact got which address is kept for good, so a
+ * payment to it is still theirs after they were deleted or the user signed out; only a wallet wipe clears it.
+ */
 @Singleton
 class PrivatePaykitReservationStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -42,8 +46,8 @@ class PrivatePaykitReservationStore @Inject constructor(
 data class PrivatePaykitReservationData(
     val version: Int = 1,
     val reservedReceiveIndexesByAddressType: Map<String, Set<Int>> = emptyMap(),
-    val contactAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
-    val contactAssignmentHistory: Map<String, List<PrivatePaykitStoredAssignmentData>> = emptyMap(),
+    /** Every address each contact got, by the contact's normalized public key. */
+    val contactAssignmentHistory: Map<String, List<PaykitGivenAddress>> = emptyMap(),
     val publicAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
     val quarantinedPublicAddresses: Set<String> = emptySet(),
     val restoredReservedReceiveIndexCeilingsByAddressType: Map<String, Int> = emptyMap(),
@@ -58,6 +62,25 @@ data class PrivatePaykitStoredAssignmentData(
     val receiveIndex: Int,
     val address: String = "",
 )
+
+/** An address this wallet gave one contact, as both apps keep it. */
+@Serializable
+data class PaykitGivenAddress(
+    val addressType: String,
+    val receiveIndex: Int,
+    /** Null while only its index is known, until the node has worked it out. */
+    val address: String? = null,
+    /** Text, so an entry with a use this version doesn't know is kept. */
+    val use: String = USE_LIST,
+) {
+    companion object {
+        /** Given in a private payment list, as was every address 3.2 gave a contact. */
+        const val USE_LIST = "list"
+
+        /** Given in a payment request. */
+        const val USE_REQUEST = "request"
+    }
+}
 
 internal object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitReservationData> {
     private const val TAG = "PrivatePaykitReservationSerializer"

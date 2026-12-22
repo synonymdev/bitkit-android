@@ -6267,10 +6267,12 @@ class BackupRepoTest : BaseUnitTest() {
             Result.success(AddressDerivationInfo("address13", 13)),
         )
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
+        whenever { coreService.isAddressUsed(any()) }.thenReturn(false)
+        whenever { lightningRepo.getAddressBalance(any()) }.thenReturn(Result.success(0u))
         // Receive shows index 12 here, then a contact takes index 13.
         assertEquals("address12", reservations.nextReusableReceiveAddress().getOrThrow())
         val contact = "pubky" + "z".repeat(52)
-        assertEquals("address13", reservations.currentOrRotatedAddress(contact).getOrThrow())
+        assertEquals("address13", reservations.newListAddress(contact).getOrThrow())
         assertFalse(reservations.isUnavailableForReusableReceive("address12"))
         // The other device gave index 12 to a contact of its own; the rules keep the higher ceiling of the two.
         val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 13}}""".toByteArray()

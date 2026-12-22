@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -22,7 +23,9 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         private const val PRIVATE_ADDRESS = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
     }
 
-    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo> {
+        on { contacts(any()) } doReturn emptySet()
+    }
     private val requests = mock<PaykitWalletRequests>()
 
     private lateinit var sut: PrivatePaykitContactResolver
@@ -35,6 +38,12 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
             addressReservationRepo = Provider { addressReservationRepo },
             requests = Provider { requests },
         )
+    }
+
+    private suspend fun givenTo(vararg contacts: String) {
+        whenever(addressReservationRepo.contacts(any())).thenAnswer {
+            if (PRIVATE_ADDRESS in it.getArgument<Collection<String>>(0)) contacts.toSet() else emptySet()
+        }
     }
 
     @Test
@@ -55,7 +64,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         whenever(shared.contactsForAddresses(listOf(PRIVATE_ADDRESS)))
             .thenReturn(setOf(PaykitReceivedPaymentContactsTest.BUYER))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS)).thenReturn(CONTACT_KEY)
+        givenTo(CONTACT_KEY)
 
         assertNull(sut.contactPublicKeyForPrivateOnchainAddresses(PRIVATE_ADDRESS, listOf(PRIVATE_ADDRESS)))
     }
@@ -65,9 +74,9 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         val shared = mock<PaykitReceivedPaymentContacts>()
         whenever(shared.contactsForAddresses(listOf(PRIVATE_ADDRESS))).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS)).thenAnswer {
+        whenever(addressReservationRepo.contacts(any())).thenAnswer {
             whenever(requests.receivedPaymentContacts()).thenReturn(PaykitReceivedPaymentContacts.Empty)
-            null
+            emptySet<String>()
         }
 
         assertNull(sut.contactPublicKeyForPrivateOnchainAddresses(PRIVATE_ADDRESS, listOf(PRIVATE_ADDRESS)))
@@ -78,7 +87,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         val shared = mock<PaykitReceivedPaymentContacts>()
         whenever(shared.contactsForAddresses(any())).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
+        whenever(addressReservationRepo.contacts(any()))
             .thenThrow(IllegalStateException("unreadable"))
 
         assertFailsWith<IllegalStateException> {
@@ -95,23 +104,11 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
 
     @Test
     fun `contactPublicKeyForPrivateOnchainAddresses resolves reserved address`() = test {
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-            .thenReturn(CONTACT_KEY)
+        givenTo(CONTACT_KEY)
 
         val result = sut.contactPublicKeyForPrivateOnchainAddresses(PRIVATE_ADDRESS, listOf(PRIVATE_ADDRESS))
 
         assertEquals(PubkyPublicKeyFormat.normalized(CONTACT_KEY), result)
-    }
-
-    @Test
-    fun `shared request is not a local address reservation`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
-        whenever(shared.contactsForAddresses(listOf(PRIVATE_ADDRESS))).thenReturn(setOf(CONTACT_KEY))
-        whenever(requests.receivedPaymentContacts()).thenReturn(shared)
-
-        assertNull(sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS)).thenReturn(CONTACT_KEY)
-        assertEquals(CONTACT_KEY, sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
     }
 
     @Test
@@ -122,14 +119,25 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         assertTrue(sut.isGivenAddress(PRIVATE_ADDRESS))
 
         whenever(requests.hasRequestAddress(PRIVATE_ADDRESS)).thenReturn(false)
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS)).thenReturn(CONTACT_KEY)
+        givenTo(CONTACT_KEY)
+        assertTrue(sut.isGivenAddress(PRIVATE_ADDRESS))
+    }
+
+    @Test
+    fun `an address two contacts hold names nobody, also when a request names one of them`() = test {
+        val shared = mock<PaykitReceivedPaymentContacts>()
+        whenever(shared.contactsForAddresses(any())).thenReturn(setOf(CONTACT_KEY))
+        whenever(requests.receivedPaymentContacts()).thenReturn(shared)
+        givenTo(CONTACT_KEY, PaykitReceivedPaymentContactsTest.BUYER)
+
+        assertNull(sut.contactPublicKeyForPrivateOnchainAddresses(PRIVATE_ADDRESS, listOf(PRIVATE_ADDRESS)))
         assertTrue(sut.isGivenAddress(PRIVATE_ADDRESS))
     }
 
     @Test
     fun `unrelated output cannot supply a contact for the receiving address`() = test {
         val outputs = listOf("wallet-address", PRIVATE_ADDRESS)
-        whenever(addressReservationRepo.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS)).thenReturn(CONTACT_KEY)
+        givenTo(CONTACT_KEY)
 
         assertNull(sut.contactPublicKeyForPrivateOnchainAddresses("wallet-address", outputs))
         assertNull(sut.contactPublicKeyForPrivateOnchainAddresses(null, outputs))

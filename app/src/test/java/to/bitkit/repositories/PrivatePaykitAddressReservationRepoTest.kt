@@ -1,19 +1,15 @@
 package to.bitkit.repositories
 
 import com.synonym.bitkitcore.AddressType
-import com.synonym.bitkitcore.TransactionDetails
-import com.synonym.bitkitcore.TxOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
-import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -21,10 +17,11 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PaykitGivenAddress
 import to.bitkit.data.PrivatePaykitReservationData
+import to.bitkit.data.PrivatePaykitReservationSerializer
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.PrivatePaykitStoredAssignmentData
 import to.bitkit.data.SettingsData
@@ -45,6 +42,7 @@ import kotlin.test.assertTrue
 class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     companion object {
         private const val CONTACT_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val OTHER_CONTACT_KEY = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         private const val PRIVATE_ADDRESS = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
     }
 
@@ -93,15 +91,32 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             Unit
         }
 
-        sut = PrivatePaykitAddressReservationRepo(
-            ioDispatcher = testDispatcher,
-            reservationStore = reservationStore,
-            settingsStore = settingsStore,
-            coreService = coreService,
-            lightningRepo = lightningRepo,
-            cacheStore = cacheStore,
-            keychain = keychain,
-        )
+        whenever { coreService.isAddressUsed(any()) }.thenReturn(false)
+        whenever { lightningRepo.getAddressBalance(any()) }.thenReturn(Result.success(0u))
+
+        sut = createSut()
+    }
+
+    private fun createSut() = PrivatePaykitAddressReservationRepo(
+        ioDispatcher = testDispatcher,
+        reservationStore = reservationStore,
+        settingsStore = settingsStore,
+        coreService = coreService,
+        lightningRepo = lightningRepo,
+        cacheStore = cacheStore,
+        keychain = keychain,
+    )
+
+    private suspend fun stubDerivation() {
+        var revealed = -1
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            revealed++
+            Result.success(AddressDerivationInfo("bcrt1q$revealed", revealed))
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+            revealed = maxOf(revealed, it.getArgument(0))
+            Result.success(Unit)
+        }
     }
 
     @Test
@@ -116,12 +131,15 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
 
         assertEquals("bcrt1qpublic", sut.currentOrRotatedPublicAddress(CONTACT_KEY).getOrThrow())
-        assertEquals(PRIVATE_ADDRESS, sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+        assertEquals(PRIVATE_ADDRESS, sut.newListAddress(CONTACT_KEY).getOrThrow())
         assertEquals("bcrt1qnext", sut.nextReusableReceiveAddress().getOrThrow())
         assertEquals(setOf(1, 2), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
         assertEquals(1, reservationData.value.publicAssignments[CONTACT_KEY]?.receiveIndex)
-        assertEquals(2, reservationData.value.contactAssignments[CONTACT_KEY]?.receiveIndex)
-        assertNull(sut.contactPublicKeyForReservedAddress("bcrt1qpublic"))
+        assertEquals(
+            mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 2, PRIVATE_ADDRESS))),
+            reservationData.value.contactAssignmentHistory,
+        )
+        assertNull(sut.contact(forAddresses = listOf("bcrt1qpublic")))
         assertEquals("bcrt1qreceive", cacheData.value.onchainAddress)
     }
 
@@ -135,13 +153,10 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
         assertEquals("bcrt1qpublic", sut.currentOrRotatedPublicAddress(CONTACT_KEY).getOrThrow())
-        sut = PrivatePaykitAddressReservationRepo(
-            testDispatcher, reservationStore, settingsStore, coreService, lightningRepo, cacheStore, keychain,
-        )
+        sut = createSut()
         assertEquals("bcrt1qpublic", sut.currentOrRotatedPublicAddress(CONTACT_KEY).getOrThrow())
         whenever(coreService.isAddressUsed("bcrt1qpublic")).thenReturn(true)
         assertEquals("bcrt1qrotated", sut.currentOrRotatedPublicAddress(CONTACT_KEY).getOrThrow())
-        sut.removeContactAssignments(listOf(CONTACT_KEY))
         assertEquals(setOf(1, 2), reservationData.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
         assertEquals(mapOf("nativeSegwit" to 2), sut.backupSnapshot().getOrThrow())
     }
@@ -227,16 +242,15 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
     @Test
     fun `public assignments are scoped to profile identity`() = test {
-        val otherIdentity = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo("bcrt1qfirst", 1)),
             Result.success(AddressDerivationInfo("bcrt1qsecond", 2)),
         )
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         sut.currentOrRotatedPublicAddress(CONTACT_KEY.removePrefix("pubky")).getOrThrow()
-        sut.currentOrRotatedPublicAddress(otherIdentity).getOrThrow()
-        assertEquals(setOf(CONTACT_KEY, otherIdentity), reservationData.value.publicAssignments.keys)
-        assertTrue(reservationData.value.contactAssignments.isEmpty())
+        sut.currentOrRotatedPublicAddress(OTHER_CONTACT_KEY).getOrThrow()
+        assertEquals(setOf(CONTACT_KEY, OTHER_CONTACT_KEY), reservationData.value.publicAssignments.keys)
+        assertTrue(reservationData.value.contactAssignmentHistory.isEmpty())
     }
 
     @Test
@@ -338,10 +352,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `pending exposure blocks cached and allocated addresses until quarantine is durable`() = test {
         val assignment = PrivatePaykitStoredAssignmentData("nativeSegwit", 1, PRIVATE_ADDRESS)
         reservationData.update {
-            it.copy(
-                publicAssignments = mapOf(CONTACT_KEY to assignment),
-                contactAssignments = mapOf(CONTACT_KEY to assignment),
-            )
+            it.copy(publicAssignments = mapOf(CONTACT_KEY to assignment))
         }
         val key = Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name
         val reading = """{"type":"reading"}"""
@@ -350,7 +361,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         for (pending in listOf(reading, source, address)) {
             keychain.upsertString(key, pending)
             assertTrue(sut.nextReusableReceiveAddress().isFailure)
-            assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+            assertTrue(sut.newListAddress(CONTACT_KEY).isFailure)
             assertTrue(sut.currentOrRotatedPublicAddress(CONTACT_KEY).isFailure)
             assertFailsWith<PrivatePaykitAddressReservationError.PublicAddressRestorePending> {
                 sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS)
@@ -425,156 +436,6 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         verify(lightningRepo, times(1)).newAddressInfoForType(any())
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `contact cleanup rechecks snapshot after ledger load and lock handoff`() = test {
-        for (clearUnlisted in listOf(false, true)) {
-            val assignment = PrivatePaykitStoredAssignmentData("nativeSegwit", 1, PRIVATE_ADDRESS)
-            val initial = PrivatePaykitReservationData(
-                contactAssignments = mapOf(CONTACT_KEY to assignment),
-                contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(assignment)),
-            )
-            reservationData.update { initial }
-            val loadStarted = CompletableDeferred<Unit>()
-            val resumeLoad = CompletableDeferred<Unit>()
-            whenever(reservationStore.data).thenReturn(
-                flow {
-                    loadStarted.complete(Unit)
-                    resumeLoad.await()
-                    emit(reservationData.value)
-                },
-            )
-            sut = PrivatePaykitAddressReservationRepo(
-                testDispatcher, reservationStore, settingsStore, coreService, lightningRepo, cacheStore, keychain,
-            )
-            var isCurrent = true
-            val loading = async { sut.backupSnapshot().getOrThrow() }
-            loadStarted.await()
-            val cleanup = async {
-                if (clearUnlisted) {
-                    sut.clearContactAssignments(emptyList()) { isCurrent }
-                } else {
-                    sut.removeContactAssignments(listOf(CONTACT_KEY)) { isCurrent }
-                }
-            }
-            runCurrent()
-            assertFalse(cleanup.isCompleted)
-            isCurrent = false
-            resumeLoad.complete(Unit)
-            loading.await()
-            cleanup.await()
-
-            assertEquals(initial, reservationData.value)
-            if (clearUnlisted) {
-                sut.clearContactAssignments(emptyList()) { true }
-            } else {
-                sut.removeContactAssignments(listOf(CONTACT_KEY)) { true }
-            }
-            assertTrue(reservationData.value.contactAssignments.isEmpty())
-            assertTrue(reservationData.value.contactAssignmentHistory.isEmpty())
-        }
-    }
-
-    @Test
-    fun `admitted assignment removal finishes when snapshot changes during persistence`() = test {
-        val assignment = PrivatePaykitStoredAssignmentData("nativeSegwit", 1, PRIVATE_ADDRESS)
-        reservationData.update {
-            PrivatePaykitReservationData(contactAssignments = mapOf(CONTACT_KEY to assignment))
-        }
-        val writeStarted = CompletableDeferred<Unit>()
-        val resumeWrite = CompletableDeferred<Unit>()
-        var isCurrent = true
-        whenever(reservationStore.update(any())).doSuspendableAnswer {
-            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
-            writeStarted.complete(Unit)
-            resumeWrite.await()
-            reservationData.update(transform)
-        }
-        val cleanup = async { sut.removeContactAssignments(listOf(CONTACT_KEY)) { isCurrent } }
-        writeStarted.await()
-        isCurrent = false
-        resumeWrite.complete(Unit)
-        cleanup.await()
-
-        assertTrue(reservationData.value.contactAssignments.isEmpty())
-    }
-
-    @Test
-    fun `contactsWithUsedReservedAddresses treats positive ldk address balance as used`() = test {
-        reservationData.value = PrivatePaykitReservationData(
-            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 1,
-                    address = PRIVATE_ADDRESS,
-                ),
-            ),
-        )
-        whenever(coreService.getAddressUsage(listOf(PRIVATE_ADDRESS)))
-            .thenReturn(mapOf(PRIVATE_ADDRESS to Result.success(false)))
-        whenever(lightningRepo.getAddressBalance(PRIVATE_ADDRESS)).thenReturn(Result.success(100_000u))
-
-        val result = sut.contactsWithUsedReservedAddresses()
-
-        assertEquals(listOf(CONTACT_KEY), result)
-    }
-
-    @Test
-    fun `contact usage checks share transaction history and preserve activity and ldk matches`() = test {
-        val addresses = listOf("activity-address", "secondary-address", "unused-address", "ldk-address")
-        val keys = addresses.indices.map { "contact-$it" }
-        reservationData.value = PrivatePaykitReservationData(
-            contactAssignments = keys.zip(addresses).mapIndexed { index, (key, address) ->
-                key to PrivatePaykitStoredAssignmentData("nativeSegwit", index, address)
-            }.toMap(),
-        )
-        whenever(coreService.isAddressUsed(any())).thenCallRealMethod()
-        whenever(coreService.getAddressUsage(any())).thenCallRealMethod()
-        whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(0u))
-        whenever(lightningRepo.getAddressBalance("ldk-address")).thenReturn(Result.success(1u))
-        val binding = Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")
-        val activityUsage = binding.getMethod("isAddressUsed", String::class.java)
-        val transactionHistory = binding.getMethod("getAllTransactionDetails")
-        val details = TransactionDetails(
-            "wallet0",
-            "batch-payment",
-            2,
-            emptyList(),
-            listOf("receive-address", "secondary-address").map { address ->
-                mock<TxOutput> { on { scriptpubkeyAddress }.thenReturn(address) }
-            },
-        )
-        var historyReads = 0
-        var historyUnavailable = false
-        var transactions = listOf(details)
-        ServiceQueue.CORE.background {
-            mockStatic(binding).use { native ->
-                addresses.forEach { address ->
-                    native.`when`<Boolean> { activityUsage.invoke(null, address) }
-                        .thenReturn(address == "activity-address")
-                }
-                native.`when`<List<TransactionDetails>> { transactionHistory.invoke(null) }.thenAnswer {
-                    historyReads++
-                    check(!historyUnavailable) { "Transaction history unavailable" }
-                    transactions
-                }
-
-                assertEquals(listOf(keys[0], keys[1], keys[3]), sut.contactsWithUsedReservedAddresses())
-                assertEquals(1, historyReads)
-                transactions = emptyList()
-                assertEquals(listOf(keys[0], keys[3]), sut.contactsWithUsedReservedAddresses())
-                assertEquals(2, historyReads)
-                historyUnavailable = true
-                assertEquals(listOf(keys[0]), sut.contactsWithUsedReservedAddresses())
-                assertEquals(3, historyReads)
-            }
-        }
-        verify(lightningRepo, never()).getAddressBalance("activity-address")
-        verify(lightningRepo, times(1)).getAddressBalance("secondary-address")
-        verify(lightningRepo, times(2)).getAddressBalance("ldk-address")
-    }
-
     @Test
     fun `backupSnapshot keeps highest active and restored private indexes`() = test {
         reservationData.value = PrivatePaykitReservationData(
@@ -600,12 +461,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `restoreBackup preserves private index ceilings and clears assignments`() = test {
         reservationData.value = PrivatePaykitReservationData(
             reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 1,
-                    address = PRIVATE_ADDRESS,
-                ),
+            contactAssignmentHistory = mapOf(
+                CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)),
             ),
         )
 
@@ -621,14 +478,10 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
     @Test
     fun `mergeBackup raises ceilings and adds exclusions while keeping assignments`() = test {
-        val assignment = PrivatePaykitStoredAssignmentData(
-            addressType = "nativeSegwit",
-            receiveIndex = 1,
-            address = PRIVATE_ADDRESS,
-        )
+        val given = PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)
         reservationData.value = PrivatePaykitReservationData(
             reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-            contactAssignments = mapOf(CONTACT_KEY to assignment),
+            contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(given)),
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
         )
 
@@ -637,7 +490,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(
             PrivatePaykitReservationData(
                 reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-                contactAssignments = mapOf(CONTACT_KEY to assignment),
+                contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(given)),
                 quarantinedPublicAddresses = setOf("old"),
                 restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6, "nativeSegwit" to 4),
             ),
@@ -702,7 +555,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             Result.success(AddressDerivationInfo(address = "address13", index = 13)),
         )
         assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
-        assertEquals("address13", sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+        assertEquals("address13", sut.newListAddress(CONTACT_KEY).getOrThrow())
 
         sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet()).getOrThrow()
 
@@ -729,221 +582,12 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         reservationData.value = PrivatePaykitReservationData(receiptSourceReadable = false)
 
         assertTrue(runCatching { sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS) }.isFailure)
-        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+        assertTrue(sut.newListAddress(CONTACT_KEY).isFailure)
         assertTrue(sut.nextReusableReceiveAddress(AddressType.P2WPKH).isFailure)
         assertTrue(sut.backupSnapshot().isFailure)
         assertTrue(runCatching { sut.quarantinedPublicAddressesSnapshot() }.isFailure)
         verify(lightningRepo, never()).newAddressInfoForType(any())
         verify(reservationStore, never()).update(any())
-    }
-
-    @Test
-    fun `removeContactAssignments removes selected attribution and preserves unrelated reservations`() = test {
-        val historyOnlyKey = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        val savedKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        val assignment = PrivatePaykitStoredAssignmentData("nativeSegwit", 1, PRIVATE_ADDRESS)
-        val oldAssignment = assignment.copy(receiveIndex = 2, address = "bcrt1qold")
-        val historyOnlyAssignment = assignment.copy(receiveIndex = 3, address = "bcrt1qhistory")
-        val savedAssignment = assignment.copy(receiveIndex = 4, address = "bcrt1qsaved")
-        val savedHistory = assignment.copy(receiveIndex = 5, address = "bcrt1qsavedhistory")
-        val original = PrivatePaykitReservationData(
-            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1, 2, 3, 4, 5)),
-            contactAssignments = mapOf(CONTACT_KEY to assignment, savedKey to savedAssignment),
-            contactAssignmentHistory = mapOf(
-                CONTACT_KEY to listOf(oldAssignment),
-                historyOnlyKey to listOf(historyOnlyAssignment),
-                savedKey to listOf(savedHistory),
-            ),
-            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
-        )
-        reservationData.value = original
-        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).thenReturn(
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
-        )
-
-        sut.removeContactAssignments(listOf(CONTACT_KEY.removePrefix("pubky"), historyOnlyKey))
-
-        assertEquals(
-            original.copy(
-                contactAssignments = mapOf(savedKey to savedAssignment),
-                contactAssignmentHistory = mapOf(savedKey to listOf(savedHistory)),
-            ),
-            reservationData.value,
-        )
-        listOf(assignment, oldAssignment, historyOnlyAssignment).forEach {
-            assertNull(sut.contactPublicKeyForReservedAddress(it.address))
-            assertNull(sut.currentContactPublicKeyForReservedAddress(it.address))
-        }
-        assertEquals(savedKey, sut.currentContactPublicKeyForReservedAddress(savedAssignment.address))
-        assertEquals(savedKey, sut.contactPublicKeyForReservedAddress(savedHistory.address))
-        assertTrue(sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS))
-        verify(reservationStore).update(any())
-    }
-
-    @Test
-    fun `removeContactAssignments invalidates attribution even if persistence fails`() = test {
-        val historyOnlyKey = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        val historicalAddress = "bcrt1qhistory"
-        reservationData.value = PrivatePaykitReservationData(
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 1,
-                    address = PRIVATE_ADDRESS,
-                ),
-            ),
-            contactAssignmentHistory = mapOf(
-                CONTACT_KEY to listOf(
-                    PrivatePaykitStoredAssignmentData(
-                        addressType = "nativeSegwit",
-                        receiveIndex = 1,
-                        address = PRIVATE_ADDRESS,
-                    ),
-                ),
-                historyOnlyKey to listOf(
-                    PrivatePaykitStoredAssignmentData("nativeSegwit", 2, historicalAddress),
-                ),
-            ),
-        )
-
-        assertEquals(CONTACT_KEY, sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        assertEquals(historyOnlyKey, sut.contactPublicKeyForReservedAddress(historicalAddress))
-        val persisted = reservationData.value
-        val version = sut.attributionVersion
-        whenever(reservationStore.update(any())).thenThrow(IllegalStateException("disk"))
-        assertFailsWith<IllegalStateException> {
-            sut.removeContactAssignments(listOf(CONTACT_KEY, historyOnlyKey))
-        }
-
-        assertTrue(sut.attributionVersion > version)
-        assertNull(sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        assertNull(sut.currentContactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        assertNull(sut.contactPublicKeyForReservedAddress(historicalAddress))
-        assertEquals(persisted, reservationData.value)
-
-        org.mockito.kotlin.doAnswer {
-            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
-            reservationData.value = transform(reservationData.value)
-        }.whenever(reservationStore).update(any())
-        sut.removeContactAssignments(listOf(CONTACT_KEY, historyOnlyKey))
-        assertTrue(reservationData.value.contactAssignments.isEmpty())
-        assertTrue(reservationData.value.contactAssignmentHistory.isEmpty())
-    }
-
-    @Test
-    fun `each payment request gets an address of its own that Receive never shows, also after a restore`() = test {
-        cacheData.value = AppCacheData(onchainAddress = "bcrt1qreceive")
-        var revealed = -1
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
-            revealed++
-            val address = if (revealed == 0) "bcrt1qreceive" else "bcrt1q$revealed"
-            Result.success(AddressDerivationInfo(address, revealed))
-        }
-        whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
-            revealed = maxOf(revealed, it.getArgument(0))
-            Result.success(Unit)
-        }
-
-        val first = sut.newRequestAddress().getOrThrow()
-        val second = sut.newRequestAddress().getOrThrow()
-
-        assertEquals(listOf("bcrt1q1", "bcrt1q2"), listOf(first, second))
-        assertEquals("bcrt1q3", sut.nextReusableReceiveAddress().getOrThrow())
-
-        val backup = sut.backupSnapshot().getOrThrow()
-        assertEquals(mapOf("nativeSegwit" to 2), backup)
-        reservationData.value = PrivatePaykitReservationData()
-        cacheData.value = AppCacheData()
-        revealed = -1
-        sut = PrivatePaykitAddressReservationRepo(
-            testDispatcher, reservationStore, settingsStore, coreService, lightningRepo, cacheStore, keychain,
-        )
-        sut.restoreBackup(backup).getOrThrow()
-
-        assertEquals("bcrt1q3", sut.newRequestAddress().getOrThrow())
-        assertEquals("bcrt1q4", sut.nextReusableReceiveAddress().getOrThrow())
-    }
-
-    @Test
-    fun `a payment request gets no address while its reservation can't be saved`() = test {
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
-            .thenReturn(Result.success(AddressDerivationInfo("bcrt1qrequest", 1)))
-        whenever(reservationStore.update(any())).thenAnswer { error("disk unavailable") }
-
-        assertTrue(sut.newRequestAddress().isFailure)
-    }
-
-    @Test
-    fun `reservation derivation failure propagates and remains retryable`() = test {
-        reservationData.value = PrivatePaykitReservationData(
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(addressType = "nativeSegwit", receiveIndex = 1),
-            ),
-        )
-        whenever(lightningRepo.addressInfoForType(any(), any())).thenReturn(
-            Result.failure(IllegalStateException("unavailable")),
-            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
-        )
-
-        assertFailsWith<IllegalStateException> { sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS) }
-        assertEquals(CONTACT_KEY, sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-    }
-
-    @Test
-    fun `contactPublicKeyForReservedAddress skips assignments for other address types`() = test {
-        reservationData.value = PrivatePaykitReservationData(
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "taproot",
-                    receiveIndex = 1,
-                    address = "",
-                ),
-            ),
-        )
-
-        assertNull(sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        verify(lightningRepo, never()).addressInfoForType(any(), any())
-    }
-
-    @Test
-    fun `clearContactAssignments removes stale private address attribution history`() = test {
-        val savedContactKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        val savedPrivateAddress = "bcrt1qsavedweva9vextackckt6pjy0mmuc54gnn8peu"
-        reservationData.value = PrivatePaykitReservationData(
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 1,
-                    address = PRIVATE_ADDRESS,
-                ),
-                savedContactKey to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 2,
-                    address = savedPrivateAddress,
-                ),
-            ),
-            contactAssignmentHistory = mapOf(
-                CONTACT_KEY to listOf(
-                    PrivatePaykitStoredAssignmentData(
-                        addressType = "nativeSegwit",
-                        receiveIndex = 1,
-                        address = PRIVATE_ADDRESS,
-                    ),
-                ),
-                savedContactKey to listOf(
-                    PrivatePaykitStoredAssignmentData(
-                        addressType = "nativeSegwit",
-                        receiveIndex = 2,
-                        address = savedPrivateAddress,
-                    ),
-                ),
-            ),
-        )
-
-        sut.clearContactAssignments(excludingPublicKeys = listOf(savedContactKey))
-
-        assertNull(sut.contactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
-        assertEquals(savedContactKey, sut.contactPublicKeyForReservedAddress(savedPrivateAddress))
     }
 
     @Test
@@ -955,13 +599,13 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(coreService.isAddressUsed(PRIVATE_ADDRESS)).thenReturn(false)
         whenever(lightningRepo.getAddressBalance(PRIVATE_ADDRESS)).thenReturn(Result.success(0u))
 
-        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).exceptionOrNull() is IOException)
-        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
-        assertTrue(reservationData.value.contactAssignments.isEmpty())
+        assertTrue(sut.newListAddress(CONTACT_KEY).exceptionOrNull() is IOException)
+        assertTrue(sut.newListAddress(CONTACT_KEY).isFailure)
+        assertTrue(reservationData.value.contactAssignmentHistory.isEmpty())
     }
 
     @Test
-    fun `lost reservation write acknowledgement reloads committed state without allocating again`() = test {
+    fun `lost reservation write acknowledgement reloads committed state`() = test {
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
             Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
         )
@@ -972,10 +616,136 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             reservationData.value = transform(reservationData.value)
             throw CancellationException("Committed write lost its acknowledgement")
         }
-        assertFailsWith<CancellationException> { sut.currentOrRotatedAddress(CONTACT_KEY) }
-        assertEquals(PRIVATE_ADDRESS, sut.currentOrRotatedAddress(CONTACT_KEY).getOrThrow())
+        assertFailsWith<CancellationException> { sut.newListAddress(CONTACT_KEY) }
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
         assertEquals(mapOf("nativeSegwit" to 1), sut.backupSnapshot().getOrThrow())
         assertTrue(sut.backupStateVersion.value > 0)
         verify(lightningRepo).newAddressInfoForType(AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `no list, request or Receive ever shares an address`() = test {
+        cacheData.value = AppCacheData(onchainAddress = "bcrt1q0")
+        stubDerivation()
+
+        val given = listOf(
+            sut.newListAddress(CONTACT_KEY),
+            sut.newListAddress(OTHER_CONTACT_KEY),
+            sut.newListAddress(CONTACT_KEY),
+            sut.newRequestAddress(CONTACT_KEY),
+        ).map { it.getOrThrow() }
+
+        assertEquals(listOf("bcrt1q1", "bcrt1q2", "bcrt1q3", "bcrt1q4"), given)
+        assertEquals("bcrt1q5", sut.nextReusableReceiveAddress().getOrThrow())
+        given.forEach { assertTrue(sut.isUnavailableForReusableReceive(it)) }
+        assertFalse(sut.isUnavailableForReusableReceive("bcrt1q5"))
+        verify(lightningRepo, never()).addressInfoForType(any(), any())
+    }
+
+    @Test
+    fun `the record tells who got an address and what for, also after a restart`() = test {
+        stubDerivation()
+        val list = sut.newListAddress(CONTACT_KEY.removePrefix("pubky")).getOrThrow()
+        val request = sut.newRequestAddress(CONTACT_KEY).getOrThrow()
+        val other = sut.newRequestAddress(OTHER_CONTACT_KEY).getOrThrow()
+
+        sut = createSut()
+
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(list.uppercase())))
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(list, request, "bcrt1qchange")))
+        assertEquals(OTHER_CONTACT_KEY, sut.contact(forAddresses = listOf(other)))
+        assertNull(sut.contact(forAddresses = listOf(request, other)))
+        assertNull(sut.contact(forAddresses = listOf("bcrt1qunknown")))
+        assertEquals(
+            listOf(
+                PaykitGivenAddress("nativeSegwit", 0, list, PaykitGivenAddress.USE_LIST),
+                PaykitGivenAddress("nativeSegwit", 1, request, PaykitGivenAddress.USE_REQUEST),
+            ),
+            reservationData.value.contactAssignmentHistory[CONTACT_KEY],
+        )
+    }
+
+    @Test
+    fun `a used address is never given to a contact`() = test {
+        stubDerivation()
+        whenever(coreService.isAddressUsed("bcrt1q0")).thenReturn(true)
+        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
+
+        assertEquals("bcrt1q2", sut.newListAddress(CONTACT_KEY).getOrThrow())
+    }
+
+    @Test
+    fun `a contact gets no address while it can't be recorded`() = test {
+        stubDerivation()
+        whenever(reservationStore.update(any())).thenAnswer { error("disk unavailable") }
+
+        assertTrue(sut.newRequestAddress(CONTACT_KEY).isFailure)
+        assertTrue(sut.newListAddress(CONTACT_KEY).isFailure)
+    }
+
+    @Test
+    fun `an address two contacts hold names nobody`() = test {
+        val shared = PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)
+        val own = PaykitGivenAddress("nativeSegwit", 2, "bcrt1qown")
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignmentHistory = mapOf(
+                CONTACT_KEY to listOf(shared, own),
+                OTHER_CONTACT_KEY to listOf(shared.copy(use = PaykitGivenAddress.USE_REQUEST)),
+            ),
+        )
+
+        assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf("bcrt1qown")))
+        assertTrue(sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS))
+    }
+
+    @Test
+    fun `the addresses 3_2_1 gave contacts are still theirs`() = test {
+        val stored = """
+            {"version":1,"reservedReceiveIndexesByAddressType":{"nativeSegwit":[1,2]},
+            "contactAssignments":{"$CONTACT_KEY":{"addressType":"nativeSegwit","receiveIndex":2,"address":"bcrt1qnew"}},
+            "contactAssignmentHistory":{"$CONTACT_KEY":[
+            {"addressType":"nativeSegwit","receiveIndex":1,"address":"$PRIVATE_ADDRESS"},
+            {"addressType":"nativeSegwit","receiveIndex":2,"address":"bcrt1qnew"}]},
+            "publicAssignments":{},"quarantinedPublicAddresses":[],
+            "restoredReservedReceiveIndexCeilingsByAddressType":{}}
+        """.trimIndent()
+        reservationData.value = PrivatePaykitReservationSerializer.readFrom(stored.byteInputStream())
+
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf("bcrt1qnew")))
+        assertTrue(sut.isUnavailableForReusableReceive("bcrt1qnew"))
+    }
+
+    @Test
+    fun `an address known only by its index is worked out once the node can`() = test {
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1))),
+        )
+        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).thenReturn(
+            Result.failure(IllegalStateException("unavailable")),
+            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1)),
+        )
+
+        assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+        val version = sut.attributionVersion
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+        assertTrue(sut.attributionVersion > version)
+        verify(lightningRepo, times(2)).addressInfoForType(AddressType.P2WPKH, 1)
+    }
+
+    @Test
+    fun `thousands of given addresses are compared without working any out`() = test {
+        val given = List(2_000) { PaykitGivenAddress("nativeSegwit", it, "bcrt1q$it") }
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to given.map { it.receiveIndex }.toSet()),
+            contactAssignmentHistory = given.groupBy { "contact-${it.receiveIndex % 50}" },
+        )
+
+        assertTrue(sut.isUnavailableForReusableReceive("bcrt1q1999"))
+        assertFalse(sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS))
+        assertEquals("contact-49", sut.contact(forAddresses = listOf("bcrt1q1999")))
+        verify(lightningRepo, never()).addressInfoForType(any(), any())
+        verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
     }
 }
