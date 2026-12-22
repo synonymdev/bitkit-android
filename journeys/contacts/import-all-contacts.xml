@@ -7,8 +7,8 @@
     Repeat with a large list (for example 62 contacts).
     Repeat after deleting this profile and selecting the same Ring identity again.
     Measure Import All to Let Your Contacts Pay You and check logs for a terminal error
-    or an uncertain-write safety wait. On Paykit v0.2 a Ring identity can't enroll yet, so Bitkit keeps
-    the imported contacts itself until the identity's Paykit wallet opens.
+    or an uncertain-write safety wait. Bitkit keeps the imported contacts itself until the identity's
+    Paykit wallet opened here for the first time.
   </description>
   <actions>
     <action>Note the friend count shown in the import preview</action>
