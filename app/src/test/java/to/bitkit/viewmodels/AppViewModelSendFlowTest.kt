@@ -202,6 +202,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -793,6 +794,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun stubSettingsStore() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
+        whenever(pendingPaymentRepo.endedByPaykit).thenReturn(MutableSharedFlow())
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -805,6 +807,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
         receiveHandler: NotifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
+        pendingPaymentRepo: PendingPaymentRepo = this.pendingPaymentRepo,
     ) = AppViewModel(
         connectivityRepo = connectivityRepo,
         healthRepo = healthRepo,
@@ -14334,8 +14337,95 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 expectMostRecentItem(),
             )
         }
-        verify(pendingPaymentRepo).track("010203")
+        verify(pendingPaymentRepo).track("010203", "attempt")
     }
+
+    @Test
+    fun `the end of a pending request is told by its open screen alone`() = test {
+        for (isPaid in listOf(true, false)) {
+            for (isEventFirst in listOf(true, false)) {
+                assertEquals(emptyList(), endsTold(isPaid, isScreenOpen = true, isEventFirst = isEventFirst))
+            }
+        }
+    }
+
+    @Test
+    fun `the end of a pending request whose screen was closed is told once`() = test {
+        for (isEventFirst in listOf(true, false)) {
+            assertEquals(
+                listOf("PendingPaymentSucceededToast"),
+                endsTold(isPaid = true, isScreenOpen = false, isEventFirst = isEventFirst),
+            )
+            assertEquals(
+                listOf("PendingPaymentFailedToast"),
+                endsTold(isPaid = false, isScreenOpen = false, isEventFirst = isEventFirst),
+            )
+        }
+    }
+
+    @Test
+    fun `an end the app did not tell is still told`() = test {
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<String>()
+        val effects = outcomeEffects(pending, told)
+        pending.track("010203", "attempt")
+        pending.resolve(PendingPaymentResolution.Failure("010203"))
+
+        effects.apply(PaymentOutcome.Uncertain("attempt"), payment = null, attempt = null)
+        effects.apply(PaymentOutcome.Failed("attempt", "no route"), payment = null, attempt = null)
+        effects.apply(PaymentOutcome.Paid("attempt", null), payment = null, attempt = null)
+        effects.apply(PaymentOutcome.Failed("another", "no route"), payment = null, attempt = null)
+
+        assertEquals(listOf("NEEDS_CHECK", "PAID", "FAILED"), told)
+    }
+
+    /** The toasts, sheets and Paykit notices shown when a request's pending payment ends for node and Paykit. */
+    private suspend fun TestScope.endsTold(
+        isPaid: Boolean,
+        isScreenOpen: Boolean,
+        isEventFirst: Boolean,
+    ): List<String> {
+        val bolt11 = "lnbcrt1pendingrequest"
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<String>()
+        whenever(context.getString(any())).thenReturn("text")
+        sut.viewModelScope.cancel()
+        sut = createViewModel(pendingPaymentRepo = pending)
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, attempt))
+        confirmCurrentPayment()
+        if (isScreenOpen) pending.setActiveHash("010203") else sut.hideSheet()
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0).testTag.orEmpty() }
+
+        val event = if (isPaid) {
+            Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
+        } else {
+            Event.PaymentFailed("010203", "010203", reason = null)
+        }
+        val outcome = if (isPaid) PaymentOutcome.Paid("attempt", null) else PaymentOutcome.Failed("attempt", "no route")
+        if (isEventFirst) emitNodeEvent(event)
+        advanceUntilIdle()
+        outcomeEffects(pending, told).apply(outcome, payment = null, attempt = attempt)
+        advanceUntilIdle()
+        if (!isEventFirst) emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertNotNull(pending.consumeResolution("010203"), "The pending screen takes it")
+        if (sut.transactionSheet.value != NewTransactionSheetDetails.EMPTY) told += "sheet"
+        return told
+    }
+
+    private fun outcomeEffects(pending: PendingPaymentRepo, told: MutableList<String>) = PaykitAppOutcomeEffects(
+        checks = mock(),
+        linkContact = { _, _ -> },
+        notify = { notice, _ -> told += notice.name },
+        isToldByApp = pending::tellsEnd,
+    )
 
     @Test
     fun `a request whose payment failed opens the error with a retry`() = test {
