@@ -604,7 +604,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `deleting a contact drops both reasons it was admitted and blocks it`() = test {
+    fun `deleting a contact drops both reasons it was admitted and blocks no one`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
@@ -612,26 +612,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(wallet)
         order.verify(wallet).removeReply(ALICE_BYTES)
-        order.verify(wallet).block(ALICE_BYTES)
         order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet, never()).block(any())
     }
 
     @Test
     fun `deleting all contacts again finishes a peer whose deletion failed after its reply went`() = test {
         val kept = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
-        var blocks = 0
+        val replyGone = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        var removals = 0
         val wallet = runningWallet {
-            whenever(it.allowList()).thenReturn(kept)
-            whenever(it.block(ALICE_BYTES)).thenAnswer { if (++blocks == 1) error("offline") }
+            whenever(it.allowList()).thenReturn(kept, kept, replyGone)
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { if (++removals == 1) error("offline") }
         }
 
         assertFailsWith<IllegalStateException> { sut.deleteAllContacts() }
-        verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
 
         sut.deleteAllContacts()
 
-        verify(wallet, times(2)).block(ALICE_BYTES)
-        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).removeReply(ALICE_BYTES)
+        verify(wallet, times(2)).removeKeptPeer(ALICE_BYTES)
     }
 
     @Test
@@ -645,8 +645,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.deleteContact(ALICE)
         sut.deleteContact(BOB)
 
-        verify(wallet).block(ALICE_BYTES)
-        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet, never()).block(any())
         verify(wallet, never()).removeKeptPeer(any())
         verify(wallet, never()).removeReply(any())
     }
@@ -690,10 +689,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.deleteAllContacts()
 
         verify(wallet).removeKeptPeer(ALICE_BYTES)
-        verify(wallet).block(ALICE_BYTES)
         verify(wallet, never()).removeReply(any())
         verify(wallet, never()).removeKeptPeer(BOB_BYTES)
-        verify(wallet, never()).block(BOB_BYTES)
     }
 
     @Test
@@ -712,9 +709,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<PaykitWalletClosedError> { sut.deleteAllContacts() }
 
-        verify(wallet, never()).block(ALICE_BYTES)
-        verify(wallet, never()).removeKeptPeer(ALICE_BYTES)
-        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet, never()).removeKeptPeer(any())
     }
 
     @Test

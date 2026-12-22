@@ -383,8 +383,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Adds contacts the user chose: a peer an earlier delete blocked is unblocked, then kept. Being kept alone lets a
-     * peer write first, so it needs no reply grant.
+     * Adds contacts the user chose: a blocked peer is unblocked, then kept. Being kept alone lets a peer write first,
+     * so it needs no reply grant.
      */
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
@@ -417,8 +417,8 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. The block comes before any
-     * reply grant a later send adds, so a deleted contact can't write again until the user adds it back.
+     * Deletes a contact: both reasons it was admitted go, so it can't write first until the user adds it back. It is
+     * not blocked, so a request it sent before can still be paid.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
@@ -426,7 +426,7 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Deletes every contact, as deleting the profile does; each is blocked like a single delete. */
+    /** Deletes every contact, as deleting the profile does. */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
@@ -437,11 +437,8 @@ class PaykitWalletService @Inject constructor(
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
         requireStillOpen(wallet)
-        val list = wallet.allowList()
-        val allowed = list.peers.firstOrNull { it.pubky.contentEquals(peer) }
+        val allowed = wallet.allowList().peers.firstOrNull { it.pubky.contentEquals(peer) }
         if (allowed?.reply != null) wallet.removeReply(peer)
-        requireStillOpen(wallet)
-        if (list.deny.none { it.contentEquals(peer) }) wallet.block(peer)
         requireStillOpen(wallet)
         // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
         if (allowed?.kept == true) wallet.removeKeptPeer(peer)
