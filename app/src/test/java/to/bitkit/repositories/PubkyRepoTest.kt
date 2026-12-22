@@ -1570,6 +1570,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out that doesn't finish its paykit v0_1 removal has the next sign-in run it again`() = test {
+        val removedOnce = setOf("other", VALID_SELF_KEY)
+        listOf<Triple<String, suspend () -> Unit, Set<String>>>(
+            Triple("homeserver refuses", { throw TestAppError("offline") }, setOf("other")),
+            Triple("homeserver never answers", { awaitCancellation() }, setOf("other")),
+            Triple("removal finishes", {}, removedOnce),
+        ).forEachCase({ it.first }) { (case, answer, expected) ->
+            resetForCase()
+            val stored = MutableStateFlow(PubkyStoreData(legacyPaykitEndpointsRemoved = removedOnce))
+            whenever(pubkyStore.data).thenReturn(stored)
+            whenever { pubkyStore.update(any()) }.thenAnswer {
+                stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+                Unit
+            }
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
+
+            assertTrue(sut.signOut().isSuccess, case)
+
+            assertEquals(expected, stored.value.legacyPaykitEndpointsRemoved, case)
+        }
+    }
+
+    @Test
     fun `signOut still signs out when the Paykit wallet fails to stop`() = test {
         authenticateForTesting()
         whenever(paykitWalletService.signOut()).thenAnswer { throw TestAppError("store") }
