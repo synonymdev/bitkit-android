@@ -251,6 +251,8 @@ data class PaykitSentRequest(
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
+    /** The message that carries its receipt, once [PaykitReceipts] keeps it. */
+    val receiptMsgId: String? = null,
 ) {
     companion object {
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
