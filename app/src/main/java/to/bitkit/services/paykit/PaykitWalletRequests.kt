@@ -247,17 +247,25 @@ class PaykitWalletRequests internal constructor(
     ): List<PaykitIncomingRequest> {
         if (requests.none { it.status == PaykitIncomingRequest.Status.PAID }) return requests
         // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
-        val payments = runSuspendCatching { wallet.payments() }.getOrElse {
+        val rails = runSuspendCatching { paymentRails(wallet.payments()) }.getOrElse {
             Logger.warn("Failed to read how requests were paid", it, context = TAG)
             return requests
         }
-        val endpoints = payments.filter { it.paidByMethod }.mapNotNull { payment ->
-            payment.requestHash?.let { PaykitIncomingRequest.key(RequestId(payment.payee, it)) to payment.endpoint }
-        }.toMap()
         return requests.map { request ->
             if (request.status != PaykitIncomingRequest.Status.PAID) return@map request
-            request.copy(paidWith = endpoints[request.key]?.let { PaykitWalletPaymentMethod.rail(it) })
+            request.copy(paidWith = rails[request.key])
         }
+    }
+
+    // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
+    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
+        val fromSpending = journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet()
+        return payments.filter { it.paidByMethod }.mapNotNull { payment ->
+            val requestHash = payment.requestHash ?: return@mapNotNull null
+            val rail = PaykitMethodAttempt.Rail.LIGHTNING.takeIf { payment.attemptId in fromSpending }
+                ?: PaykitWalletPaymentMethod.rail(payment.endpoint)
+            PaykitIncomingRequest.key(RequestId(payment.payee, requestHash)) to rail
+        }.toMap()
     }
 
     // Nothing arrives when a request expires, so the lists that show it are told at that moment.

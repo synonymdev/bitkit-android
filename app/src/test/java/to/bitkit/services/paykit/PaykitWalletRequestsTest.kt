@@ -550,6 +550,39 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `an on-chain payment from spending says spending, also after a restart`() = runTest {
+        val paid = listOf(request(1, OneTimeRequestStatus.PAID), request(2, OneTimeRequestStatus.PAID))
+        whenever(wallet.requests()).thenReturn(paid)
+        val payments = paid.map { it.id }.mapIndexed { index, id ->
+            mock<PaymentEntry> {
+                on { attemptId } doReturn "attempt-$index"
+                on { payee } doReturn id.payee
+                on { requestHash } doReturn id.requestHash
+                on { endpoint } doReturn PaykitBitcoin.onchainIdentifiers().first()
+                on { paidByMethod } doReturn true
+            }
+        }
+        whenever(wallet.payments()).thenReturn(payments)
+        sut.journal.begin(onchainAttempt("attempt-0", viaSpending = true))
+        sut.journal.begin(onchainAttempt("attempt-1", viaSpending = false))
+
+        val rails = createSut().incomingRequests().map { it.paidWith }
+
+        assertEquals(listOf(PaykitMethodAttempt.Rail.LIGHTNING, PaykitMethodAttempt.Rail.ONCHAIN), rails)
+    }
+
+    private fun onchainAttempt(attemptId: String, viaSpending: Boolean) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = PaykitBitcoin.onchainIdentifiers().first(),
+        payload = "address",
+        amountValue = "1",
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        createdAtMs = 0,
+        state = PaykitMethodAttempt.State.PAID,
+        viaSpending = viaSpending,
+    )
+
+    @Test
     fun `paid requests are listed also when the payments can't be read`() = runTest {
         val paid = request(1, OneTimeRequestStatus.PAID)
         whenever(wallet.requests()).thenReturn(listOf(paid))

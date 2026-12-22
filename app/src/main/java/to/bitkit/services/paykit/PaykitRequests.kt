@@ -40,7 +40,7 @@ data class PaykitIncomingRequest(
     val isMerchantRequest: Boolean = false,
     /** When the payee sent it, once Paykit says it. */
     val createdAtMs: Long? = null,
-    /** How this wallet paid it, null while it didn't. */
+    /** The balance this wallet paid it from, which can be spending also for an address; null while it didn't. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
     val stopReason: String? = null,
