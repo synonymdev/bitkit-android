@@ -13801,8 +13801,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1earlyrequest"
         val nodeStarted = stubStartingNode(bolt11)
 
-        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
-        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        val request = incomingRequest()
+        openRequest(request, lightningDestination(bolt11), onchainDestination(2_000u))
+        // Its review is on screen meanwhile, with the swipe loading.
+        val waiting = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(request, waiting.request)
+        assertTrue(waiting.isPreparing)
 
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         nodeStarted.complete(Unit)
@@ -13816,12 +13820,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request closed while it waits for the node stays closed`() = test {
+    fun `closing a request that waits for the node ends the wait`() = test {
         val bolt11 = "lnbcrt1closedrequest"
         val nodeStarted = stubStartingNode(bolt11)
         openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertTrue(sut.isSendWaitingForNode.value)
 
         sut.hideSheet()
+        advanceUntilIdle()
+        assertFalse(sut.isSendWaitingForNode.value)
+
         nodeStarted.complete(Unit)
         advanceUntilIdle()
 
@@ -13847,6 +13855,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
+    fun `leaving the screen a contact was picked on ends its wait for the node`() = test {
+        val bolt11 = "lnbcrt1leftcontact"
+        val nodeStarted = stubStartingNode(bolt11)
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11)) })
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        advanceTimeBy(2.seconds)
+        verify(toastManager).enqueue(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+
+        sut.cancelContactPaymentOpening()
+        advanceUntilIdle()
+        assertNull(sut.openingContact.value)
+        assertFalse(sut.isSendWaitingForNode.value)
+        verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
     }
 
     // A node still starting, without its channels, until what is returned completes.
