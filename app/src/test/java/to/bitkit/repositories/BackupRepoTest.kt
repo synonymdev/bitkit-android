@@ -6975,7 +6975,10 @@ class BackupRepoTest : BaseUnitTest() {
         val stored = PaykitPaymentStateBackup(
             // The started one's send is never applied here: it may have ended on this phone.
             pendingProofs = listOf(
-                proof("queued", lightning, theirs), proof("both", lightning, theirs), accepted, proof("started"),
+                proof("queued", lightning, theirs),
+                proof("both", lightning, theirs),
+                accepted,
+                proof("started"),
             ),
         )
         val own = PaykitPaymentStateBackup(pendingProofs = listOf(proof("both", lightning, mine)))
