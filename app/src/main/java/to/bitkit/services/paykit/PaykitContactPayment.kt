@@ -50,7 +50,7 @@ sealed interface PaykitContactPayment {
          * The ways [publicKey] can be paid now, either all private or all public. Paykit is asked for the smallest
          * amount in each currency, since the user enters the real one later. Throws why there is none.
          */
-        suspend fun destinations(
+        private suspend fun destinations(
             requests: PaykitWalletRequests,
             publicKey: String,
             isPublic: Boolean,

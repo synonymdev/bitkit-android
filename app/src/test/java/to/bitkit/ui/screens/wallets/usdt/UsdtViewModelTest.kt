@@ -53,6 +53,7 @@ import to.bitkit.repositories.toUsdtSpendingQuote
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.utils.AppError
+import to.bitkit.viewmodels.PaykitPaymentChangedError
 import to.bitkit.viewmodels.SanityWarning
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -1144,6 +1145,20 @@ class UsdtViewModelTest : BaseUnitTest() {
         viewModel.acceptWarning()
         advanceUntilIdle()
         assertEquals(listOf(quote), paid)
+    }
+
+    @Test
+    fun `a paykit payment that changed since its review drops the quote without a message`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel()
+        viewModel.sendPayment = { throw PaykitPaymentChangedError() }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+
+        assertNull(viewModel.state.value.quote)
+        assertNull(viewModel.state.value.error)
+        assertTrue(viewModel.state.value.canQuote)
     }
 
     @Test

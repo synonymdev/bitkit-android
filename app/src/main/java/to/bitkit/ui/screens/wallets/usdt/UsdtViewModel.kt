@@ -56,6 +56,7 @@ import to.bitkit.repositories.paykitRate
 import to.bitkit.repositories.satsToUsdt
 import to.bitkit.repositories.usdtToSats
 import to.bitkit.utils.Logger
+import to.bitkit.viewmodels.PaykitPaymentChangedError
 import to.bitkit.viewmodels.PaykitPaymentRefusedError
 import to.bitkit.viewmodels.PaykitRefusal
 import to.bitkit.viewmodels.SanityWarning
@@ -744,6 +745,11 @@ class UsdtViewModel @Inject constructor(
             }
             .onFailure { error ->
                 Logger.warn("Failed to send USDT with '${error.javaClass.simpleName}'", context = TAG)
+                if (error is PaykitPaymentChangedError) {
+                    // The review shows where the payment goes now, which needs its own quote and swipe.
+                    _state.update { it.reset() }
+                    return@launch
+                }
                 val transfer = wallet.value.transfers.firstOrNull { it.id == quote.id }
                 val recorded = transfer != null
                 submissionFailureGeneration = repo.recoveryGeneration

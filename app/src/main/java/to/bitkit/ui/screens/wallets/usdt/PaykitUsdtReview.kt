@@ -66,8 +66,9 @@ fun PaykitUsdtReview(
             viewModel.isSendPresented = false
         }
     }
-    LaunchedEffect(Unit) {
-        if (viewModel.state.value.quote == null) {
+    val needsQuote = !state.hasQuote && state.error == null && state.canQuote
+    LaunchedEffect(needsQuote) {
+        if (needsQuote) {
             viewModel.quote(requireNotNull(uiState.usdtRecipient), uiState.paykitAmount, UsdtDestination.ARBITRUM)
         }
     }

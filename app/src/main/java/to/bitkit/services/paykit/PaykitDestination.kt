@@ -64,9 +64,6 @@ data class PaykitDestination(
             null -> false
         }
 
-    /** The same way for the [amount] the user entered. */
-    fun paying(amount: Amount): PaykitDestination = copy(amount = amount)
-
     /** Names exactly this way and what it costs, so Paykit pays that or nothing. */
     val paymentOptions: PaymentOptions
         get() = PaymentOptions(

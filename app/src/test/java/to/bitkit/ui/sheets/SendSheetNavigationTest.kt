@@ -1,6 +1,7 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.lifecycle.ViewModelStore
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
@@ -13,6 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.wallets.send.SEND_CONFIRM_RESET_RESULT_KEY
 import to.bitkit.viewmodels.SendMethod
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -132,6 +134,27 @@ class SendSheetNavigationTest {
             assertTrue(navController.currentDestination?.hasRoute<SendRoute.Amount>() == true)
             navController.popBackStack()
             assertNull(navController.currentDestination)
+        }
+    }
+
+    @Test
+    fun `a payment to approve again returns from the hardware wallet to a review ready to swipe`() {
+        for (opened in listOf(null, SendRoute.HardwareSign)) {
+            val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
+                setViewModelStore(ViewModelStore())
+                navigatorProvider.addNavigator(ComposeNavigator())
+                graph = createGraph(startDestination = SendRoute.Confirm) {
+                    composable<SendRoute.Confirm> {}
+                    composable<SendRoute.HardwareSign> {}
+                }
+            }
+            opened?.let { navController.navigateTo(it) }
+
+            navController.returnToSendConfirm()
+
+            val review = checkNotNull(navController.currentBackStackEntry)
+            assertTrue(review.destination.hasRoute<SendRoute.Confirm>())
+            assertTrue(review.savedStateHandle.get<Boolean>(SEND_CONFIRM_RESET_RESULT_KEY) == true)
         }
     }
 
