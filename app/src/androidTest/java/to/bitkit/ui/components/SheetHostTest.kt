@@ -244,4 +244,42 @@ class SheetHostTest {
 
         assertEquals(1, dismissCount)
     }
+
+    @Test
+    fun draggingPastHalfwayAndBackKeepsSheetOpen() {
+        var dismissCount = 0
+        composeTestRule.setContent {
+            AppThemeSurface {
+                SheetHost(
+                    shouldExpand = true,
+                    onDismiss = { dismissCount++ },
+                    sheets = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp)
+                                .testTag("DraggedSheet")
+                        )
+                    },
+                    content = { Box(Modifier.fillMaxSize()) },
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("DraggedSheet").assertIsDisplayed()
+
+        composeTestRule.onRoot().performTouchInput {
+            down(Offset(center.x, bottom - 300.dp.toPx()))
+            repeat(10) { moveBy(Offset(0f, 25.dp.toPx())) }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(0, dismissCount)
+
+        composeTestRule.onRoot().performTouchInput {
+            repeat(10) { moveBy(Offset(0f, -25.dp.toPx())) }
+            up()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("DraggedSheet").assertIsDisplayed()
+        assertEquals(0, dismissCount)
+    }
 }

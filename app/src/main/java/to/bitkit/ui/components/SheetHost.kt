@@ -171,8 +171,8 @@ fun SheetHost(
         }
     }
 
-    LaunchedEffect(scaffoldState.bottomSheetState.isVisible, visibilityKey) {
-        if (scaffoldState.bottomSheetState.isVisible) {
+    LaunchedEffect(scaffoldState.bottomSheetState.isSettledVisible, visibilityKey) {
+        if (scaffoldState.bottomSheetState.isSettledVisible) {
             wasSheetVisible = true
             if (currentShouldExpand && visibleKey != visibilityKey) {
                 visibleKey = visibilityKey
@@ -210,7 +210,7 @@ fun SheetHost(
             content()
 
             // Dismiss on back
-            BackHandler(enabled = scaffoldState.bottomSheetState.isVisible) {
+            BackHandler(enabled = scaffoldState.bottomSheetState.isSettledVisible) {
                 if (dismissEnabled) {
                     scope.launch {
                         scaffoldState.bottomSheetState.hide()
@@ -220,7 +220,7 @@ fun SheetHost(
 
             Scrim(scaffoldState.bottomSheetState, enabled = dismissEnabled) {
                 scope.launch {
-                    val dismissBeforeVisible = !scaffoldState.bottomSheetState.isVisible &&
+                    val dismissBeforeVisible = !scaffoldState.bottomSheetState.isSettledVisible &&
                         scaffoldState.bottomSheetState.targetValue != SheetValue.Hidden
                     scaffoldState.bottomSheetState.hide()
                     if (dismissBeforeVisible) onDismiss()
@@ -229,6 +229,11 @@ fun SheetHost(
         }
     }
 }
+
+/** Unlike [SheetState.isVisible], this does not change while a drag or an animation is still running. */
+@OptIn(ExperimentalMaterial3Api::class)
+private val SheetState.isSettledVisible: Boolean
+    get() = currentValue != SheetValue.Hidden
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
