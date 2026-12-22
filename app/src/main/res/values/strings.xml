@@ -1547,7 +1547,6 @@
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
-    <string name="wallet__contact_pay_public_title">Public Address</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
     <string name="wallet__drawer__activity">Activity</string>
