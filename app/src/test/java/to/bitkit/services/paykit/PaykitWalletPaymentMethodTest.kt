@@ -54,6 +54,8 @@ class PaykitWalletPaymentMethodTest {
         private const val INVOICE = "lnbcrt1invoice"
         private const val PREIMAGE = "bb00000000000000000000000000000000000000000000000000000000000000"
         private const val HASH = "f51106ed77959130134753da4829298b466eadb9537bceb900a314b9aaae702b"
+        private const val LATER_PREIMAGE = "dd00000000000000000000000000000000000000000000000000000000000000"
+        private const val LATER_HASH = "5364504627bab2081fa57c2a523aa9ac8cf92c05522b904c4a85d523e1c04662"
         private const val OTHER_HASH = "aa00000000000000000000000000000000000000000000000000000000000000"
         private const val TXID = "cc00000000000000000000000000000000000000000000000000000000000000"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
@@ -276,10 +278,14 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `a lightning payment that outlasts the wait stays pending until the rail knows how it ended`() = runTest {
-        for (known in listOf(null, PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null))) {
+        val cases = listOf(
+            Triple(null, PREIMAGE, HASH),
+            Triple(PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null), LATER_PREIMAGE, LATER_HASH),
+        )
+        for ((known, preimage, hash) in cases) {
             rails.lightning = known
             val attemptId = "known $known"
-            rails.hash = attemptId
+            rails.hash = hash
 
             val outcome = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = attemptId))
 
@@ -288,7 +294,7 @@ class PaykitWalletPaymentMethodTest {
             assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt(attemptId)?.state)
             assertEquals(setOf(attemptId), journal.open.value)
 
-            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, preimage, 5L)
             assertIs<MethodOutcome.Paid>(sut.payment(attemptId))
             assertTrue(journal.open.value.isEmpty())
         }
