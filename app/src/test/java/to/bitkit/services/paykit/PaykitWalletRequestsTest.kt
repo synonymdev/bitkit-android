@@ -1,5 +1,7 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowList
+import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
@@ -16,6 +18,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
@@ -24,12 +27,14 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -40,6 +45,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -315,6 +321,54 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
     }
+
+    @Test
+    fun `a request can still be paid after its contact was deleted`() = runTest {
+        var peers = listOf(AllowedPeer(PAYER_BYTES, kept = true, reply = mock<ReplyGrant>()))
+        var isBlocked = false
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val blocked = request(9, OneTimeRequestStatus.BLOCKED)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        val refusal = WalletException.Permanent(failure("counterparty_blocked"))
+        whenever { wallet.receive() }.doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.allowList()).thenAnswer { AllowList(peers, emptyList(), emptyList(), emptyList()) }
+        whenever(wallet.removeKeptPeer(PAYER_BYTES)).thenAnswer { peers = emptyList() }
+        // As Paykit does: a blocked payee's requests read blocked, and paying one is refused.
+        whenever(wallet.block(any())).thenAnswer { isBlocked = true }
+        whenever(wallet.requests()).thenAnswer { listOf(if (isBlocked) blocked else open) }
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            val decision = if (isBlocked) PaymentDecision.Error(refusal) else PaymentDecision.Outcome(outcome)
+            PaymentResult(decision, emptyList())
+        }
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        val service = createWalletService(UnconfinedTestDispatcher(testScheduler))
+        service.runWallet(wallet)
+
+        service.deleteContact(PAYER)
+
+        assertEquals(emptyList(), service.contacts())
+        val listed = sut.incomingRequests().single()
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, listed.status)
+        val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL))
+        assertEquals(PaykitPayResult.Outcome(outcome), result)
+        service.shutdown()
+    }
+
+    private fun createWalletService(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
+        store = mock(),
+        pubkyService = mock(),
+        keychain = mock(),
+        json = Json,
+        pubkyRepo = Lazy { mock() },
+        lightningRepo = Lazy { mock() },
+        requests = Lazy { mock() },
+        rails = Lazy { mock() },
+        usdtRail = Lazy { mock() },
+        paymentChecks = Lazy { mock() },
+        usdtContacts = Lazy { mock() },
+        ioDispatcher = ioDispatcher,
+    )
 
     @Test
     fun `a listed request reads expired from the moment it expires, and the lists are told then`() = runTest {
