@@ -15,7 +15,7 @@ import java.util.Locale
 data class UsdtRecoveryBackupV1(
     val version: Int,
     val usdtWallet: String,
-    /** Paykit v0.1's USDT payments, now always empty: 3.2.0 reads the field as required, so it is still written. */
+    /** Paykit v0.1's USDT payments, written empty now: 3.2.0 reads the field as required, so it is still there. */
     val paykitUsdtState: JsonObject = EMPTY_PAYKIT_USDT_STATE,
 )
 
@@ -61,10 +61,12 @@ class UsdtRecoveryBackupStore(
         }
     }
 
-    suspend fun restore(legacyWallet: String?, restoreWallet: suspend (String) -> Unit) {
+    /** Restores every record's wallet. Returns the Paykit v0.1 USDT payments 3.2 recorded beside them. */
+    suspend fun restore(legacyWallet: String?, restoreWallet: suspend (String) -> Unit): List<JsonObject> {
         val records = snapshots()
         legacyWallet?.let { restoreWallet(it) }
         records.forEach { restoreWallet(it.usdtWallet) }
+        return records.map { it.paykitUsdtState }.filter { it != EMPTY_PAYKIT_USDT_STATE }
     }
 
     private fun recoveryKey(data: ByteArray) = VERSION_PREFIX + MessageDigest.getInstance("SHA-256").digest(data)
