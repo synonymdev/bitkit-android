@@ -467,19 +467,17 @@ class PaykitWalletPaymentMethod(
             // Paykit prices it by the rate its request agreed; one without a rate is refused by [transfer].
             else -> true
         }
-        return takesAmount && when (rail) {
+        return takesAmount && !isZero(amount) && when (rail) {
             PaykitMethodAttempt.Rail.LIGHTNING ->
                 lightningRefusal(candidate.identifier, candidate.payload, amount) == null
 
             PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
-            PaykitMethodAttempt.Rail.USDT ->
-                usdt != null && !isZero(amount) && PaykitUsdtProfile.address(candidate.payload) != null
-
+            PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
             null -> false
         }
     }
 
-    // No transfer shows that nothing was paid, so the payee's app credits no payment of zero.
+    // Nothing shows that zero was paid, so the payee's app credits no payment of it.
     private fun isZero(amount: Amount?): Boolean = amount?.value?.toBigDecimalOrNull()?.signum() == 0
 
     // Why an invoice can't be paid, as far as the wallet knows without asking anyone. What depends on the amount counts
@@ -906,6 +904,8 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun receivedAtMs(proof: MethodProof): ULong? {
         if (proof.endpoint == PaykitUsdtProfile.IDENTIFIER) return verifyUsdt(proof)
+        // Any payment this wallet received would cover zero.
+        if (isZero(proof.amount)) return null
         val received = when (val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)) {
             is PaykitBitcoin.Proof.Lightning if rail(proof.endpoint) == PaykitMethodAttempt.Rail.LIGHTNING ->
                 receivedLightning(proof, parsed)

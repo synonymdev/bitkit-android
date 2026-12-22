@@ -1151,6 +1151,23 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `verify confirms no lightning payment of zero`() = runTest {
+        rails.received[HASH] = 9L
+        val proof = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
+        val zero = PaykitBitcoin.amount(0uL)
+
+        assertNull(sut.verify(methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, zero, "a", proof)))
+    }
+
+    @Test
+    fun `verify confirms no on-chain payment of zero`() = runTest {
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        val proof = PaykitBitcoin.Proof.Onchain(SCRIPT).json
+
+        assertNull(sut.verify(methodProof(onchain, ADDRESS, PaykitBitcoin.amount(0uL), "a", proof)))
+    }
+
+    @Test
     fun `a lightning attempt stopped before its invoice was saved fails once pay is over`() = runTest {
         var whilePaying: MethodOutcome? = null
         rails.onLightning = { whilePaying = sut.payment("attempt") }
@@ -1445,13 +1462,25 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `usdt takes no payment of zero, whatever asset it is in`() {
+    fun `no way to pay takes a payment of zero, whatever asset it is in`() {
         val sut = method(FakeUsdt(spendable = 1_000_000uL))
-        val candidates = listOf(EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS))
+        val candidates = listOf(
+            EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+            candidate(1u, PaykitBitcoin.LIGHTNING_BOLT11),
+            candidate(2u, PaykitBitcoin.LIGHTNING_LNURL),
+            candidate(3u, onchain),
+        )
+        val zeros = listOf(
+            PaykitUsdtProfile.amount(0uL),
+            PaykitBitcoin.amount(0uL),
+            Amount("btc", "0.000"),
+            Amount("usd", "0"),
+            Amount("eur", "0.00"),
+        )
         rails.plan = null
         for (preview in listOf(PaykitPreview(), null)) {
             rails.preview = preview
-            for (amount in listOf(PaykitUsdtProfile.amount(0uL), Amount("usd", "0"), Amount("eur", "0.00"))) {
+            for (amount in zeros) {
                 val selected = sut.selectEndpoints(candidates, amount)
                 assertTrue(selected.payable.isEmpty(), "$amount")
                 assertTrue(selected.failures.isEmpty(), "$amount")
@@ -1459,9 +1488,10 @@ class PaykitWalletPaymentMethodTest {
         }
 
         rails.preview = PaykitPreview()
-        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "0.01")).payable)
+        assertEquals(4, sut.selectEndpoints(candidates, Amount("usd", "0.01")).payable.size)
         // What a contact is asked about before the user enters an amount.
         assertEquals(listOf(0u), sut.selectEndpoints(candidates, PaykitUsdtProfile.amount(1uL)).payable)
+        assertEquals(3, sut.selectEndpoints(candidates, PaykitBitcoin.amount(1uL)).payable.size)
     }
 
     @Test
