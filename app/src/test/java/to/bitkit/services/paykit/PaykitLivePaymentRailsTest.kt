@@ -39,6 +39,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.RouteHintHop
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
+import org.lightningdevkit.ldknode.TxInput
 import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.KInvocationOnMock
 import org.mockito.kotlin.any
@@ -103,6 +104,7 @@ class PaykitLivePaymentRailsTest {
     companion object {
         private val TXID = "cc".repeat(32)
         private val REPLACEMENT = "dd".repeat(32)
+        private val OTHER = "ee".repeat(32)
         private val HASH = "aa".repeat(32)
         private const val ATTEMPT = "attempt"
         private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
@@ -469,6 +471,42 @@ class PaykitLivePaymentRailsTest {
             }
             assertFalse(retry.isOffered(refused), "an ended payment never goes out again")
         }
+    }
+
+    @Test
+    fun `a savings payment canceled after a coin of it was spent stays pending until that spend confirmed`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spend = TransactionDetails(
+            amountSats = 0L,
+            inputs = listOf(TxInput(HASH, 1u, "", emptyList(), 0u)),
+            outputs = emptyList(),
+        )
+        val other = TransactionDetails(
+            amountSats = 0L,
+            inputs = listOf(TxInput(HASH, 2u, "", emptyList(), 0u)),
+            outputs = emptyList(),
+        )
+        val service = mock<LightningService> {
+            onBlocking { getTransactionDetails(eq(REPLACEMENT), any()) } doReturn spend
+            onBlocking { getTransactionDetails(eq(OTHER), any()) } doReturn other
+        }
+        val sut = rails(repo, service = service, store = sendsStore(savings.copy(candidateTxid = TXID)))
+        val confirmed = confirmed(height = 1u, timestamp = 1uL)
+        suspend fun status(vararg payments: PaymentDetails): PaykitRailOnchainStatus {
+            whenever(repo.listPaymentsOrNull()).thenReturn(payments.toList())
+            return sut.onchainSend(ATTEMPT)
+        }
+
+        // The wallet let go of it with nothing to take its coins back, as one was no longer spendable.
+        sut.noteSavingsReleased(ATTEMPT, releaseTxid = null, inputs = listOf(COIN))
+
+        assertEquals(PaykitRailOnchainStatus.Pending, status())
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            status(payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT), payment(confirmed, txid = OTHER)),
+        )
+        assertEquals(PaykitRailOnchainStatus.Failed, status(payment(confirmed, txid = REPLACEMENT)))
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(payment(confirmed)))
     }
 
     @Test

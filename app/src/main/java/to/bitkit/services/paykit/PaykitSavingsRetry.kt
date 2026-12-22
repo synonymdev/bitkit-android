@@ -52,10 +52,10 @@ class PaykitSavingsRetry @Inject constructor(
         return { if (reviewed.refusal != null) throw OnchainSendBlockedError(attempt) }
     }
 
-    /** Keeps that [attempt] was canceled, so its request is payable again once the coins' way back confirmed. */
+    /** Keeps that [attempt] was canceled, so its request is payable again once it can't confirm. */
     fun noteReleased(attempt: OnchainSendAttempt) {
         val attemptId = rails.savingsAttemptId(attempt) ?: return
-        rails.noteSavingsReleased(attemptId, attempt.releaseTxid)
+        rails.noteSavingsReleased(attemptId, attempt.releaseTxid, attempt.originalInputs.orEmpty())
     }
 
     /** Whether the payment is undecided, not being released, and its request can still be paid. */

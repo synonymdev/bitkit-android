@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -166,6 +167,15 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a canceled payment keeps which coins it was to spend`() = test {
+        val canceled = send(OnchainSendEvidence.Rejected)
+
+        sut.noteReleased(canceled)
+
+        verify(rails).noteSavingsReleased(ATTEMPT, null, checkNotNull(canceled.originalInputs))
+    }
+
+    @Test
     fun `an ordinary send is none of Paykit's`() = test {
         whenever(rails.savingsAttemptId(any())).thenReturn(null)
 
@@ -175,7 +185,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         sut.noteReleased(send(OnchainSendEvidence.Rejected))
 
         verify(rails, never()).noteSavingsRetried(any(), any())
-        verify(rails, never()).noteSavingsReleased(any(), any())
+        verify(rails, never()).noteSavingsReleased(any(), anyOrNull(), any())
     }
 
     private fun payment(paysFor: String?) = PaykitMethodAttempt(

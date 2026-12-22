@@ -9,6 +9,7 @@ import to.bitkit.data.PaykitSwapHold
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
+import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -450,10 +451,11 @@ class PaykitSpendingOnchain(
         persist(attemptId, send.copy(retriedTxids = txids))
     }
 
-    /** Saves that a savings send's coins go back to the wallet through [releaseTxid], or throws and they stay held. */
-    fun noteReleased(attemptId: String, releaseTxid: String?) {
+    /** Saves that a savings send's [inputs] go back to the wallet by [releaseTxid], or throws and they stay held. */
+    fun noteReleased(attemptId: String, releaseTxid: String?, inputs: List<OnchainSendInput>) {
         val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
-        persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid))
+        val releasedInputs = inputs.map { it.copy(txid = it.txid.lowercase()) }
+        persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid, releasedInputs = releasedInputs))
     }
 
     /** Whether [txid] is a Spark withdrawal or swap claim saved for an attempt, which the wallet itself never holds. */
@@ -495,6 +497,8 @@ data class PaykitRailOnchainSend(
     val released: Boolean = false,
     /** The transaction that takes them back; null when another one had spent one of them already. */
     val releaseTxid: String? = null,
+    /** The coins of a canceled savings send: once one is spent by another confirmed transaction, no try can confirm. */
+    val releasedInputs: List<OnchainSendInput> = emptyList(),
 ) {
     @Serializable
     enum class Route { SPARK, SWAP, SAVINGS, SIGNED }

@@ -112,15 +112,16 @@ class PaykitLivePaymentRails @Inject constructor(
         /**
          * Where the savings [send] in doubt stands, of which [candidateTxid] or a later try may have gone out. While
          * the wallet's on-chain send journal holds it, its evidence decides; once a later send replaced it, only a
-         * confirmed try proves it paid. It is unpaid only once the user canceled it and the coins' way back confirmed,
-         * as no try can confirm then. Anything short of that stays pending: the send went to the wallet, and a false
-         * failure would pay twice.
+         * confirmed try proves it paid. It is unpaid only once the user canceled it and the coins' way back or another
+         * spend of one of them ([isSpentElsewhere]) confirmed, as no try can confirm then. Anything short of that stays
+         * pending: the send went to the wallet, and a false failure would pay twice.
          */
         fun savingsStatus(
             send: PaykitRailOnchainSend,
             candidateTxid: String,
             current: OnchainSendAttempt?,
             payments: List<PaymentDetails>?,
+            isSpentElsewhere: Boolean = false,
         ): PaykitRailOnchainStatus {
             val heldTxids = current?.let { listOfNotNull(it.txid) + it.candidateTxids }.orEmpty()
             val isHeld = heldTxids.any { it.equals(candidateTxid, ignoreCase = true) }
@@ -130,10 +131,10 @@ class PaykitLivePaymentRails @Inject constructor(
             }
             payments ?: return PaykitRailOnchainStatus.Pending
             val paid = (listOf(candidateTxid) + send.retriedTxids).firstOrNull { isConfirmed(it, payments) }
-            val isReleased = send.released && send.releaseTxid?.let { isConfirmed(it, payments) } != false
+            val isRuledOut = isSpentElsewhere || send.releaseTxid?.let { isConfirmed(it, payments) } == true
             return when {
                 paid != null -> PaykitRailOnchainStatus.Sent(paid)
-                isReleased -> PaykitRailOnchainStatus.Failed
+                send.released && isRuledOut -> PaykitRailOnchainStatus.Failed
                 else -> PaykitRailOnchainStatus.Pending
             }
         }
@@ -200,8 +201,9 @@ class PaykitLivePaymentRails @Inject constructor(
     /** Keeps every transaction of a savings send before it goes out again, or throws and it must not. */
     fun noteSavingsRetried(attemptId: String, txids: List<String>) = spending.noteRetried(attemptId, txids)
 
-    /** Keeps that a savings send was canceled and what takes its coins back, or throws and they stay held. */
-    fun noteSavingsReleased(attemptId: String, releaseTxid: String?) = spending.noteReleased(attemptId, releaseTxid)
+    /** Keeps that a savings send of [inputs] was canceled and what takes them back, or throws and they stay held. */
+    fun noteSavingsReleased(attemptId: String, releaseTxid: String?, inputs: List<OnchainSendInput>) =
+        spending.noteReleased(attemptId, releaseTxid, inputs)
 
     /**
      * What paying [sats] to [address] from spending costs now, shown for review and then the payment's cap, or why
@@ -611,8 +613,22 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            savingsStatus(send, candidate, current, lightningRepo.get().listPaymentsOrNull())
+            val payments = lightningRepo.get().listPaymentsOrNull()
+            savingsStatus(send, candidate, current, payments, isSpentElsewhere(send, payments.orEmpty()))
         }
+
+    // Whether a confirmed transaction of the wallet spent a coin of the canceled savings [send]. Its own tries do too,
+    // so they are looked for first.
+    private suspend fun isSpentElsewhere(send: PaykitRailOnchainSend, payments: List<PaymentDetails>): Boolean {
+        if (send.releasedInputs.isEmpty()) return false
+        val service = lightningService.get()
+        return payments.mapNotNull { it.kind as? PaymentKind.Onchain }
+            .filter { it.status is ConfirmationStatus.Confirmed }
+            .any { spend ->
+                val inputs = service.getTransactionDetails(spend.txid, service.currentWalletIndex)?.inputs.orEmpty()
+                inputs.any { OnchainSendInput(it.txid.lowercase(), it.vout) in send.releasedInputs }
+            }
+    }
 
     // The txid is saved before the transaction goes out, so a send without one stopped before that and sent nothing.
     // The wallet's own guard must agree: while it holds a send to the address, or can't be read, the send stays open.
