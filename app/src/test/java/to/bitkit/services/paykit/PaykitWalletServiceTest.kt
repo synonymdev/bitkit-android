@@ -485,6 +485,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the requests count as synced only once a new enrollment's records are listed`() = test {
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(listOf(report(recordsUnlisted = "retry"), report()))
+        stubReads(wallet, left)
+        val leftAtSync = mutableListOf<Int>()
+        whenever(requests.onSynced()).thenAnswer { leftAtSync += left.size }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertEquals(listOf(0), leftAtSync)
+    }
+
+    @Test
     fun `a payment resume that failed is tried again at the next read`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report(), report())))
