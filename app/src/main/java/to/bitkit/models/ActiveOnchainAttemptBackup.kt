@@ -200,7 +200,7 @@ data class ActiveOnchainAttemptBackup(
             active: ActiveOnchainAttemptBackup?,
             json: Json,
         ): List<JsonElement> = proofs.filter { element ->
-            val proof = runCatching { json.decodeFromJsonElement<LegacyProof>(element) }.getOrNull()
+            val proof = legacyProof(element, json)
             proof == null || !proof.needsItsSend ||
                 proof.requestId == active?.requestId && proof.identity == active.payerIdentity
         }
@@ -211,7 +211,7 @@ data class ActiveOnchainAttemptBackup(
          */
         fun legacyProofsSettledBy(accepted: OnchainSendAttempt, proofs: List<JsonElement>, json: Json) =
             proofs.map { element ->
-                val proof = runCatching { json.decodeFromJsonElement<LegacyProof>(element) }.getOrNull()
+                val proof = legacyProof(element, json)
                 val isPaid = proof != null && proof.needsItsSend && proof.requestId == accepted.requestId &&
                     proof.identity == accepted.payerIdentity
                 if (!isPaid) return@map element
@@ -219,6 +219,12 @@ data class ActiveOnchainAttemptBackup(
                 val settled = mapOf("paymentIdentifier" to txid, "proofData" to txid)
                 JsonObject(element.jsonObject + settled + ("onchainAcceptanceVerified" to JsonPrimitive(true)))
             }
+
+        /** Whether [proof] is a started on-chain one that 3.2 settles only through its send. */
+        fun needsItsSend(proof: JsonElement, json: Json): Boolean = legacyProof(proof, json)?.needsItsSend == true
+
+        private fun legacyProof(proof: JsonElement, json: Json): LegacyProof? =
+            runCatching { json.decodeFromJsonElement<LegacyProof>(proof) }.getOrNull()
 
         fun from(attempt: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
             require(attempt.walletId == WalletScope.default)
