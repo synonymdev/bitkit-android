@@ -113,6 +113,7 @@ class PaykitWalletRequestsTest {
     private val rails = mock<PaykitPaymentRails>()
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
+    private lateinit var dismissals: PaykitJsonFile<Set<String>>
     private lateinit var sut: PaykitWalletRequests
 
     @Before
@@ -125,6 +126,9 @@ class PaykitWalletRequestsTest {
                 emptyList()
             },
         )
+        dismissals = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
+            emptySet()
+        }
         val report = receiveReport()
         whenever { wallet.receive() }.thenReturn(report)
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
@@ -183,9 +187,7 @@ class PaykitWalletRequestsTest {
             File(folder.root, "outcomes.json"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
-            emptySet()
-        },
+        dismissed = dismissals,
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
@@ -394,9 +396,9 @@ class PaykitWalletRequestsTest {
         sut.journal.running.start("attempt", request)
         sut.journal.running.start("other", other)
         var refusal: PaykitPaymentFailure? = null
-        whenever(wallet.cancelRequest(any(), anyOrNull())).doSuspendableAnswer {
+        whenever(wallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer {
             refusal = request.refusal
-            "record"
+            "message"
         }
 
         sut.decline(id)
@@ -406,20 +408,60 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request dismissed here reads rejected and one its sender ended canceled, also after a restart`() = runTest {
-        val dismissed = request(1, OneTimeRequestStatus.CANCELLED)
-        val withdrawn = request(2, OneTimeRequestStatus.CANCELLED)
-        val refused = request(3, OneTimeRequestStatus.CANCELLED)
-        whenever(wallet.requests()).thenReturn(listOf(dismissed, withdrawn, refused))
+    fun `a request dismissed here reads rejected and one its sender ended canceled`() = runTest {
+        val dismissed = request(1, OneTimeRequestStatus.REJECTED)
+        val dismissedEarlier = request(2, OneTimeRequestStatus.CANCELLED)
+        val withdrawn = request(3, OneTimeRequestStatus.CANCELLED)
+        whenever(wallet.requests()).thenReturn(listOf(dismissed, dismissedEarlier, withdrawn))
+        dismissals.save(setOf(PaykitIncomingRequest.key(dismissedEarlier.id)))
+
+        val statuses = sut.incomingRequests().map { it.status }
+
+        val rejected = PaykitIncomingRequest.Status.DECLINED
+        assertEquals(listOf(rejected, rejected, PaykitIncomingRequest.Status.CANCELLED), statuses)
+    }
+
+    @Test
+    fun `a request is dismissed with a rejection, which Paykit keeps`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenReturn("message")
+        val changes = changesSeen()
+
+        sut.decline(id)
+
+        verify(wallet).rejectRequest(id, null)
+        verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        assertEquals(emptySet(), dismissals.load())
+        assertEquals(1, changes.size)
+    }
+
+    @Test
+    fun `a request being paid, or that may be paid, isn't dismissed and stays`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val refusals = listOf(
+            WalletException.RetryLater(failure("payment_in_progress")),
+            WalletException.NeedsUser(failure("may_be_paid_reconcile")),
+        )
+        for (refusal in refusals) {
+            whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw refusal }
+
+            assertEquals(refusal, assertFailsWith<WalletException> { sut.decline(id) })
+        }
+
+        verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        assertEquals(emptySet(), dismissals.load())
+    }
+
+    @Test
+    fun `a request a failed payment accepted is dismissed by canceling it`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(wallet.rejectRequest(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("usage")) }
         whenever(wallet.cancelRequest(any(), anyOrNull())).thenReturn("message")
-        sut.decline(dismissed.id)
-        whenever(wallet.cancelRequest(any(), anyOrNull())).thenThrow(WalletException.NotJoined())
-        assertFails { sut.decline(refused.id) }
 
-        val statuses = createSut().incomingRequests().map { it.status }
+        sut.decline(id)
 
-        val canceled = PaykitIncomingRequest.Status.CANCELLED
-        assertEquals(listOf(PaykitIncomingRequest.Status.DECLINED, canceled, canceled), statuses)
+        verify(wallet).cancelRequest(id, null)
     }
 
     @Test
@@ -438,21 +480,6 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, reviewed.refusal)
-    }
-
-    @Test
-    fun `a dismissal is kept before paykit takes it, as the wallet can close right after`() = runTest {
-        val dismissed = request(1, OneTimeRequestStatus.CANCELLED)
-        whenever(wallet.requests()).thenReturn(listOf(dismissed))
-        var atTheDecline: List<PaykitIncomingRequest.Status>? = null
-        whenever(wallet.cancelRequest(any(), anyOrNull())).doSuspendableAnswer {
-            atTheDecline = createSut().incomingRequests().map { request -> request.status }
-            "message"
-        }
-
-        sut.decline(dismissed.id)
-
-        assertEquals(listOf(PaykitIncomingRequest.Status.DECLINED), atTheDecline)
     }
 
     @Test

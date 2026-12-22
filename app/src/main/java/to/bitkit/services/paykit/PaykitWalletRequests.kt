@@ -84,7 +84,7 @@ class PaykitWalletRequests internal constructor(
     private val orders: PaykitJsonFile<List<PaykitSentRequest>>,
     val journal: PaykitMethodJournal,
     private val ledger: PaykitJsonFile<Map<String, PaykitOutcomeRank>>,
-    /** The keys of the requests dismissed here: Paykit reads one its payee canceled the same. */
+    /** The keys of the requests dismissed before Paykit told them from the ones their payee canceled. Only read. */
     private val dismissed: PaykitJsonFile<Set<String>>,
     private val plans: PaykitPaymentPlans,
     private val effects: () -> PaykitOutcomeEffects?,
@@ -104,6 +104,9 @@ class PaykitWalletRequests internal constructor(
         private const val DESTINATION_CHANGED = "destination_changed"
         private const val UNSUPPORTED_ENDPOINT = "unsupported_endpoint"
         private const val BLOCKED = "blocked"
+
+        /** Paykit's code for a rejection of a request already accepted, which a payment of it that failed did. */
+        private const val USAGE = "usage"
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
@@ -142,7 +145,7 @@ class PaykitWalletRequests internal constructor(
                 }
 
                 PayeeStatus.ACCEPTED -> PaykitSentRequest.Status.ACCEPTED
-                // The payer dismisses with a cancel, and this wallet cancels only what was paid.
+                // This wallet cancels only what was paid, so a cancel is the payer's as well.
                 PayeeStatus.REJECTED, PayeeStatus.CANCELLED -> PaykitSentRequest.Status.DECLINED
                 PayeeStatus.PROOF_RECEIVED -> PaykitSentRequest.Status.PROOF_RECEIVED
                 PayeeStatus.RECEIPTED -> PaykitSentRequest.Status.PAID
@@ -215,7 +218,6 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = ExpiryReload()
     private val sentExpiry = ExpiryReload()
     private val ordersLock = Any()
-    private val dismissedLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
     private val sendsInFlight = mutableSetOf<String>()
@@ -279,7 +281,7 @@ class PaykitWalletRequests internal constructor(
 
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
         if (requests.none { it.status == PaykitIncomingRequest.Status.CANCELLED }) return requests
-        val keys = runCatching { synchronized(dismissedLock) { dismissed.load() } }.getOrElse {
+        val keys = runCatching { dismissed.load() }.getOrElse {
             Logger.warn("Failed to read which requests were dismissed", it, context = TAG)
             return requests
         }
@@ -638,28 +640,27 @@ class PaykitWalletRequests internal constructor(
         else -> null
     }
 
-    /** Declines the request, to the end even when the screen that asked for it closes. */
+    /**
+     * Declines the request, to the end even when the screen that asked for it closes. Paykit refuses that while a
+     * payment of it is under way or may have gone out, and the request stays.
+     */
     suspend fun decline(id: RequestId) = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
         val key = PaykitIncomingRequest.key(id)
         closeRequests { it == key }
-        // Before Paykit takes the decline, as the app or the wallet can close right after.
-        updateDismissed { it + key }
-        runSuspendCatching {
-            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { wallet.cancelRequest(id, null) }
-        }.onFailure {
-            val mayBeTaken = it is WalletException && mayHaveGoneOut(it, hasBegun = false)
-            if (!mayBeTaken) updateDismissed { known -> known - key }
-            throw it
-        }
+        PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { reject(id, wallet) }
         notifyChanged()
     }
 
-    // Only how a canceled request reads depends on it, so a file that can't be written fails nothing.
-    private fun updateDismissed(change: (Set<String>) -> Set<String>) = runCatching {
-        synchronized(dismissedLock) { dismissed.save(change(dismissed.load())) }
-    }.onFailure { Logger.warn("Failed to keep that a request was dismissed", it, context = TAG) }
+    private suspend fun reject(id: RequestId, wallet: NativeWallet) {
+        try {
+            wallet.rejectRequest(id, null)
+        } catch (error: WalletException.NotSent) {
+            if (error.failure.code() != USAGE) throw error
+            wallet.cancelRequest(id, null)
+        }
+    }
 
     private fun beingPaid(): List<PaykitReviewedRequest> =
         listOfNotNull(plans.current?.request) + journal.running.requests() +
