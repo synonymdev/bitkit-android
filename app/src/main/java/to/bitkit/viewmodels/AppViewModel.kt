@@ -2777,7 +2777,7 @@ class AppViewModel @Inject constructor(
         if (takesUsdtOnly && !isUsdtEnabled.value) {
             requestUsdtEnable(onCancel = { if (currentSheet.value === sheet) hideSheet() }) {
                 if (activeContactPayment === payment && canPrepareSend(walletGeneration)) {
-                    reviewPaymentRequest(sheet, walletGeneration)
+                    prepareReview { reviewPaymentRequest(sheet, walletGeneration) }
                 }
             }
             return
@@ -3338,7 +3338,7 @@ class AppViewModel @Inject constructor(
         if (refusal == PaykitRefusal.WAITING || refusal == PaykitRefusal.CONTACT_UNCHECKED) return
         if (refusal != PaykitRefusal.CHANGED) return hideSheet()
         val sheet = currentSheet.value as? Sheet.Send ?: return
-        if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment(sheet)
+        prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment(sheet) }
     }
 
     /** Reads the ways of [payment] again, private or public as the user reviewed them, or closes it without any. */
@@ -6846,6 +6846,14 @@ class AppViewModel @Inject constructor(
     fun contactProfile(publicKey: String): PubkyProfile =
         pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?: PubkyProfile.placeholder(publicKey)
+
+    /** Runs [prepare] to its end as the one preparation there is, so another payment taking Send over ends it. */
+    private suspend fun prepareReview(prepare: suspend () -> Unit) {
+        paymentRequestJob?.cancel()
+        val job = viewModelScope.launch { prepare() }
+        paymentRequestJob = job
+        job.join()
+    }
 
     /** Another payment takes Send over, so a request or contact still being prepared must not write over it. */
     private fun dropPaymentPreparation() {
