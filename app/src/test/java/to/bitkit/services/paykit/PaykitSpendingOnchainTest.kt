@@ -325,7 +325,7 @@ class PaykitSpendingOnchainTest {
         stubSwap()
         whenever(holds.payHold(eq(HOLD), isNull(), any())).thenAnswer {
             it.getArgument<() -> Unit>(BEFORE_SUBMIT)()
-            throw IllegalStateException("payment pending")
+            error("payment pending")
         }
 
         assertFailsWith<PaykitRailInDoubt> { send() }
