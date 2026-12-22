@@ -192,6 +192,15 @@ class PaykitPaymentPlans {
     var current: PaykitPaymentPlan? = null
         private set
 
+    /** The attempt that pays [current], null before the payment method began one. */
+    @Volatile
+    var attemptId: String? = null
+        private set
+
+    fun began(attemptId: String) {
+        this.attemptId = attemptId
+    }
+
     /**
      * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
      * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
@@ -203,6 +212,7 @@ class PaykitPaymentPlans {
                 body()
             } finally {
                 current = null
+                attemptId = null
             }
         }
     }

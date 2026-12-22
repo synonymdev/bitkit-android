@@ -141,6 +141,8 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override fun stagedPlan(): PaykitPaymentPlan? = stage.plans.current
 
+    override fun began(attemptId: String) = stage.plans.began(attemptId)
+
     override fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash().lowercase() }.getOrNull()
 

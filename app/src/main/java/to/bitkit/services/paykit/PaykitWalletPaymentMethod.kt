@@ -35,6 +35,9 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
+    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    fun began(attemptId: String)
+
     /** The payment hash of a BOLT11 invoice, lowercase hex, read locally; null for a malformed one. */
     fun paymentHash(bolt11: String): String?
 
@@ -312,6 +315,7 @@ class PaykitWalletPaymentMethod(
             spendingFeeCapSats = plan?.spendingFeeCapSats,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
         )
+        if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
@@ -435,6 +439,7 @@ class PaykitWalletPaymentMethod(
             createdAtMs = clock.nowMs(),
             usdtFeeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT },
         )
+        if (plan?.usdtUnits == units) rails.began(payment.attemptId)
         return payOnce(fresh) { sendUsdt(usdt, it, units, plan) }
     }
 
