@@ -1,5 +1,5 @@
 [versions]
-# Stay on 9.4: the R8 in 9.5 and 9.6 crashes the release build at launch (VerifyError in coerceIn with a float range).
+# Stay on 9.4: R8 9.5.29, 9.5.39 and 9.6.3 crash the release build at launch (VerifyError in coerceIn with a float range).
 agp = "9.4.1"
 camera = "1.7.0"
 coil = "3.7.0"

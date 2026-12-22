@@ -68,7 +68,7 @@
         {
           default = pkgs.mkShell {
             packages = with pkgs; [
-              jdk17 # AGP 9.3 / Gradle 9.8 require JDK 17+
+              jdk17 # AGP 9.4 / Gradle 9.9 require JDK 17+
               just
               git
             ];

@@ -49,7 +49,7 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
 - **SDK levels.** `minSdk` 34 (Wear OS 5), `targetSdk` 36, `compileSdk` 37. Wear OS 6+ keeps apps targeting 36
   always-on, so the home screen hides the balance and stops its animations in ambient mode.
 - **ABIs.** Debug builds split `arm64-v8a`, `armeabi-v7a` and `x86_64` (emulator); release builds ship the two ARM
-  ABIs. AGP 9.3 strips the native libraries with its default NDK, 28.2.13676358, or with the NDK that `NDK_VERSION`
+  ABIs. AGP 9.4 strips the native libraries with its default NDK, 28.2.13676358, or with the NDK that `NDK_VERSION`
   names (CI). Without an installed NDK the Breez library alone ships about 35 MB larger per ABI.
 - **R8.** The release build is minified and resource-shrunk. bitkit-core ships its own consumer rules for JNA and
   uniffi; the Breez AAR ships none, so `wear/proguard-rules.pro` applies the same rules to `breez_sdk_spark`. CI
