@@ -32,8 +32,10 @@ data class PaymentRequestItem(
     @StringRes val statusRes: Int,
     /** Whether it still waits on someone: the user to pay a received one, the payer to answer a sent one. */
     val isActive: Boolean,
-    /** Whether a payment of it was made, so its amount moved. */
+    /** Whether a payment of it was made and, for a sent one, credited, so its amount moved. */
     val isPaid: Boolean = false,
+    /** Whether its payer reported a payment that isn't credited: still to be confirmed, too small or too late. */
+    val isUnconfirmed: Boolean = false,
     /** The status shown with the amount, in place of its value in the other currency. */
     @StringRes val amountStatusRes: Int? = null,
     /** The USDT units that arrived for it, shown after that status. */
@@ -94,7 +96,8 @@ data class PaymentRequestItem(
                 createdAtMs = request.createdAtMs,
                 statusRes = PaymentRequestDisplay.statusRes(request, nowMs),
                 isActive = isActive,
-                isPaid = isUnconfirmed || request.status == PaykitSentRequest.Status.PAID,
+                isPaid = request.status == PaykitSentRequest.Status.PAID,
+                isUnconfirmed = isUnconfirmed,
                 amountStatusRes = usdtResult?.let(::usdtStatusRes)
                     ?: R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
                 receivedUsdtUnits = request.usdtReceived?.units?.takeIf { usdtResult != null },
