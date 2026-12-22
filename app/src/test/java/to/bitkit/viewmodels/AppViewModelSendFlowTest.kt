@@ -1468,6 +1468,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `cancelled update check cannot gate the app after the response arrives`() = test {
+        val response = CompletableDeferred<ReleaseInfoDTO>()
+        whenever(appUpdaterService.getReleaseInfo()).doSuspendableAnswer { response.await() }
+        val check = launch { sut.checkCriticalAppUpdate(isDebug = false) }
+        runCurrent()
+        verifyBlocking(appUpdaterService) { getReleaseInfo() }
+        check.cancelAndJoin()
+        response.complete(releaseInfo(BuildConfig.VERSION_CODE + 1, true))
+        runCurrent()
+        assertFalse(sut.isCriticalUpdateRequired.value)
+    }
+
+    @Test
     fun `critical update clears an already showing transaction sheet`() = test {
         val details = NewTransactionSheetDetails(
             type = NewTransactionSheetType.LIGHTNING,
@@ -28594,12 +28607,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             android = PlatformDetails(
                 version = "1.0.0",
                 buildNumber = buildNumber,
-                notes = "Test release",
-                pubDate = "2024-01-01",
-                url = "https://example.com",
-                isCritical = isCritical,
+                minimumSupportedBuild = if (isCritical) buildNumber else BuildConfig.VERSION_CODE,
             ),
-            ios = null,
         ),
     )
 
