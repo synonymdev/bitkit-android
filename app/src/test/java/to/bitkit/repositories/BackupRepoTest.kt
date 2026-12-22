@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.VssMergeException
@@ -152,6 +153,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -7052,6 +7054,35 @@ class BackupRepoTest : BaseUnitTest() {
 
         val expected = sdkState("later", """{"alice":6,"bob":7,"carol":1}""", """{"alice":"a6","carol":"c1"}""")
         assertEquals(listOf(expected, expected), uploads.map { it.paykitSdkBackupState })
+    }
+
+    @Test
+    fun `a restore keeps the v0 1 USDT payments only a recovery record holds`() = test {
+        fun attempt(id: String, isStarted: Boolean) =
+            """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""
+        fun payments(vararg attempts: String) =
+            json.parseToJsonElement("""{"attempts":[${attempts.joinToString(",")}],"receipts":[]}""")
+        val uploaded = payments(attempt("both", isStarted = false))
+        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = uploaded))
+        stubLegacyRecords()
+        val records = listOf(payments(attempt("both", isStarted = true), attempt("new", isStarted = true)), payments())
+            .map { """{"version":1,"usdtWallet":"signed","paykitUsdtState":$it}""".toByteArray() }
+            .associateBy { data ->
+                val digest = MessageDigest.getInstance("SHA-256").digest(data)
+                "USDT_RECOVERY_V1_" + digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+            }
+        whenever { vssBackupClient.listKeys() }.thenReturn(Result.success(records.keys.map { KeyVersion(it, 1) }))
+        records.forEach { (key, data) ->
+            whenever { vssBackupClient.getObject(key) }.thenReturn(Result.success(VssItem(key, data, 1)))
+        }
+        whenever { usdtRepo.restoreBackup("signed") }.thenReturn(Result.success(Unit))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(
+            payments(attempt("new", isStarted = true), attempt("both", isStarted = true)),
+            paykitLegacyBackupStore.load()?.paymentState?.usdt,
+        )
     }
 
     // Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.

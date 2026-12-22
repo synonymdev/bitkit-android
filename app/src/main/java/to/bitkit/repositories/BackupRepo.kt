@@ -2086,7 +2086,7 @@ class BackupRepo @Inject constructor(
                     addressReservations.finishPublicAddressRestoreWithoutMetadata()
                 }
                 metadataResult.onFailure { if (it is PublicAddressRestoreFailed) throw it }
-                restoreUsdtRecovery()
+                val legacyUsdtPayments = restoreUsdtRecovery()
                 performRestore(BackupCategory.SETTINGS, failedCategories) { dataBytes ->
                     val parsed = decodeSettingsBackup(String(dataBytes))
                     connectionSession.restoreSettings(parsed)
@@ -2116,14 +2116,14 @@ class BackupRepo @Inject constructor(
                     var didRestoreWalletBackup = false
                     performRestore(BackupCategory.WALLET) { dataBytes ->
                         didRestoreWalletBackup = true
-                        restoreWalletBackup(dataBytes)
+                        restoreWalletBackup(dataBytes, legacyUsdtPayments)
                     }.getOrThrow()
                     if (!didRestoreWalletBackup) {
                         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
                     }
                 } else {
                     val retained = retainedWalletBackup.toByteArray()
-                    val createdAt = restoreWalletBackup(retained)
+                    val createdAt = restoreWalletBackup(retained, legacyUsdtPayments)
                     // The retained copy is the stored one as read, so the first upload doesn't merge it back in. Its
                     // version is unknown: the digest is what tells the client the copy is held here.
                     vssBackupClient.markSeen(BackupCategory.WALLET.name, retained)
@@ -2166,7 +2166,7 @@ class BackupRepo @Inject constructor(
     suspend fun restoreUsdtRecoveryAfterLegacyMigration(
         connectionSession: WalletConnectionRecovery.Session? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
+        runSuspendCatching<Unit> {
             if (connectionSession == null) {
                 connectionRecovery.withCurrentWallet {
                     restoreUsdtRecoveryAfterLegacyMigration(it).getOrThrow()
@@ -2191,7 +2191,7 @@ class BackupRepo @Inject constructor(
         vssBackupClient.setup().getOrThrow()
     }
 
-    private suspend fun restoreUsdtRecovery(retainWallet: Boolean = true) {
+    private suspend fun restoreUsdtRecovery(retainWallet: Boolean = true): List<JsonObject> {
         val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
         val retained = keychain.loadString(recoveryKey)?.takeIf { it.isNotEmpty() }
             ?: keychain.loadString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
@@ -2204,12 +2204,15 @@ class BackupRepo @Inject constructor(
             }
         }
         val legacy = legacyData?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
-        usdtRecoveryBackup.restore(legacy?.usdtWallet) { usdtRepo.get().restoreBackup(it).getOrThrow() }
+        val legacyPayments = usdtRecoveryBackup.restore(legacy?.usdtWallet) {
+            usdtRepo.get().restoreBackup(it).getOrThrow()
+        }
         keychain.delete(recoveryKey)
         val restoredAt = currentTimeMillis()
         cacheStore.updateBackupStatus(BackupCategory.USDT_RECOVERY) {
             it.copy(running = false, synced = restoredAt, required = restoredAt)
         }
+        return legacyPayments
     }
 
     private suspend fun restoreMetadataBackup(
@@ -2303,7 +2306,7 @@ class BackupRepo @Inject constructor(
         return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed)
     }
 
-    private suspend fun restoreWalletBackup(dataBytes: ByteArray): Long {
+    private suspend fun restoreWalletBackup(dataBytes: ByteArray, legacyUsdtPayments: List<JsonObject>): Long {
         keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, String(dataBytes))
         val parsed = json.decodeFromString<WalletBackupV1>(String(dataBytes))
         var restoredAttempt: OnchainSendAttempt? = null
@@ -2336,7 +2339,12 @@ class BackupRepo @Inject constructor(
             parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
         ).getOrThrow()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
+        // 3.2 uploaded its USDT payments with every recovery record too, so those can be ahead of its wallet backup.
+        val legacy = legacyUsdtPayments.fold(PaykitLegacyBackup.from(parsed)) { backup, usdt ->
+            val payments = backup.paymentState ?: PaykitPaymentStateBackup()
+            backup.copy(paymentState = payments.mergedWith(PaykitPaymentStateBackup(usdt = usdt)))
+        }
+        paykitLegacyBackupStore.save(legacy)
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
