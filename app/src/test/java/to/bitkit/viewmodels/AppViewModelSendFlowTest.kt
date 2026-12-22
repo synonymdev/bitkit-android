@@ -14710,6 +14710,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request gets every payment warning of an ordinary send`() = test {
+        settingsData.value = settingsData.value.copy(enableSendAmountWarning = true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 3_000u)
+        val dollars = mapOf(2_000L to "150", 1_500L to "20", 100L to "1")
+        for ((sats, usd) in dollars) {
+            whenever(currencyRepo.convertSatsToFiat(eq(sats), eq("USD"))).thenReturn(Result.success(usd(usd)))
+        }
+        openRequest(incomingRequest(), onchainDestination(2_000u))
+        setSendState(sut.sendUiState.value.run { copy(onchainFeeUi = onchainFeeUi.copy(sats = 1_500L)) })
+        stubPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+
+        val warnings = listOf(
+            SanityWarning.OVER_HALF_BALANCE,
+            SanityWarning.VALUE_OVER_100_USD,
+            SanityWarning.FEE_OVER_HALF_VALUE,
+            SanityWarning.FEE_OVER_10_USD,
+        )
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        for (warning in warnings) {
+            assertEquals(warning, sut.sendUiState.value.showSanityWarningDialog)
+            verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+            sut.setSendEvent(SendEvent.ConfirmAmountWarning(warning))
+            advanceUntilIdle()
+        }
+        assertNull(sut.sendUiState.value.showSanityWarningDialog)
+    }
+
+    @Test
+    fun `a request on lightning warns over half of spending and over 100 dollars`() = test {
+        val bolt11 = "lnbcrt1warnedrequest"
+        settingsData.value = settingsData.value.copy(enableSendAmountWarning = true)
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 3_000u)
+        whenever(currencyRepo.convertSatsToFiat(any(), eq("USD"))).thenReturn(Result.success(usd("150")))
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+
+        sut.setSendEvent(SendEvent.ConfirmAmountWarning(SanityWarning.OVER_HALF_BALANCE))
+        advanceUntilIdle()
+        assertEquals(SanityWarning.VALUE_OVER_100_USD, sut.sendUiState.value.showSanityWarningDialog)
+        verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+    }
+
+    @Test
     fun `a hardware payment for a request something may have paid already is pending, not signed again`() = test {
         openRequestOnHardware(incomingRequest(PaykitBitcoin.amount(20_000u)), 20_000u)
         val signed = HwFundingSignedTx(signedTx, miningFeeSats = 250u, feeRate = 3u, totalSpent = 20_250u)

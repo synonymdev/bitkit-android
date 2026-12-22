@@ -1128,6 +1128,24 @@ class UsdtViewModelTest : BaseUnitTest() {
         verify(repo, never()).send(any(), anyOrNull(), any())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a paykit payment warns like any other before it is handed over`() = test {
+        settings.value = settings.value.copy(isPinForPaymentsEnabled = false)
+        val viewModel = createViewModel(walletState = UsdtWalletState(balance = 1_500_000u))
+        val paid = mutableListOf<UsdtQuote>()
+        viewModel.sendPayment = { paid += it }
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+        assertEquals(SanityWarning.OVER_HALF_USDT_BALANCE, viewModel.state.value.warning)
+        assertTrue(paid.isEmpty())
+
+        viewModel.acceptWarning()
+        advanceUntilIdle()
+        assertEquals(listOf(quote), paid)
+    }
+
     @Test
     fun `paykit payments never offer spending`() = test {
         offerSpending()
