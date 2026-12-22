@@ -38,7 +38,10 @@ class PaykitWalletPaymentMethodTest {
         private const val HASH = "aa00000000000000000000000000000000000000000000000000000000000000"
         private const val PREIMAGE = "bb00000000000000000000000000000000000000000000000000000000000000"
         private const val TXID = "cc00000000000000000000000000000000000000000000000000000000000000"
-        private const val ADDRESS = "bcrt1qpayee"
+        private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+        private const val OTHER_ADDRESS = "bcrt1qzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3lgth6c"
+        private const val TAPROOT_ADDRESS = "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
         private const val USDT_ADDRESS = "0x00000000000000000000000000000000000000aa"
         private const val USDT_OWN = "0x00000000000000000000000000000000000000bb"
         private val USDT_HASH = "0x" + "dd".repeat(32)
@@ -83,7 +86,14 @@ class PaykitWalletPaymentMethodTest {
         reference: String = "",
     ) = MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference)
 
-    private fun candidate(id: UInt, identifier: String) = EndpointCandidate(id, identifier, "payload")
+    private fun candidate(id: UInt, identifier: String) =
+        EndpointCandidate(id, identifier, if (identifier == onchain) ADDRESS else "payload")
+
+    private fun onchainProof(
+        payload: String?,
+        sats: ULong = 1_000uL,
+        proof: PaykitBitcoin.Proof = PaykitBitcoin.Proof.Onchain(SCRIPT),
+    ) = MethodProof(onchain, payload, PaykitBitcoin.amount(sats), "a", proof.json)
 
     @Test
     fun `selection ranks lightning first then on-chain in the wallet's order`() {
@@ -176,7 +186,7 @@ class PaykitWalletPaymentMethodTest {
         val repeat = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
 
         assertIs<MethodOutcome.Paid>(first)
-        assertContentEquals(PaykitBitcoin.Proof.lightning(PREIMAGE).json, first.proofJson)
+        assertContentEquals(PaykitBitcoin.Proof.Lightning(PREIMAGE).json, first.proofJson)
         assertEquals(5uL, first.paidAtMs)
         assertIs<MethodOutcome.Paid>(repeat)
         assertEquals(1, rails.lightningSends)
@@ -370,7 +380,7 @@ class PaykitWalletPaymentMethodTest {
         val outcome = sut.pay(payment(onchain, ADDRESS, reference = "Lunch"))
 
         assertIs<MethodOutcome.Paid>(outcome)
-        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+        assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, TXID).json, outcome.proofJson)
         assertEquals(Triple(ADDRESS, 1_000uL, 7u), rails.onchainSent)
         assertEquals("Lunch", rails.onchainNote)
     }
@@ -415,7 +425,7 @@ class PaykitWalletPaymentMethodTest {
         val outcome = method().payment("attempt")
 
         assertIs<MethodOutcome.Paid>(outcome)
-        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+        assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, TXID).json, outcome.proofJson)
     }
 
     @Test
@@ -462,7 +472,7 @@ class PaykitWalletPaymentMethodTest {
         val outcome = sut.pay(payment(onchain, ADDRESS, sats = 1_500uL))
 
         assertIs<MethodOutcome.Paid>(outcome)
-        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+        assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, TXID).json, outcome.proofJson)
         assertEquals(true to 300uL, rails.onchainSpending)
     }
 
@@ -502,8 +512,8 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify accepts a preimage of the invoice that arrived and rejects another`() = runTest {
-        val proof = PaykitBitcoin.Proof.lightning(PREIMAGE)
-        val hash = checkNotNull(proof.settlementId).toHex()
+        val proof = PaykitBitcoin.Proof.Lightning(PREIMAGE)
+        val hash = proof.settlementId.toHex()
         rails.hash = hash
         rails.received[hash] = 9L
         val amount = PaykitBitcoin.amount(1uL)
@@ -514,9 +524,9 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `verify rejects a preimage of a payment that received less than the proof's amount`() = runTest {
-        val proof = PaykitBitcoin.Proof.lightning(PREIMAGE)
-        val hash = checkNotNull(proof.settlementId).toHex()
+    fun `verify can't say yet for a preimage of a payment that received less than the proof's amount`() = runTest {
+        val proof = PaykitBitcoin.Proof.Lightning(PREIMAGE)
+        val hash = proof.settlementId.toHex()
         rails.hash = hash
         rails.received[hash] = 9L
         rails.receivedMsats = 1_000uL
@@ -525,7 +535,7 @@ class PaykitWalletPaymentMethodTest {
         }
 
         assertEquals(9uL, sut.verify(lnurlProof(1uL)))
-        assertNull(sut.verify(lnurlProof(1_000uL)))
+        assertFailsWith<MethodException.Unknown> { sut.verify(lnurlProof(1_000uL)) }
     }
 
     @Test
@@ -587,25 +597,45 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `verify accepts a txid paying the address`() = runTest {
-        rails.receivedOnchain = Triple(TXID, ADDRESS, 1_000uL)
-        val proof = PaykitBitcoin.Proof.onchain(TXID).json
+    fun `verify accepts the script of the request's address once it received the amount`() = runTest {
+        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
 
-        assertEquals(3uL, sut.verify(MethodProof(onchain, ADDRESS, PaykitBitcoin.amount(1_000uL), "a", proof)))
-        assertNull(sut.verify(MethodProof(onchain, "other", PaykitBitcoin.amount(1_000uL), "a", proof)))
+        assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
+        assertEquals(3uL, sut.verify(onchainProof(ADDRESS.uppercase())))
+        assertEquals(
+            3uL,
+            sut.verify(onchainProof(ADDRESS, proof = PaykitBitcoin.Proof.Onchain(SCRIPT, "ff".repeat(32)))),
+            "the txid is a hint no check reads",
+        )
+    }
+
+    @Test
+    fun `verify can't say yet while the request's address received too little or the wallet can't tell`() = runTest {
+        rails.receivedOnchain[SCRIPT] = 999uL to 3L
+        assertFailsWith<MethodException.Unknown> { sut.verify(onchainProof(ADDRESS)) }
+
+        rails.receivedError = PaykitRailUnavailable()
+        assertFailsWith<MethodException.Unknown> { sut.verify(onchainProof(ADDRESS)) }
+    }
+
+    @Test
+    fun `verify refuses a proof with another address`() = runTest {
+        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
+
+        assertNull(sut.verify(onchainProof(OTHER_ADDRESS)))
+        assertNull(sut.verify(onchainProof(ADDRESS, proof = PaykitBitcoin.Proof.Lightning(PREIMAGE))))
     }
 
     @Test
     fun `a payment to the public address proves nothing for a request that named no address`() = runTest {
-        rails.receivedOnchain = Triple(TXID, ADDRESS, 1_000uL)
-        val proof = PaykitBitcoin.Proof.onchain(TXID).json
+        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
 
-        assertNull(sut.verify(MethodProof(onchain, null, PaykitBitcoin.amount(1_000uL), "a", proof)))
+        assertNull(sut.verify(onchainProof(payload = null)))
     }
 
     @Test
     fun `settlement ID names the proof's settlement`() {
-        val proof = PaykitBitcoin.Proof.onchain(TXID)
+        val proof = PaykitBitcoin.Proof.Onchain(SCRIPT, TXID)
         assertContentEquals(proof.settlementId, sut.settlementId(onchain, proof.json))
         assertNull(sut.settlementId(onchain, "{}".encodeToByteArray()))
     }
@@ -826,7 +856,10 @@ class PaykitWalletPaymentMethodTest {
         var receivedMsats = ULong.MAX_VALUE
         var onInvoice: suspend () -> Unit = {}
         var onOnchainSend: suspend () -> Unit = {}
-        var receivedOnchain: Triple<String, String, ULong>? = null
+
+        // By script, the sats received so far and when.
+        val receivedOnchain = mutableMapOf<String, Pair<ULong, Long>>()
+        var receivedError: Throwable? = null
 
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
@@ -875,7 +908,9 @@ class PaykitWalletPaymentMethodTest {
         override suspend fun receivedLightning(paymentHash: String, msats: ULong) =
             received[paymentHash]?.takeIf { receivedMsats >= msats }
 
-        override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? =
-            3L.takeIf { receivedOnchain == Triple(txid, address, sats) }
+        override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
+            receivedError?.let { throw it }
+            return receivedOnchain[script]?.takeIf { it.first >= sats }?.second
+        }
     }
 }

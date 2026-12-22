@@ -327,21 +327,24 @@ class PaykitLivePaymentRails @Inject constructor(
         return spark.timestampSeconds.toLong() * MS_PER_SECOND
     }
 
-    override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? {
+    override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
-        // A send of our own, a self-send to an endpoint address included, is no payment received.
-        val payment = payments.firstOrNull {
-            it.direction == PaymentDirection.INBOUND &&
-                (it.kind as? PaymentKind.Onchain)?.txid.equals(txid, ignoreCase = true)
-        } ?: return null
-        val kind = payment.kind as? PaymentKind.Onchain ?: return null
-        val confirmedAt = (kind.status as? ConfirmationStatus.Confirmed)?.timestamp ?: return null
+        // A send of our own, a self-send to the request's address included, is no payment received.
+        val confirmed = payments.filter { it.direction == PaymentDirection.INBOUND }
+            .mapNotNull { it.kind as? PaymentKind.Onchain }
+            .mapNotNull { kind -> (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid to it } }
+            .distinctBy { (txid, _) -> txid }
+            .sortedBy { (_, status) -> status.height }
         val service = lightningService.get()
-        val details = service.getTransactionDetails(kind.txid, service.currentWalletIndex) ?: return null
-        val paid = details.outputs
-            .filter { it.scriptpubkeyAddress.equals(address, ignoreCase = true) }
-            .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
-        return if (paid >= sats) confirmedAt.toLong() * MS_PER_SECOND else null
+        var received = 0uL
+        for ((txid, status) in confirmed) {
+            val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs.orEmpty()
+            val paid = outputs.filter { it.scriptpubkey.equals(script, ignoreCase = true) }
+                .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
+            received = received.safe() + paid.safe()
+            if (paid > 0uL && received >= sats) return status.timestamp.toLong() * MS_PER_SECOND
+        }
+        return null
     }
 
     override fun invoiceMsats(bolt11: String): ULong? =

@@ -13,6 +13,10 @@ import kotlin.test.assertTrue
 
 // The same vectors as the iOS twin's PaykitBitcoinTests, so both apps write and read the same bytes.
 class PaykitBitcoinTest {
+    companion object {
+        private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+    }
+
     private fun btc(value: String) = Amount(PaykitBitcoin.ASSET, value)
 
     @Test
@@ -152,6 +156,9 @@ class PaykitBitcoinTest {
             Triple("1xyz", Network.BITCOIN, "btc-bitcoin-p2pkh"),
             Triple("tb1qxyz", Network.TESTNET, "btc-testnet-p2wpkh"),
             Triple("lnbc1xyz", Network.BITCOIN, null),
+            Triple("bc1qxyz", Network.REGTEST, null),
+            Triple("3xyz", Network.REGTEST, null),
+            Triple("mxyz", Network.BITCOIN, null),
         )
         for ((address, network, expected) in cases) {
             assertEquals(expected, PaykitBitcoin.onchainIdentifier(address, network), address)
@@ -161,30 +168,55 @@ class PaykitBitcoinTest {
     @Test
     fun `hex checks take ASCII digits only and txids in either case`() {
         val arabicIndicDigits = "\u0660".repeat(64)
-        val json = "{\"data\":\"$arabicIndicDigits\",\"type\":\"bitcoin-onchain-txid\"}"
+        val json = "{\"data\":\"$arabicIndicDigits\",\"type\":\"bitcoin-bolt11-preimage\"}"
         assertNull(PaykitBitcoin.Proof.parse(json.toByteArray()))
         assertTrue(PaykitSpendingOnchain.isTxid("0F".repeat(32)))
-        assertFalse(PaykitSpendingOnchain.isTxid("\u0660".repeat(64)))
+        assertFalse(PaykitSpendingOnchain.isTxid(arabicIndicDigits))
     }
 
     @Test
-    fun `proof json round trips with lowercase hex`() {
-        val preimage = "AB".repeat(32)
-        val lightning = PaykitBitcoin.Proof.lightning(preimage)
-        assertEquals(preimage.lowercase(), lightning.data)
-        assertEquals(
-            "{\"data\":\"${preimage.lowercase()}\",\"type\":\"bitcoin-bolt11-preimage\"}",
-            lightning.json.decodeToString(),
-        )
-        assertEquals(lightning, PaykitBitcoin.Proof.parse(lightning.json))
+    fun `a lightning proof round trips with lowercase hex`() {
+        val preimage = "ab".repeat(32)
+        val proof = PaykitBitcoin.Proof.Lightning(preimage)
 
-        val txid = "0F".repeat(32)
-        val onchain = PaykitBitcoin.Proof.onchain(txid)
+        assertEquals("{\"data\":\"$preimage\",\"type\":\"bitcoin-bolt11-preimage\"}", proof.json.decodeToString())
+        assertEquals(proof, PaykitBitcoin.Proof.parse(proof.json))
+        assertContentEquals(proof.json, PaykitBitcoin.Proof.Lightning(preimage.uppercase()).json)
+    }
+
+    @Test
+    fun `an on-chain proof names the script of the address paid`() {
+        val script = PaykitBitcoin.script("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", Network.BITCOIN)
+        assertEquals("0014751e76e8199196d454941c45d1b3a323f1433bd6", script)
+
+        val proof = PaykitBitcoin.Proof.Onchain(checkNotNull(script))
+        assertEquals("{\"script\":\"$script\",\"type\":\"bitcoin-onchain-script\"}", proof.json.decodeToString())
+        assertEquals(proof, PaykitBitcoin.Proof.parse(proof.json))
+        assertEquals("010014751e76e8199196d454941c45d1b3a323f1433bd6", proof.settlementId.toHex())
+    }
+
+    @Test
+    fun `an on-chain proof's txid is a hint that names no other settlement`() {
+        val txid = "0f".repeat(32)
+        val hinted = PaykitBitcoin.Proof.Onchain(SCRIPT, txid.uppercase())
+
         assertEquals(
-            "{\"data\":\"${txid.lowercase()}\",\"type\":\"bitcoin-onchain-txid\"}",
-            onchain.json.decodeToString()
+            "{\"script\":\"$SCRIPT\",\"txid\":\"$txid\",\"type\":\"bitcoin-onchain-script\"}",
+            hinted.json.decodeToString(),
         )
-        assertEquals(onchain, PaykitBitcoin.Proof.parse(onchain.json))
+        assertEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, txid), PaykitBitcoin.Proof.parse(hinted.json))
+        assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT).settlementId, hinted.settlementId)
+    }
+
+    @Test
+    fun `a script is read only from an address of the network`() {
+        val regtest = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+
+        assertEquals(SCRIPT, PaykitBitcoin.script(regtest, Network.REGTEST))
+        assertEquals(SCRIPT, PaykitBitcoin.script(regtest.uppercase(), Network.REGTEST))
+        assertNull(PaykitBitcoin.script(regtest, Network.BITCOIN))
+        assertNull(PaykitBitcoin.script(regtest.dropLast(1) + "q", Network.REGTEST), "wrong checksum")
+        assertNull(PaykitBitcoin.script("lnbcrt1invoice", Network.REGTEST))
     }
 
     @Test
@@ -192,9 +224,17 @@ class PaykitBitcoinTest {
         val hex = "ab".repeat(32)
         val bodies = listOf(
             "{\"type\":\"bitcoin-bolt12-preimage\",\"data\":\"$hex\"}",
-            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"${hex.dropLast(1)}\"}",
-            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"${"zz".repeat(32)}\"}",
-            "{\"type\":\"bitcoin-onchain-txid\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"${hex.dropLast(1)}\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\",\"data\":\"${"zz".repeat(32)}\"}",
+            "{\"type\":\"bitcoin-bolt11-preimage\"}",
+            "{\"type\":\"bitcoin-onchain-txid\",\"data\":\"$hex\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"data\":\"$SCRIPT\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"${SCRIPT.dropLast(1)}\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"${SCRIPT.uppercase()}\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":14}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"$SCRIPT\",\"txid\":\"${hex.dropLast(1)}\"}",
+            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"$SCRIPT\",\"txid\":\"${hex.uppercase()}\"}",
             "not json",
         )
         bodies.forEach { assertNull(PaykitBitcoin.Proof.parse(it.encodeToByteArray()), it) }
@@ -202,20 +242,10 @@ class PaykitBitcoinTest {
 
     @Test
     fun `lightning settlement ID is the SHA-256 of the preimage`() {
-        val zero = PaykitBitcoin.Proof.lightning("00".repeat(32))
-        assertEquals("66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925", zero.settlementId?.toHex())
+        val zero = PaykitBitcoin.Proof.Lightning("00".repeat(32))
+        assertEquals("66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925", zero.settlementId.toHex())
         val preimage = ByteArray(32) { it.toByte() }
-        val proof = PaykitBitcoin.Proof.lightning(preimage.toHex())
+        val proof = PaykitBitcoin.Proof.Lightning(preimage.toHex())
         assertContentEquals(MessageDigest.getInstance("SHA-256").digest(preimage), proof.settlementId)
-    }
-
-    @Test
-    fun `on-chain settlement ID is the txid after a one byte tag`() {
-        val txid = ByteArray(32) { 0xAB.toByte() }
-        val lower = PaykitBitcoin.Proof.onchain(txid.toHex())
-        val upper = PaykitBitcoin.Proof.onchain(txid.toHex().uppercase())
-        assertContentEquals(byteArrayOf(0x01) + txid, lower.settlementId)
-        assertContentEquals(lower.settlementId, upper.settlementId, "one transaction is one settlement")
-        assertNull(PaykitBitcoin.Proof("other", txid.toHex()).settlementId)
     }
 }

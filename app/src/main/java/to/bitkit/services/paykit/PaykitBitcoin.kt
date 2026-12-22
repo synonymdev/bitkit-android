@@ -5,12 +5,13 @@ import com.synonym.paykit.EndpointSupport
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.toHex
+import to.bitkit.repositories.AddressScript
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -24,8 +25,6 @@ object PaykitBitcoin {
     const val ONCHAIN_FRACTION_DIGITS = 8
 
     private const val MSATS_PER_SAT = 1000uL
-    private const val HEX_HASH_LENGTH = 64
-    private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
     private val DECIMAL = Regex("^[0-9]+(\\.[0-9]+)?$")
     private val MAX_ULONG = BigInteger(ULong.MAX_VALUE.toString())
 
@@ -40,15 +39,25 @@ object PaykitBitcoin {
 
     /** The identifier of an on-chain [address] of [network], read from its prefix; null for one Paykit doesn't name. */
     fun onchainIdentifier(address: String, network: Network = Env.network): String? {
-        val lower = address.lowercase()
+        val hrp = when (network) {
+            Network.BITCOIN -> "bc"
+            Network.TESTNET, Network.SIGNET -> "tb"
+            Network.REGTEST -> "bcrt"
+        }
+        val isMainnet = network == Network.BITCOIN
         val kind = when {
-            listOf("bc1q", "tb1q", "bcrt1q").any { lower.startsWith(it) } -> "p2wpkh"
-            listOf("bc1p", "tb1p", "bcrt1p").any { lower.startsWith(it) } -> "p2tr"
-            address.startsWith("3") || address.startsWith("2") -> "p2sh"
-            listOf("1", "m", "n").any { address.startsWith(it) } -> "p2pkh"
+            address.startsWith("${hrp}1q", ignoreCase = true) -> "p2wpkh"
+            address.startsWith("${hrp}1p", ignoreCase = true) -> "p2tr"
+            address.startsWith(if (isMainnet) "3" else "2") -> "p2sh"
+            (if (isMainnet) listOf("1") else listOf("m", "n")).any { address.startsWith(it) } -> "p2pkh"
             else -> null
         }
         return kind?.let { "btc-${networkSegment(network)}-$it" }
+    }
+
+    /** The output script of an on-chain [address] of [network], lowercase hex; null for one Paykit doesn't name. */
+    fun script(address: String, network: Network = Env.network): String? = onchainIdentifier(address, network)?.let {
+        runCatching { AddressScript.of(address).toHex() }.getOrNull()
     }
 
     /** Every endpoint the wallet pays, each with the fraction digits its rail carries. */
@@ -94,45 +103,59 @@ object PaykitBitcoin {
         BigDecimal(BigInteger(units.toString()), digits).stripTrailingZeros().toPlainString()
 
     /**
-     * The proof a bitcoin payment carries in `paykit.payment_proof` (Paykit wire 4.11): its `type` names the profile,
-     * and `data` holds the BOLT11 preimage or the transaction ID, lowercase hex.
+     * The proof a bitcoin payment carries in `paykit.payment_proof` (Paykit wire 4.11), its `type` naming the profile
+     * and all its hex lowercase. Its settlement ID names the settlement it proves, the same for every proof of it.
      */
-    data class Proof(val type: String, val data: String) {
+    sealed interface Proof {
         companion object {
-            const val LIGHTNING_TYPE = "bitcoin-bolt11-preimage"
-            const val ONCHAIN_TYPE = "bitcoin-onchain-txid"
-
-            fun lightning(preimage: String) = Proof(LIGHTNING_TYPE, preimage.lowercase())
-
-            fun onchain(txid: String) = Proof(ONCHAIN_TYPE, txid.lowercase())
+            private const val LIGHTNING_TYPE = "bitcoin-bolt11-preimage"
+            private const val ONCHAIN_TYPE = "bitcoin-onchain-script"
+            private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
+            private val PREIMAGE = Regex("^[0-9A-Fa-f]{64}$")
+            private val SCRIPT = Regex("^(?:[0-9a-f]{2})+$")
+            private val TXID = Regex("^[0-9a-f]{64}$")
 
             fun parse(json: ByteArray): Proof? = runCatching {
                 val fields = Json.parseToJsonElement(json.decodeToString()).jsonObject
-                val type = fields["type"]?.jsonPrimitive?.contentOrNull ?: return null
-                val data = fields["data"]?.jsonPrimitive?.contentOrNull ?: return null
-                val isHex = data.length == HEX_HASH_LENGTH &&
-                    data.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
-                Proof(type, data).takeIf { isHex && type in listOf(LIGHTNING_TYPE, ONCHAIN_TYPE) }
+                val string = { name: String -> fields[name]?.jsonPrimitive?.takeIf { it.isString }?.content }
+                when (string("type")) {
+                    LIGHTNING_TYPE -> string("data")?.takeIf(PREIMAGE::matches)?.let(::Lightning)
+                    ONCHAIN_TYPE -> {
+                        val txid = fields["txid"]?.let { string("txid").orEmpty() }
+                        string("script")?.takeIf { SCRIPT.matches(it) && (txid == null || TXID.matches(txid)) }
+                            ?.let { Onchain(it, txid) }
+                    }
+
+                    else -> null
+                }
             }.getOrNull()
+
+            private fun encode(vararg fields: Pair<String, String?>): ByteArray =
+                JsonObject(fields.mapNotNull { (name, value) -> value?.let { name to JsonPrimitive(it) } }.toMap())
+                    .toString().encodeToByteArray()
         }
 
         /** The proof's JSON with its keys sorted, as the iOS twin writes it. */
         val json: ByteArray
-            get() = JsonObject(mapOf("data" to JsonPrimitive(data), "type" to JsonPrimitive(type))).toString()
-                .encodeToByteArray()
+        val settlementId: ByteArray
+
+        /** A payment of the invoice whose hash [preimage] opens, which is the settlement's ID. */
+        data class Lightning(val preimage: String) : Proof {
+            override val json: ByteArray
+                get() = encode("data" to preimage.lowercase(), "type" to LIGHTNING_TYPE)
+            override val settlementId: ByteArray
+                get() = MessageDigest.getInstance("SHA-256").digest(preimage.lowercase().fromHex())
+        }
 
         /**
-         * The settlement the proof names: the payment hash of a preimage, `0x01 || txid` of an on-chain payment. A
-         * transaction is one settlement whatever its outputs, so every proof of it names the same ID.
+         * The payments to the address of [script]. Each address goes to one payer for one payment, so the script names
+         * the settlement whatever transaction paid it. [txid] is a hint that may be out of date; no check reads it.
          */
-        val settlementId: ByteArray?
-            get() {
-                val bytes = runCatching { data.lowercase().fromHex() }.getOrNull() ?: return null
-                return when (type) {
-                    LIGHTNING_TYPE -> MessageDigest.getInstance("SHA-256").digest(bytes)
-                    ONCHAIN_TYPE -> byteArrayOf(ONCHAIN_SETTLEMENT_PREFIX) + bytes
-                    else -> null
-                }
-            }
+        data class Onchain(val script: String, val txid: String? = null) : Proof {
+            override val json: ByteArray
+                get() = encode("script" to script, "txid" to txid?.lowercase(), "type" to ONCHAIN_TYPE)
+            override val settlementId: ByteArray
+                get() = byteArrayOf(ONCHAIN_SETTLEMENT_PREFIX) + script.fromHex()
+        }
     }
 }

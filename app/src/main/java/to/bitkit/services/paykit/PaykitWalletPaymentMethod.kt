@@ -77,8 +77,11 @@ interface PaykitPaymentRails {
      */
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
-    /** When [txid] paying at least [sats] to [address] confirmed, in epoch milliseconds; null before it confirms. */
-    suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long?
+    /**
+     * When the confirmed payments to the output [script] first added up to [sats], in epoch milliseconds, what was
+     * spent since included; null while they don't.
+     */
+    suspend fun receivedOnchain(script: String, sats: ULong): Long?
 }
 
 data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
@@ -205,9 +208,10 @@ class PaykitWalletPaymentMethod(
         fun paidOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
             val paidAt = attempt.paidAtMs?.toULong()
             attempt.usdtProofJson?.let { return MethodOutcome.Paid(it.encodeToByteArray(), paidAt) }
-            attempt.preimage?.let { return MethodOutcome.Paid(PaykitBitcoin.Proof.lightning(it).json, paidAt) }
-            attempt.txid?.let { return MethodOutcome.Paid(PaykitBitcoin.Proof.onchain(it).json, paidAt) }
-            return MethodOutcome.Pending
+            attempt.preimage?.let { return MethodOutcome.Paid(PaykitBitcoin.Proof.Lightning(it).json, paidAt) }
+            // Always there: only a payload that is an address is ever paid.
+            val script = attempt.txid?.let { PaykitBitcoin.script(attempt.payload) } ?: return MethodOutcome.Pending
+            return MethodOutcome.Paid(PaykitBitcoin.Proof.Onchain(script, attempt.txid).json, paidAt)
         }
     }
 
@@ -581,33 +585,39 @@ class PaykitWalletPaymentMethod(
 
     override suspend fun verify(proof: MethodProof): ULong? {
         if (proof.endpoint == PaykitUsdtProfile.IDENTIFIER) return verifyUsdt(proof)
-        val parsed = PaykitBitcoin.Proof.parse(proof.proofJson) ?: return null
-        val receivedAt = when (rail(proof.endpoint)) {
-            PaykitMethodAttempt.Rail.LIGHTNING if parsed.type == PaykitBitcoin.Proof.LIGHTNING_TYPE -> {
-                // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
-                val hash = parsed.settlementId?.toHex() ?: return null
-                val msats = PaykitBitcoin.msats(proof.amount) ?: return null
-                val invoice = proof.payload
-                if (invoice != null && proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 &&
-                    rails.paymentHash(invoice)?.lowercase() != hash
-                ) {
-                    return null
-                }
-                runSuspendCatching { rails.receivedLightning(hash, msats) }.getOrNull()
-            }
+        val received = when (val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)) {
+            is PaykitBitcoin.Proof.Lightning if rail(proof.endpoint) == PaykitMethodAttempt.Rail.LIGHTNING ->
+                receivedLightning(proof, parsed)
 
-            PaykitMethodAttempt.Rail.ONCHAIN if parsed.type == PaykitBitcoin.Proof.ONCHAIN_TYPE -> {
-                // A request that named no address says nothing about which receive paid it: a transaction to any other
-                // address of this wallet may be a stranger's.
-                val address = proof.payload ?: return null
-                val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
-                runSuspendCatching { rails.receivedOnchain(parsed.data, address, sats) }.getOrNull()
-            }
+            is PaykitBitcoin.Proof.Onchain if rail(proof.endpoint) == PaykitMethodAttempt.Rail.ONCHAIN ->
+                receivedOnchain(proof, parsed)
 
             else -> null
         }
-        return receivedAt?.toULong()
+        return received?.toULong()
     }
+
+    private suspend fun receivedLightning(proof: MethodProof, parsed: PaykitBitcoin.Proof.Lightning): Long? {
+        // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
+        val hash = parsed.settlementId.toHex()
+        val msats = PaykitBitcoin.msats(proof.amount) ?: return null
+        val invoice = proof.payload?.takeIf { proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 }
+        if (invoice != null && rails.paymentHash(invoice)?.lowercase() != hash) return null
+        return received { rails.receivedLightning(hash, msats) }
+    }
+
+    private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
+        // A request that named no address says nothing about which receive paid it: a payment to any other address of
+        // this wallet may be a stranger's.
+        val script = proof.payload?.let { PaykitBitcoin.script(it) } ?: return null
+        val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
+        if (parsed.script != script) return null
+        return received { rails.receivedOnchain(script, sats) }
+    }
+
+    // A payment not found yet may still arrive or confirm, so it is no refusal: Paykit asks again.
+    private suspend fun received(read: suspend () -> Long?): Long = runSuspendCatching { read() }.getOrNull()
+        ?: throw MethodException.Unknown("not received yet")
 
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null
