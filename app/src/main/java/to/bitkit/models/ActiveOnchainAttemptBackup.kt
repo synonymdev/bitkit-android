@@ -171,7 +171,12 @@ data class ActiveOnchainAttemptBackup(
         val onchainAmountSats: ULong? = null,
         val onchainWalletId: String? = null,
         val onchainAcceptanceVerified: Boolean = false,
-    )
+        val sparkWithdrawal: Boolean = false,
+    ) {
+        /** 3.2 settles a started proof only through its send, but a hardware wallet's or Spark's by its own record. */
+        val needsItsSend get() = kind == LEGACY_ONCHAIN_PROOF_KIND && paymentStarted && !onchainAcceptanceVerified &&
+            !sparkWithdrawal && (onchainWalletId == null || onchainWalletId == WalletScope.default)
+    }
 
     companion object {
         private const val LEGACY_ONCHAIN_PROOF_KIND = "bitcoin-onchain-txid"
@@ -179,6 +184,20 @@ data class ActiveOnchainAttemptBackup(
         private fun unsigned(value: String): ULong {
             require(value.matches(Regex("0|[1-9][0-9]*")))
             return value.toULong()
+        }
+
+        /**
+         * [proofs] without the started on-chain ones whose send isn't [active]. Without its send, 3.2 never settles
+         * such a proof: an iPhone restored with one backs up its wallet no more, an Android phone holds the request.
+         */
+        fun legacyProofsWithSend(
+            proofs: List<JsonElement>,
+            active: ActiveOnchainAttemptBackup?,
+            json: Json,
+        ): List<JsonElement> = proofs.filter { element ->
+            val proof = runCatching { json.decodeFromJsonElement<LegacyProof>(element) }.getOrNull()
+            proof == null || !proof.needsItsSend ||
+                proof.requestId == active?.requestId && proof.identity == active.payerIdentity
         }
 
         fun from(attempt: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
