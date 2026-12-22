@@ -31,6 +31,11 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
   keeps its avatar, and disables every row until the adoption succeeds or fails. On Android the
   other rows' lookups keep running during an adoption, so a name can still fill in on a disabled
   row; the journey does not assert on that either way.
+- **Ring approves Bitkit for a pubky it manages.** Bitkit signs in with the key Ring shares and
+  manages the pubky itself, unless Ring manages it already. Then Ring opens and asks to approve
+  Bitkit, and Bitkit signs in once it did, also after the screen was left or Bitkit was closed.
+  Until then no identity is signed in, and tapping the waiting row opens Ring again.
+  `ring-managed-pubky.xml` checks it.
 - **The import keeps going after you leave it.** Import All saves the follows the overview already
   looked up, only to the device, as `journeys/contacts` describes. While the import runs, Import All
   shows a spinner and both buttons are disabled. The import belongs to the app rather than the
@@ -73,7 +78,11 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
    identity that has a published profile and follows many pubkys on pubky.app (62, as in
    `journeys/contacts/import-all-contacts.xml`), so the import takes long enough to leave. The
    journey saves the follows as contacts; sign out in Bitkit before running it again.
-5. **Contacts list loading:** a Pubky identity created in Bitkit with at least five saved contacts,
+5. **Pubky that Ring manages (not a listed capability):** the same Ring setup, with a Pubky Ring that
+   answers Paykit requests and the same build as the contacts list below. One identity must have
+   approved another app in Ring before, and one must never have been used with a Paykit v0.2 app. A
+   pubky keeps who manages it, so a second run needs a fresh one for the last steps.
+6. **Contacts list loading:** a Pubky identity created in Bitkit with at least five saved contacts,
    at least one with a published profile name and bio and one with no published profile, added one
    by one, and a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true.
 
@@ -122,6 +131,7 @@ identifiers as testTags rather than iOS ids, drops the iOS `predicate exists` wa
   Back is the shared `NavigationBack`. See the Identifiers table in
   [`journeys/README.md`](../README.md#identifiers). Both platforms save the import only to the
   device.
+- **Pubky that Ring manages.** The steps differ only in identifiers and relaunch commands.
 - **Contacts list loading.** Both platforms route a saved identity through Profile recovery during
   deferred restoration. Android can first show the contacts intro if it has not been completed and
   no contacts are loaded. Return Home and reopen Contacts after restoration. The remaining steps
