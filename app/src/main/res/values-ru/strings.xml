@@ -1031,6 +1031,7 @@
     <string name="settings__widgets__section_reset">Сбросить к настройкам по умолчанию</string>
     <string name="slashtags__error_pay_empty_msg">Контакт, которому вы пытаетесь отправить платёж, не включил платежи.</string>
     <string name="slashtags__error_pay_waiting_msg">Ожидаем, пока контакт обновит свои платёжные данные. Пожалуйста, попробуйте чуть позже.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Нет доступного совместимого платёжного адреса.</string>
     <string name="slashtags__error_pay_title">Невозможно Заплатить Контакту</string>
     <string name="usdt__address">Адрес получателя</string>
     <string name="usdt__amount">Сумма</string>

@@ -1018,6 +1018,7 @@
     <string name="settings__rgs__update_success_description">Il se peut que vous deviez redémarrer l\'application une ou deux fois pour que cette modification prenne effet.</string>
     <string name="slashtags__error_pay_empty_msg">Le contact à qui vous essayez d\'envoyer n\'a pas activé les paiements.</string>
     <string name="slashtags__error_pay_waiting_msg">En attente de la mise à jour des informations de paiement du contact. Veuillez réessayer sous peu.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Aucun point de paiement compatible n\'est disponible.</string>
     <string name="slashtags__error_pay_title">Incapable de payer le contact</string>
     <string name="usdt__address">Adresse du destinataire</string>
     <string name="usdt__amount">Montant</string>

@@ -1014,6 +1014,7 @@
     <string name="settings__widgets__section_display">Weergave</string>
     <string name="settings__widgets__section_reset">Standaardinstellingen herstellen</string>
     <string name="slashtags__error_pay_empty_msg">Het contact waaraan u probeert te betalen, heeft geen betalingen ingeschakeld.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Er is geen compatibel betaaleindpunt beschikbaar.</string>
     <string name="slashtags__error_pay_title">Contact kan niet worden betaald</string>
     <string name="slashtags__error_pay_waiting_msg">Wachten tot het contact de betaalgegevens bijwerkt. Probeer het zo opnieuw.</string>
     <string name="usdt__address">Adres ontvanger</string>

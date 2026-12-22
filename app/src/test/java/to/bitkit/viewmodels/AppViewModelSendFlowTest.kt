@@ -14985,7 +14985,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
         assertEquals(5_000uL, sut.sendUiState.value.amount)
-        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(false)) }
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(false), any()) }
 
         stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
         confirmCurrentPayment()
@@ -15142,13 +15142,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
         assertNull(sut.openingContact.value)
         verify(toastManager).enqueue(check { assertEquals("ContactPaymentUnavailableToast", it.testTag) })
-        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(true)) }
+        verifyBlocking(paykitRequests, never()) { contactDestinations(any(), any(), eq(true), any()) }
     }
 
     @Test
     fun `leaving the screen a contact was picked on drops its payment`() = test {
         val details = CompletableDeferred<List<PaykitDestination>>()
-        whenever { paykitRequests.contactDestinations(any(), any(), any()) }.doSuspendableAnswer { details.await() }
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { details.await() }
         sut.setIsAuthenticated(true)
         sut.openContactPayment(testPublicKey)
         runCurrent()
@@ -15176,7 +15177,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         private: () -> List<PaykitDestination>,
         public: () -> List<PaykitDestination> = { refuse("no_destination") },
     ) {
-        whenever { paykitRequests.contactDestinations(any(), any(), any()) }.thenAnswer {
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }.thenAnswer {
             if (it.getArgument<Boolean>(2)) public() else private()
         }
     }

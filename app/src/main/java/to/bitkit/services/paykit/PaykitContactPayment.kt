@@ -60,7 +60,9 @@ sealed interface PaykitContactPayment {
                 if (requests.isUsdtEnabled()) add(PaykitUsdtProfile.amount(1uL))
             }
             val reads = amounts.map { amount ->
-                runSuspendCatching { requests.contactDestinations(publicKey, amount, isPublic) }
+                runSuspendCatching {
+                    requests.contactDestinations(publicKey, amount, isPublic, isEntered = false)
+                }
             }
             val found = reads.flatMap { it.getOrDefault(emptyList()) }
             if (found.isNotEmpty()) return found
@@ -79,6 +81,7 @@ fun PaykitWalletRequests.failureMessage(error: Throwable): Int {
     return when {
         code in WITHOUT_DETAILS -> R.string.slashtags__error_pay_empty_msg
         code == "waiting_for_list_clock_behind" -> R.string.wallet__contact_pay_clock_behind
+        code == "unsupported_endpoint" -> R.string.slashtags__error_pay_not_opened_msg
         code == null || code in FAILED_READS || error is WalletException.RetryLater ->
             R.string.wallet__payment_request_identity_unconfirmed
 

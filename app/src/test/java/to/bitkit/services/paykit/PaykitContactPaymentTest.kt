@@ -64,6 +64,24 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact whose details this wallet can't pay has no compatible endpoint`() = test {
+        stub(private = { throw Refusal("unsupported_endpoint") }, public = { listOf(destination(true)) })
+
+        assertEquals(PaykitContactPayment.Failure(R.string.slashtags__error_pay_not_opened_msg), resolve())
+
+        verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `the amount asked with before the user entered one says nothing about a way`() = test {
+        stub(private = { listOf(destination(isPublic = false)) })
+
+        resolve()
+
+        verifyBlocking(requests) { contactDestinations(any(), any(), any(), eq(false)) }
+    }
+
+    @Test
     fun `a phone clock behind never leads to the public details`() = test {
         stub(private = { throw Refusal("waiting_for_list_clock_behind") }, public = { listOf(destination(true)) })
 
@@ -93,7 +111,7 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     @Test
     fun `one currency that can't be read says nothing about the contact, whatever the other says`() = test {
         usesUsdt = true
-        whenever { requests.contactDestinations(any(), any(), eq(false)) }.thenAnswer {
+        whenever { requests.contactDestinations(any(), any(), eq(false), any()) }.thenAnswer {
             val isBitcoin = PaykitBitcoin.satsRoundedUp(it.getArgument<Amount>(1)) != null
             throw Refusal(if (isBitcoin) "waiting_for_list" else null)
         }
@@ -122,12 +140,12 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     private fun stub(
         private: () -> List<PaykitDestination>,
         public: () -> List<PaykitDestination> = { error("not read") },
-    ) = whenever { requests.contactDestinations(any(), any(), any()) }.thenAnswer {
+    ) = whenever { requests.contactDestinations(any(), any(), any(), any()) }.thenAnswer {
         if (it.getArgument<Boolean>(2)) public() else private()
     }
 
     private fun verifyPublicNeverRead() =
-        verifyBlocking(requests, never()) { contactDestinations(any(), any(), eq(true)) }
+        verifyBlocking(requests, never()) { contactDestinations(any(), any(), eq(true), any()) }
 
     private fun destination(isPublic: Boolean) = PaykitDestination(
         appId = "aa",

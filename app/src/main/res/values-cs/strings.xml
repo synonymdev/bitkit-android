@@ -1018,6 +1018,7 @@
     <string name="settings__widgets__section_reset">Obnovit výchozí</string>
     <string name="slashtags__error_pay_empty_msg">Kontakt, kterému se snažíte odeslat platbu, nemá platby povolené.</string>
     <string name="slashtags__error_pay_waiting_msg">Čeká se, až kontakt aktualizuje své platební údaje. Zkuste to prosím za chvíli znovu.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Není k dispozici žádný kompatibilní platební endpoint.</string>
     <string name="slashtags__error_pay_title">Není možné zaplatit kontaktu</string>
     <string name="usdt__address">Adresa příjemce</string>
     <string name="usdt__amount">Částka</string>

@@ -1001,6 +1001,7 @@
     <string name="settings__language_system_default">Configurações do sistema</string>
     <string name="settings__language_title">Idioma</string>
     <string name="slashtags__error_pay_empty_msg">O contacto a quem está a tentar enviar não ativou os pagamentos.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Não há nenhum endpoint de pagamento compatível disponível.</string>
     <string name="slashtags__error_pay_title">Não é possível pagar ao contacto</string>
     <string name="slashtags__error_pay_waiting_msg">A aguardar que o contacto atualize os dados de pagamento. Tente novamente daqui a pouco.</string>
     <string name="wallet__activity_assign">Atribuir</string>

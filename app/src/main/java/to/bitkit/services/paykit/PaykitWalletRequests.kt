@@ -10,6 +10,7 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
 import com.synonym.paykit.PaymentEntry
+import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
@@ -18,6 +19,7 @@ import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.ShownDestination
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
@@ -83,7 +85,6 @@ class PaykitWalletRequests internal constructor(
     private val receipts: PaykitReceipts,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
-    private val destinationWallet: () -> PaykitDestinationWallet? = { null },
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
@@ -285,38 +286,76 @@ class PaykitWalletRequests internal constructor(
      * for that way only. Throws the refusal the payment would get, and [PaykitRequestsError.NoDestination] for none.
      */
     suspend fun destinations(id: RequestId): List<PaykitDestination> = withContext(ioDispatcher) {
-        openWallet()
-        val payer = openDestinations()
-        preview { payer.requestDestinations(id, it) }.ifEmpty { throw PaykitRequestsError.NoDestination() }
+        val wallet = openWallet()
+        previewAll(PaykitPreview(), isPublic = false) { wallet.requestDestinationPreview(id, it) }
+            .ifEmpty { throw PaykitRequestsError.NoDestination() }
     }
 
     /**
      * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
-     * public endpoints if [isPublic]. Nothing is paid.
+     * public endpoints if [isPublic]. Until the user entered the amount, [isEntered] is false and none is left out for
+     * the amount it takes. Nothing is paid.
      */
     suspend fun contactDestinations(
         publicKey: String,
         amount: Amount,
         isPublic: Boolean,
+        isEntered: Boolean,
     ): List<PaykitDestination> = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
-        val payer = openContactDestinations()
-        preview { payer.contactDestinations(payee, amount, isPublic, it) }.map { it.copy(isPublic = isPublic) }
+        val wallet = openContactWallet()
+        previewAll(PaykitPreview(judgesAmount = isEntered), isPublic) {
+            wallet.contactDestinationPreview(payee, amount, it)
+        }
     }
 
-    // An amount in another currency than the endpoint takes has no rate, so nothing says what to pay there.
-    private suspend fun preview(
-        accepted: List<PaymentRefusal> = emptyList(),
-        ask: suspend (List<PaymentRefusal>) -> List<PaykitDestination>,
+    // Paykit shows one destination at a time, so once it did the payment method answers each other endpoint it was
+    // offered alone. One Paykit refuses is left out.
+    private suspend fun previewAll(
+        preview: PaykitPreview,
+        isPublic: Boolean,
+        ask: suspend (PaymentOptions) -> ShownDestination,
     ): List<PaykitDestination> {
+        val (first, offered) = preview(preview, isPublic, ask = ask)
+        val firstEndpoint = PaykitPreview.Endpoint(first.endpoint, first.payload)
+        val destinations = (offered + firstEndpoint).distinct().mapNotNull { endpoint ->
+            if (endpoint == firstEndpoint) return@mapNotNull first
+            runSuspendCatching { preview(preview.copy(only = endpoint), isPublic, ask = ask).first }.getOrElse {
+                val code = refusalCode(it) ?: throw it
+                Logger.info("Left out Paykit endpoint '${endpoint.identifier}' with code '$code'", context = TAG)
+                null
+            }
+        }
+        // An amount in another currency than the endpoint takes has no rate, so nothing says what to pay there.
+        return destinations.filter { it.isPriced }
+    }
+
+    /** One destination, and the endpoints this wallet pays of those it was picked from. */
+    private suspend fun preview(
+        preview: PaykitPreview,
+        isPublic: Boolean,
+        accepted: List<PaymentRefusal> = emptyList(),
+        ask: suspend (PaymentOptions) -> ShownDestination,
+    ): Pair<PaykitDestination, List<PaykitPreview.Endpoint>> {
+        val options = PaymentOptions(
+            endpoint = null,
+            listApp = null,
+            publicEndpointsConfirmed = isPublic,
+            unconfirmedIdentityConfirmed = false,
+            confirmedRefusals = accepted,
+            expectedPayloadHash = null,
+            expectedAmount = null,
+        )
         val refusal = try {
-            return plans.previewing { ask(accepted) }.filter { it.isPriced }.map { it.copy(confirmations = accepted) }
+            return plans.previewing(preview) {
+                PaykitDestination.of(ask(options), isPublic, accepted) to plans.offered
+            }
         } catch (error: WalletException) {
             failure(error)?.refusal()?.takeIf(PaykitDestination::isShownInReview) ?: throw error
         }
         // Each is accepted once: one that comes back has no answer here.
         if (accepted.any { it.kind()::class == refusal.kind()::class }) throw PaykitRequestsError.NoDestination()
-        return preview(accepted + refusal, ask)
+        return preview(preview, isPublic, accepted + refusal, ask)
     }
 
     /** Paykit's code for a payment or preview it refused; null for any other error. */
@@ -336,10 +375,9 @@ class PaykitWalletRequests internal constructor(
         destination: PaykitDestination,
         isShown: () -> Boolean,
     ): PaykitPayment = paying(id, plan) { wallet ->
-        val payer = openDestinations()
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
         payReviewed(plan.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
-            payer.payRequest(id, destination)
+            wallet.payRequest(id, destination.paymentOptions)
         }
     }
 
@@ -405,9 +443,9 @@ class PaykitWalletRequests internal constructor(
         isShown: () -> Boolean,
     ): PaykitPayment = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
-        val payer = openContactDestinations()
-        payReviewed(plan.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), openWallet(), isShown) {
-            payer.payWithoutRequest(payee, destination)
+        val wallet = openContactWallet()
+        payReviewed(plan.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), wallet, isShown) {
+            wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
         }
     }
 
@@ -855,11 +893,10 @@ class PaykitWalletRequests internal constructor(
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
 
-    private fun openDestinations(): PaykitDestinationWallet =
-        destinationWallet() ?: throw PaykitRequestsError.NoDestination()
-
-    private fun openContactDestinations(): PaykitDestinationWallet =
-        destinationWallet()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
+    private fun openContactWallet(): NativeWallet {
+        if (!canPayWithoutRequest) throw PaykitRequestsError.PayWithoutRequestUnavailable()
+        return openWallet()
+    }
 
     // Writes only a change, and says whether there was one.
     private fun mutateOrders(

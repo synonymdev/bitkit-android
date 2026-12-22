@@ -46,8 +46,11 @@ interface PaykitPaymentRails {
     /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
     fun began(attemptId: String)
 
-    /** Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
-    fun isPreviewing(): Boolean
+    /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
+    fun preview(): PaykitPreview?
+
+    /** Keeps the [endpoints] this wallet pays of those Paykit offered during a preview, its first choice first. */
+    fun offers(endpoints: List<PaykitPreview.Endpoint>)
 
     /** About what [amount] in another currency is in sats at this wallet's own rate; null when unknown. Never paid. */
     fun estimatedSats(amount: Amount): ULong?
@@ -390,7 +393,7 @@ class PaykitWalletPaymentMethod(
     // region Selection
 
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
-        if (rails.isPreviewing()) return SelectedEndpoints(preview(candidates, amount), emptyList())
+        rails.preview()?.let { return SelectedEndpoints(endpoints(it, candidates, amount), emptyList()) }
         val sats = amount?.let(PaykitBitcoin::satsRoundedUp)
         val balances = rails.spendableSats()
         val plan = rails.stagedPlan()?.takeIf { it.isFor(amount) }
@@ -420,7 +423,12 @@ class PaykitWalletPaymentMethod(
 
     // Where a payment can go before the user picks a balance: every endpoint this wallet pays, also one no balance
     // covers now, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain.
-    private fun preview(candidates: List<EndpointCandidate>, amount: Amount?): List<UInt> {
+    // Paykit shows one destination at a time, so a preview can ask for one endpoint only.
+    private fun endpoints(
+        preview: PaykitPreview,
+        candidates: List<EndpointCandidate>,
+        amount: Amount?,
+    ): List<UInt> {
         val sats = amount?.let { PaykitBitcoin.satsRoundedUp(it) ?: rails.estimatedSats(it) }
         val units = amount?.takeIf { it.asset == PaykitUsdtProfile.ASSET || it.asset == PaykitUsdtProfile.PEG }
             ?.let { PaykitBitcoin.units(it.value, PaykitUsdtProfile.FRACTION_DIGITS) }
@@ -431,9 +439,12 @@ class PaykitWalletPaymentMethod(
             PaykitMethodAttempt.Rail.LIGHTNING -> if (isSpendingEnough) 1 else 3
             else -> 2
         }
-        return candidates.filter { isPayable(it, amount) }
+        val payable = candidates.filter { isPayable(it, amount) }
             .sortedWith(compareBy({ order(it) }, { rank(it.identifier) }))
-            .map { it.id }
+            .map { it.id to PaykitPreview.Endpoint(it.identifier, it.payload) }
+        rails.offers(payable.map { (_, endpoint) -> endpoint })
+        return payable.filter { (_, endpoint) -> preview.only == null || endpoint == preview.only }
+            .map { (id, _) -> id }
     }
 
     private fun isPayable(candidate: EndpointCandidate, amount: Amount?): Boolean {
@@ -457,9 +468,10 @@ class PaykitWalletPaymentMethod(
     }
 
     // Why a Lightning endpoint can't be paid, as far as the wallet knows without asking anyone. What depends on the
-    // amount counts only once that is in bitcoin: Paykit prices any other and then asks [transfer].
+    // amount counts only once that is in bitcoin: Paykit prices any other and then asks [transfer]. In a preview it
+    // counts once the user entered it.
     private fun lightningRefusal(identifier: String, payload: String, amount: Amount?): PaykitPaymentFailure? {
-        val msats = amount?.let(PaykitBitcoin::msats)
+        val msats = amount?.let(PaykitBitcoin::msats).takeIf { rails.preview()?.judgesAmount != false }
         return when (identifier) {
             PaykitBitcoin.LIGHTNING_BOLT11 -> rails.invoiceRefusal(payload, msats)
             PaykitBitcoin.LIGHTNING_LNURL -> msats?.let { rails.lnurlRefusal(payload, it) }

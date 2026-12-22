@@ -1,10 +1,12 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentRefusal
-import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RefusalKind
-import com.synonym.paykit.RequestId
+import com.synonym.paykit.ShownDestination
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.toHex
 
 /**
  * One way a payment can go now: the endpoint Paykit would pay and what that costs. The review shows it, and paying
@@ -25,6 +27,20 @@ data class PaykitDestination(
     val confirmations: List<PaymentRefusal> = emptyList(),
 ) {
     companion object {
+        fun of(
+            shown: ShownDestination,
+            isPublic: Boolean,
+            confirmations: List<PaymentRefusal>,
+        ) = PaykitDestination(
+            appId = shown.appId.toHex(),
+            endpoint = shown.identifier,
+            payload = shown.payload,
+            payloadHash = shown.payloadHash.toHex(),
+            amount = shown.amount,
+            isPublic = isPublic,
+            confirmations = confirmations,
+        )
+
         /** Whether the review itself shows what [refusal] is about, so that paying after it accepts it. */
         fun isShownInReview(refusal: PaymentRefusal): Boolean = when (refusal.kind()) {
             is RefusalKind.PricedByRate, is RefusalKind.HeldAfterRestore -> true
@@ -50,30 +66,16 @@ data class PaykitDestination(
 
     /** The same way for the [amount] the user entered. */
     fun paying(amount: Amount): PaykitDestination = copy(amount = amount)
-}
 
-/**
- * The wallet calls that show where a payment goes before it is paid, and that pay a contact without a request.
- * `NativeWallet` takes them on in the Paykit releases that have them; until then nothing provides them.
- */
-interface PaykitDestinationWallet {
-    /**
-     * Where paying [id] can go now, the wallet's first choice first, with [confirmed] accepted. Pays nothing; throws
-     * the refusal a payment gets.
-     */
-    suspend fun requestDestinations(id: RequestId, confirmed: List<PaymentRefusal>): List<PaykitDestination>
-
-    /** Where paying [payee] the [amount] can go now: to its private list, or to its public endpoints if [isPublic]. */
-    suspend fun contactDestinations(
-        payee: ByteArray,
-        amount: Amount,
-        isPublic: Boolean,
-        confirmed: List<PaymentRefusal>,
-    ): List<PaykitDestination>
-
-    /** Pays [id] to exactly [destination], with its confirmations accepted. */
-    suspend fun payRequest(id: RequestId, destination: PaykitDestination): PaymentResult
-
-    /** Pays [payee] the amount of [destination] to exactly that, at its public endpoint only if it is one. */
-    suspend fun payWithoutRequest(payee: ByteArray, destination: PaykitDestination): PaymentResult
+    /** Names exactly this way and what it costs, so Paykit pays that or nothing. */
+    val paymentOptions: PaymentOptions
+        get() = PaymentOptions(
+            endpoint = endpoint,
+            listApp = appId.fromHex(),
+            publicEndpointsConfirmed = isPublic,
+            unconfirmedIdentityConfirmed = false,
+            confirmedRefusals = confirmations,
+            expectedPayloadHash = payloadHash.fromHex(),
+            expectedAmount = amount,
+        )
 }

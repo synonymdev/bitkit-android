@@ -146,6 +146,17 @@ data class PaykitIncomingRequest(
 val OneTimeRequest.payableUntilMs: Long?
     get() = listOfNotNull(proposalExpiresAtMs, paymentDeadlineMs).minOrNull()?.toLong()
 
+/** What the payment method answers while Paykit only shows where a payment would go. */
+data class PaykitPreview(
+    /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
+    val judgesAmount: Boolean = true,
+    /** The only endpoint the method answers, so Paykit shows that one; null for every one the wallet pays. */
+    val only: Endpoint? = null,
+) {
+    /** An endpoint as Paykit offers it to the method. */
+    data class Endpoint(val identifier: String, val payload: String)
+}
+
 /** What paying a request came to. */
 sealed interface PaykitPayResult {
     /** Paykit decided the payment: show the outcome. */
@@ -264,23 +275,34 @@ class PaykitPaymentPlans {
     var attemptId: String? = null
         private set
 
-    /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
+    /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
     @Volatile
-    var isPreviewing: Boolean = false
+    var preview: PaykitPreview? = null
+        private set
+
+    /** The endpoints the wallet pays of those Paykit offers the method during a preview, its first choice first. */
+    @Volatile
+    var offered: List<PaykitPreview.Endpoint> = emptyList()
         private set
 
     fun began(attemptId: String) {
         this.attemptId = attemptId
     }
 
-    /** Runs [body], which previews a payment, while no other payment or preview runs. */
-    suspend fun <T> previewing(body: suspend () -> T): T = mutex.withLock {
+    @Synchronized
+    fun offers(endpoints: List<PaykitPreview.Endpoint>) {
+        offered = (offered + endpoints).distinct()
+    }
+
+    /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
+    suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
-            isPreviewing = true
+            offered = emptyList()
+            this@PaykitPaymentPlans.preview = preview
             try {
                 body()
             } finally {
-                isPreviewing = false
+                this@PaykitPaymentPlans.preview = null
             }
         }
     }
