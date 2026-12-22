@@ -177,7 +177,11 @@ class PaykitPaymentOutcomesTest {
             },
         )
         val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
-        val effects = PaykitAppOutcomeEffects(checks, linkContact = { _, _ -> }, notify = { notices += it })
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> notices += notice },
+        )
         val outcomes = PaykitPaymentOutcomes(ledger, apply = { effects.apply(it, null, null) }, acknowledge = {})
 
         outcomes.handle(listOf(PaymentOutcome.Uncertain("a1"), PaymentOutcome.PaidOutcomeUnwritten("a1")))
