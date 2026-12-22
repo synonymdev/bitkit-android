@@ -302,6 +302,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val contacts = MutableStateFlow(emptyList<PubkyProfile>())
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertFalse(sut.hasNoContacts.value)

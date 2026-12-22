@@ -471,6 +471,7 @@ class PaykitWalletRequestsTest {
         usdtRail = Lazy { mock() },
         paymentChecks = Lazy { mock() },
         usdtContacts = Lazy { mock() },
+        receipts = Lazy { mock() },
         ioDispatcher = ioDispatcher,
     )
 
@@ -683,7 +684,7 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        val sent = sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        val sent = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
 
         assertEquals(HASH.toHex(), sent.requestHash)
         assertEquals(PaykitSentRequest.Status.REQUESTED, sent.status)
@@ -1196,6 +1197,7 @@ class PaykitWalletRequestsTest {
             on { status } doReturn OneTimeRequestStatus.PAID
         }
         whenever(wallet.requests()).thenReturn(listOf(request))
+        whenever(wallet.payments()).thenReturn(emptyList())
         fun payment(payee: ByteArray, hash: ByteArray?) = mock<PaymentEntry> {
             on { this.payee } doReturn payee
             on { requestHash } doReturn hash

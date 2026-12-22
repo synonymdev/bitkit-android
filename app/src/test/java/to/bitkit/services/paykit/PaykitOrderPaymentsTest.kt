@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -71,7 +72,7 @@ class PaykitOrderPaymentsTest {
 
     @Test
     fun `a rail that can't tell is asked again and hides no payment on the other`() = runTest {
-        whenever(rails.receivedLightning(any(), any())).thenThrow(PaykitRailUnavailable())
+        whenever(rails.receivedLightning(any(), any())).doSuspendableAnswer { throw PaykitRailUnavailable() }
         assertEquals(emptyMap(), sut.find(listOf(order)))
 
         whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
