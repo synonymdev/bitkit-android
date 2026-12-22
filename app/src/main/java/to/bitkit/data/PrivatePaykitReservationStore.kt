@@ -7,6 +7,7 @@ import androidx.datastore.dataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import to.bitkit.di.json
 import to.bitkit.utils.Logger
 import java.io.InputStream
@@ -46,6 +47,9 @@ data class PrivatePaykitReservationData(
     val publicAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
     val quarantinedPublicAddresses: Set<String> = emptySet(),
     val restoredReservedReceiveIndexCeilingsByAddressType: Map<String, Int> = emptyMap(),
+    /** The latest reusable receive address issued, so one at or below a ceiling raised later is not reused. */
+    val lastReusableReceive: PrivatePaykitStoredAssignmentData? = null,
+    @Transient internal val receiptSourceReadable: Boolean = true,
 )
 
 @Serializable
@@ -55,7 +59,7 @@ data class PrivatePaykitStoredAssignmentData(
     val address: String = "",
 )
 
-private object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitReservationData> {
+internal object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitReservationData> {
     private const val TAG = "PrivatePaykitReservationSerializer"
 
     override val defaultValue: PrivatePaykitReservationData = PrivatePaykitReservationData()
@@ -65,10 +69,11 @@ private object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitRese
             json.decodeFromString<PrivatePaykitReservationData>(input.readBytes().decodeToString())
         }.getOrElse {
             Logger.error("Failed to deserialize PrivatePaykitReservationData", it, context = TAG)
-            defaultValue
+            defaultValue.copy(receiptSourceReadable = false)
         }
 
     override suspend fun writeTo(t: PrivatePaykitReservationData, output: OutputStream) {
+        check(t.receiptSourceReadable) { "Cannot persist an incomplete reservation ledger" }
         output.write(json.encodeToString(t).encodeToByteArray())
     }
 }

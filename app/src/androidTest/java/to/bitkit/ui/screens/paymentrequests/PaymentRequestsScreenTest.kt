@@ -69,25 +69,22 @@ class PaymentRequestsScreenTest {
     }
 
     @Test
-    fun activeSentRequestCanBeCancelledAndFinishedOnesMoveToEarlier() {
-        var cancelled: PaykitSentRequest? = null
-        val active = sent("active", PaykitSentRequest.Status.REQUESTED)
+    fun finishedRequestsMoveToEarlier() {
         setContent(
             PaymentRequestsUiState(
                 incoming = persistentListOf(incoming(2, PaykitIncomingRequest.Status.PAID)),
-                sent = persistentListOf(active, sent("done", PaykitSentRequest.Status.DECLINED)),
+                sent = persistentListOf(
+                    sent("active", PaykitSentRequest.Status.REQUESTED),
+                    sent("done", PaykitSentRequest.Status.DECLINED),
+                ),
                 hasLoaded = true,
                 isIdentityChecked = true,
             ),
-            onCancel = { cancelled = it },
         )
 
         composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
         composeTestRule.onNodeWithText("Paid").assertIsDisplayed()
         composeTestRule.onNodeWithText("Rejected").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestCancel-done").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("PaymentRequestCancel-active").performClick()
-        composeTestRule.runOnIdle { assertEquals(active, cancelled) }
     }
 
     @Test
@@ -153,7 +150,6 @@ class PaymentRequestsScreenTest {
         uiState: PaymentRequestsUiState,
         onPay: (PaykitIncomingRequest) -> Unit = {},
         onDecline: (PaykitIncomingRequest) -> Unit = {},
-        onCancel: (PaykitSentRequest) -> Unit = {},
         onRequestPayment: () -> Unit = {},
     ) {
         composeTestRule.setContent {
@@ -164,7 +160,6 @@ class PaymentRequestsScreenTest {
                     onBack = {},
                     onPay = onPay,
                     onDecline = onDecline,
-                    onCancel = onCancel,
                     onRequestPayment = onRequestPayment,
                 )
             }

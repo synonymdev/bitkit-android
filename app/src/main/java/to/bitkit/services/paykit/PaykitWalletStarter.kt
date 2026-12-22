@@ -47,9 +47,12 @@ class PaykitWalletStarter @Inject constructor(
 
     fun start() = start(scope)
 
-    /** The app came to the foreground: a wallet that failed to open tries again. */
+    /** The user opened the app: a wallet that failed to open tries again. */
     fun onForeground() {
-        foregrounds.tryEmit(Unit)
+        scope.launch {
+            walletService.get().allowSignerRestore()
+            foregrounds.emit(Unit)
+        }
     }
 
     internal fun start(scope: CoroutineScope) {

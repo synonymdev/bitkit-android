@@ -95,6 +95,8 @@ fun QrScanningScreen(
     isPubkyScan: Boolean = false,
     isFullScreen: Boolean = false,
     isEmbedded: Boolean = false,
+    /** An embedded preview fills the height its parent gives, instead of a fixed height. */
+    fillsEmbeddedHeight: Boolean = false,
     acceptsBinaryPayload: Boolean = false,
     readsNearby: Boolean = false,
     showsGradientBackground: Boolean = true,
@@ -250,6 +252,7 @@ fun QrScanningScreen(
                     isPubkyScan = isPubkyScan,
                     nearbySources = nearbySources,
                     isEmbedded = isEmbedded,
+                    fillsEmbeddedHeight = fillsEmbeddedHeight,
                     isFlashlightOn = isFlashlightOn,
                     previewView = previewView,
                     onClickFlashlight = {
@@ -311,6 +314,7 @@ private fun Content(
     isPubkyScan: Boolean,
     nearbySources: NearbyScanSources,
     isEmbedded: Boolean,
+    fillsEmbeddedHeight: Boolean,
     isFlashlightOn: Boolean,
     previewView: PreviewView,
     onClickFlashlight: () -> Unit,
@@ -328,7 +332,7 @@ private fun Content(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .then(if (isEmbedded) Modifier.height(240.dp) else Modifier.weight(1f))
+                .then(if (isEmbedded && !fillsEmbeddedHeight) Modifier.height(240.dp) else Modifier.weight(1f))
         ) {
             AndroidView(
                 modifier = Modifier

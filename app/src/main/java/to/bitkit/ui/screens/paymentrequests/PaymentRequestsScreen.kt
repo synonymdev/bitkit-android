@@ -83,7 +83,6 @@ fun PaymentRequestsScreen(
         onBack = onBack,
         onPay = onPay,
         onDecline = viewModel::decline,
-        onCancel = viewModel::cancel,
         onRequestPayment = onRequestPayment,
     )
 }
@@ -95,7 +94,6 @@ internal fun PaymentRequestsContent(
     onBack: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
     onDecline: (PaykitIncomingRequest) -> Unit,
-    onCancel: (PaykitSentRequest) -> Unit,
     onRequestPayment: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -140,12 +138,12 @@ internal fun PaymentRequestsContent(
                 if (activeIncoming.isNotEmpty() || activeSent.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.wallet__payment_requests_section)) }
                     incomingCards(activeIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(activeSent, uiState, contacts, onCancel)
+                    sentCards(activeSent, contacts)
                 }
                 if (pastIncoming.isNotEmpty() || pastSent.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.wallet__payment_requests_earlier)) }
                     incomingCards(pastIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(pastSent, uiState, contacts, onCancel)
+                    sentCards(pastSent, contacts)
                 }
             }
         }
@@ -180,7 +178,7 @@ private fun LazyListScope.incomingCards(
     items(requests, key = { it.key }) { request ->
         val needsCheck = uiState.needsCheck(request)
         // A payment that may already have gone out is never offered again.
-        val canAct = request.canAct && !needsCheck
+        val isPayable = request.isPayable && !needsCheck
         PaymentRequestCard(
             contact = contacts.contactFor(request.payee),
             amount = request.amount.toPaykitAmount(),
@@ -194,17 +192,15 @@ private fun LazyListScope.incomingCards(
             ),
             testTagId = request.id.requestHash.toHex(),
             isBusy = request.key in uiState.busyKeys,
-            onPay = { onPay(request) }.takeIf { canAct && !uiState.isUnavailable },
-            onDecline = { onDecline(request) }.takeIf { canAct && !uiState.isUnavailable },
+            onPay = { onPay(request) }.takeIf { isPayable && !uiState.isUnavailable },
+            onDecline = { onDecline(request) }.takeIf { isPayable && !uiState.isUnavailable },
         )
     }
 }
 
 private fun LazyListScope.sentCards(
     requests: List<PaykitSentRequest>,
-    uiState: PaymentRequestsUiState,
     contacts: ImmutableList<PubkyProfile>,
-    onCancel: (PaykitSentRequest) -> Unit,
 ) {
     items(requests, key = { it.id }) { request ->
         PaymentRequestCard(
@@ -213,10 +209,6 @@ private fun LazyListScope.sentCards(
             note = request.note,
             status = stringResource(PaymentRequestDisplay.statusRes(request)),
             testTagId = request.id,
-            isBusy = request.id in uiState.busyKeys,
-            onCancel = { onCancel(request) }.takeIf {
-                PaymentRequestDisplay.isActive(request) && !uiState.isUnavailable
-            },
         )
     }
 }
@@ -263,7 +255,6 @@ internal fun PaymentRequestCard(
     isBusy: Boolean = false,
     onPay: (() -> Unit)? = null,
     onDecline: (() -> Unit)? = null,
-    onCancel: (() -> Unit)? = null,
 ) {
     val isHighlighted = onPay != null
     Card(
@@ -320,7 +311,7 @@ internal fun PaymentRequestCard(
                 )
             }
         }
-        if (onPay != null || onDecline != null || onCancel != null) {
+        if (onPay != null || onDecline != null) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
@@ -337,18 +328,6 @@ internal fun PaymentRequestCard(
                         icon = { ButtonIcon(R.drawable.ic_x) },
                         size = ButtonSize.Small,
                         testTag = "PaymentRequestDismiss-$testTagId",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                onCancel?.let {
-                    SecondaryButton(
-                        text = stringResource(R.string.common__cancel),
-                        onClick = it,
-                        isLoading = isBusy,
-                        enabled = !isBusy,
-                        icon = { ButtonIcon(R.drawable.ic_x) },
-                        size = ButtonSize.Small,
-                        testTag = "PaymentRequestCancel-$testTagId",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -409,7 +388,6 @@ private fun Preview() {
             onBack = {},
             onPay = {},
             onDecline = {},
-            onCancel = {},
             onRequestPayment = {},
         )
     }

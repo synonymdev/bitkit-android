@@ -16,17 +16,19 @@ matching `seller` and positive `completedAt` fields. The seller must publish
 `recordType: "shop"` and matching `ownerPubky`. Any app with the buyer's pubky.app
 write capability can create a marker; a storefront is not proof that Shop wrote it.
 
-On Paykit v0.2 Bitkit imports each time the Paykit wallet opens, reading the markers
-ten at a time until they run out or a page can't finish; one import runs at a time.
-A short or empty page ends the pass, and the next pass starts again at the first page,
-so markers sorting before the cursor are read then. Failed reads can take
-several wallet opens. This is not a fixed checkout-latency guarantee. Only missing, unblocked contacts are imported: an import
-keeps the peer and allows it to connect in the open wallet. Existing labels and
-records remain unchanged, and a deleted contact stays blocked in the wallet, so it is
-not added again. Importing never authorizes payment.
+On Paykit v0.2 Bitkit imports when the Paykit wallet opens, and again every ten seconds
+while the app is in the foreground and online. Each pass reads the markers ten at a
+time until they run out or a page can't finish; one import runs at a time. A short or
+empty page ends the pass, and the next pass starts again at the first page, so markers
+sorting before the cursor are read then. Failed reads can take several passes. This is
+not a fixed checkout-latency guarantee. Only missing, unblocked contacts are imported.
+Existing labels and records remain unchanged. A deleted contact isn't blocked: this
+device remembers it for the signed-in identity and skips it until it is added by hand.
+For a Pubky Ring identity the sellers go to the contacts Bitkit keeps itself. Importing
+never authorizes payment.
 
 The cases below were written for Paykit v0.1, where imports ran on each request poll
-and started linking; on v0.2 read "poll" as "wallet open" and drop the linking checks.
+and started linking; on v0.2 read "poll" as "import pass" and drop the linking checks.
 
 ## Cases
 
@@ -35,9 +37,9 @@ and started linking; on v0.2 read "poll" as "wallet open" and drop the linking c
    Verify the seller appears without opening Contacts and linking begins. Repeat
    with Bitkit already open, then with a background/resume transition.
 2. With Bitkit open and the Paykit wallet already open, publish a new marker and
-   storefront. Verify the seller is not imported until the wallet opens again;
-   background and resume (or relaunch) Bitkit and verify the seller then appears in
-   Contacts without opening Contacts first.
+   storefront. Verify a later pass adds the seller to Contacts while the app stays
+   open, without opening Contacts first. Then go offline or to the background, publish
+   another one, and verify it appears after the app is back.
 3. Seed more than 100 distinct markers and storefronts. Allow successive polls
    until the final seller is imported. Add a marker sorting before the current
    cursor; verify it appears on the next pass, which starts at the first page
@@ -46,6 +48,7 @@ and started linking; on v0.2 read "poll" as "wallet open" and drop the linking c
 4. Edit one saved seller's label, delete another using Bitkit's normal contact
    removal, and block a third. Retain their Shop markers. Repeat polls and relaunch;
    verify the label stays edited and removed/blocked contacts stay absent or blocked.
+   Add the removed seller by hand, and verify it stays through later passes.
    Repeat an edit/removal while marker discovery is in flight, before the save.
 5. Supply a malformed marker, mismatched seller, self key, wrong-owner storefront,
    wrong record type/schema and missing storefront. Verify no invalid contact is

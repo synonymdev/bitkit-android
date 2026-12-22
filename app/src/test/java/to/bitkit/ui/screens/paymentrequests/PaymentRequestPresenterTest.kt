@@ -188,10 +188,10 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `held and blocked requests count on the bell but are never presented`() = test {
+    fun `a request a restore held counts on the bell but is never presented`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
-        val statuses = listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.BLOCKED)
-        whenever(requests.incomingRequests()).thenReturn(statuses.mapIndexed { i, status -> payable(i, status) })
+        whenever(requests.incomingRequests())
+            .thenReturn(listOf(payable(status = PaykitIncomingRequest.Status.HELD)))
         whenever(requests.isSynced).thenReturn(true)
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
@@ -199,7 +199,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { shown += it }
 
         assertTrue(shown.isEmpty())
-        assertEquals(2, sut.payableCount.value)
+        assertEquals(1, sut.payableCount.value)
     }
 
     @Test
@@ -215,7 +215,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { shown += it }
 
         assertEquals(PaykitIncomingRequest.Status.UNAVAILABLE, status)
-        assertFalse(unrecorded.canAct)
+        assertFalse(unrecorded.isPayable)
         assertTrue(shown.isEmpty())
         assertEquals(0, sut.payableCount.value)
     }

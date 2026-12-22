@@ -44,6 +44,12 @@ class Keychain @Inject constructor(
         /** Marks values encrypted with the large-value key; base64 never contains ':'. */
         internal const val LARGE_VALUE_PREFIX = "tee:"
         internal const val LARGE_VALUE_ALIAS = "keychain_large_values"
+
+        /**
+         * Fixed key of the wipe-pending flag. Indexed key names read the wallet index from the database that
+         * a wipe clears, so the flag must not depend on it.
+         */
+        private val WIPE_PENDING = stringPreferencesKey("WIPE_PENDING")
     }
 
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
@@ -213,14 +219,67 @@ class Keychain @Inject constructor(
         return snapshot.contains(key.indexed)
     }
 
-    suspend fun wipe() {
-        val keys = snapshot.asMap().keys
-        keychain.edit { it.clear() }
-        keyStore.resetEncryptionKey()
-        largeValueKeyStore.deleteKey()
-        val count = keys.size
+    /**
+     * Deletes every entry except the [retaining] keys and the wipe-pending flag, which only
+     * [deleteWipePending] removes. The encryption key is kept, so retained entries stay readable.
+     */
+    suspend fun wipe(retaining: Set<Key> = emptySet()) {
+        val retained = retaining.map { it.name.indexed }.toSet() + WIPE_PENDING
+        var count = 0
+        keychain.edit { prefs ->
+            val keys = prefs.asMap().keys.filterNot { it in retained }
+            keys.forEach { prefs.remove(it) }
+            count = keys.size
+        }
+        if (retaining.none { it.name in largeValueKeys }) largeValueKeyStore.deleteKey()
+        if (retaining.isEmpty()) keyStore.resetEncryptionKey()
 
-        Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)
+        Logger.info("Deleted '$count' keychain entries, retained '${retaining.joinToString()}'", context = TAG)
+    }
+
+    fun resetEncryptionKey() {
+        keyStore.resetEncryptionKey()
+        Logger.info("Reset keychain encryption key", context = TAG)
+    }
+
+    /**
+     * Returns the stored wipe intent, or null when no wipe is pending. Its presence alone marks a wipe as
+     * requested. The value holds no secret, so it is stored in plain text and stays readable after
+     * [resetEncryptionKey].
+     */
+    @Suppress("TooGenericExceptionCaught")
+    fun loadWipePending(): String? {
+        try {
+            return snapshot[WIPE_PENDING]
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            throw KeychainError.FailedToLoad(WIPE_PENDING.name, cause = t)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    suspend fun saveWipePending(intent: String) {
+        try {
+            keychain.edit { it[WIPE_PENDING] = intent }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            throw KeychainError.FailedToSave(WIPE_PENDING.name, cause = t)
+        }
+        Logger.info("Saved value for key '${WIPE_PENDING.name}'", context = TAG)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    suspend fun deleteWipePending() {
+        try {
+            keychain.edit { it.remove(WIPE_PENDING) }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            throw KeychainError.FailedToDelete(WIPE_PENDING.name, cause = t)
+        }
+        Logger.info("Deleted value for key '${WIPE_PENDING.name}'", context = TAG)
     }
 
     /** The wallet index the entries read and written without one belong to. */
@@ -250,7 +309,7 @@ class Keychain @Inject constructor(
                     keyStore.decrypt(bytes).decodeToString()
                 }
             }
-            .map { string -> string?.toIntOrNull() }
+            .map { decodePinAttemptsRemaining(it) }
     }
 
     private fun emitLoadDiagnosticsOnce(
@@ -315,6 +374,10 @@ class Keychain @Inject constructor(
         PAYKIT_SHOWN_PAYMENT_REQUESTS,
     }
 }
+
+/** Background starts and backups must stay blocked when the wipe intent cannot be read. */
+internal fun Keychain.isWipePendingOrUnreadable(): Boolean =
+    runCatching { loadWipePending() != null }.getOrDefault(true)
 
 sealed class KeychainError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     class FailedToDelete(key: String, cause: Throwable? = null) :

@@ -12,9 +12,10 @@
 
     Precondition: an onboarded dev wallet built with PaykitFeatureFlags.arePaymentsAvailable set to
     true and a Pubky identity created in Bitkit (a Ring identity's contacts are kept in Bitkit, not
-    the Paykit wallet) with at least five saved contacts, added one by one, at least one of them with a published profile name and bio
-    and one with no published profile. On Paykit v0.2 the list comes from the open Paykit wallet, so
-    after a relaunch it can show its first-load spinner until the wallet opens.
+    the Paykit wallet) with at least five saved contacts, added one by one, at least one of them with
+    a published profile name and bio and one with no published profile. Open Contacts once and wait for
+    the names before the first step: after a relaunch the list shows the names it last had until the
+    Paykit wallet opens and answers.
 
     A warm network can resolve every profile before the first inspection; report "already resolved"
     rather than failing. To slow the lookups on an emulator, run adb emu network delay gprs and adb
@@ -30,10 +31,10 @@
     <action>Run `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity`</action>
     <action>If the PIN screen appears, unlock the wallet</action>
     <action>Tap the menu button (testTag "HeaderMenu"), then Contacts (testTag "DrawerContacts")</action>
-    <action>Once the first-load spinner is gone, verify the list shows one row (testTag "Contact_&lt;pubky&gt;") per saved contact, each with a name. A contact whose profile has not loaded yet shows the name it was saved with, or its truncated key</action>
+    <action>Verify the list shows one row (testTag "Contact_&lt;pubky&gt;") per saved contact straight away, without a spinner over an empty list, each with the name it had before the relaunch</action>
     <action>Tap the row of a contact with a published bio straight away and verify its contact screen shows that bio (testTag "ContactViewNotes") within a few seconds. Tap Edit (testTag "ContactEdit") and verify the notes field shows the same bio, then tap Cancel (testTag "ProfileEditCancel") and go back (testTag "NavigationBack")</action>
     <action>Wait up to a minute and verify each contact with a published profile now shows its profile name, and its avatar if it has one. If every row already did, report "already resolved"</action>
-    <action>Verify a contact with no published profile still shows the name it had when the list opened</action>
+    <action>Verify a contact with no published profile still shows its saved name or truncated key</action>
     <action>Tap a contact's row and verify its contact screen opens with that contact's name, then go back</action>
     <action>Verify Contacts shows every row straight away with the profile names it showed before, with no row back on a truncated key</action>
   </actions>

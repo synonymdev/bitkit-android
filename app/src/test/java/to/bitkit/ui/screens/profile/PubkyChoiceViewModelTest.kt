@@ -293,7 +293,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         sut.onIdentityClick(RING_PUBKY)
         advanceUntilIdle()
 
-        assertEquals(PubkyChoiceEffect.NavigateToProfile, effects.single())
+        assertEquals(PubkyChoiceEffect.NavigateToPayContacts, effects.single())
         assertFalse(sut.uiState.value.navigateToProfile)
         assertNull(sut.uiState.value.adoptingPubky)
         assertTrue(toasts.isEmpty())
@@ -317,7 +317,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         sut.onIdentityClick(RING_PUBKY)
         advanceUntilIdle()
 
-        assertEquals(PubkyChoiceEffect.NavigateToProfile, effects.single())
+        assertEquals(PubkyChoiceEffect.NavigateToPayContacts, effects.single())
         assertNull(sut.uiState.value.adoptingPubky)
         val toast = toasts.single()
         assertEquals(Toast.ToastType.ERROR, toast.type)

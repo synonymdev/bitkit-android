@@ -1398,6 +1398,20 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replay whose payment already ended falls back to confirm without waiting for the node`() = test {
+        val (bolt11, _) = testInvoice()
+        stubPayInvoiceFailure(NodeException.InvalidInvoice("node not running"))
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u), canDispatch = { false })
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+        }
+        assertEquals(0L, spentCents())
+        verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `disabled quickpay falls back to confirm and does not pay`() = test {
         val (bolt11, _) = testInvoice()
         stubPayInvoiceFailure(NodeException.InvalidInvoice("bad"))
@@ -1750,17 +1764,23 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun `authorization lapsing before dispatch falls back to review and releases`() = test {
         val (bolt11, _) = testInvoice()
         val proceeded = CompletableDeferred<Boolean>()
+        var isUnlocked = true
         whenever {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         }.doSuspendableAnswer { invocation ->
+            // The wallet locks while the invoice is being prepared
+            isUnlocked = false
             val ok = invocation.getArgument<suspend () -> Boolean>(3)()
             proceeded.complete(ok)
             if (!ok) Result.failure(PaymentAbortedBeforeSend()) else Result.success("pid")
         }
         val session = QuickPaySession()
         sut.attach(session).test {
-            // The wallet locked while the invoice was being prepared.
-            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u), canDispatch = { false })
+            sut.payNow(
+                session,
+                QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u),
+                canDispatch = { isUnlocked },
+            )
             assertEquals(false, proceeded.await())
             assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
         }

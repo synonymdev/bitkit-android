@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,6 +46,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.synonym.bitkitcore.UrDecoder
+import com.synonym.bitkitcore.UrException
 import com.synonym.bitkitcore.UrPayload
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -77,9 +77,6 @@ private val FRAME_INTERVAL = 300.milliseconds
 
 /** Quiet zone around the code, in modules. */
 private const val QR_MARGIN_MODULES = 2
-
-/** The camera, plus the test builds' text entry under it. */
-private val SCANNER_HEIGHT = 320.dp
 
 /** Largest edge of a QR code, so tablets show it at phone size. */
 private val QR_MAX_SIZE = 400.dp
@@ -149,6 +146,14 @@ private fun encodeQr(content: String): ImageBitmap {
 }
 
 /**
+ * Scrolls on short screens, so a QR code never pushes the buttons off. A scanner instead takes the room left
+ * between the text and the buttons, which a scrolling column cannot give it.
+ */
+@Composable
+private fun Modifier.scrollsUnlessScanning(isScanning: Boolean): Modifier =
+    if (isScanning) this else verticalScroll(rememberScrollState())
+
+/**
  * Camera that reads an animated UR QR code frame by frame and returns the whole message once. Several frames
  * pasted at once, separated by whitespace, are read in turn.
  */
@@ -167,17 +172,18 @@ fun UrFrameScanner(
                 val frames = scanned.text.orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
                 // A stray code that is no UR frame leaves the progress of the one being read.
                 for (frame in frames.filter { it.startsWith("ur:", ignoreCase = true) }) {
+                    // The decoder starts another code's frames afresh, and keeps its progress past one it refuses. It
+                    // refuses a new code's frames as too large while it holds many frames of a longer one: that code
+                    // starts afresh here instead.
                     val status = runCatching { decoder.receive(frame) }
-                        .recoverCatching {
-                            // A frame of another code than the one being read starts that code afresh.
+                        .recoverCatching { error ->
+                            if (error !is UrException.TooLarge) throw error
+                            // Tried on a fresh decoder first: a stray frame leaves the scan in progress.
+                            UrDecoder().use { it.receive(frame) }
                             decoder.reset()
                             decoder.receive(frame)
                         }
-                        .onFailure {
-                            Logger.debug("Dropped a UR frame the decoder refused", context = TAG)
-                            decoder.reset()
-                            progress = 0.0
-                        }
+                        .onFailure { Logger.debug("Dropped a UR frame the decoder refused", context = TAG) }
                         .getOrNull() ?: continue
                     progress = status.progress
                     status.payload?.let {
@@ -189,9 +195,10 @@ fun UrFrameScanner(
                 }
             },
             isEmbedded = true,
+            fillsEmbeddedHeight = true,
             showsGradientBackground = false,
-            // The embedded scanner fills its parent, so bound it to leave room for the text and buttons below.
-            modifier = Modifier.height(SCANNER_HEIGHT),
+            // Takes the room between the text above and the buttons below, as on iOS.
+            modifier = Modifier.weight(1f),
         )
         if (progress > 0.0) {
             VerticalSpacer(8.dp)
@@ -202,6 +209,8 @@ fun UrFrameScanner(
                 modifier = Modifier.testTag("HwQrProgress"),
             )
         }
+        // Keeps the camera off the buttons below it.
+        VerticalSpacer(16.dp)
     }
 }
 
@@ -222,14 +231,14 @@ fun HwQrScanSheet(
             .testTag("HardwareWalletQrScreen")
     ) {
         SheetTopBar(titleText = stringResource(R.string.hardware__connect_title))
+        val pinReply = uiState.qrPinReply
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .scrollsUnlessScanning(isScanning = pinReply == null)
                 .padding(horizontal = 16.dp)
         ) {
-            val pinReply = uiState.qrPinReply
             BodyM(
                 text = stringResource(
                     if (pinReply != null) R.string.hardware__qr_unlock_text else R.string.hardware__qr_pair_text
@@ -240,7 +249,7 @@ fun HwQrScanSheet(
             if (pinReply != null) {
                 AnimatedQrCode(frames = pinReply, modifier = Modifier.align(Alignment.CenterHorizontally))
             } else {
-                UrFrameScanner(onPayload = onScan)
+                UrFrameScanner(onPayload = onScan, modifier = Modifier.weight(1f))
             }
             uiState.errorMessage?.let {
                 VerticalSpacer(8.dp)
@@ -335,12 +344,11 @@ private fun ColumnScope.SignContent(
     var isScanning by remember(request) { mutableStateOf(false) }
     var showsError by remember(request) { mutableStateOf(false) }
     SheetTopBar(titleText = stringResource(R.string.hardware__send_sign_title))
-    // Scrolls on short screens, so the QR code never pushes the buttons off.
     Column(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .scrollsUnlessScanning(isScanning)
             .padding(horizontal = 16.dp)
     ) {
         BodyM(
@@ -360,6 +368,7 @@ private fun ColumnScope.SignContent(
                         else -> showsError = true
                     }
                 },
+                modifier = Modifier.weight(1f),
             )
             if (showsError) {
                 VerticalSpacer(8.dp)
@@ -460,12 +469,11 @@ private fun ColumnScope.UnlockContent(
     val reply = state.reply
     var showsWrongCode by remember { mutableStateOf(false) }
     SheetTopBar(titleText = stringResource(R.string.hardware__qr_unlock_button))
-    // Scrolls on short screens, so the QR code never pushes the buttons off.
     Column(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .scrollsUnlessScanning(isScanning = reply == null)
             .padding(horizontal = 16.dp)
     ) {
         BodyM(
@@ -484,6 +492,7 @@ private fun ColumnScope.UnlockContent(
                     showsWrongCode = !isUnlockCode
                     if (payload is UrPayload.Cbor && isUnlockCode) onPinRequest(payload.cbor)
                 },
+                modifier = Modifier.weight(1f),
             )
             if (showsWrongCode) {
                 VerticalSpacer(8.dp)

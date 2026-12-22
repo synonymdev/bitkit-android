@@ -34,7 +34,6 @@ import to.bitkit.env.Env
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
-import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
@@ -43,7 +42,6 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
-import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -59,6 +57,7 @@ class PaykitLivePaymentRailsTest {
         private val REPLACEMENT = "dd".repeat(32)
         private val HASH = "aa".repeat(32)
         private const val ATTEMPT = "attempt"
+        private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
 
         /** The position of `onPrepared` among `LightningRepo.sendOnChain`'s arguments. */
         private const val ON_PREPARED = 20
@@ -223,71 +222,69 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `an on-chain receive with no address proves a payment by what it paid its endpoint addresses`() = runTest {
-        val repo = mock<LightningRepo>()
-        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
-        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed, PaymentDirection.INBOUND)))
-        val service = transaction(output("Endpoint", 600L), output("rotated", 400L), output("change", 5_000L))
-        val reservations = reservations()
-        whenever(reservations.endpointAddresses()).thenReturn(setOf("endpoint", "rotated"))
-        val sut = rails(repo, service = service, reservations = reservations)
+    fun `payments to the request's script count together once confirmed, from the one that reaches the amount`() =
+        runTest {
+            val repo = mock<LightningRepo>()
+            val part = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+            val rest = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND, REPLACEMENT)
+            whenever(repo.listPaymentsOrNull()).thenReturn(listOf(rest, part))
+            val service = transactions(
+                TXID to listOf(output(SCRIPT, 400L), output("0014ff", 5_000L), output(SCRIPT, 200L)),
+                REPLACEMENT to listOf(output(SCRIPT, 400L)),
+            )
+            val sut = rails(repo, service = service)
 
-        assertEquals(7_000L, sut.receivedOnchain(TXID.uppercase(), null, 1_000uL))
-        assertNull(sut.receivedOnchain(TXID, null, 1_001uL))
+            assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 600uL))
+            assertEquals(9_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+            assertNull(sut.receivedOnchain(SCRIPT, 1_001uL))
+            assertNull(sut.receivedOnchain("0014ee", 1uL))
+        }
+
+    @Test
+    fun `an on-chain receive counts only when confirmed and not sent by this wallet`() = runTest {
+        val repo = mock<LightningRepo>()
+        val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 1_000L))))
 
         whenever(repo.listPaymentsOrNull())
             .thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed, PaymentDirection.INBOUND)))
-        assertNull(sut.receivedOnchain(TXID, null, 1_000uL))
+        assertNull(sut.receivedOnchain(SCRIPT, 1_000uL))
 
-        // A self-send to an endpoint address is the wallet's own funds, not a payment received.
-        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed)))
-        assertNull(sut.receivedOnchain(TXID, null, 1_000uL))
+        // A self-send to the request's address is the wallet's own funds, not a payment received.
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed(height = 1u, timestamp = 7uL))))
+        assertNull(sut.receivedOnchain(SCRIPT, 1_000uL))
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedOnchain(SCRIPT, 1_000uL) }
+    }
+
+    @Test
+    fun `a payment to the request's script still counts after the wallet spent it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val received = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+        val spent = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.OUTBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(spent, received))
+        val service = transactions(
+            TXID to listOf(output(SCRIPT, 1_000L)),
+            REPLACEMENT to listOf(output("0014ff", 900L)),
+        )
+        val sut = rails(repo, service = service)
+
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+        // The address's balance is 0 by now, so it is never what the check asks for.
+        verifyBlocking(repo, never()) { getAddressBalance(any()) }
     }
 
     @Test
     fun `an on-chain receive whose outputs sum past the largest amount still proves the payment`() = runTest {
         val repo = mock<LightningRepo>()
-        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
-        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed, PaymentDirection.INBOUND)))
+        whenever(repo.listPaymentsOrNull())
+            .thenReturn(listOf(payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)))
         // Summed without saturating, these wrap to 0.
-        val service = transaction(output("a", Long.MAX_VALUE), output("b", Long.MAX_VALUE), output("c", 2L))
-        val reservations = reservations()
-        whenever(reservations.endpointAddresses()).thenReturn(setOf("a", "b", "c"))
-        val sut = rails(repo, service = service, reservations = reservations)
+        val outputs = listOf(output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, 2L))
+        val sut = rails(repo, service = transactions(TXID to outputs))
 
-        assertEquals(7_000L, sut.receivedOnchain(TXID, null, 1_000uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
     }
-
-    @Test
-    fun `an on-chain receive to a named address counts only that address`() = runTest {
-        val repo = mock<LightningRepo>()
-        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
-        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed, PaymentDirection.INBOUND)))
-        val service = transaction(output("Named", 600L), output("endpoint", 5_000L))
-        val reservations = reservations()
-        whenever(reservations.endpointAddresses()).thenReturn(setOf("endpoint"))
-        val sut = rails(repo, service = service, reservations = reservations)
-
-        assertEquals(7_000L, sut.receivedOnchain(TXID, "nAMED", 600uL))
-        assertNull(sut.receivedOnchain(TXID, "named", 601uL))
-        verify(reservations, never()).endpointAddresses()
-    }
-
-    @Test
-    fun `an on-chain receive with no address never counts a close, sweep or withdrawal, nor a failed lookup`() =
-        runTest {
-            val repo = mock<LightningRepo>()
-            val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
-            whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed, PaymentDirection.INBOUND)))
-            val reservations = reservations()
-            val sut = rails(repo, service = transaction(output("fresh", 1_000L)), reservations = reservations)
-
-            // Paid to an address no endpoint carried, as a channel close, sweep or Spark withdrawal is.
-            assertNull(sut.receivedOnchain(TXID, null, 1_000uL))
-
-            whenever(reservations.endpointAddresses()).thenAnswer { throw TestError() }
-            assertFailsWith<TestError> { sut.receivedOnchain(TXID, null, 1_000uL) }
-        }
 
     @Test
     fun `a spark receive proves a payment only for the proof's amount rounded up to whole sats`() = runTest {
@@ -414,24 +411,22 @@ class PaykitLivePaymentRailsTest {
         }
     }
 
-    private class TestError : AppError("test")
+    private fun output(script: String, sats: Long) = TxOutput(script, null, null, sats, 0u)
 
-    private fun reservations() = mock<PrivatePaykitAddressReservationRepo> {
-        onBlocking { endpointAddresses() } doReturn emptySet()
-    }
+    private fun confirmed(height: UInt, timestamp: ULong) =
+        ConfirmationStatus.Confirmed("00".repeat(32), height, timestamp)
 
-    private fun output(address: String, sats: Long) = TxOutput("", null, address, sats, 0u)
-
-    private fun transaction(vararg outputs: TxOutput) = mock<LightningService> {
-        val details = TransactionDetails(amountSats = 0L, inputs = emptyList(), outputs = outputs.toList())
-        onBlocking { getTransactionDetails(eq(TXID), any()) } doReturn details
+    private fun transactions(vararg outputs: Pair<String, List<TxOutput>>) = mock<LightningService> {
+        outputs.forEach { (txid, paid) ->
+            val details = TransactionDetails(amountSats = 0L, inputs = emptyList(), outputs = paid)
+            onBlocking { getTransactionDetails(eq(txid), any()) } doReturn details
+        }
     }
 
     private fun rails(
         repo: LightningRepo,
         spark: SparkRepo = mock(),
         service: LightningService = mock(),
-        reservations: PrivatePaykitAddressReservationRepo = reservations(),
         store: PaykitWalletStore = mock(),
         wallet: WalletRepo = mock(),
     ) =
@@ -441,7 +436,6 @@ class PaykitLivePaymentRailsTest {
             sparkRepo = { spark },
             walletRepo = { wallet },
             coreService = { mock<CoreService>() },
-            addressReservations = { reservations },
             swaps = { mock<PubkySwapsRouteRepo>() },
             store = store,
             stage = PaykitPaymentPlanStage(),
@@ -482,9 +476,10 @@ class PaykitLivePaymentRailsTest {
     private fun payment(
         status: ConfirmationStatus,
         direction: PaymentDirection = PaymentDirection.OUTBOUND,
+        txid: String = TXID,
     ) = PaymentDetails(
-        id = TXID,
-        kind = PaymentKind.Onchain(txid = TXID, status = status),
+        id = txid,
+        kind = PaymentKind.Onchain(txid = txid, status = status),
         amountMsat = 1_000_000uL,
         feePaidMsat = null,
         direction = direction,

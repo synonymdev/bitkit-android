@@ -46,7 +46,6 @@ import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
-import to.bitkit.services.paykit.PaykitSignerTakeoverNeededError
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -398,9 +397,7 @@ class EditProfileViewModel @Inject constructor(
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
-                val description = R.string.profile__delete_error_signer_takeover
-                    .takeIf { error is PaykitSignerTakeoverNeededError }
-                _uiState.update { it.copy(showDeleteFailureDialog = true, deleteFailureDescription = description) }
+                _uiState.update { it.copy(showDeleteFailureDialog = true) }
             }
         } finally {
             _uiState.update { it.copy(isDeleting = false) }
@@ -431,7 +428,6 @@ data class EditProfileUiState(
     val showDeleteDialog: Boolean = false,
     val showDeleteFailureDialog: Boolean = false,
     /** Replaces the removal's own failure text, as when the deletion waits for the user to open Contacts. */
-    @StringRes val deleteFailureDescription: Int? = null,
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
 ) {

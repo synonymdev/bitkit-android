@@ -9,7 +9,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -38,7 +37,6 @@ class ContactsViewModelTest : BaseUnitTest() {
     private val pubkyRepo: PubkyRepo = mock()
     private val pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val paykitWalletService: PaykitWalletService = mock()
-    private val signerTakeoverNeeded = MutableStateFlow(false)
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val isLoadingContacts = MutableStateFlow(false)
     private val walletStarts = MutableStateFlow(0)
@@ -53,7 +51,6 @@ class ContactsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.displayName).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))
-        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
@@ -100,6 +97,25 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an empty list counts as unread until the contacts were read once`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        walletStarts.value = 1
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUnread)
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertTrue(sut.uiState.value.isUnread)
+
+        contactsLoadVersion.value = 1L
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertFalse(sut.uiState.value.isUnread)
+    }
+
+    @Test
     fun `search keeps the spaces typed and matches without them`() = test {
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
         backgroundScope.launch { sut.uiState.collect {} }
@@ -113,28 +129,7 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signer takeover asks while the wallet waits and passes the answer on`() = test {
-        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
-        backgroundScope.launch { sut.uiState.collect {} }
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.showSignerTakeover)
-
-        signerTakeoverNeeded.value = true
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.showSignerTakeover)
-
-        sut.answerSignerTakeover(false)
-        sut.answerSignerTakeover(true)
-        advanceUntilIdle()
-
-        val order = inOrder(paykitWalletService)
-        order.verify(paykitWalletService).answerSignerTakeover(false)
-        order.verify(paykitWalletService).answerSignerTakeover(true)
-    }
-
-    @Test
     fun `refresh reloads contacts, which readies the wallet, and starts none itself`() = test {
-        signerTakeoverNeeded.value = true
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
 
         sut.refresh()
@@ -195,9 +190,8 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pubky ring identity loads the contacts bitkit keeps and asks no signer takeover`() = test {
+    fun `a pubky ring identity loads the contacts bitkit keeps`() = test {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
-        signerTakeoverNeeded.value = true
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
         backgroundScope.launch { sut.uiState.collect {} }
 
@@ -206,18 +200,16 @@ class ContactsViewModelTest : BaseUnitTest() {
 
         assertTrue(sut.uiState.value.isIdentityChecked)
         assertTrue(sut.uiState.value.canAddContact)
-        assertFalse(sut.uiState.value.showSignerTakeover)
         verify(pubkyRepo).loadContacts()
     }
 
     @Test
-    fun `a contact is added only once checked, loaded and with no signer takeover asked`() {
+    fun `a contact is added only once checked and loaded`() {
         val ready = ContactsUiState(isIdentityChecked = true)
 
         assertTrue(ready.canAddContact)
         assertFalse(ContactsUiState().canAddContact)
         assertFalse(ready.copy(isLoading = true).canAddContact)
-        assertFalse(ready.copy(showSignerTakeover = true).canAddContact)
     }
 
     @Test

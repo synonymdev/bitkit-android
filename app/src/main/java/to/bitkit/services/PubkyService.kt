@@ -32,6 +32,7 @@ import com.synonym.bitkitcore.uploadPubkyAppAvatar
 import com.synonym.bitkitcore.wakeSignPubkyProof
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,7 +42,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
-import to.bitkit.ext.nowMillis
+import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
@@ -53,8 +54,8 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
 
 /**
@@ -74,12 +75,6 @@ class PubkyService @Inject constructor(
 
         /** Most follows read for one identity. */
         private const val FOLLOWS_MAX_ENTRIES = 10_000u
-
-        /** Minimum delay between successful identity republications. */
-        private val IDENTITY_REPUBLISH_INTERVAL = 30.minutes
-
-        /** Maximum time identity republication may delay its caller. */
-        private val IDENTITY_REPUBLISH_WAIT_TIMEOUT = 5.seconds
 
         /** Grant client id; the same one Paykit v0.1 used, so its stored sessions restore. */
         val clientId: String
@@ -102,6 +97,11 @@ class PubkyService @Inject constructor(
         private const val LEGACY_BITKIT_ENDPOINTS_PATH = "/pub/paykit/v0/apps/bitkit/endpoints/"
         private const val LEGACY_LIST_PAGE_SIZE: UShort = 100u
 
+        /** How often and how long a new identity's sign-up is tried again while the connection fails. */
+        private const val SIGN_UP_ATTEMPTS = 3
+        private val SIGN_UP_RETRY_DELAY = 1.seconds
+        private val SIGN_UP_RETRY_WINDOW = 10.seconds
+
         /**
          * Capabilities Bitkit's own session asks for: the pubky.app profile and Bitkit's profile copy. A session from
          * before 3.2.0 holds only the copy's, so a restore asks for that alone, and a pubky.app write signs in again.
@@ -119,9 +119,10 @@ class PubkyService @Inject constructor(
 
     private val configureMutex = Mutex()
     private var isConfigured = false
-    private val republishMutex = Mutex()
-    private var republishedKey: String? = null
-    private var nextRepublishAt = 0L
+    private val identityRepublisher = PubkyIdentityRepublisher(CoroutineScope(ServiceQueue.PUBKY.queueContext)) {
+        initialize()
+        pubkyRepublishIdentity(it)
+    }
 
     @Volatile
     private var session: PubkyGrantSession? = null
@@ -177,8 +178,8 @@ class PubkyService @Inject constructor(
 
     fun currentPublicKey(): String? = session?.publicKey
 
-    /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
-    suspend fun signOut(): Unit = pubkyCall {
+    /** Revokes the session, then forgets it. A failed or cancelled revocation keeps it, so a retry revokes it. */
+    suspend fun signOut(): Unit = cancellableCall {
         session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
         clearSessionAccess()
     }
@@ -187,7 +188,7 @@ class PubkyService @Inject constructor(
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
      * keep paying them, and no Bitkit since reads or removes them.
      */
-    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = pubkyCall {
+    suspend fun removeLegacyPaymentEndpoints(expectedIdentity: String): Unit = cancellableCall {
         deleteLegacyPaymentEndpoints(expectedIdentity, requireSessionFor(expectedIdentity))
     }
 
@@ -223,17 +224,34 @@ class PubkyService @Inject constructor(
 
     // region Homeserver auth
 
-    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
-        pubkyCall {
-            activate(registerIdentity(secretKeyHex, homeserverZ32, signupCode), secretKeyHex)
-        }
+    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) {
+        val registered = registerIdentity(secretKeyHex, homeserverZ32, signupCode)
+        pubkyCall { activate(registered, secretKeyHex) }
+    }
 
-    /** Signs up without activating the session, so the caller can publish a profile first. */
+    /**
+     * Signs up without activating the session, so the caller can publish a profile first. The lookup of a new
+     * identity's record often fails at first, so a failed connection is tried again with the same [signupCode].
+     */
     suspend fun registerIdentity(
         secretKeyHex: String,
         homeserverZ32: String,
         signupCode: String?,
-    ): PubkyGrantSession = pubkyCall {
+    ): PubkyGrantSession {
+        val startedAt = TimeSource.Monotonic.markNow()
+        repeat(SIGN_UP_ATTEMPTS - 1) { attempt ->
+            runSuspendCatching { grantSignUp(secretKeyHex, homeserverZ32, signupCode) }
+                .onSuccess { return it }
+                .onFailure {
+                    if (!it.isPubkyConnectionFailure() || startedAt.elapsedNow() >= SIGN_UP_RETRY_WINDOW) throw it
+                    Logger.warn("Retrying Pubky sign-up after a failed connection", it, context = TAG)
+                }
+            delay(SIGN_UP_RETRY_DELAY * (attempt + 1))
+        }
+        return grantSignUp(secretKeyHex, homeserverZ32, signupCode)
+    }
+
+    private suspend fun grantSignUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) = pubkyCall {
         pubkyGrantSignUp(
             secretKeyHex = secretKeyHex,
             homeserverPublicKey = homeserverZ32,
@@ -270,26 +288,9 @@ class PubkyService @Inject constructor(
         pubkyRepublishIdentity(publicKey)
     }
 
-    /** Rebroadcasts the identity record at most every [IDENTITY_REPUBLISH_INTERVAL], waiting a few seconds at most. */
+    /** Rebroadcasts the identity record once it is due, waiting a few seconds at most. */
     suspend fun republishIdentityIfNeeded(publicKey: String? = null) {
-        val identity = (publicKey ?: currentPublicKey())?.let(PubkyPublicKeyFormat::normalized) ?: return
-        withTimeoutOrNull(IDENTITY_REPUBLISH_WAIT_TIMEOUT) {
-            republishMutex.withLock {
-                val now = nowMillis()
-                if (identity == republishedKey && now < nextRepublishAt) return@withLock
-                runSuspendCatching {
-                    initialize()
-                    pubkyRepublishIdentity(identity)
-                }
-                    .onSuccess {
-                        // No record found yet (a DHT miss or a new identity): the next call tries again.
-                        if (!it) return@onSuccess
-                        republishedKey = identity
-                        nextRepublishAt = now + IDENTITY_REPUBLISH_INTERVAL.inWholeMilliseconds
-                    }
-                    .onFailure { Logger.warn("Failed to republish Pubky identity", it, context = TAG) }
-            }
-        } ?: Logger.debug("Continuing while Pubky identity publication is pending", context = TAG)
+        identityRepublisher.republishIfNeeded(publicKey ?: currentPublicKey() ?: return)
     }
 
     // endregion
@@ -373,18 +374,18 @@ class PubkyService @Inject constructor(
 
     // region File operations
 
-    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellablePublicRead {
+    suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray = cancellableCall {
         fetchPubkyFileBounded(uri, maxBytes) ?: throw PubkyFileNotFoundError()
     }
 
     suspend fun listPublicDirectoryPage(uri: String, cursor: String?, limit: UShort): List<String> =
-        cancellablePublicRead { listPubkyDirectoryPage(uri, cursor, limit) }
+        cancellableCall { listPubkyDirectoryPage(uri, cursor, limit) }
 
     // endregion
 
     // region Profile
 
-    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellablePublicRead {
+    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? = cancellableCall {
         fetchPubkyProfileWithRevision(publicKey, ownSessionSecret(publicKey))
     }
 
@@ -404,7 +405,7 @@ class PubkyService @Inject constructor(
         pubkyCall { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
 
     /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
-    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellablePublicRead {
+    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellableCall {
         val bytes = when (val secret = ownSessionSecret(publicKey)) {
             null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES)
             else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES)
@@ -428,7 +429,7 @@ class PubkyService @Inject constructor(
         }
     }
 
-    suspend fun getContacts(publicKey: String): List<String> = cancellablePublicRead {
+    suspend fun getContacts(publicKey: String): List<String> = cancellableCall {
         fetchPubkyFollows(publicKey, FOLLOWS_MAX_ENTRIES, ownSessionSecret(publicKey))
     }
 
@@ -507,7 +508,8 @@ class PubkyService @Inject constructor(
     private fun requireSessionFor(expectedIdentity: String): String =
         ownSessionSecret(expectedIdentity) ?: throw PubkyProfileIdentityChangedError()
 
-    private suspend fun <T> cancellablePublicRead(block: suspend CoroutineScope.() -> T): T =
+    /** Ends with its caller, where [pubkyCall] runs on: for reads, and for writes a caller may give up on. */
+    private suspend fun <T> cancellableCall(block: suspend CoroutineScope.() -> T): T =
         pubkyCall(ServiceQueue.PUBKY.queueContext.minusKey(Job), block)
 
     private suspend fun <T> pubkyCall(

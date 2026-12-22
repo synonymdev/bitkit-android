@@ -93,23 +93,21 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `pays the contact's private list from spending and closes`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = reviewing()
         advanceUntilIdle()
         assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
         assertEquals(PaymentRequestPayOption.SPENDING, sut.uiState.value.option)
 
-        sut.effects.test {
-            sut.pay()
-            advanceUntilIdle()
-            assertEquals(ContactPaymentEffect.Close, awaitItem())
-        }
+        sut.pay()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isFinished)
         verify(requests).payContact(
             PUBLIC_KEY,
             PaykitPaymentPlan.spending(25_000uL, onchainFeeCapSats = null),
             null,
-            emptyList(),
         )
     }
 
@@ -118,7 +116,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
         )
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = reviewing()
         advanceUntilIdle()
@@ -126,12 +124,12 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
         assertEquals(true, sut.uiState.value.authorization)
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
 
         sut.onAuthorized()
         advanceUntilIdle()
         assertNull(sut.uiState.value.authorization)
-        verify(requests).payContact(any(), any(), anyOrNull(), any())
+        verify(requests).payContact(any(), any(), anyOrNull())
     }
 
     @Test
@@ -140,7 +138,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
         val fee = CompletableDeferred<ULong?>()
         whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = reviewing()
         advanceUntilIdle()
@@ -161,7 +159,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             PUBLIC_KEY,
             PaykitPaymentPlan.spending(25_000uL, onchainFeeCapSats = null),
             null,
-            emptyList(),
         )
     }
 
@@ -192,7 +189,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `an amount above the spending balance pays from savings at the default speed's rate`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
@@ -209,7 +206,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
                 savingsFeeCapSats = 1_071uL,
             ),
             null,
-            emptyList(),
         )
     }
 
@@ -224,14 +220,14 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
 
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test
     fun `after a higher savings fee is shown a second pay is sent held to it`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
@@ -246,13 +242,12 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_271uL },
             anyOrNull(),
-            any(),
         )
     }
 
     @Test
     fun `a savings fee that can't be quoted now pays nothing and keeps the shown fee for a retry`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
@@ -261,14 +256,14 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
 
         stubSavingsFee(1_071uL)
         sut.pay()
         advanceUntilIdle()
-        verify(requests).payContact(any(), any(), anyOrNull(), any())
+        verify(requests).payContact(any(), any(), anyOrNull())
     }
 
     @Test
@@ -289,7 +284,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
 
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertNull(sut.uiState.value.savingsFeeSats)
         assertFalse(sut.uiState.value.isPaying)
         assertTrue(sut.uiState.value.canPay)
@@ -344,7 +339,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         openRate.complete(Result.success(5uL))
         advanceUntilIdle()
 
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertEquals(7u, sut.uiState.value.satsPerVbyte)
         assertEquals(1_071uL, sut.uiState.value.savingsFeeSats)
     }
@@ -364,7 +359,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
 
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertEquals(7u, sut.uiState.value.satsPerVbyte)
         assertEquals(1_071uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
@@ -375,7 +370,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
         whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("node starting")))
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(PUBLIC_KEY)
@@ -384,7 +379,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         stubSavingsFee(1_071uL)
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
 
         sut.pay()
         advanceUntilIdle()
@@ -393,7 +388,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_071uL },
             anyOrNull(),
-            any(),
         )
     }
 
@@ -412,7 +406,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         assertNull(sut.uiState.value.authorization)
         assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
     }
 
     @Test
@@ -429,7 +423,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.onAuthorized()
         advanceUntilIdle()
 
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         assertEquals(1_271uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
     }
@@ -439,7 +433,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(
             flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
         )
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = reviewing(sats = 200_000uL)
         advanceUntilIdle()
@@ -455,13 +449,12 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_071uL },
             anyOrNull(),
-            any(),
         )
     }
 
     @Test
     fun `a contact waiting for its list offers its payable public endpoints, lightning first`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Refused("waiting_for_list"))
         whenever(requests.publicEndpoints(PUBLIC_KEY)).thenReturn(listOf(USDT, ONCHAIN, LIGHTNING))
         val sut = reviewing()
@@ -478,7 +471,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a picked public endpoint sets its rail and is paid only after review`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = reviewing()
         advanceUntilIdle()
@@ -486,7 +479,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         sut.selectPublicEndpoint(ONCHAIN)
         assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
         assertEquals(PaymentRequestPayOption.SAVINGS, sut.uiState.value.option)
-        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        verify(requests, never()).payContact(any(), any(), anyOrNull())
         sut.pay()
         advanceUntilIdle()
 
@@ -499,13 +492,12 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
                 savingsFeeCapSats = 1_071uL,
             ),
             ONCHAIN,
-            emptyList(),
         )
     }
 
     @Test
     fun `no payable public endpoint keeps the review and reads no more`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Refused("no_destination"))
         whenever(requests.publicEndpoints(PUBLIC_KEY)).thenReturn(listOf(USDT))
         val sut = reviewing()
@@ -520,7 +512,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a refused public endpoint payment offers no other endpoints`() = test {
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Refused("waiting_for_list"))
         val sut = reviewing()
         advanceUntilIdle()

@@ -34,7 +34,7 @@ class ContactImportSelectViewModel @Inject constructor(
             val profile = pubkyRepo.pendingImportProfile.value
             val contacts = pubkyRepo.pendingImportContacts.value
             if (!hasPendingImport(profile, contacts)) {
-                redirectToProfile()
+                redirectToPayContacts()
                 return@launch
             }
             _uiState.update {
@@ -111,8 +111,8 @@ class ContactImportSelectViewModel @Inject constructor(
         _effects.emit(ContactImportSelectEffect.ImportComplete)
     }
 
-    private fun redirectToProfile() {
-        _uiState.update { it.copy(shouldRedirectToProfile = true) }
+    private fun redirectToPayContacts() {
+        _uiState.update { it.copy(shouldRedirectToPayContacts = true) }
     }
 }
 
@@ -126,7 +126,7 @@ data class SelectableContact(
 data class ContactImportSelectUiState(
     val contacts: ImmutableList<SelectableContact> = persistentListOf(),
     val isImporting: Boolean = false,
-    val shouldRedirectToProfile: Boolean = false,
+    val shouldRedirectToPayContacts: Boolean = false,
 ) {
     val selectedCount: Int get() = contacts.count { it.isSelected }
 }

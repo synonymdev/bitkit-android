@@ -52,7 +52,6 @@ import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PubkyContactAvatar
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -109,17 +108,12 @@ class ActivityAssignContactViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = isLoading) }
             }
         }
-        viewModelScope.launch {
-            paykitWalletService.signerTakeoverNeeded.collect { isNeeded ->
-                _uiState.update { it.copy(showSignerTakeover = isNeeded && !it.isRing) }
-            }
-        }
         refresh()
     }
 
     /**
-     * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. As on the
-     * contacts list, a Pubky Ring identity shows the contacts Bitkit keeps for it.
+     * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. As on the contacts list,
+     * a Pubky Ring identity shows the contacts Bitkit keeps for it.
      */
     fun refresh() {
         viewModelScope.launch {
@@ -128,23 +122,13 @@ class ActivityAssignContactViewModel @Inject constructor(
             try {
                 // The identity is known only once the repository has initialized; before, none reads as Ring's.
                 pubkyRepo.awaitInitialization()
-                val isRing = pubkyRepo.isRingAdoptedIdentity()
-                _uiState.update {
-                    it.copy(
-                        isRing = isRing,
-                        isIdentityChecked = true,
-                        showSignerTakeover = it.showSignerTakeover && !isRing,
-                    )
-                }
+                _uiState.update { it.copy(isIdentityChecked = true) }
                 pubkyRepo.loadContacts()
             } finally {
                 refreshes.update { it - 1 }
             }
         }
     }
-
-    /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
-    fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 
     fun assignContact(activityId: String, publicKey: String) {
         // Claimed before launching, so a second tap on another contact finds it taken.
@@ -180,9 +164,6 @@ data class ActivityAssignContactUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isLoading: Boolean = false,
     val selectedContactKey: String? = null,
-    val showSignerTakeover: Boolean = false,
-    /** A Pubky Ring identity's wallet never asks for the signer takeover. */
-    val isRing: Boolean = false,
     /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
 )
@@ -212,16 +193,6 @@ fun ActivityAssignContactScreen(
         onBackClick = onBackClick,
         onContactClick = { viewModel.assignContact(activityId, it.publicKey) },
     )
-
-    if (uiState.showSignerTakeover) {
-        AppAlertDialog(
-            title = stringResource(R.string.contacts__signer_takeover_title),
-            text = stringResource(R.string.contacts__signer_takeover_text),
-            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
-            onConfirm = { viewModel.answerSignerTakeover(true) },
-            onDismiss = { viewModel.answerSignerTakeover(false) },
-        )
-    }
 }
 
 @Composable

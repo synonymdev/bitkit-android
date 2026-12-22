@@ -775,7 +775,13 @@ internal fun PaymentRequestSentContent(
                 )
                 VerticalSpacer(12.dp)
                 BodyM(
-                    text = stringResource(R.string.wallet__payment_request_sent_description),
+                    text = stringResource(
+                        if (sent.status == PaykitSentRequest.Status.SENDING) {
+                            R.string.wallet__payment_request_queued_description
+                        } else {
+                            R.string.wallet__payment_request_sent_description
+                        }
+                    ),
                     color = Colors.White64,
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -10,7 +10,6 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
-import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitUsdtProfile
 
@@ -27,18 +26,24 @@ internal fun List<PubkyProfile>.contactFor(publicKey: String): PubkyProfile =
     firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) } ?: PubkyProfile.placeholder(publicKey)
 
 internal object PaymentRequestDisplay {
+    private const val IDENTITY_UNCONFIRMED = "identity_unconfirmed"
+
+    /** The text for a payment Paykit refused with [code]; [otherwise] is for a refusal without a text of its own. */
+    @StringRes
+    fun refusalRes(code: String, @StringRes otherwise: Int): Int =
+        if (code == IDENTITY_UNCONFIRMED) R.string.wallet__payment_request_identity_unconfirmed else otherwise
+
     @StringRes
     fun statusRes(status: PaykitIncomingRequest.Status): Int = when (status) {
-        PaykitIncomingRequest.Status.PAYABLE -> R.string.wallet__payment_request_waiting
+        PaykitIncomingRequest.Status.PAYABLE,
+        PaykitIncomingRequest.Status.HELD,
+        -> R.string.wallet__payment_request_waiting
+
         PaykitIncomingRequest.Status.BEING_PAID,
         PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
         -> R.string.wallet__payment_request_status_pending
 
-        PaykitIncomingRequest.Status.MAY_BE_PAID,
-        PaykitIncomingRequest.Status.HELD,
-        PaykitIncomingRequest.Status.BLOCKED,
-        -> R.string.wallet__payment_request_status_action_required
-
+        PaykitIncomingRequest.Status.MAY_BE_PAID -> R.string.wallet__payment_request_status_pending_ask_new
         PaykitIncomingRequest.Status.PAID -> R.string.wallet__payment_request_status_paid
         PaykitIncomingRequest.Status.DECLINED -> R.string.wallet__payment_request_status_rejected
         PaykitIncomingRequest.Status.CANCELLED -> R.string.wallet__payment_request_status_canceled
@@ -80,7 +85,6 @@ internal object PaymentRequestDisplay {
         PaykitIncomingRequest.Status.BEING_PAID,
         PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
         PaykitIncomingRequest.Status.HELD,
-        PaykitIncomingRequest.Status.BLOCKED,
         -> true
 
         else -> false
@@ -94,21 +98,5 @@ internal object PaymentRequestDisplay {
         -> true
 
         else -> false
-    }
-
-    /** The copy for each question Paykit asks before it pays a request. */
-    @StringRes
-    fun confirmationRes(reason: PaykitPaymentConfirmation.Reason): Int = when (reason) {
-        is PaykitPaymentConfirmation.Reason.MayBePaid if reason.pendingAtMethod > 0 ->
-            R.string.wallet__payment_request_still_pending
-
-        is PaykitPaymentConfirmation.Reason.MayBePaid if reason.otherAppFailed > 0 && reason.unknown == 0 ->
-            R.string.wallet__payment_request_other_wallet_failed
-
-        is PaykitPaymentConfirmation.Reason.MayBePaid -> R.string.wallet__payment_request_may_be_paid
-        PaykitPaymentConfirmation.Reason.Blocked -> R.string.wallet__payment_request_blocked
-        PaykitPaymentConfirmation.Reason.HeldAfterRestore -> R.string.wallet__payment_request_held_after_restore
-        PaykitPaymentConfirmation.Reason.Transfer -> R.string.wallet__payment_request_transfer
-        PaykitPaymentConfirmation.Reason.PricedByRate -> R.string.wallet__payment_request_priced_by_rate
     }
 }

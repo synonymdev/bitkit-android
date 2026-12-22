@@ -1,14 +1,14 @@
 <journey name="Delete and Readd Private Contact">
   <description>
-    Verifies what deleting a contact does to its Payment Requests, and that adding it again restores them. On Paykit v0.2 deleting a contact blocks it in the Paykit wallet, so its pending request shows "Action required" and can only be paid after a confirmation; adding the contact again unblocks it. Requires two authenticated Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. No payment needs to be sent.
+    Verifies what deleting a contact does to its Payment Requests, and that adding it again lets it send new ones. On Paykit v0.2 deleting a contact blocks nobody: a request received before stays in the list with Pay and Dismiss, but the deleted contact can't send a new one. Requires two authenticated Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. No payment needs to be sent.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 5,000 sats with the note "Before deletion"</action>
     <action>On the payer, verify the Payment Request sheet appears, then close it without paying</action>
     <action>On the payer, open Contacts, open the requester's contact, choose Delete Contact, and confirm deletion</action>
     <action>Verify the requester is absent from Contacts, and stays absent after leaving and reopening Contacts</action>
-    <action>Open the Payment Requests bell and verify "Before deletion" shows "Action required"</action>
-    <action>Tap its Pay and verify the confirmation dialog (testTag "PaymentRequestConfirmDialog") reads "You blocked this contact. Pay their request anyway?"; cancel it without paying</action>
+    <action>Open the Payment Requests bell and verify "Before deletion" is listed under PAYMENT REQUESTS with Pay and Dismiss</action>
+    <action>Tap its Pay, verify the Payment Request sheet opens, and close it without paying</action>
     <action>On the requester, send another Payment Request to the payer with the note "After deletion"</action>
     <action>On the payer, return Home, wait a minute, and record whether "After deletion" is presented or listed; it must not be paid without the payer's confirmation</action>
     <action>On the payer, add the requester's Pubky key as a contact again and verify it is listed once</action>

@@ -38,13 +38,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,6 +53,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
@@ -91,6 +93,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.TrezorErrorPresenter
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -122,6 +125,9 @@ class TrezorRepo @Inject constructor(
         private val TRANSPORT_RESTORED_RECONNECT_DELAY = 2.seconds
         private val CONNECT_ATTEMPT_POLL_INTERVAL = 250.milliseconds
         private val CONNECT_ATTEMPT_MAX_WAIT = 28.seconds
+
+        /** Bounds the wait for a connect in flight during a reset; it covers a USB permission dialog left open. */
+        private val RESET_CONNECT_MAX_WAIT = 75.seconds
         private const val MAX_XPUB_FETCH_ATTEMPTS = 3
         private val XPUB_FETCH_RETRY_DELAY = 300.milliseconds
         private val TRANSIENT_FAILURE_MARKERS = listOf(
@@ -149,15 +155,39 @@ class TrezorRepo @Inject constructor(
         observeTransportRestored()
     }
 
-    private val _watcherEvents = MutableSharedFlow<Pair<String, WatcherEvent>>(extraBufferCapacity = 64)
-    val watcherEvents: SharedFlow<Pair<String, WatcherEvent>> = _watcherEvents.asSharedFlow()
+    private val _watcherEvents = MutableSharedFlow<SourcedWatcherEvent>(extraBufferCapacity = 64)
 
-    private val eventBridge: EventListener = object : EventListener {
+    /**
+     * Events of each watcher's latest start. Checked again as they are read: an event a replaced watcher queued
+     * before its replacement started waits in the buffer, and is dropped here instead of read after it.
+     */
+    val watcherEvents: Flow<Pair<String, WatcherEvent>> = _watcherEvents
+        .filter(::isCurrent)
+        .map { it.watcherId to it.event }
+
+    /**
+     * [watcherEvents] with the watcher start each came from, for a reader that replaces watchers under a lock: it
+     * checks [isCurrent] again under that lock, since an event read before a replacement may only be handled after it.
+     */
+    val sourcedWatcherEvents: Flow<SourcedWatcherEvent> = _watcherEvents.filter(::isCurrent)
+
+    /** Whether [event] comes from its watcher's latest start. */
+    fun isCurrent(event: SourcedWatcherEvent): Boolean = watcherListeners[event.watcherId] === event.source
+
+    /** The listener of each watcher's latest start, by watcher id. */
+    private val watcherListeners = ConcurrentHashMap<String, EventListener>()
+
+    /**
+     * A listener for one start of [watcherId]. A replaced key restarts its watcher under the same id, so a callback
+     * the old one already queued is dropped instead of republishing the old key's balance and activity.
+     */
+    private fun eventBridge(watcherId: String): EventListener = object : EventListener {
         override fun onEvent(watcherId: String, event: WatcherEvent) {
+            if (watcherListeners[watcherId] !== this) return
             TrezorDebugLog.log(WATCHER_TAG, "[$watcherId] ${event::class.simpleName}")
-            _watcherEvents.tryEmit(watcherId to event)
+            _watcherEvents.tryEmit(SourcedWatcherEvent(watcherId, event, this))
         }
-    }
+    }.also { watcherListeners[watcherId] = it }
 
     /**
      * Flow indicating when a pairing code needs to be entered.
@@ -208,10 +238,50 @@ class TrezorRepo @Inject constructor(
         trezorUiHandler.setWalletMode(TrezorWalletMode.STANDARD)
     }
 
-    suspend fun resetState() = withContext(ioDispatcher) {
+    /** Refuses PIN and pairing prompts, ending any shown, from the start of a wipe until its end. */
+    fun setWiping(enabled: Boolean) {
+        if (enabled) {
+            trezorUiHandler.refusePinRequests()
+            trezorTransport.refusePairingCodeRequests()
+            cancelPin()
+            cancelPairingCode()
+        } else {
+            trezorTransport.allowPairingCodeRequests()
+            trezorUiHandler.allowPinRequests()
+        }
+    }
+
+    /**
+     * Resets all Trezor state, failing when a stored THP credential could not be deleted or a connect in flight, which
+     * could still save one, did not end.
+     */
+    suspend fun resetState(): Result<Unit> = withContext(ioDispatcher) {
+        // A connect in flight that reaches its PIN or pairing prompt after this point is answered at once, so the
+        // wait for it below ends now rather than when the prompt times out
+        trezorUiHandler.refusePinRequests()
+        trezorTransport.refusePairingCodeRequests()
+        try {
+            resetStateRefusingPrompts()
+        } finally {
+            trezorTransport.allowPairingCodeRequests()
+            trezorUiHandler.allowPinRequests()
+        }
+    }
+
+    private suspend fun resetStateRefusingPrompts(): Result<Unit> {
+        cancelPin()
+        cancelPairingCode()
+        watcherListeners.clear()
         resetSetup()
         transportReconnectJob?.cancel()
         transportReconnectJob = null
+
+        // After a connect in flight has ended, so a device it saved is cleared too
+        val isConnectEnded = withTimeoutOrNull(RESET_CONNECT_MAX_WAIT) {
+            while (isConnectInProgress()) delay(CONNECT_ATTEMPT_POLL_INTERVAL)
+        } != null
+        // Fails before clearing anything, so the connect stays visible to the retried reset that must wait for it
+        if (!isConnectEnded) return Result.failure(AppError("Timed out waiting for a connect to end"))
 
         val knownDevices = (_state.value.knownDevices + hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR))
             .distinctBy { it.id }
@@ -221,11 +291,11 @@ class TrezorRepo @Inject constructor(
         }
 
         knownDevices.forEach { device ->
-            runCatching { trezorTransport.clearDeviceCredential(device.id) }
-                .onFailure { Logger.warn("Failed to clear transport credential for '${device.id}'", it, context = TAG) }
-            runCatching { trezorService.clearCredentials(device.id) }
+            runSuspendCatching { trezorService.clearCredentials(device.id) }
                 .onFailure { Logger.warn("Failed to clear Trezor credentials for '${device.id}'", it, context = TAG) }
         }
+        // Also removes the credential of a device that paired but never became known
+        val credentialsCleared = trezorTransport.clearAllDeviceCredentials()
 
         trezorUiHandler.setWalletMode(TrezorWalletMode.STANDARD)
         hwWalletStore.reset()
@@ -242,6 +312,7 @@ class TrezorRepo @Inject constructor(
                 error = null,
             )
         }
+        return credentialsCleared
     }
 
     /**
@@ -1067,7 +1138,11 @@ class TrezorRepo @Inject constructor(
                 accountType = accountType,
                 gapLimit = gapLimit,
             )
-            trezorService.startWatcher(params, eventBridge)
+            val listener = eventBridge(watcherId)
+            runCatching { trezorService.startWatcher(params, listener) }
+                // A watcher that never started leaves no listener behind.
+                .onFailure { watcherListeners.remove(watcherId, listener) }
+                .getOrThrow()
             TrezorDebugLog.log(WATCHER_TAG, "Started watcher '$watcherId'")
         }.onFailure {
             Logger.error("Start watcher failed", it, context = TAG)
@@ -1079,6 +1154,7 @@ class TrezorRepo @Inject constructor(
         runCatching {
             awaitSetup()
             trezorService.stopWatcher(watcherId)
+            watcherListeners.remove(watcherId)
             TrezorDebugLog.log(WATCHER_TAG, "Stopped watcher '$watcherId'")
         }.onFailure {
             Logger.error("Stop watcher failed", it, context = TAG)
@@ -1094,6 +1170,7 @@ class TrezorRepo @Inject constructor(
         runCatching {
             awaitSetup()
             trezorService.stopAllWatchers()
+            watcherListeners.clear()
             TrezorDebugLog.log(WATCHER_TAG, "Stopped all watchers")
         }.onFailure {
             Logger.error("Stop all watchers failed", it, context = TAG)
@@ -1202,10 +1279,11 @@ class TrezorRepo @Inject constructor(
     }
 
     private suspend fun addOrUpdateKnownDevice(deviceInfo: TrezorDeviceInfo, features: TrezorFeatures): KnownDevice {
+        val fetchResult = fetchAccountXpubs()
+        // Read after the device answers, so a name a backup merge applied meanwhile is kept.
         val stored = hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)
         val storedEntries = stored.map { it.id to it.walletKey }.toSet()
         val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
-        val fetchResult = fetchAccountXpubs()
         val selection = trezorUiHandler.currentSelection()
         // A passphrase wallet is a separate identity on the same physical device, so the transport
         // id alone no longer identifies an entry: matching by it would overwrite another identity
@@ -1617,3 +1695,6 @@ private fun TransportType.toCoreTransportType(): TrezorTransportType = when (thi
     TransportType.USB -> TrezorTransportType.USB
     TransportType.QR -> throw AppError("A device added by QR code has no link to connect over")
 }
+
+/** A watcher's event, with the start of that watcher it came from. */
+class SourcedWatcherEvent(val watcherId: String, val event: WatcherEvent, internal val source: EventListener)

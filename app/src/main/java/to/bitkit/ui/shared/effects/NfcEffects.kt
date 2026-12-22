@@ -36,7 +36,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import to.bitkit.androidServices.NdefTagService
-import to.bitkit.env.Env
 import to.bitkit.ext.cameraManager
 import to.bitkit.nfc.CameraNfcStopTracker
 import to.bitkit.nfc.NdefCodec
@@ -50,6 +49,7 @@ import to.bitkit.nfc.Type4TagEmulator
 import to.bitkit.nfc.deviceCameraStopsNfcPolling
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.nfc.peekCameraStopsNfcPolling
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.utils.Logger
 
 private const val TAG = "NfcEffects"
@@ -270,8 +270,9 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
     val activity = LocalActivity.current ?: return
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFailed by rememberUpdatedState(onFailed)
+    val isWatchLinkActive = settingsViewModel?.isWatchLinkActive?.collectAsStateWithLifecycle()?.value == true
 
-    DisposableEffect(activity, lifecycleOwner, uri) {
+    DisposableEffect(activity, lifecycleOwner, uri, isWatchLinkActive) {
         val cardEmulation = cardEmulation(activity)
         if (uri.isNullOrBlank() || cardEmulation == null) return@DisposableEffect onDispose {}
         val service = ComponentName(activity, NdefTagService::class.java)
@@ -285,7 +286,7 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
             token = published
             if (registerTagService(cardEmulation, activity, service)) {
                 // For the watch, off on mainnet with the watch's other features until it is tried on devices.
-                val isWanted = adapter != null && Env.isWatchLinkEnabled
+                val isWanted = adapter != null && isWatchLinkActive
                 if (isWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     isPollingStopped = stopPollingWhileOffering(adapter, activity)
                 }

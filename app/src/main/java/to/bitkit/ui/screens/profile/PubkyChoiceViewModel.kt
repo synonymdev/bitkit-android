@@ -95,7 +95,7 @@ class PubkyChoiceViewModel @Inject constructor(
                     _uiState.update { it.copy(adoptingPubky = null) }
                     val effect = when {
                         !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile
-                        pubkyRepo.pendingImportContacts.value.isEmpty() -> PubkyChoiceEffect.NavigateToProfile
+                        pubkyRepo.pendingImportContacts.value.isEmpty() -> PubkyChoiceEffect.NavigateToPayContacts
                         else -> PubkyChoiceEffect.NavigateToContactImportOverview
                     }
                     _effects.emit(effect)
@@ -171,5 +171,5 @@ data class RingIdentity(
 sealed interface PubkyChoiceEffect {
     data object NavigateToCreateProfile : PubkyChoiceEffect
     data object NavigateToContactImportOverview : PubkyChoiceEffect
-    data object NavigateToProfile : PubkyChoiceEffect
+    data object NavigateToPayContacts : PubkyChoiceEffect
 }

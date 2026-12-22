@@ -48,7 +48,7 @@ import to.bitkit.ui.theme.Colors
 @Composable
 fun CreateProfileScreen(
     viewModel: CreateProfileViewModel,
-    onNavigateToProfile: () -> Unit,
+    onNavigateToPayContacts: () -> Unit,
     onBackClick: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -56,7 +56,7 @@ fun CreateProfileScreen(
     LaunchedEffect(Unit) {
         viewModel.effects.collect {
             when (it) {
-                CreateProfileEffect.CreateSuccess -> onNavigateToProfile()
+                CreateProfileEffect.CreateSuccess -> onNavigateToPayContacts()
             }
         }
     }

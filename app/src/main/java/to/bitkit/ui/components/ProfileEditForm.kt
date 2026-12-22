@@ -97,6 +97,7 @@ fun ProfileEditForm(
     deleteLabel: String = "",
     deleteSectionLabel: String? = null,
     @DrawableRes deleteIcon: Int = R.drawable.ic_trash,
+    additionalActions: @Composable () -> Unit = {},
 ) {
     val isBusy = isSaving || isDeleting
     val canEdit = isEditable && !isBusy
@@ -286,6 +287,7 @@ fun ProfileEditForm(
                 }
             }
 
+            additionalActions()
             VerticalSpacer(footerHeight + 16.dp)
         }
 

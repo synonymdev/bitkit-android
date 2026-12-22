@@ -135,6 +135,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun backupSnapshot(): Result<Map<String, Int>?> = withContext(ioDispatcher) {
         runSuspendCatching {
+            requireReadableLedger()
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
             val snapshot = locked { reservationCeilings(it) }
@@ -143,6 +144,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     suspend fun quarantinedPublicAddressesSnapshot(): Set<String> = withContext(ioDispatcher) {
+        requireReadableLedger()
         ensurePublicAddressRestoreComplete()
         quarantineLegacyPublicAddress()
         locked { it.quarantinedPublicAddresses }
@@ -179,6 +181,44 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 Logger.error("Failed to restore Paykit reservations", it, context = TAG)
             }
         }
+
+    /**
+     * Raises the reserved index ceilings to another device's and adds its public address exclusions, keeping every
+     * reservation of this device. Returns whether anything changed.
+     */
+    suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {
+        locked { it.restoredReservedReceiveIndexCeilingsByAddressType }
+    }
+
+    suspend fun mergeBackup(
+        highestReservedReceiveIndexByAddressType: Map<String, Int>,
+        quarantinedPublicAddresses: Set<String>,
+    ): Result<Boolean> = withContext(ioDispatcher) {
+        allocationMutex.withLock {
+            runSuspendCatching {
+                ensurePublicAddressRestoreComplete()
+                quarantineLegacyPublicAddress()
+                val changed = locked { current ->
+                    val ceilings = current.restoredReservedReceiveIndexCeilingsByAddressType
+                    val raised = highestReservedReceiveIndexByAddressType.filter { (type, index) ->
+                        index > (ceilings[type] ?: -1)
+                    }
+                    val next = current.copy(
+                        restoredReservedReceiveIndexCeilingsByAddressType =
+                        current.restoredReservedReceiveIndexCeilingsByAddressType + raised,
+                        quarantinedPublicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses,
+                    )
+                    if (next != current) {
+                        persist(next)
+                        ledger = next
+                    }
+                    next != current
+                }
+                if (changed) notifyBackupStateChanged()
+                changed
+            }
+        }
+    }
 
     suspend fun currentOrRotatedAddress(
         publicKey: String,
@@ -257,12 +297,41 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 runSuspendCatching {
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
-                    nextAvailableAddress(addressType).address
+                    val issued = nextAvailableAddress(addressType)
+                    locked { current ->
+                        val next = current.copy(
+                            lastReusableReceive = PrivatePaykitStoredAssignmentData(
+                                addressType = addressType.toSettingsString(),
+                                receiveIndex = issued.index,
+                                address = issued.address,
+                            ),
+                        )
+                        persist(next)
+                        ledger = next
+                    }
+                    issued.address
                 }
             }.onFailure {
                 Logger.error("Failed to create non-reserved receive address", it, context = TAG)
             }
         }
+
+    /**
+     * A fresh address for one payment request, which the payment is told apart by. It stays reserved for good, also
+     * after a restore, so neither Receive nor another request or contact ever gets it.
+     */
+    suspend fun newRequestAddress(): Result<String> = withContext(ioDispatcher) {
+        allocationMutex.withLock {
+            runSuspendCatching {
+                ensurePublicAddressRestoreComplete()
+                quarantineLegacyPublicAddress()
+                val addressType = selectedAddressType()
+                val info = nextAvailableAddress(addressType, ordinaryAddress = cacheStore.data.first().onchainAddress)
+                reserve(info.index, addressType.toSettingsString())
+                info.address
+            }
+        }
+    }
 
     suspend fun reconcileReservedIndexesWithLdk(): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
@@ -281,44 +350,19 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
             if (address.isBlank()) return@withLock false
+            requireReadableLedger()
             if (isQuarantinedPublicAddress(address)) return@withLock true
             if (locked { current -> current.publicAssignments.values.any { it.address == address } }) {
+                return@withLock true
+            }
+            // A ceiling another device's backup raised after this address was issued can cover it.
+            val issued = locked { current -> current.lastReusableReceive?.takeIf { it.address == address } }
+            if (issued != null && isUnavailableForReusableReceive(issued.receiveIndex, issued.addressType)) {
                 return@withLock true
             }
             val addressType = address.addressTypeFromAddress()?.toAddressType() ?: return@withLock false
             isUnavailableForReusableReceive(address, addressType)
         }
-    }
-
-    /**
-     * The addresses handed out as Paykit endpoints, lowercase: each reserved receive index, which no other receive
-     * (a channel close or sweep, a Spark withdrawal) ever gets, and each quarantined public address. Throws while a
-     * public address restore is pending, or when an index's address can't be derived, so a caller never mistakes a
-     * failed lookup for no match. An index of an address type no longer monitored counts only by its known address.
-     */
-    suspend fun endpointAddresses(): Set<String> = withContext(ioDispatcher) {
-        val current = allocationMutex.withLock {
-            ensurePublicAddressRestoreComplete()
-            quarantineLegacyPublicAddress()
-            locked { it }
-        }
-        val assignments = current.contactAssignments.values + current.contactAssignmentHistory.values.flatten() +
-            current.publicAssignments.values
-        val known = assignments
-            .filter { it.address.isNotBlank() }
-            .associate { (it.addressType to it.receiveIndex) to it.address }
-        val reserved = current.reservedReceiveIndexesByAddressType.flatMap { (addressType, indexes) ->
-            // LDK can't derive addresses of a type it no longer monitors, so only their known addresses count.
-            val isMonitored = isAddressTypeMonitored(addressType)
-            indexes.mapNotNull {
-                known[addressType to it] ?: if (isMonitored) {
-                    resolvedAddress(PrivatePaykitStoredAssignmentData(addressType, it)).getOrThrow()
-                } else {
-                    null
-                }
-            }
-        }
-        (reserved + current.quarantinedPublicAddresses).mapTo(mutableSetOf()) { it.lowercase() }
     }
 
     suspend fun contactPublicKeyForReservedAddress(address: String): String? = withContext(ioDispatcher) {
@@ -337,6 +381,36 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             assignment.addressType == addressType &&
                 (assignment.address == address || resolvedAddress(assignment).getOrThrow() == address)
         }?.first
+    }
+
+    internal suspend fun receiptAssignments(): ReceiptAssignments = locked { ledger ->
+        check(ledger.receiptSourceReadable) { "Receipt reservation source is unavailable" }
+        check(ledger.version == 1) { "Receipt reservation format is unsupported" }
+        val assignments = (
+            ledger.contactAssignments.map { it.key to it.value } +
+                ledger.contactAssignmentHistory.flatMap { (publicKey, assignments) ->
+                    assignments.map { publicKey to it }
+                }
+            ).distinct()
+        ReceiptAssignments(assignments, attributionVersion)
+    }
+
+    internal data class ReceiptAssignments(
+        val assignments: List<Pair<String, PrivatePaykitStoredAssignmentData>>,
+        val revision: Long,
+    )
+
+    internal suspend fun contactsForReceipt(
+        address: String,
+        assignments: List<Pair<String, PrivatePaykitStoredAssignmentData>>,
+    ): List<String> {
+        val addressType = address.addressTypeFromAddress() ?: return emptyList()
+        return assignments.mapNotNull { (publicKey, assignment) ->
+            publicKey.takeIf {
+                assignment.addressType == addressType &&
+                    (assignment.address == address || resolvedAddress(assignment).getOrThrow() == address)
+            }
+        }
     }
 
     suspend fun currentContactPublicKeyForReservedAddress(address: String): String? = withContext(ioDispatcher) {
@@ -428,8 +502,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun clear() = withContext(ioDispatcher) {
         locked {
-            ledger = PrivatePaykitReservationData()
+            ledger = null
             reservationStore.reset()
+            ledger = PrivatePaykitReservationData()
             notifyBackupStateChanged()
         }
     }
@@ -450,12 +525,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 address = addressInfo.address,
             )
             locked { current ->
-                val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + addressInfo.index
                 val history = current.contactAssignmentHistory[assignmentKey].orEmpty()
                     .let { if (assignment in it) it else it + assignment }
-                val next = current.copy(
-                    reservedReceiveIndexesByAddressType = current.reservedReceiveIndexesByAddressType +
-                        (addressTypeKey to reserved),
+                val next = current.reserving(addressInfo.index, addressTypeKey).copy(
                     publicAssignments = if (isPublic) {
                         current.publicAssignments + (assignmentKey to assignment)
                     } else {
@@ -472,10 +544,15 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         current.contactAssignmentHistory + (assignmentKey to history)
                     },
                 )
-                persist(next)
-                ledger = next
+                // A cancelled return can follow a committed write. Reload durable state on uncertainty.
+                ledger = null
+                try {
+                    persist(next)
+                    ledger = next
+                } finally {
+                    notifyBackupStateChanged()
+                }
             }
-            notifyBackupStateChanged()
             addressInfo.address
         }
     }
@@ -534,6 +611,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         addressType: AddressType,
         ordinaryAddress: String? = null,
     ): AddressDerivationInfo {
+        requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
         val addressTypeKey = addressType.toSettingsString()
         var previousIndex = -1
@@ -545,22 +623,24 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             previousIndex = candidate.index
             val quarantined = isQuarantinedPublicAddress(candidate.address)
             if (!quarantined && candidate.address != ordinaryAddress) return candidate
-            if (quarantined) {
-                locked { current ->
-                    val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() +
-                        candidate.index
-                    val next = current.copy(
-                        reservedReceiveIndexesByAddressType = current.reservedReceiveIndexesByAddressType +
-                            (addressTypeKey to reserved),
-                    )
-                    persist(next)
-                    ledger = next
-                }
-                notifyBackupStateChanged()
-            }
+            if (quarantined) reserve(candidate.index, addressTypeKey)
             lightningRepo.revealReceiveAddresses(candidate.index, addressType).getOrThrow()
         }
     }
+
+    private suspend fun reserve(receiveIndex: Int, addressTypeKey: String) {
+        locked { current ->
+            val next = current.reserving(receiveIndex, addressTypeKey)
+            persist(next)
+            ledger = next
+        }
+        notifyBackupStateChanged()
+    }
+
+    private fun PrivatePaykitReservationData.reserving(receiveIndex: Int, addressTypeKey: String) = copy(
+        reservedReceiveIndexesByAddressType = reservedReceiveIndexesByAddressType +
+            (addressTypeKey to reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + receiveIndex),
+    )
 
     private suspend fun isQuarantinedPublicAddress(address: String): Boolean =
         locked { address in it.quarantinedPublicAddresses }
@@ -634,6 +714,11 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private suspend fun <T> locked(block: suspend (PrivatePaykitReservationData) -> T): T {
         return mutex.withLock { block(ensureLedger()) }
+    }
+
+    /** An unreadable ledger may hold reserved or quarantined addresses: fail closed until a reset replaces it. */
+    private suspend fun requireReadableLedger() = locked {
+        check(it.receiptSourceReadable) { "Address reservation ledger is unreadable" }
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {

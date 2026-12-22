@@ -59,7 +59,7 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
 
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.shouldRedirectToProfile)
+        assertTrue(sut.uiState.value.shouldRedirectToPayContacts)
     }
 
     @Test
@@ -69,13 +69,13 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.importContacts(contacts)).thenReturn(Result.success(Unit))
         val sut = createSut()
         advanceUntilIdle()
-        assertFalse(sut.uiState.value.shouldRedirectToProfile)
+        assertFalse(sut.uiState.value.shouldRedirectToPayContacts)
 
         sut.importAll()
         advanceUntilIdle()
 
         verify(pubkyRepo).importContacts(contacts)
-        assertTrue(sut.uiState.value.shouldRedirectToProfile)
+        assertTrue(sut.uiState.value.shouldRedirectToPayContacts)
     }
 
     @Test
@@ -103,7 +103,7 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertFalse(sut.uiState.value.isImporting, case)
-            assertEquals(succeeds, sut.uiState.value.shouldRedirectToProfile, case)
+            assertEquals(succeeds, sut.uiState.value.shouldRedirectToPayContacts, case)
             sut.viewModelScope.cancel()
         }
     }
@@ -147,7 +147,7 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertFalse(sut.uiState.value.isImporting, case)
-            assertFalse(sut.uiState.value.shouldRedirectToProfile, case)
+            assertFalse(sut.uiState.value.shouldRedirectToPayContacts, case)
             effectsJob.cancel()
             sut.viewModelScope.cancel()
         }

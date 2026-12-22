@@ -11,6 +11,9 @@ private inline fun Throwable.anyCause(predicate: (Throwable) -> Boolean): Boolea
 /** The session or key can't do this: a missing, expired or foreign grant, or a key that does not match it. */
 fun Throwable.isPubkyIdentityError(): Boolean = anyCause { it is PubkyException.Identity }
 
+/** The homeserver or the relays that name it could not be reached, or their answer was lost. */
+fun Throwable.isPubkyConnectionFailure(): Boolean = anyCause { it is PubkyException.Transport }
+
 fun Throwable.isPubkyTemporarilyUnavailable(): Boolean =
     anyCause { it is PubkyException.Transport || it is PubkyException.ConcurrentUpdate }
 

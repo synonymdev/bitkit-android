@@ -40,7 +40,6 @@ import to.bitkit.ui.components.SearchInput
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -81,16 +80,6 @@ fun ContactsScreen(
         onImportFromPubky = viewModel::importFromPubky,
         openAddContactSheet = openAddContactSheet,
     )
-
-    if (uiState.showSignerTakeover) {
-        AppAlertDialog(
-            title = stringResource(R.string.contacts__signer_takeover_title),
-            text = stringResource(R.string.contacts__signer_takeover_text),
-            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
-            onConfirm = { viewModel.answerSignerTakeover(true) },
-            onDismiss = { viewModel.answerSignerTakeover(false) },
-        )
-    }
 }
 
 @Composable
@@ -143,6 +132,7 @@ private fun Content(
                 myProfile = uiState.myProfile,
                 canImportFromPubky = uiState.canImportFromPubky,
                 isPreparingImport = uiState.isPreparingImport,
+                isUnread = uiState.isUnread,
                 onClickMyProfile = onClickMyProfile,
                 onAddContact = { showAddContactSheet = true },
                 onImportFromPubky = onImportFromPubky,
@@ -273,6 +263,7 @@ private fun EmptyState(
     myProfile: PubkyProfile?,
     canImportFromPubky: Boolean,
     isPreparingImport: Boolean,
+    isUnread: Boolean,
     onClickMyProfile: () -> Unit,
     onAddContact: () -> Unit,
     onImportFromPubky: () -> Unit,
@@ -307,7 +298,9 @@ private fun EmptyState(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
             BodyM(
-                text = stringResource(R.string.contacts__intro_description),
+                text = stringResource(
+                    if (isUnread) R.string.contacts__detail_empty_state else R.string.contacts__intro_description
+                ),
                 color = Colors.White64,
             )
             PrimaryButton(
