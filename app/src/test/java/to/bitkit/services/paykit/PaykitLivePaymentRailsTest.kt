@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.DecodingException
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
+import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.RequestId
@@ -42,6 +43,7 @@ import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.KInvocationOnMock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -60,6 +62,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
+import to.bitkit.ext.toHex
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
@@ -238,10 +241,13 @@ class PaykitLivePaymentRailsTest {
         val sut = rails(mock(), activity = activity)
 
         sut.keepComment(invoice(description = "Coffee"), "Thanks")
+        sut.labelled("010203", emptyList()) {}
         verifyBlocking(activity, never()) { savePendingLightningMessage(any(), any()) }
 
         sut.keepComment(invoice(description = ""), "Thanks")
-        verifyBlocking(activity) { savePendingLightningMessage("010203", "Thanks") }
+        sut.labelled("010203", emptyList()) {
+            verifyBlocking(activity) { savePendingLightningMessage("010203", "Thanks") }
+        }
     }
 
     private fun invoice(description: String) = LightningInvoice(
@@ -263,6 +269,7 @@ class PaykitLivePaymentRailsTest {
             val metadata = mock<PreActivityMetadataRepo>()
             val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(HASH to "Thanks"))
             val tags = listOf("coffee")
+            val invoice = invoice(description = "")
 
             sut.labelled(HASH, tags) {
                 verifyBlocking(metadata) {
@@ -288,10 +295,51 @@ class PaykitLivePaymentRailsTest {
             verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
             verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
 
-            assertFailsWith<PaykitRailNotSent> { sut.labelled(HASH, tags) { throw PaykitRailNotSent("refused") } }
-            verifyBlocking(metadata) { deletePreActivityMetadata(HASH) }
-            verifyBlocking(activity) { clearPendingLightningMessage(HASH) }
+            sut.keepComment(invoice, "Thanks")
+            val hash = invoice.paymentHash.toHex()
+            assertFailsWith<PaykitRailNotSent> { sut.labelled(hash, tags) { throw PaykitRailNotSent("refused") } }
+            verifyBlocking(metadata) { deletePreActivityMetadata(hash) }
+            verifyBlocking(activity) { clearPendingLightningMessage(hash) }
         }
+    }
+
+    @Test
+    fun `a refused retry leaves the tags and the comment of the payment still pending`() = runTest {
+        WalletScope.pushTestOverride("wallet0").use {
+            val invoice = invoice(description = "")
+            val hash = invoice.paymentHash.toHex()
+            val activity = mock<ActivityRepo>()
+            val metadata = mock<PreActivityMetadataRepo>()
+            val earlier = mock<PreActivityMetadata>()
+            whenever(metadata.getPreActivityMetadata(hash)).thenReturn(Result.success(earlier))
+            val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(hash to "Rent"))
+
+            sut.keepComment(invoice, "Food")
+            assertFailsWith<PaykitRailNotSent> {
+                sut.labelled(hash, listOf("food")) { throw PaykitRailNotSent("already paid") }
+            }
+
+            verifyBlocking(metadata) { addPreActivityMetadata(earlier) }
+            verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+            val comments = argumentCaptor<String>()
+            verifyBlocking(activity, times(2)) { savePendingLightningMessage(eq(hash), comments.capture()) }
+            assertEquals(listOf("Food", "Rent"), comments.allValues)
+            verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+        }
+    }
+
+    @Test
+    fun `a refused retry without tags or a comment leaves those of the payment still pending`() = runTest {
+        val activity = mock<ActivityRepo>()
+        val metadata = mock<PreActivityMetadataRepo>()
+        val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(HASH to "Rent"))
+
+        assertFailsWith<PaykitRailNotSent> {
+            sut.labelled(HASH, emptyList()) { throw PaykitRailNotSent("already paid") }
+        }
+
+        verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+        verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
     }
 
     private val savings = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, ADDRESS, 1_000uL, startedAtMs = 0L)

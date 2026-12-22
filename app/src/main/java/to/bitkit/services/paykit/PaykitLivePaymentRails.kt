@@ -170,6 +170,9 @@ class PaykitLivePaymentRails @Inject constructor(
     // What each LNURL-pay endpoint asked since launch takes, so an amount it refused isn't tried on it again.
     private val lnurlLimits = ConcurrentHashMap<String, PaykitLnurlLimits>()
 
+    // The comment sent for each LNURL invoice, by payment hash, until the invoice is paid.
+    private val sentComments = ConcurrentHashMap<String, String>()
+
     private val spending by lazy {
         PaykitSpendingOnchain(
             sparkRepo = sparkRepo.get(),
@@ -277,11 +280,11 @@ class PaykitLivePaymentRails @Inject constructor(
         return invoice.bolt11
     }
 
-    /** Shows [comment] on the payment of [invoice] once the wallet records it, unless the invoice says something. */
+    /** Shows [comment] on the payment of [invoice] once it is sent, unless the invoice says something. */
     @VisibleForTesting
-    internal suspend fun keepComment(invoice: LightningInvoice, comment: String) {
+    internal fun keepComment(invoice: LightningInvoice, comment: String) {
         if (!invoice.description.isNullOrEmpty()) return
-        activityRepo.get().savePendingLightningMessage(invoice.paymentHash.toHex(), comment)
+        sentComments[invoice.paymentHash.toHex()] = comment
     }
 
     override suspend fun payLightning(
@@ -314,13 +317,19 @@ class PaykitLivePaymentRails @Inject constructor(
     }
 
     /**
-     * Sets [tags] before [send], as the wallet can record the payment at any moment, and takes them and the comment
-     * back when nothing went out.
+     * Sets [tags] and the comment before [send], as the wallet can record the payment at any moment. When nothing went
+     * out, what an earlier payment of the invoice had is put back.
      */
     @VisibleForTesting
     internal suspend fun labelled(paymentHash: String, tags: List<String>, send: suspend () -> Unit) {
+        val metadata = preActivityMetadataRepo.get()
+        val activity = activityRepo.get()
+        val comment = sentComments.remove(paymentHash)
+        val earlierComment = cacheStore.data.first().pendingLightningMessages[paymentHash]
+        val earlierTags = if (tags.isEmpty()) null else metadata.getPreActivityMetadata(paymentHash).getOrNull()
+        if (comment != null) activity.savePendingLightningMessage(paymentHash, comment)
         if (tags.isNotEmpty()) {
-            preActivityMetadataRepo.get().savePreActivityMetadata(
+            metadata.savePreActivityMetadata(
                 id = paymentHash,
                 paymentHash = paymentHash,
                 address = "",
@@ -331,8 +340,16 @@ class PaykitLivePaymentRails @Inject constructor(
         try {
             send()
         } catch (error: PaykitRailNotSent) {
-            if (tags.isNotEmpty()) preActivityMetadataRepo.get().deletePreActivityMetadata(paymentHash)
-            activityRepo.get().clearPendingLightningMessage(paymentHash)
+            when {
+                tags.isEmpty() -> Unit
+                earlierTags != null -> metadata.addPreActivityMetadata(earlierTags)
+                else -> metadata.deletePreActivityMetadata(paymentHash)
+            }
+            when {
+                comment == null -> Unit
+                earlierComment != null -> activity.savePendingLightningMessage(paymentHash, earlierComment)
+                else -> activity.clearPendingLightningMessage(paymentHash)
+            }
             throw error
         }
         runSuspendCatching {
