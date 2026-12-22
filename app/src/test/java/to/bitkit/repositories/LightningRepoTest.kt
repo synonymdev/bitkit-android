@@ -3967,6 +3967,7 @@ class LightningRepoTest : BaseUnitTest() {
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
+            connectionRecovery = connectionRecoveryFixture(settingsStore),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,

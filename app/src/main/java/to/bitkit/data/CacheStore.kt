@@ -323,12 +323,17 @@ class CacheStore internal constructor(
 
     /**
      * After a restore, keeps [paymentHashes], Spark's pending and paid sends from its synced list, once, with their
-     * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap.
+     * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap. Keeps
+     * nothing unless [isWalletCurrent], so the list of a wiped wallet never ends the next one's wait for its own.
      */
-    suspend fun seedSparkSendHashes(paymentHashes: List<String>, expiries: Map<String, Long> = emptyMap()) {
+    suspend fun seedSparkSendHashes(
+        paymentHashes: List<String>,
+        expiries: Map<String, Long>,
+        isWalletCurrent: () -> Boolean,
+    ) {
         if (store.data.first().sparkHistoryUnseededSince == null) return
         store.updateData { data ->
-            if (data.sparkHistoryUnseededSince == null) return@updateData data
+            if (data.sparkHistoryUnseededSince == null || !isWalletCurrent()) return@updateData data
             val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.sparkSendHashes.toSet()
             // A kept hash without an expiry gets its invoice's, so the cap can't drop it while valid; a set one stays.
             val listedExpiries = expiries.mapKeys { it.key.lowercase() }

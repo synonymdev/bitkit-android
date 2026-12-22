@@ -52,6 +52,7 @@ import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.test.UsdtSpendingFixtures.PAYMENT_ID
 import to.bitkit.test.UsdtSpendingFixtures.QUOTE_ID
 import to.bitkit.test.UsdtSpendingFixtures.RECIPIENT
+import to.bitkit.test.connectionRecoveryFixture
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -94,6 +95,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),
+        connectionRecovery = connectionRecoveryFixture(settingsStore),
     )
 
     @Before
