@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.test.BaseUnitTest
 import java.security.MessageDigest
 import kotlin.test.assertEquals
@@ -141,6 +142,24 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         )
 
         assertTrue(backup.restored("regtest", binding, "wallet0", 0).isSparkFunding, "a restored funding lost its flag")
+    }
+
+    @Test
+    fun `the Paykit payment a send is survives a backup, also one from iOS`() {
+        val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt)
+            .copy(requestId = null, payerIdentity = null)
+        val ordinary = wire.restored("regtest", binding, "wallet0", 0)
+        assertNull(ordinary.paykitAttemptId)
+
+        val backup = ActiveOnchainAttemptBackup.from(ordinary.copy(paykitAttemptId = "attempt"), "regtest", binding)
+        assertNull(backup.requestId, "3.2 refuses a request without its payer")
+        val saved = json.decodeFromString<ActiveOnchainAttemptBackup>(json.encodeToString(backup))
+        assertEquals("attempt", saved.restored("regtest", binding, "wallet0", 0).paykitAttemptId)
+
+        val restored = wire.copy(requestId = PaykitPaymentRequestId("attempt", "paykit-v0.2"))
+            .restored("regtest", binding, "wallet0", 0)
+        assertEquals("attempt", restored.paykitAttemptId)
+        assertNull(restored.requestId)
     }
 
     @Test

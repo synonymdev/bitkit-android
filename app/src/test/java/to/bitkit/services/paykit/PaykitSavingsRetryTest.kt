@@ -58,7 +58,6 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         )
         requests = mock()
         whenever(requests.journal).thenReturn(journal)
-        whenever(rails.savingsAttemptId(any())).thenReturn(ATTEMPT)
         whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
         whenever(requests.review(any())).thenAnswer {
             val request = it.getArgument<PaykitIncomingRequest>(0)
@@ -131,8 +130,8 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         whenever { requests.incomingRequests() }.thenReturn(emptyList())
         assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(send(OnchainSendEvidence.Rejected)) }
 
-        whenever(rails.savingsAttemptId(any())).thenReturn("unknown")
-        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(send(OnchainSendEvidence.Rejected)) }
+        val unknown = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "unknown")
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(unknown) }
     }
 
     @Test
@@ -159,11 +158,11 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     @Test
     fun `a payment to a contact without a request may go out again`() = test {
         journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
-        whenever(rails.savingsAttemptId(any())).thenReturn("contact")
+        val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
         whenever { requests.incomingRequests() }.thenReturn(emptyList())
 
-        assertTrue(sut.isOffered(send(OnchainSendEvidence.Rejected)))
-        sut.submissionCheck(send(OnchainSendEvidence.Rejected)).invoke()
+        assertTrue(sut.isOffered(send))
+        sut.submissionCheck(send).invoke()
     }
 
     @Test
@@ -177,12 +176,12 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
 
     @Test
     fun `an ordinary send is none of Paykit's`() = test {
-        whenever(rails.savingsAttemptId(any())).thenReturn(null)
+        val ordinary = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = null)
 
-        assertFalse(sut.isPaykitSend(send(OnchainSendEvidence.Rejected)))
-        sut.authorize(send(OnchainSendEvidence.Rejected))
-        sut.submissionCheck(send(OnchainSendEvidence.Rejected)).invoke()
-        sut.noteReleased(send(OnchainSendEvidence.Rejected))
+        assertFalse(sut.isPaykitSend(ordinary))
+        sut.authorize(ordinary)
+        sut.submissionCheck(ordinary).invoke()
+        sut.noteReleased(ordinary)
 
         verify(rails, never()).noteSavingsRetried(any(), any())
         verify(rails, never()).noteSavingsReleased(any(), anyOrNull(), any())
@@ -227,5 +226,6 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         txid = txids.last(),
         originalInputs = listOf(OnchainSendInput("ee".repeat(32), 0u)),
         candidateTxids = txids,
+        paykitAttemptId = ATTEMPT,
     )
 }

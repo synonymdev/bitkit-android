@@ -195,9 +195,6 @@ class PaykitLivePaymentRails @Inject constructor(
     /** What is kept of an on-chain attempt's send, null for others and for one that can't be read. */
     fun onchainRecord(attemptId: String): PaykitRailOnchainSend? = spending.record(attemptId)
 
-    /** The Paykit payment that the savings send [attempt] is; null for any other send. */
-    fun savingsAttemptId(attempt: OnchainSendAttempt): String? = spending.savingsAttemptId(attempt.candidateTxids)
-
     /** Keeps every transaction of a savings send before it goes out again, or throws and it must not. */
     fun noteSavingsRetried(attemptId: String, txids: List<String>) = spending.noteRetried(attemptId, txids)
 
@@ -529,6 +526,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 spending.noteSavingsBroadcast(attemptId, txid)
                 onTxid(txid)
             },
+            paykitAttemptId = attemptId,
         ).getOrElse {
             // The send may have been dispatched: its candidate is kept, so a later look-up tells whether it paid.
             if (it is OnchainSendPendingError && broadcast == null) {

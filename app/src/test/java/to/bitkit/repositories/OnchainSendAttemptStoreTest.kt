@@ -107,6 +107,23 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send keeps which Paykit payment it is`() = test {
+        var saved: String? = null
+        val keychain = mock<Keychain>()
+        whenever(keychain.loadString(key, 0)).thenAnswer { saved }
+        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        store.admit(
+            walletId = "wallet-1", requestId = null, orderId = null, address = "bcrt1qrecipient",
+            amountSats = 1000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL, isTransfer = false,
+            channelId = null, tags = emptyList(), beforeSendAttempt = {}, paykitAttemptId = "attempt",
+        )
+
+        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        assertEquals("attempt", reopened.current()?.paykitAttemptId)
+    }
+
+    @Test
     fun `an interrupted v0_1 request send is released on upgrade`() = test {
         var saved: String? = null
         val keychain = mock<Keychain>()

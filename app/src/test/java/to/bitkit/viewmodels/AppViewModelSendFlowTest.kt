@@ -4864,6 +4864,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
             anyOrNull(), any(), any(), any(), any(), anyOrNull(),
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any(),
+            paykitAttemptId = anyOrNull(),
         )
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
     }
@@ -10590,6 +10591,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -11183,6 +11185,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { invocation ->
             runSuspendCatching {
@@ -11230,6 +11233,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -11266,6 +11270,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -11300,6 +11305,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { invocation ->
             kotlin.check(invocation.getArgument<String>(0) == address)
@@ -12063,6 +12069,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).thenReturn(Result.success(OnchainSendOutcome.Accepted("ab".repeat(32))))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -12206,6 +12213,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).thenReturn(Result.failure(AppError("Stopped before sending")))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)

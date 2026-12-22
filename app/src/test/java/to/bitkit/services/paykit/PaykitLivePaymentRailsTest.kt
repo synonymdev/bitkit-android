@@ -69,6 +69,7 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
@@ -471,6 +472,24 @@ class PaykitLivePaymentRailsTest {
             }
             assertFalse(retry.isOffered(refused), "an ended payment never goes out again")
         }
+    }
+
+    @Test
+    fun `a savings payment restored without its request never goes out again, but can be canceled`() = runTest {
+        val sut = rails(mock(), store = sendsStore())
+        val requests = mock<PaykitWalletRequests>()
+        val journalFile = File.createTempFile("journal", ".json").apply { delete() }
+        val journal = PaykitJsonFile(journalFile, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() }
+        whenever(requests.journal).thenReturn(PaykitMethodJournal(journal))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val retry = PaykitSavingsRetry(requests, sut, mock(), Clock.System)
+        val restored = attempt(TXID, listOf(TXID), OnchainSendEvidence.Rejected).copy(restoredFromBackup = true)
+
+        assertTrue(retry.isPaykitSend(restored))
+        assertFalse(retry.isOffered(restored))
+        assertFailsWith<OnchainSendBlockedError> { retry.authorize(restored) }
+        assertFailsWith<OnchainSendBlockedError> { retry.submissionCheck(restored) }
+        retry.noteReleased(restored.copy(releaseApproved = true, releaseTxid = REPLACEMENT))
     }
 
     @Test
@@ -1071,6 +1090,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).doSuspendableAnswer {
             it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
@@ -1104,6 +1124,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).doSuspendableAnswer {
             prepared.complete(Unit)
@@ -1250,6 +1271,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).doSuspendableAnswer(answer)
     }
@@ -1268,6 +1290,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).thenReturn(result)
     }
@@ -1287,6 +1310,7 @@ class PaykitLivePaymentRailsTest {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = eq(ATTEMPT),
         )
     }
 
@@ -1309,6 +1333,7 @@ class PaykitLivePaymentRailsTest {
         evidence = evidence,
         txid = txid,
         candidateTxids = candidates,
+        paykitAttemptId = ATTEMPT,
     )
 
     private fun bolt11Payment(status: PaymentStatus) = PaymentDetails(

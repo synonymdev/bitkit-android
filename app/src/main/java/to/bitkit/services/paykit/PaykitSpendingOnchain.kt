@@ -440,20 +440,18 @@ class PaykitSpendingOnchain(
             .onFailure { Logger.warn("Failed to save Paykit savings send '$attemptId'", it, context = TAG) }
     }
 
-    /** The attempt whose savings send is the wallet's send of one of [txids]; null for any other send. */
-    fun savingsAttemptId(txids: Collection<String>): String? = runCatching { sends.savingsAttemptId(txids) }
-        .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
-        .getOrNull()
-
     /** Saves every transaction of a savings send before it goes out again, or throws and it must not. */
     fun noteRetried(attemptId: String, txids: List<String>) {
         val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
         persist(attemptId, send.copy(retriedTxids = txids))
     }
 
-    /** Saves that a savings send's [inputs] go back to the wallet by [releaseTxid], or throws and they stay held. */
+    /**
+     * Saves that a savings send's [inputs] go back to the wallet by [releaseTxid], or throws and they stay held. After
+     * a restore the wallet's own send is all there is, so there is nothing to save then.
+     */
     fun noteReleased(attemptId: String, releaseTxid: String?, inputs: List<OnchainSendInput>) {
-        val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
+        val send = sends.send(attemptId) ?: return
         val releasedInputs = inputs.map { it.copy(txid = it.txid.lowercase()) }
         persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid, releasedInputs = releasedInputs))
     }
@@ -513,14 +511,6 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
     private val lock = Any()
 
     fun send(attemptId: String): PaykitRailOnchainSend? = synchronized(lock) { file.load()[attemptId] }
-
-    /** The attempt whose savings send went out, or may have, as one of [txids]. */
-    fun savingsAttemptId(txids: Collection<String>): String? = synchronized(lock) {
-        file.load().entries.firstOrNull { (_, send) ->
-            send.route == PaykitRailOnchainSend.Route.SAVINGS &&
-                txids.any { it.equals(send.candidateTxid, ignoreCase = true) }
-        }?.key
-    }
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }
