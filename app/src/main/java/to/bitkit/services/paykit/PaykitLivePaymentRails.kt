@@ -167,9 +167,6 @@ class PaykitLivePaymentRails @Inject constructor(
         }
     }
 
-    // What each LNURL-pay endpoint asked since launch takes, so an amount it refused isn't tried on it again.
-    private val lnurlLimits = ConcurrentHashMap<String, PaykitLnurlLimits>()
-
     // The comment sent for each LNURL invoice, by payment hash, until the invoice is paid.
     private val sentComments = ConcurrentHashMap<String, String>()
 
@@ -255,15 +252,11 @@ class PaykitLivePaymentRails @Inject constructor(
         }
     }
 
-    override fun lnurlRefusal(lnurl: String, amountMsats: ULong): PaykitPaymentFailure? =
-        lnurlLimits[lnurl]?.refusal(amountMsats)
-
     override suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String?): String {
         val scan = runSuspendCatching { coreService.get().decode(lnurl) }
             .getOrElse { if (it is DecodingException.InvalidFormat) null else throw it }
         val data = (scan as? Scanner.LnurlPay)?.data
         val limits = PaykitLnurlLimits(minMsats = data?.minSendable ?: 0uL, maxMsats = data?.maxSendable ?: 0uL)
-        lnurlLimits[lnurl] = limits
         val refusal = limits.refusal(amountMsats)
         if (data == null || refusal != null) {
             throw PaykitRailNotSent(

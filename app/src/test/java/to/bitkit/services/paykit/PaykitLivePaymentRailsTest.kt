@@ -154,23 +154,20 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `an lnurl whose limits don't take the amount is asked for no invoice and known from then on`() = runTest {
+    fun `an lnurl whose limits don't take the amount is asked for no invoice`() = runTest {
         val repo = mock<LightningRepo>()
         val core = mock<CoreService>()
         whenever(core.decode("lnurl1pay")).thenReturn(Scanner.LnurlPay(lnurl(5_000uL, 2_000_000uL)))
         val rails = rails(repo, core = core)
-        assertNull(rails.lnurlRefusal("lnurl1pay", 1_000uL))
 
         val refused = assertFailsWith<PaykitRailNotSent> { rails.invoice("lnurl1pay", 1_000uL) }
 
         assertEquals(PaykitPaymentFailure.BELOW_MINIMUM to 5uL, refused.failure to refused.minimumSats)
-        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, rails.lnurlRefusal("lnurl1pay", 1_000uL))
-        assertNull(rails.lnurlRefusal("lnurl1pay", 5_000uL))
         verify(repo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
     }
 
     @Test
-    fun `an endpoint that is no lnurl to pay is known from then on, one that couldn't be asked isn't`() = runTest {
+    fun `an endpoint that is no lnurl to pay is unusable, one that couldn't be asked isn't`() = runTest {
         val core = mock<CoreService>()
         whenever(core.decode("broken")).thenAnswer { throw DecodingException.InvalidFormat() }
         whenever(core.decode("offline")).thenAnswer { throw DecodingException.RequestFailed() }
@@ -180,8 +177,6 @@ class PaykitLivePaymentRailsTest {
         assertFailsWith<DecodingException.RequestFailed> { rails.invoice("offline", 1_000uL) }
 
         assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, broken.failure)
-        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, rails.lnurlRefusal("broken", 1_000uL))
-        assertNull(rails.lnurlRefusal("offline", 1_000uL))
     }
 
     @Test

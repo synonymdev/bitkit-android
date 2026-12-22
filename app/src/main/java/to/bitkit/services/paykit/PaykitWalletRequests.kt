@@ -83,6 +83,7 @@ class PaykitWalletRequests internal constructor(
     private val usdtAddress: suspend () -> String,
     private val orderPayments: PaykitOrderPayments,
     private val receipts: PaykitReceipts,
+    private val rails: () -> PaykitPaymentRails,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
@@ -181,6 +182,7 @@ class PaykitWalletRequests internal constructor(
             paymentsVersion = { activityRepo.get().activitiesChanged.value },
         ),
         receipts = receipts,
+        rails = { rails.get() },
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
     )
@@ -376,9 +378,22 @@ class PaykitWalletRequests internal constructor(
         isShown: () -> Boolean,
     ): PaykitPayment = paying(id, plan) { wallet ->
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
-        payReviewed(plan.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
+        val invoiced = invoiced(plan, destination)
+        payReviewed(invoiced.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
             wallet.payRequest(id, destination.paymentOptions)
         }
+    }
+
+    // The invoice of an LNURL is asked for before Paykit is told to pay: the wallet does nothing else until the payment
+    // method returns, so a cancel that arrives while a server is slow would go unread.
+    private suspend fun invoiced(plan: PaykitPaymentPlan, destination: PaykitDestination): PaykitPaymentPlan {
+        if (destination.endpoint != PaykitBitcoin.LIGHTNING_LNURL) return plan
+        val msats = PaykitBitcoin.msats(destination.amount) ?: return plan
+        val invoice = runSuspendCatching { rails().invoice(destination.payload, msats, plan.comment) }.getOrElse {
+            Logger.warn("Failed to get the invoice of an LNURL", it, context = TAG)
+            throw it as? PaykitRailNotSent ?: PaykitRailNotSent("invoice unavailable", PaykitPaymentFailure.of(it))
+        }
+        return plan.copy(lnurlInvoice = invoice)
     }
 
     private suspend fun paying(
@@ -444,7 +459,8 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openContactWallet()
-        payReviewed(plan.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), wallet, isShown) {
+        val invoiced = invoiced(plan, destination)
+        payReviewed(invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), wallet, isShown) {
             wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
         }
     }

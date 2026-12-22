@@ -63,6 +63,7 @@ import org.mockito.kotlin.check
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
@@ -104,6 +105,7 @@ class PaykitWalletRequestsTest {
     private val reviewed = destination(PaykitBitcoin.amount(5uL))
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
+    private val rails = mock<PaykitPaymentRails>()
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
@@ -160,6 +162,7 @@ class PaykitWalletRequestsTest {
         usdtAddress = { "0xabc" },
         orderPayments = orderPayments,
         receipts = receipts,
+        rails = { rails },
         ioDispatcher = ioDispatcher,
         clock = clock,
         canPayWithoutRequest = canPayWithoutRequest,
@@ -260,6 +263,54 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitIncomingRequest.key(id), staged?.key)
             assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED.takeIf { isEnded }, staged?.refusal, "$index")
         }
+    }
+
+    @Test
+    fun `the invoice of an lnurl is asked for before Paykit pays`() = runTest {
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL, comment = "Thanks")
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(rails.invoice("lnurl1pay", 5_000uL, "Thanks")).thenReturn("lnbcrt1")
+        val invoices = mutableListOf<String?>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            invoices += stage.current?.lnurlInvoice
+            throw WalletException.OutcomeUnknown(failure("timeout"))
+        }
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            invoices += stage.current?.lnurlInvoice
+            throw WalletException.OutcomeUnknown(failure("timeout"))
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+
+        sut.pay(id, plan, lnurl) { true }
+        inOrder(rails, wallet) {
+            verify(rails).invoice(any(), any(), any())
+            verify(wallet).payRequest(any(), any())
+        }
+        sut.payContact(PAYER, plan, lnurl) { true }
+
+        assertEquals(listOf<String?>("lnbcrt1", "lnbcrt1"), invoices)
+    }
+
+    @Test
+    fun `an lnurl that gives no invoice leaves Paykit unasked and says why`() = runTest {
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val tooLow = PaykitRailNotSent("too low", PaykitPaymentFailure.BELOW_MINIMUM, minimumSats = 9uL)
+        val errors = listOf(tooLow, IllegalStateException("offline"))
+        var call = 0
+        whenever(rails.invoice(any(), any(), anyOrNull())).thenAnswer { throw errors[call++] }
+
+        val refused = assertFailsWith<PaykitRailNotSent> {
+            sut.pay(RequestId(PAYER_BYTES, HASH), plan, lnurl) { true }
+        }
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM to 9uL, refused.failure to refused.minimumSats)
+        val unanswered = assertFailsWith<PaykitRailNotSent> {
+            sut.pay(RequestId(PAYER_BYTES, HASH), plan, lnurl) { true }
+        }
+        assertNull(unanswered.failure)
+        verify(wallet, never()).payRequest(any(), any())
+        assertTrue(sut.paying.value.isEmpty())
     }
 
     @Test

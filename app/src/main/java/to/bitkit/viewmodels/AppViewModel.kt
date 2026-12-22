@@ -230,6 +230,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -3148,6 +3149,7 @@ class AppViewModel @Inject constructor(
             .onSuccess { showContactPayment(it, previewed, state, session) }
             .onFailure {
                 Logger.error("Failed to pay a contact", it, context = TAG)
+                if (it is PaykitRailNotSent) return showUnpreparedContactPayment(it, session)
                 if (session == sendSession) {
                     isContactPaymentUnderWay = false
                     toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it), isRequest), isRequest)
@@ -3336,6 +3338,23 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
     }
 
+    private suspend fun showUnpreparedContactPayment(error: PaykitRailNotSent, session: Long) {
+        val minimum = error.minimumSats?.let { formatMoneyValue(it) }
+        val details = PaykitPaymentFailure.details(error.failure, context, minimumAmount = minimum)
+        if (session == sendSession) {
+            isContactPaymentUnderWay = false
+            setSendEffect(SendEffect.NavigateToError(details))
+            return
+        }
+        // Paykit was never told to pay, so nothing else says how a payment of a closed sheet ended.
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__payment_request),
+            description = details.message,
+            testTag = "PaymentRequestFailedToast",
+        )
+    }
+
     private fun PaykitPayResult.refusal(payment: ContactPaymentContext): PaykitRefusal? = when (this) {
         is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> null
         is PaykitPayResult.Refused -> PaykitRefusal.of(code, isRequest = payment.request != null)
@@ -3484,8 +3503,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun contactPaymentFailure(attempt: PaykitMethodAttempt?): SendFailureDetails =
-        PaykitPaymentFailure.details(attempt, context, formatMoneyValue::invoke)
+    private fun contactPaymentFailure(attempt: PaykitMethodAttempt?): SendFailureDetails =
+        PaykitPaymentFailure.details(attempt?.failure, context, paymentRequest = attempt?.bolt11)
 
     /** Sends the reviewed [quote] to the payee; returns once the transfer is out and throws when nothing went out. */
     suspend fun sendPaykitUsdt(quote: UsdtQuote) {

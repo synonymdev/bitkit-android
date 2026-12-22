@@ -212,6 +212,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
@@ -14455,10 +14456,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
         val onchain = onchainDestination(2_000u)
         openRequest(incomingRequest(), lightningDestination(bolt11), onchain)
-        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING)
-            .copy(failure = PaykitPaymentFailure.BELOW_MINIMUM, minimumSats = 5_000u)
-        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
-        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+        val refusal = PaykitRailNotSent("too low", PaykitPaymentFailure.BELOW_MINIMUM, minimumSats = 5_000u)
+        whenever { payReviewedRequest() }.doSuspendableAnswer { throw refusal }
         whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("At least {amount}")
         whenever { formatMoneyValue(5_000u) }.thenReturn("5 000")
 

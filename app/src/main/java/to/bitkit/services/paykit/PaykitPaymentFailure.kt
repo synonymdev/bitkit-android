@@ -75,35 +75,29 @@ enum class PaykitPaymentFailure(
             else -> BALANCE_TOO_LOW.takeIf { error.asNodeException() is NodeException.InsufficientFunds }
         }
 
-        /** What the payment error screen shows for [attempt], which ended unpaid. */
-        suspend fun details(
-            attempt: PaykitMethodAttempt?,
+        /** What the payment error screen shows for a payment, of the invoice [paymentRequest] if any, not made. */
+        fun details(
+            failure: PaykitPaymentFailure?,
             context: Context,
-            formatSats: suspend (ULong) -> String,
-        ): SendFailureDetails {
-            val failure = attempt?.failure
-            val paymentRequest = attempt?.bolt11
-            return failure?.nodeReason?.toSendFailureDetails(context, paymentRequest) ?: SendFailureDetails(
-                message = message(attempt, context, formatSats),
+            paymentRequest: String? = null,
+            minimumAmount: String? = null,
+        ): SendFailureDetails = failure?.nodeReason?.toSendFailureDetails(context, paymentRequest)
+            ?: SendFailureDetails(
+                message = message(failure, context, minimumAmount),
                 failureType = failure?.name ?: "Unknown",
                 resetRoutingCachesOnRetry = false,
                 paymentRequest = paymentRequest,
             )
-        }
 
         /**
-         * Why [attempt] ended unpaid, or only that it did when there is no more to say. [formatSats] shows an amount in
-         * the unit the user picked.
+         * Why a payment wasn't made, or only that it wasn't when there is no more to say. [minimumAmount] is the least
+         * the endpoint takes, as it is shown.
          */
-        suspend fun message(
-            attempt: PaykitMethodAttempt?,
-            context: Context,
-            formatSats: suspend (ULong) -> String,
-        ): String {
-            val failure = attempt?.failure ?: return context.getString(R.string.wallet__payment_request_failed)
+        fun message(failure: PaykitPaymentFailure?, context: Context, minimumAmount: String? = null): String {
+            failure ?: return context.getString(R.string.wallet__payment_request_failed)
             val text = failure.description?.let { context.getString(it) }
                 ?: return failure.nodeReason.toUserMessage(context)
-            return attempt.minimumSats?.let { text.replace("{amount}", formatSats(it)) } ?: text
+            return minimumAmount?.let { text.replace("{amount}", it) } ?: text
         }
     }
 }
