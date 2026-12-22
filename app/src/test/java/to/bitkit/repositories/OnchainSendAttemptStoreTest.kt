@@ -63,6 +63,23 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `release must spend an original coin and outbid every candidate`() {
+        val txid = "ab".repeat(32)
+        val inputs = listOf(OnchainSendInput("11".repeat(32), 0u))
+        val attempt = OnchainSendAttempt(
+            walletId = "wallet0", attemptId = "attempt-1", requestId = null, orderId = null,
+            address = "bcrt1qrecipient", amountSats = 1_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL,
+            isTransfer = false, channelId = null, tags = emptyList(), originalInputs = inputs,
+            candidateTxids = listOf(txid), candidateMiningFees = mapOf(txid to 300uL),
+        )
+        fun receipt(spent: List<OnchainSendInput>, fee: ULong) =
+            OnchainPreparedReceipt("77".repeat(32), spent, "bcrt1qrelease", 500uL, miningFeeSats = fee)
+        assertTrue(releaseOutbids(receipt(inputs, 301uL), attempt))
+        assertFalse(releaseOutbids(receipt(inputs, 300uL), attempt))
+        assertFalse(releaseOutbids(receipt(listOf(OnchainSendInput("99".repeat(32), 7u)), 301uL), attempt))
+    }
+
+    @Test
     fun `prepared candidate fees survive disk reopen without promoting unknown outcomes`() = test {
         val file = temporaryFolder.newFile()
         val keychain = mock<Keychain>()
