@@ -1965,11 +1965,7 @@ class PubkyRepo @Inject constructor(
                                 context = TAG,
                             )
                         }
-                    deleteKeys(
-                        Keychain.Key.PAYKIT_SESSION,
-                        Keychain.Key.PUBKY_SECRET_KEY,
-                        Keychain.Key.SHARED_PUBKY_SOURCE,
-                    )
+                    deleteIdentityKeys()
                     clearAuthenticatedState()
                     notifyBackupStateChanged()
                     started
@@ -2050,7 +2046,10 @@ class PubkyRepo @Inject constructor(
 
     // region Sign out
 
-    /** Always ends on this phone: what the network doesn't take in time stays undone there. */
+    /**
+     * Ends on this phone whatever the network does: what it doesn't take in time stays undone there. Fails only when
+     * the key can't be deleted here: the identity then stays, and another call tries again.
+     */
     suspend fun signOut(): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
         identityChange { signOutAdmitted().getOrThrow() }
     }
@@ -2066,8 +2065,11 @@ class PubkyRepo @Inject constructor(
                         signOutRemotely(publicKey)
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
                     // Forgets a session the homeserver didn't revoke, too.
-                    runSuspendCatching { pubkyService.clearSessionAccess() }
-                        .onFailure { Logger.warn("Failed to forget Pubky session access", it, context = TAG) }
+                    val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
+                    if (forgotten.isFailure && !deleteIdentityKeys()) {
+                        clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
+                        forgotten.getOrThrow()
+                    }
                     clearLocalState(isPaykitWalletStopped = true)
                 }
             }
@@ -2291,8 +2293,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun clearLocalState(isPaykitWalletStopped: Boolean = false) = withContext(ioDispatcher) {
         tearingDown {
             if (!isPaykitWalletStopped) stopPaykitWallet()
-            // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
-            deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
+            deleteIdentityKeys()
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
                 .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
             clearAuthenticatedState()
@@ -2307,6 +2308,10 @@ class PubkyRepo @Inject constructor(
         moveSignIn(null, publishesKey = true)
         block()
     }
+
+    // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
+    private suspend fun deleteIdentityKeys(): Boolean =
+        deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
 
     private suspend fun deleteKeys(vararg keys: Keychain.Key): Boolean = keys.map { key ->
         runSuspendCatching { keychain.delete(key.name) }
