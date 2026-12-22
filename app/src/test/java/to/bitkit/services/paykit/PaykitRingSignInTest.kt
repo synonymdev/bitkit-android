@@ -360,6 +360,20 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving a sign-in whose app is installed keeps its session`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        sut.install(IDENTITY)
+
+        sut.cancel()
+        runCurrent()
+
+        assertTrue(relay.revoked.isEmpty())
+        assertNull(signInStore.state)
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }

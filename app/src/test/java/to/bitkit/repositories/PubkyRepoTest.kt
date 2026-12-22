@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.paykit.NativeWallet
 import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -103,6 +104,7 @@ import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -144,7 +146,8 @@ class PubkyRepoTest : BaseUnitTest() {
     private lateinit var sut: PubkyRepo
 
     private val pubkyService = mock<PubkyService>()
-    private val paykitWalletService = mock<PaykitWalletService>()
+    private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
+    private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val imageLoader = mock<ImageLoader>()
@@ -3290,6 +3293,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertNull(adoptedSource)
+        // One left open would sign the identity in again later.
+        verifyBlocking(ringSignIn) { cancel() }
     }
 
     @Test

@@ -327,13 +327,16 @@ class PaykitRingSignIn<W>(
         }
         val requestId = grantRequestId
         grantRequestId = null
+        // An app that is installed goes on writing with its session.
+        val unusedSession = state.sessionSecret
+            ?.takeIf { enrollmentStore.load()?.ringSessionOf(state.identity) != it }
         // Both ask a server, so nobody waits for them.
         scope.launch {
             requestId?.let { id ->
                 runSuspendCatching { relay.cancelGrant(id) }
                     .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
             }
-            state.sessionSecret?.let { revoke(it) }
+            unusedSession?.let { revoke(it) }
         }
     }
 
