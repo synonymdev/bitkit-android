@@ -14357,6 +14357,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request whose endpoint takes less says why and is paid the next way on a retry`() = test {
+        val bolt11 = "lnbcrt1refusedamount"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        val onchain = onchainDestination(2_000u)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchain)
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING)
+            .copy(failure = PaykitPaymentFailure.BELOW_MINIMUM, minimumSats = 5_000u)
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(failed, attempt))
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("At least {amount}")
+        whenever { formatMoneyValue(5_000u) }.thenReturn("5 000")
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            val effect = assertIs<SendEffect.NavigateToError>(expectMostRecentItem())
+            assertEquals("At least 5 000", effect.failure.message)
+        }
+
+        stubDestinations { listOf(onchain) }
+        sut.retryContactPayment()
+        advanceUntilIdle()
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        stubPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+
+        verifyBlocking(paykitRequests) { pay(any(), check { assertEquals(it.rail, onchain.rail) }, eq(onchain), any()) }
+    }
+
+    @Test
     fun `a request something may have paid already is pending, never not sent and never payable again`() = test {
         val bolt11 = "lnbcrt1maybepaid"
         stubLightningScan(bolt11, 2_000u)
@@ -14613,7 +14643,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             maximumFee = 20u,
             expiresAt = 0u,
         )
-        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Pending, null))
+        // One that something may have paid already is on its way too, never "not sent".
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
 
         sut.sendPaykitUsdt(quote)
 
@@ -14877,6 +14908,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         confirmCurrentPayment()
         verifyBlocking(paykitRequests) {
             payContact(any(), any(), eq(after.paying(PaykitBitcoin.amount(5_000u))), any())
+        }
+    }
+
+    @Test
+    fun `a contact's payment that failed keeps the entered amount and the tags for a retry`() = test {
+        val onchain = onchainDestination(1u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchain) })
+        enterContactAmount(5_000u)
+        sut.addTagToSelected("Lunch")
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        whenever { payReviewedContact() }
+            .thenReturn(PaykitPayment(failed, paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)))
+        confirmCurrentPayment()
+
+        sut.retryContactPayment()
+        advanceUntilIdle()
+
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        assertEquals(listOf("Lunch"), sut.sendUiState.value.selectedTags)
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+        assertEquals("txid", sut.successSendUiState.value.paymentHashOrTxId)
+        verifyBlocking(paykitRequests, times(2)) {
+            payContact(any(), any(), eq(onchain.paying(PaykitBitcoin.amount(5_000u))), any())
         }
     }
 

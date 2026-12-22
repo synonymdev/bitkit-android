@@ -3371,8 +3371,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun contactPaymentFailure(attempt: PaykitMethodAttempt?): SendFailureDetails =
-        PaykitPaymentFailure.details(attempt?.failure, context, attempt?.bolt11)
+    private suspend fun contactPaymentFailure(attempt: PaykitMethodAttempt?): SendFailureDetails =
+        PaykitPaymentFailure.details(attempt, context, formatMoneyValue::invoke)
 
     /** Sends the reviewed [quote] to the payee; returns once the transfer is out and throws when nothing went out. */
     suspend fun sendPaykitUsdt(quote: UsdtQuote) {

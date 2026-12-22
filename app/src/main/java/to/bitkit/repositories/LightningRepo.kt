@@ -3827,23 +3827,17 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
-     * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
-     * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
-     * Says nothing about funds: [canSend] does.
+     * Whether a payment can reach [nodeId] without route hints. While the node has no ready channel, Spark pays, and
+     * it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph lets the node
+     * route to it. A node without a channel syncs no graph, so its graph says nothing about the payee, and neither does
+     * a node that isn't running. Says nothing about funds: [canSend] does.
      */
-    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
+    fun canRouteWithoutHints(nodeId: String): Boolean {
         val state = _lightningState.value
-        val canNodeSend = state.nodeLifecycleState.isRunning() && state.channels.any { it.isChannelReady }
-        if (!canNodeSend && sparkRepo.state.value.isUsable) return true
-        return hasPublicChannels(nodeId).getOrDefault(false)
+        if (!state.nodeLifecycleState.isRunning()) return true
+        if (state.channels.none { it.isChannelReady } && sparkRepo.state.value.isUsable) return true
+        return runCatching { lightningService.hasPublicChannels(nodeId) }.getOrDefault(false)
     }
-
-    /** Whether [nodeId] has a channel in the synced network graph, so a payment can route to it without hints. */
-    suspend fun hasPublicChannels(nodeId: String): Result<Boolean> =
-        executeWhenNodeRunning("hasPublicChannels") {
-            runCatching { lightningService.hasPublicChannels(nodeId) }
-        }
 
     // region debug
     fun getNetworkGraphInfo() = lightningService.getNetworkGraphInfo()

@@ -29,6 +29,12 @@ enum class PaykitPaymentFailure(
     REQUEST_EXPIRED(R.string.wallet__payment_request_expired),
     REQUEST_UNAVAILABLE(R.string.wallet__payment_request_unavailable),
     INVOICE_EXPIRED(R.string.other__scan__error__expired),
+    INVOICE_MISMATCH(R.string.wallet__payment_request_mismatch),
+
+    /** The endpoint holds nothing this wallet can pay, whatever the amount. */
+    ENDPOINT_UNUSABLE(R.string.wallet__send_paykit_no_route__description),
+    BELOW_MINIMUM(R.string.wallet__lnurl_pay__error_min__description),
+    ABOVE_MAXIMUM(R.string.wallet__lnurl_pay__error_max__description),
     RESTORED_INVOICE(R.string.wallet__payment_restored_invoice),
     BALANCE_TOO_LOW(R.string.wallet__send_amount_exceeded__description),
     FEE_CHANGED(R.string.wallet__send_fee_changed_not_sent),
@@ -69,16 +75,35 @@ enum class PaykitPaymentFailure(
             else -> BALANCE_TOO_LOW.takeIf { error.asNodeException() is NodeException.InsufficientFunds }
         }
 
-        /** What the payment error screen shows; without a [failure] only that the payment didn't go through. */
-        fun details(failure: PaykitPaymentFailure?, context: Context, paymentRequest: String?): SendFailureDetails =
-            failure?.nodeReason?.toSendFailureDetails(context, paymentRequest) ?: SendFailureDetails(
-                message = failure?.message(context) ?: context.getString(R.string.wallet__payment_request_failed),
+        /** What the payment error screen shows for [attempt], which ended unpaid. */
+        suspend fun details(
+            attempt: PaykitMethodAttempt?,
+            context: Context,
+            formatSats: suspend (ULong) -> String,
+        ): SendFailureDetails {
+            val failure = attempt?.failure
+            val paymentRequest = attempt?.bolt11
+            return failure?.nodeReason?.toSendFailureDetails(context, paymentRequest) ?: SendFailureDetails(
+                message = message(attempt, context, formatSats),
                 failureType = failure?.name ?: "Unknown",
                 resetRoutingCachesOnRetry = false,
                 paymentRequest = paymentRequest,
             )
-    }
+        }
 
-    fun message(context: Context): String =
-        description?.let { context.getString(it) } ?: nodeReason.toUserMessage(context)
+        /**
+         * Why [attempt] ended unpaid, or only that it did when there is no more to say. [formatSats] shows an amount in
+         * the unit the user picked.
+         */
+        suspend fun message(
+            attempt: PaykitMethodAttempt?,
+            context: Context,
+            formatSats: suspend (ULong) -> String,
+        ): String {
+            val failure = attempt?.failure ?: return context.getString(R.string.wallet__payment_request_failed)
+            val text = failure.description?.let { context.getString(it) }
+                ?: return failure.nodeReason.toUserMessage(context)
+            return attempt.minimumSats?.let { text.replace("{amount}", formatSats(it)) } ?: text
+        }
+    }
 }

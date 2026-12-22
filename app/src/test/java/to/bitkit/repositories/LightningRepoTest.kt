@@ -4481,18 +4481,21 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `hasPublicChannels should fail when node is not running`() = test {
-        val result = sut.hasPublicChannels("payee")
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun `hasPublicChannels should report the graph lookup when node is running`() = test {
+    fun `a hint-less payee with a public channel is routable from the node`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
         startNodeForTesting()
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(true)
 
-        val result = sut.hasPublicChannels("payee")
-        assertEquals(true, result.getOrNull())
+        assertTrue(sut.canRouteWithoutHints("payee"))
+    }
+
+    @Test
+    fun `a node that isn't running says nothing about a hint-less payee`() = test {
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService, never()).hasPublicChannels(any())
     }
 
     @Test

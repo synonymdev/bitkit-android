@@ -140,7 +140,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, _ -> },
-            notify = { notice, failure -> notices += notice to failure },
+            notify = { notice, attempt -> notices += notice to attempt?.failure },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",

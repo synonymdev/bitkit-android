@@ -26,6 +26,8 @@ data class PaykitMethodAttempt(
     val state: State = State.SUBMITTING,
     /** Why it ended unpaid, as the user is told; null when there is no more to say than that. */
     val failure: PaykitPaymentFailure? = null,
+    /** The least amount the endpoint takes, when it refused a smaller one. */
+    val minimumSats: ULong? = null,
     /** The key of the request, or of the billing period of one, it pays; null when nobody asked for the payment. */
     val paysFor: String? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */

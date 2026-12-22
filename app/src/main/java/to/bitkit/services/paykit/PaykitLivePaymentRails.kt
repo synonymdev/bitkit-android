@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.bitkitcore.DecodingException
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
@@ -56,6 +57,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.paykit.PaykitPaymentFailure.ALREADY_PAID
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import to.bitkit.utils.NetworkValidationHelper
 import to.bitkit.utils.asNodeException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -102,10 +104,6 @@ class PaykitLivePaymentRails @Inject constructor(
          */
         fun isUnsent(known: PaykitRailPayment?, isFreshInvoice: Boolean): Boolean =
             known == null || isFreshInvoice && known.status == PaykitRailPayment.Status.FAILED
-
-        /** Whether an LNURL-pay endpoint takes exactly [amountMsats], checked in millisats so no rounding widens it. */
-        fun lnurlAccepts(data: LnurlPayData, amountMsats: ULong): Boolean =
-            amountMsats > 0uL && amountMsats >= data.minSendable && amountMsats <= data.maxSendable
 
         /** As much of [comment] as an LNURL-pay endpoint takes, null when it takes none. */
         fun acceptedComment(data: LnurlPayData, comment: String?): String? =
@@ -169,6 +167,9 @@ class PaykitLivePaymentRails @Inject constructor(
         }
     }
 
+    // What each LNURL-pay endpoint asked since launch takes, so an amount it refused isn't tried on it again.
+    private val lnurlLimits = ConcurrentHashMap<String, PaykitLnurlLimits>()
+
     private val spending by lazy {
         PaykitSpendingOnchain(
             sparkRepo = sparkRepo.get(),
@@ -228,16 +229,50 @@ class PaykitLivePaymentRails @Inject constructor(
     override fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash().lowercase() }.getOrNull()
 
+    override fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure? {
+        val invoice = runCatching { Bolt11Invoice.fromStr(bolt11) }.getOrNull()
+            ?: return PaykitPaymentFailure.ENDPOINT_UNUSABLE
+        return refusal(invoice, amountMsats)
+    }
+
+    @VisibleForTesting
+    internal fun refusal(invoice: Bolt11Invoice, amountMsats: ULong?): PaykitPaymentFailure? {
+        val asked = invoice.amountMilliSatoshis()
+        return when {
+            NetworkValidationHelper.isNetworkMismatch(invoice.network(), Env.network) ->
+                PaykitPaymentFailure.ENDPOINT_UNUSABLE
+
+            invoice.isExpired() -> PaykitPaymentFailure.INVOICE_EXPIRED
+            amountMsats != null && asked != null && asked != amountMsats -> PaykitPaymentFailure.INVOICE_MISMATCH
+            invoice.routeHints().any { it.isNotEmpty() } -> null
+            lightningRepo.get().canRouteWithoutHints(invoice.recoverPayeePubKey()) -> null
+            else -> PaykitPaymentFailure.ENDPOINT_UNUSABLE
+        }
+    }
+
+    override fun lnurlRefusal(lnurl: String, amountMsats: ULong): PaykitPaymentFailure? =
+        lnurlLimits[lnurl]?.refusal(amountMsats)
+
     override suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String?): String {
-        val data = (coreService.get().decode(lnurl) as? Scanner.LnurlPay)?.data
-            ?: throw PaykitRailNotSent("not an LNURL-pay endpoint")
-        if (!lnurlAccepts(data, amountMsats)) {
-            throw PaykitRailNotSent("amount outside the LNURL limits")
+        val scan = runSuspendCatching { coreService.get().decode(lnurl) }
+            .getOrElse { if (it is DecodingException.InvalidFormat) null else throw it }
+        val data = (scan as? Scanner.LnurlPay)?.data
+        val limits = PaykitLnurlLimits(minMsats = data?.minSendable ?: 0uL, maxMsats = data?.maxSendable ?: 0uL)
+        lnurlLimits[lnurl] = limits
+        val refusal = limits.refusal(amountMsats)
+        if (data == null || refusal != null) {
+            throw PaykitRailNotSent(
+                reason = "LNURL can't take the amount",
+                failure = refusal,
+                minimumSats = limits.minimumSats.takeIf { refusal == PaykitPaymentFailure.BELOW_MINIMUM },
+            )
         }
         val sentComment = acceptedComment(data, comment)
         val invoice = lightningRepo.get().fetchLnurlInvoice(data, amountMsats, sentComment).getOrThrow()
         val invoiceMsats = invoiceMsats(invoice.bolt11)
-        if (invoiceMsats != amountMsats) throw PaykitRailNotSent("LNURL invoice amount differs")
+        if (invoiceMsats != amountMsats) {
+            throw PaykitRailNotSent("LNURL invoice amount differs", PaykitPaymentFailure.INVOICE_MISMATCH)
+        }
         if (sentComment != null) keepComment(invoice, sentComment)
         return invoice.bolt11
     }
@@ -258,7 +293,9 @@ class PaykitLivePaymentRails @Inject constructor(
     ) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
-            invoiceMsats != null && invoiceMsats != amountMsats -> throw PaykitRailNotSent("invoice amount differs")
+            invoiceMsats != null && invoiceMsats != amountMsats ->
+                throw PaykitRailNotSent("invoice amount differs", PaykitPaymentFailure.INVOICE_MISMATCH)
+
             invoiceMsats != null -> null
             amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
             else -> amountMsats / MSATS_PER_SAT

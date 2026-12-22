@@ -2,9 +2,11 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.BroadcastException
+import com.synonym.bitkitcore.DecodingException
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
+import com.synonym.bitkitcore.Scanner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -18,8 +20,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
+import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OutPoint
@@ -28,6 +32,7 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.RouteHintHop
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
@@ -41,6 +46,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
@@ -49,6 +55,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.env.Env
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
@@ -115,22 +122,96 @@ class PaykitLivePaymentRailsTest {
 
     @Test
     fun `an lnurl accepts exactly the routed millisats within its limits`() {
-        val data = lnurl(minSendable = 1_000uL, maxSendable = 2_000_000uL)
+        val limits = PaykitLnurlLimits(minMsats = 1_000uL, maxMsats = 2_000_000uL)
 
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 1_000uL))
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 2_000_000uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 999uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 2_000_001uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(lnurl(0uL, 1_000uL), 0uL))
+        assertNull(limits.refusal(1_000uL))
+        assertNull(limits.refusal(2_000_000uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, limits.refusal(999uL))
+        assertEquals(PaykitPaymentFailure.ABOVE_MAXIMUM, limits.refusal(2_000_001uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, PaykitLnurlLimits(0uL, 1_000uL).refusal(0uL))
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, PaykitLnurlLimits(0uL, 0uL).refusal(1_000uL))
     }
 
     @Test
     fun `an lnurl fixed to a fraction of a sat takes no whole-sat amount around it`() {
-        val data = lnurl(minSendable = 500_500uL, maxSendable = 500_500uL)
+        val limits = PaykitLnurlLimits(minMsats = 500_500uL, maxMsats = 500_500uL)
 
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 500_500uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 500_000uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 501_000uL))
+        assertNull(limits.refusal(500_500uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, limits.refusal(500_000uL))
+        assertEquals(PaykitPaymentFailure.ABOVE_MAXIMUM, limits.refusal(501_000uL))
+        assertEquals(501uL, limits.minimumSats)
+    }
+
+    @Test
+    fun `an lnurl whose limits don't take the amount is asked for no invoice and known from then on`() = runTest {
+        val repo = mock<LightningRepo>()
+        val core = mock<CoreService>()
+        whenever(core.decode("lnurl1pay")).thenReturn(Scanner.LnurlPay(lnurl(5_000uL, 2_000_000uL)))
+        val rails = rails(repo, core = core)
+        assertNull(rails.lnurlRefusal("lnurl1pay", 1_000uL))
+
+        val refused = assertFailsWith<PaykitRailNotSent> { rails.invoice("lnurl1pay", 1_000uL) }
+
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM to 5uL, refused.failure to refused.minimumSats)
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, rails.lnurlRefusal("lnurl1pay", 1_000uL))
+        assertNull(rails.lnurlRefusal("lnurl1pay", 5_000uL))
+        verify(repo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `an endpoint that is no lnurl to pay is known from then on, one that couldn't be asked isn't`() = runTest {
+        val core = mock<CoreService>()
+        whenever(core.decode("broken")).thenAnswer { throw DecodingException.InvalidFormat() }
+        whenever(core.decode("offline")).thenAnswer { throw DecodingException.RequestFailed() }
+        val rails = rails(mock(), core = core)
+
+        val broken = assertFailsWith<PaykitRailNotSent> { rails.invoice("broken", 1_000uL) }
+        assertFailsWith<DecodingException.RequestFailed> { rails.invoice("offline", 1_000uL) }
+
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, broken.failure)
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, rails.lnurlRefusal("broken", 1_000uL))
+        assertNull(rails.lnurlRefusal("offline", 1_000uL))
+    }
+
+    @Test
+    fun `an invoice that can't be paid says why before anything is asked`() {
+        val repo = mock<LightningRepo>()
+        whenever(repo.canRouteWithoutHints("payee")).thenReturn(true)
+        val rails = rails(repo)
+
+        assertNull(rails.refusal(bolt11(), 1_000uL))
+        assertNull(rails.refusal(bolt11(msats = 1_000uL), 1_000uL))
+        assertNull(rails.refusal(bolt11(msats = 1_000uL), null))
+        assertEquals(PaykitPaymentFailure.INVOICE_MISMATCH, rails.refusal(bolt11(msats = 1_001uL), 1_000uL))
+        assertEquals(PaykitPaymentFailure.INVOICE_EXPIRED, rails.refusal(bolt11(isExpired = true), 1_000uL))
+        assertEquals(
+            PaykitPaymentFailure.ENDPOINT_UNUSABLE,
+            rails.refusal(bolt11(network = Network.BITCOIN), 1_000uL),
+        )
+    }
+
+    @Test
+    fun `an invoice without route hints needs a payee the wallet can reach`() {
+        val repo = mock<LightningRepo>()
+        whenever(repo.canRouteWithoutHints("payee")).thenReturn(false)
+        val rails = rails(repo)
+
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, rails.refusal(bolt11(), 1_000uL))
+        assertNull(rails.refusal(bolt11(hints = listOf(listOf(mock()))), 1_000uL))
+        verify(repo, times(1)).canRouteWithoutHints(any())
+    }
+
+    private fun bolt11(
+        msats: ULong? = null,
+        isExpired: Boolean = false,
+        network: Network = Env.network,
+        hints: List<List<RouteHintHop>> = emptyList(),
+    ) = mock<Bolt11Invoice> {
+        on { amountMilliSatoshis() } doReturn msats
+        on { isExpired() } doReturn isExpired
+        on { network() } doReturn network
+        on { routeHints() } doReturn hints
+        on { recoverPayeePubKey() } doReturn "payee"
     }
 
     @Test
@@ -910,22 +991,20 @@ class PaykitLivePaymentRailsTest {
         chain: SparkPayoutChain = mock(),
         activity: ActivityRepo = mock(),
         history: ActivityService = mock(),
+        core: CoreService = mock(),
         metadata: PreActivityMetadataRepo = mock(),
         comments: Map<String, String> = emptyMap(),
         events: Flow<Event> = emptyFlow(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
+        whenever(core.onchain).thenReturn(onchain)
+        whenever(core.activity).thenReturn(history)
         return PaykitLivePaymentRails(
             lightningRepo = { repo },
             lightningService = { service },
             sparkRepo = { spark },
             walletRepo = { wallet },
-            coreService = {
-                mock<CoreService> {
-                    on { this.onchain } doReturn onchain
-                    on { this.activity } doReturn history
-                }
-            },
+            coreService = { core },
             swaps = { mock<PubkySwapsRouteRepo>() },
             trezorRepo = { trezor },
             currencyRepo = { mock<CurrencyRepo>() },
