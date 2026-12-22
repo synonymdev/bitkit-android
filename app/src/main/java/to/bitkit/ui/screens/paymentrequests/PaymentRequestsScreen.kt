@@ -138,12 +138,12 @@ internal fun PaymentRequestsContent(
                 if (activeIncoming.isNotEmpty() || activeSent.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.wallet__payment_requests_section)) }
                     incomingCards(activeIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(activeSent, uiState, contacts)
+                    sentCards(activeSent, contacts)
                 }
                 if (pastIncoming.isNotEmpty() || pastSent.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.wallet__payment_requests_earlier)) }
                     incomingCards(pastIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(pastSent, uiState, contacts)
+                    sentCards(pastSent, contacts)
                 }
             }
         }
@@ -200,7 +200,6 @@ private fun LazyListScope.incomingCards(
 
 private fun LazyListScope.sentCards(
     requests: List<PaykitSentRequest>,
-    uiState: PaymentRequestsUiState,
     contacts: ImmutableList<PubkyProfile>,
 ) {
     items(requests, key = { it.id }) { request ->

@@ -544,6 +544,8 @@ class BackupRepoTest : BaseUnitTest() {
         hwWalletRepo = mock(),
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
+        pubkyStore = mock(),
+        pubkySwapsRouteRepo = mock(),
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         paykitWalletService = paykitWalletService,
         firebaseMessaging = mock(),
@@ -554,6 +556,7 @@ class BackupRepoTest : BaseUnitTest() {
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
+        paymentRequestPresenter = Provider { mock() },
     )
 
     @Test
