@@ -636,7 +636,7 @@ class PubkyRepo @Inject constructor(
         }
         if (revision != storedIdentityRevision.get()) return@withContext
         if (restored) {
-            paykitWalletService.startIfNodeRunning()
+            paykitWalletService.startIfInUse()
             loadIdentityData()
         }
         if (revision != storedIdentityRevision.get()) return@withContext
@@ -650,7 +650,7 @@ class PubkyRepo @Inject constructor(
         awaitInitialization()
         val restored = restoreSession()
         if (restored) {
-            paykitWalletService.startIfNodeRunning()
+            paykitWalletService.startIfInUse()
             loadIdentityData()
         } else {
             currentSignIn()?.takeIf { _profile.value == null }?.let { signIn ->
@@ -689,7 +689,7 @@ class PubkyRepo @Inject constructor(
                 } ?: return@withLock
                 delay(DEFERRED_RESTORE_INTERVAL)
                 if (restoreSession(expectedGeneration = generation)) {
-                    paykitWalletService.startIfNodeRunning()
+                    paykitWalletService.startIfInUse()
                     loadIdentityData()
                     return@withLock
                 }
@@ -711,7 +711,7 @@ class PubkyRepo @Inject constructor(
             val restored = restoreSession()
             // A wipe restores only the session: it neither opens the wallet nor loads the identity's data.
             if (restored && loadData) {
-                paykitWalletService.startIfNodeRunning()
+                paykitWalletService.startIfInUse()
                 scope.launch { loadIdentityData() }
             }
         }.await()
@@ -1355,8 +1355,8 @@ class PubkyRepo @Inject constructor(
         val (signIn, tagError) = result.getOrElse { return Result.failure(it) }
         // A later restore finds the identity signed in and loads nothing, so the removal runs here.
         removeLegacyPaymentEndpointsIfPending(signIn)
-        // A node start opened no wallet for an identity that did not exist yet.
-        paykitWalletService.startIfNodeRunning()
+        // Neither the app nor the node opened a wallet for an identity that did not exist yet.
+        paykitWalletService.startIfInUse()
         scope.launch {
             if (isCurrent(signIn)) loadContactRecords()
         }
@@ -2788,7 +2788,7 @@ class PubkyRepo @Inject constructor(
                         }
                     }
                 }
-                paykitWalletService.startIfNodeRunning()
+                paykitWalletService.startIfInUse()
                 notifyBackupStateChanged()
             }
         }
@@ -2978,8 +2978,8 @@ class PubkyRepo @Inject constructor(
                     // A restore cancelled during its teardown signs nothing in.
                     currentCoroutineContext().ensureActive()
                     restoreLocalSeed()
-                    // The node can run already: it started before this restore stopped the wallet.
-                    paykitWalletService.startIfNodeRunning()
+                    // Nothing else opens the wallet this restore stopped, with the app on screen or the node running.
+                    paykitWalletService.startIfInUse()
                     currentSignIn()
                 } finally {
                     notifyBackupStateChanged()

@@ -28,7 +28,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,6 +43,7 @@ import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
@@ -278,6 +282,10 @@ class PaykitWalletService @Inject constructor(
     // The open wallet once its payments resumed, which they do only after its records are listed.
     private val resumedWallet = MutableStateFlow<NativeWallet?>(null)
 
+    // The open wallet once its payments resumed with the node running, which their lookups need.
+    @Volatile
+    private var lookedUpWallet: NativeWallet? = null
+
     // Doubles while the records stay unlisted, up to the usual retry delay.
     private var listingDelay = LISTING_DELAY
 
@@ -349,7 +357,8 @@ class PaykitWalletService @Inject constructor(
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || isTearingDown) return
+        // Until a pending wallet restore ends, the signer its backup names may be missing here.
+        if (isRunning || isTearingDown || keychain.hasPendingWalletRestore()) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -447,10 +456,16 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** A node start opens the wallet; an identity that becomes active after that (create, restore) opens it here. */
-    fun startIfNodeRunning() {
-        if (lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()) launchStart()
+    /** Whether the app is on screen or its node runs, as [PaykitWalletStarter] follows them. */
+    @Volatile
+    var isInUse = false
+
+    /** Opens the wallet of an identity that became active; one that did before is opened by [PaykitWalletStarter]. */
+    fun startIfInUse() {
+        if (isInUse) launchStart()
     }
+
+    private fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
     /** Opens the wallet in the background unless it is open, so a cancelled or failed start can retry. */
     fun launchStart(): Job = scope.launch { start() }
@@ -711,8 +726,16 @@ class PaykitWalletService @Inject constructor(
     // it is looked up again, soon at first and then less and less often. Once it ended that goes on until Paykit has
     // finished it too: Paykit may have stopped waiting for the answer that ended it, or failed to write its outcome,
     // also before a restart, when none is open here any more.
+    // The payment method can tell nothing while the node is off, so the lookups start anew each time it runs.
     private suspend fun lookUpOpenPayments(wallet: NativeWallet) {
         resumedWallet.first { it === wallet }
+        lightningRepo.get().lightningState
+            .map { it.nodeLifecycleState.isRunning() }
+            .distinctUntilChanged()
+            .collectLatest { isNodeRunning -> if (isNodeRunning) followOpenPayments(wallet) }
+    }
+
+    private suspend fun followOpenPayments(wallet: NativeWallet) {
         val open = requests.get().openPayments()
         var known = emptySet<String>()
         var isFinished = false
@@ -727,7 +750,7 @@ class PaykitWalletService @Inject constructor(
             if (hasChanged) continue
             // Only a wallet shut down fails this.
             runSuspendCatching {
-                isFinished = current.isEmpty() && !hasUnfinishedPayments(wallet)
+                isFinished = current.isEmpty() && lookedUpWallet === wallet && !hasUnfinishedPayments(wallet)
                 if (!isFinished) resumePayments(wallet)
             }.onFailure { return }
             pause = (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
@@ -769,8 +792,10 @@ class PaykitWalletService @Inject constructor(
     /** Lets Paykit ask how its open payments ended and handles what it learned. */
     private suspend fun resumePayments(wallet: NativeWallet) {
         runSuspendCatching {
+            val isNodeRunning = isNodeRunning()
             val outcomes = wallet.resumePayments()
             resumedWallet.value = wallet
+            if (isNodeRunning) lookedUpWallet = wallet
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
             requests.get().handleOutcomes(outcomes, wallet)
         }.onFailure {

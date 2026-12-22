@@ -42,6 +42,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -82,6 +83,7 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningState
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -873,7 +875,7 @@ class PaykitWalletRequestsTest {
         keychain = mock(),
         json = Json,
         pubkyRepo = Lazy { mock() },
-        lightningRepo = Lazy { mock() },
+        lightningRepo = Lazy { mock { on { lightningState } doReturn MutableStateFlow(LightningState()) } },
         requests = Lazy { mock() },
         rails = Lazy { mock() },
         usdtRail = Lazy { mock() },
