@@ -262,6 +262,24 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a lightning payment that outlasts the wait stays pending until the rail knows how it ended`() = runTest {
+        for (known in listOf(null, PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null))) {
+            rails.lightning = known
+            val attemptId = "known $known"
+            rails.hash = attemptId
+
+            val outcome = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = attemptId))
+
+            assertEquals(MethodOutcome.Pending, outcome)
+            assertEquals(MethodOutcome.Pending, sut.payment(attemptId))
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt(attemptId)?.state)
+
+            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+            assertIs<MethodOutcome.Paid>(sut.payment(attemptId))
+        }
+    }
+
+    @Test
     fun `a payment Paykit stops waiting for runs to its end, and any later method tells how it ended`() = runTest {
         val submitted = CompletableDeferred<Unit>()
         rails.onPay = { submitted.await() }

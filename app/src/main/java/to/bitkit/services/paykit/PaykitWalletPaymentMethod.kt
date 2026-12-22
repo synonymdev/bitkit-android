@@ -23,6 +23,7 @@ import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.safe
+import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -269,7 +270,8 @@ class PaykitWalletPaymentMethod(
     /** Where payments run. It outlives the wallet, so one under way ends by itself. */
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.System,
-    private val lightningWait: Duration = LIGHTNING_WAIT,
+    /** How long `pay` waits for a Lightning payment to settle before answering `Pending`, as Send does. */
+    private val lightningWait: Duration = LightningRepo.SEND_LN_TIMEOUT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
 ) : PaymentMethod {
@@ -280,8 +282,6 @@ class PaykitWalletPaymentMethod(
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
 
-        /** How long `pay` waits for a Lightning payment to settle before answering `Pending`. */
-        val LIGHTNING_WAIT = 60.seconds
         val LIGHTNING_POLL = 1.seconds
 
         /**
