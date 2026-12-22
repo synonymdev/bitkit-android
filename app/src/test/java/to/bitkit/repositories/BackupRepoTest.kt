@@ -48,10 +48,13 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -62,6 +65,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -97,6 +101,7 @@ import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.PaykitLegacyBackupStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
@@ -120,6 +125,7 @@ import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.models.SettingsBackupV1
@@ -142,6 +148,7 @@ import to.bitkit.services.UsdtService
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.WipeStep
 import to.bitkit.usecases.WipeStepFailed
 import to.bitkit.usecases.WipeWalletUseCase
@@ -199,6 +206,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val paykitLegacyBackupStore = mock<PaykitLegacyBackupStore>()
+    private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
@@ -5692,6 +5700,7 @@ class BackupRepoTest : BaseUnitTest() {
         watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
         paykitPaymentState: PaykitPaymentStateBackup? = null,
         usdtWallet: String? = null,
+        paykitWallet: PaykitWalletBackup? = null,
     ) {
         val walletBackup = WalletBackupV1(
             createdAt = 123,
@@ -5700,6 +5709,7 @@ class BackupRepoTest : BaseUnitTest() {
             watchOnlyAccountAllocationState = watchOnlyAccountAllocationState,
             paykitPaymentState = paykitPaymentState,
             usdtWallet = usdtWallet,
+            paykitWallet = paykitWallet,
         )
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }
             .thenReturn(
@@ -5789,6 +5799,7 @@ class BackupRepoTest : BaseUnitTest() {
         onchainSendAttemptStore = onchainSendAttemptStore,
         privatePaykitAddressReservationRepo = Provider { reservationRepo },
         paykitLegacyBackupStore = paykitLegacyBackupStore,
+        paykitWalletBackupStore = paykitWalletBackupStore,
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
@@ -6110,6 +6121,69 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(JsonArray(emptyList()), payments["pendingProofs"])
         assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `wallet merge adds another device's Paykit parts and keeps this device's own`() = test {
+        paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitWallet": {"signerIds": {"mine": "02", "theirs": "03"}, "laterPart": 1}}""".toByteArray()
+        // The client's rules don't know the parts, so whatever they return for them is not used.
+        val merged = """{"createdAt": 1, "transfers": [], "paykitWallet": {"signerIds": {"mine": "02"}}}"""
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(merged.toByteArray())
+        storeWalletCopy(stored)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val expected = json.parseToJsonElement("""{"signerIds": {"mine": "01", "theirs": "03"}, "laterPart": 1}""")
+        assertEquals(expected, json.parseToJsonElement(String(data.firstValue)).jsonObject["paykitWallet"])
+        assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+    }
+
+    @Test
+    fun `a restored Paykit wallet goes into the next wallet backup`() = test {
+        val stored = json.decodeFromString<PaykitWalletBackup>("""{"signerIds": {"a": "01"}, "laterPart": 1}""")
+        stubWalletBackup(paykitWallet = stored)
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(stored, paykitWalletBackupStore.load())
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertEquals(stored, json.decodeFromString<WalletBackupV1>(String(data.firstValue)).paykitWallet)
+    }
+
+    @Test
+    fun `a changed Paykit wallet asks for a wallet backup`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            clearInvocations(vssBackupClient)
+
+            paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
+
+            paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient, times(1)) { putObject(eq(BackupCategory.WALLET.name), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    private fun paykitWallet(vararg signerIds: Pair<String, String>) = json.decodeFromJsonElement<PaykitWalletBackup>(
+        buildJsonObject { putJsonObject("signerIds") { signerIds.forEach { (identity, id) -> put(identity, id) } } }
+    )
 
     @Test
     fun `wallet merge replaces the cleared receive address when nothing was raised here`() = test {

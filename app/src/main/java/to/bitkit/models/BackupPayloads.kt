@@ -36,6 +36,7 @@ data class WalletBackupV1(
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
+    val paykitWallet: PaykitWalletBackup? = null,
 )
 
 /**
