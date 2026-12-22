@@ -1187,6 +1187,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a statement is not signed while the wallet is closed`() = test {
+        assertFailsWith<PaykitWalletClosedError> { sut.signStatement("label", listOf(byteArrayOf(1))) }
+    }
+
+    @Test
     fun `a grant is made only for the identity that approved it`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, "bb", null)
         val grants = sut.grantApprover(SECRET_KEY)

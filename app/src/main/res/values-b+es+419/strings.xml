@@ -1691,18 +1691,13 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Autorización sin confirmar</string>
     <string name="profile__auth_approval_service_unknown">Servicio desconocido</string>
     <string name="profile__auth_approval_services_separator">" y "</string>
-    <string name="profile__auth_approval_share_usdt">Compartir mi dirección USDT</string>
     <string name="profile__auth_approval_share_usdt_optional">Compartir también mi dirección USDT</string>
     <string name="profile__auth_approval_shared_bitcoin">Además, compartió con Paykit una cuenta de Bitcoin de solo lectura.</string>
     <string name="profile__auth_approval_shared_both">Además, compartió con Paykit una cuenta de Bitcoin de solo lectura y una dirección USDT.</string>
-    <string name="profile__auth_approval_shared_usdt">Además, compartió con Paykit una dirección USDT.</string>
     <string name="profile__auth_approval_success">Autorización exitosa</string>
     <string name="profile__auth_approval_success_detail">Autorizó con el pubky &lt;accent&gt;%1$s&lt;/accent&gt; y dio permiso al servicio para acceder y editar sus datos de &lt;accent&gt;%2$s&lt;/accent&gt;.</string>
     <string name="profile__auth_approval_success_detail_named">Autorizó con el pubky &lt;accent&gt;%1$s&lt;/accent&gt; y dio permiso a &lt;accent&gt;%2$s&lt;/accent&gt; para acceder y editar sus datos de &lt;accent&gt;%3$s&lt;/accent&gt;.</string>
     <string name="profile__auth_approval_trust_warning">Asegúrese de confiar en el servicio, el navegador y el dispositivo antes de autorizar con su pubky.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT está desactivado.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Para ganar, debe compartir su dirección USDT con Paykit. Puede ver la actividad de ventas, pero no puede gastar fondos.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Puede compartir su dirección USDT con Paykit para recibir sus ganancias. Paykit podrá ver la actividad de ventas, pero no gastar fondos.</string>
     <string name="profile__auth_approval_usdt_loading">Cargando dirección USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">Su dirección USDT no está disponible. Vuelva a intentarlo.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">Servidor de %1$s</string>
@@ -1713,7 +1708,6 @@
     <string name="profile__auth_error_duplicate_claim">Esta autorización contiene más de una declaración de Bitkit.</string>
     <string name="profile__auth_error_invalid_capabilities">El acceso solicitado no coincide con esta declaración de Bitkit.</string>
     <string name="profile__auth_error_invalid_url">Este enlace de autorización de Pubky no es válido.</string>
-    <string name="profile__auth_error_missing_claim">A esta autorización le falta la declaración de Bitkit requerida.</string>
     <string name="profile__auth_error_signup_code_rejected">El homeserver no aceptó este código de registro. Inténtelo de nuevo o use otro enlace de registro.</string>
     <string name="profile__auth_error_timeout">El relay de autorización no respondió a tiempo. Inténtelo de nuevo.</string>
     <string name="profile__auth_error_title">Falló la autorización</string>

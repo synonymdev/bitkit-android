@@ -1,6 +1,5 @@
 package to.bitkit.services
 
-import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyAuthDetails
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.PubkyProfileSnapshot
@@ -14,9 +13,9 @@ import com.synonym.bitkitcore.listPubkyDirectoryPage
 import com.synonym.bitkitcore.normalizePubkyPublicKey
 import com.synonym.bitkitcore.parsePubkyAuthUrl
 import com.synonym.bitkitcore.pubkyAppProfileSessionCapabilities
-import com.synonym.bitkitcore.pubkyApproveAuthWithCompanionClaim
 import com.synonym.bitkitcore.pubkyApproveGrantAuth
 import com.synonym.bitkitcore.pubkyConfigureClient
+import com.synonym.bitkitcore.pubkyDeliverCompanionMessage
 import com.synonym.bitkitcore.pubkyGrantSignIn
 import com.synonym.bitkitcore.pubkyGrantSignUp
 import com.synonym.bitkitcore.pubkyImportGrantSession
@@ -45,6 +44,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
@@ -357,24 +357,17 @@ class PubkyService @Inject constructor(
         } ?: throw PubkyRingAuthTimeoutError()
     }
 
-    suspend fun approveAuthWithCompanionClaim(
-        authUrl: String,
-        expectedCapabilities: String,
-        approvedClientId: String,
-        secretKeyHex: String,
-        claim: PubkyAuthCompanionClaim,
-    ) = pubkyCall {
-        republishIdentityIfNeeded(publicKeyFromSecret(secretKeyHex))
-        withTimeoutOrNull(AUTHORIZATION_TIMEOUT) {
-            pubkyApproveAuthWithCompanionClaim(
-                authUrl = authUrl,
-                expectedCapabilities = expectedCapabilities,
-                clientId = validatedApprovalClientId(authUrl, approvedClientId),
-                secretKeyHex = secretKeyHex,
-                claim = claim,
-            )
-        } ?: throw PubkyRingAuthTimeoutError()
-    }
+    /**
+     * Sends [message], which this app signed, to the app whose sign-in link is [link]. Approves nothing. Its errors
+     * keep their type, because they tell whether the message may have arrived.
+     */
+    suspend fun deliverCompanionMessage(link: String, claimType: String, message: ByteArray) =
+        pubkyDeliverCompanionMessage(
+            authUrl = link,
+            queryParameter = PubkyAuthClaim.QUERY_PARAMETER,
+            claimType = claimType,
+            message = message,
+        )
 
     internal fun validatedApprovalClientId(authUrl: String, approvedClientId: String): String {
         val details = parsePubkyAuthUrl(authUrl)

@@ -1692,18 +1692,13 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Autorizace nepotvrzena</string>
     <string name="profile__auth_approval_service_unknown">Neznámá služba</string>
     <string name="profile__auth_approval_services_separator">" a "</string>
-    <string name="profile__auth_approval_share_usdt">Sdílet mou adresu USDT</string>
     <string name="profile__auth_approval_share_usdt_optional">Sdílet také mou adresu USDT</string>
     <string name="profile__auth_approval_shared_bitcoin">Také jste s Paykit sdíleli bitcoinový účet pouze ke sledování.</string>
     <string name="profile__auth_approval_shared_both">Také jste s Paykit sdíleli bitcoinový účet pouze ke sledování a adresu USDT.</string>
-    <string name="profile__auth_approval_shared_usdt">Také jste s Paykit sdíleli adresu USDT.</string>
     <string name="profile__auth_approval_success">Autorizace proběhla úspěšně</string>
     <string name="profile__auth_approval_success_detail">Autorizovali jste se pomocí pubky &lt;accent&gt;%1$s&lt;/accent&gt; a udělili službě oprávnění k přístupu k vašim datům &lt;accent&gt;%2$s&lt;/accent&gt; a k jejich úpravám.</string>
     <string name="profile__auth_approval_success_detail_named">Autorizovali jste se pomocí pubky &lt;accent&gt;%1$s&lt;/accent&gt; a udělili &lt;accent&gt;%2$s&lt;/accent&gt; oprávnění k přístupu k vašim datům &lt;accent&gt;%3$s&lt;/accent&gt; a k jejich úpravám.</string>
     <string name="profile__auth_approval_trust_warning">Než se autorizujete pomocí svého pubky, ujistěte se, že službě, prohlížeči a zařízení důvěřujete.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT je vypnuto.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Abyste mohli vydělávat, musíte s Paykit sdílet svou adresu USDT. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Svou adresu USDT můžete sdílet s Paykit a přijímat tak výdělky. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.</string>
     <string name="profile__auth_approval_usdt_loading">Načítání adresy USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">Vaše adresa USDT není k dispozici. Zkuste to prosím znovu.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">Server %1$s</string>
@@ -1714,7 +1709,6 @@
     <string name="profile__auth_error_duplicate_claim">Tato autorizace obsahuje více než jeden nárok Bitkit.</string>
     <string name="profile__auth_error_invalid_capabilities">Požadovaný přístup neodpovídá tomuto nároku Bitkit.</string>
     <string name="profile__auth_error_invalid_url">Tento autorizační odkaz Pubky je neplatný.</string>
-    <string name="profile__auth_error_missing_claim">V této autorizaci chybí požadovaný nárok Bitkit.</string>
     <string name="profile__auth_error_signup_code_rejected">Homeserver tento registrační kód nepřijal. Zkuste to znovu nebo použijte jiný registrační odkaz.</string>
     <string name="profile__auth_error_timeout">Autorizační relay neodpověděl včas. Zkuste to prosím znovu.</string>
     <string name="profile__auth_error_title">Autorizace se nezdařila</string>

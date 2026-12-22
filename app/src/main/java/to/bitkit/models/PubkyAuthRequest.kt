@@ -2,80 +2,24 @@ package to.bitkit.models
 
 import androidx.compose.runtime.Immutable
 import com.synonym.paykit.AppRequestView
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.toImmutableList
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import to.bitkit.utils.AppError
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-@Immutable
-@JvmInline
-value class PubkyAuthClaim private constructor(val items: ImmutableList<Item>) {
-    constructor(vararg items: Item) : this(items.sortedBy { it.ordinal }.toImmutableList())
+/** What a shop's sign-in link asks to receive payments with: a Bitcoin account, alone or with the USDT address. */
+enum class PubkyAuthClaim(val wireValue: String) {
+    WatchOnlyAccount("watch-only-account-v1"),
+    WatchOnlyAccountAndUsdt("watch-only-account-v1.usdt-address-v1");
 
-    init {
-        require(items.isNotEmpty() && items.distinct().size == items.size)
-    }
-
-    enum class Item(val wireValue: String) {
-        WATCH_ONLY_ACCOUNT_V1("watch-only-account-v1"),
-        USDT_ADDRESS_V1("usdt-address-v1"),
-    }
-
-    val wireValue: String get() = items.joinToString(".") { it.wireValue }
-    val includesWatchOnlyAccount: Boolean
-        get() = Item.WATCH_ONLY_ACCOUNT_V1 in items
-
-    val sharesBitcoin: Boolean get() = includesWatchOnlyAccount
-    val sharesUsdt: Boolean get() = Item.USDT_ADDRESS_V1 in items
-    val sharesReceivingDetails: Boolean get() = sharesBitcoin || sharesUsdt
-
-    fun unsignedPayload(bitcoin: PreparedWatchOnlyAccountClaim?, usdt: Endpoint?): ByteArray {
-        if (sharesBitcoin && bitcoin == null) throw PubkyAuthRequestError.InvalidPaymentDetails
-        if (!sharesUsdt) return bitcoin?.payload ?: byteArrayOf()
-        if (
-            usdt != null && (
-                usdt.methodId != MethodId.UsdtArbitrum ||
-                    PaykitUsdt.address(usdt.rawPayload) != usdt.value
-                )
-        ) {
-            throw PubkyAuthRequestError.InvalidPaymentDetails
-        }
-        return buildJsonObject {
-            usdt?.let { put(MethodId.UsdtArbitrum.rawValue, Json.parseToJsonElement(it.rawPayload).jsonObject) }
-            if (sharesBitcoin) {
-                val account = checkNotNull(bitcoin).account
-                put(
-                    "bitcoin_account",
-                    buildJsonObject {
-                        put("account_index", account.accountIndex)
-                        put("address_type", account.addressType)
-                        put("xpub", account.xpub)
-                    }
-                )
-            }
-        }.toString().encodeToByteArray()
-    }
+    val sharesUsdt: Boolean get() = this == WatchOnlyAccountAndUsdt
 
     companion object {
-        val USDT_ADDRESS_V1 = PubkyAuthClaim(Item.USDT_ADDRESS_V1)
-        val BITCOIN_AND_USDT = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1, Item.USDT_ADDRESS_V1)
-
         /** Query parameter used for Bitkit-specific Pubky auth claims. */
         const val QUERY_PARAMETER = "x-bitkit-claim"
 
-        /** Exact Pubky storage scope required by Bitkit companion claims. */
-        const val REQUIRED_CAPABILITIES = "/pub/paykit/:rw"
-
-        /** The claims a shop's link can carry: its Bitcoin account, alone or with the USDT address after it. */
-        fun fromWireValue(value: String): PubkyAuthClaim? =
-            listOf(PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1), BITCOIN_AND_USDT).firstOrNull { it.wireValue == value }
+        fun fromWireValue(value: String): PubkyAuthClaim? = entries.firstOrNull { it.wireValue == value }
     }
 }
 
@@ -83,7 +27,6 @@ sealed class PubkyAuthRequestError(cause: Throwable? = null) : AppError(cause = 
     class InvalidUrl(cause: Throwable) : PubkyAuthRequestError(cause)
     data object InvalidPaymentDetails : PubkyAuthRequestError()
     data object RequesterChanged : PubkyAuthRequestError()
-    data object MissingBitkitClaim : PubkyAuthRequestError()
     data object DuplicateBitkitClaim : PubkyAuthRequestError()
     data class UnsupportedBitkitClaim(val value: String) : PubkyAuthRequestError()
     data object InvalidBitkitClaimCapabilities : PubkyAuthRequestError()

@@ -1672,19 +1672,14 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Η εξουσιοδότηση δεν επιβεβαιώθηκε</string>
     <string name="profile__auth_approval_service_unknown">Άγνωστη υπηρεσία</string>
     <string name="profile__auth_approval_services_separator">" και "</string>
-    <string name="profile__auth_approval_share_usdt">Κοινοποίηση διεύθυνσης USDT</string>
     <string name="profile__auth_approval_share_usdt_optional">Κοινοποίηση και διεύθυνσης USDT</string>
     <string name="profile__auth_approval_shared_bitcoin">Επίσης, μοιράστηκες έναν λογαριασμό Bitcoin μόνο για παρακολούθηση με το Paykit.</string>
     <string name="profile__auth_approval_shared_both">Επίσης, μοιράστηκες έναν λογαριασμό Bitcoin μόνο για παρακολούθηση και μια διεύθυνση USDT με το Paykit.</string>
-    <string name="profile__auth_approval_shared_usdt">Επίσης, μοιράστηκες μια διεύθυνση USDT με το Paykit.</string>
     <string name="profile__auth_approval_success">Επιτυχής εξουσιοδότηση</string>
     <string name="profile__auth_approval_success_detail">Εξουσιοδότησες με το pubky &lt;accent&gt;%1$s&lt;/accent&gt; και έδωσες στην υπηρεσία άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%2$s&lt;/accent&gt; σου.</string>
     <string name="profile__auth_approval_success_detail_named">Εξουσιοδότησες με το pubky &lt;accent&gt;%1$s&lt;/accent&gt; και έδωσες στο &lt;accent&gt;%2$s&lt;/accent&gt; άδεια πρόσβασης και επεξεργασίας των δεδομένων &lt;accent&gt;%3$s&lt;/accent&gt; σου.</string>
     <string name="profile__auth_approval_title">Εξουσιοδότηση</string>
     <string name="profile__auth_approval_trust_warning">Βεβαιώσου ότι εμπιστεύεσαι την υπηρεσία, τον browser και τη συσκευή πριν εξουσιοδοτήσεις με το pubky σου.</string>
-    <string name="profile__auth_approval_usdt_disabled">Το USDT είναι ανενεργό.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Για να κερδίζεις, πρέπει να μοιραστείς τη διεύθυνση USDT σου με το Paykit. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Μπορείς να μοιραστείς τη διεύθυνση USDT σου με το Paykit για να λαμβάνεις τα κέρδη σου. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.</string>
     <string name="profile__auth_approval_usdt_loading">Φόρτωση διεύθυνσης USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">Η διεύθυνση USDT σου δεν είναι διαθέσιμη. Δοκίμασε ξανά.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">Διακομιστής %1$s</string>
@@ -1695,7 +1690,6 @@
     <string name="profile__auth_error_duplicate_claim">Αυτή η εξουσιοδότηση περιέχει περισσότερες από μία δηλώσεις Bitkit.</string>
     <string name="profile__auth_error_invalid_capabilities">Η ζητούμενη πρόσβαση δεν αντιστοιχεί σε αυτή τη δήλωση Bitkit.</string>
     <string name="profile__auth_error_invalid_url">Αυτός ο σύνδεσμος εξουσιοδότησης Pubky δεν είναι έγκυρος.</string>
-    <string name="profile__auth_error_missing_claim">Σε αυτή την εξουσιοδότηση λείπει η απαιτούμενη δήλωση Bitkit.</string>
     <string name="profile__auth_error_signup_code_rejected">Ο homeserver δεν δέχτηκε αυτόν τον κωδικό εγγραφής. Δοκίμασε ξανά ή χρησιμοποίησε άλλον σύνδεσμο εγγραφής.</string>
     <string name="profile__auth_error_timeout">Ο αναμεταδότης εξουσιοδότησης δεν απάντησε εγκαίρως. Δοκίμασε ξανά.</string>
     <string name="profile__auth_error_title">Η εξουσιοδότηση απέτυχε</string>

@@ -4,7 +4,6 @@ import app.cash.turbine.test
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
-import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyAuthDetails
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
@@ -94,7 +93,6 @@ import to.bitkit.ext.isWebLink
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyAuthClaim
-import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfile
@@ -308,40 +306,31 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `approval never signs a grant sign-in that names another pubky`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
-        val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&spk=$other"
+        val authUrl = "pubkyauth://signin_grant?caps=/pub/bitkit.to/:rw&spk=$other"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
-        val results = listOf(
-            sut.approveAuth(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, "paykit.test"),
-            sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", byteArrayOf()),
-        )
+        val result = sut.approveAuth(authUrl, "/pub/bitkit.to/:rw", "paykit.test")
 
-        results.forEach {
-            assertEquals(PubkyAuthRequestError.SignerMismatch(other), it.exceptionOrNull())
-        }
+        assertEquals(PubkyAuthRequestError.SignerMismatch(other), result.exceptionOrNull())
         verifyBlocking(pubkyService, never()) { approveAuth(any(), any(), any(), any()) }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
     fun `approval never signs a grant sign-in with a repeated or malformed expected signer`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
         listOf("spk=$signer&spk=$signer", "spk=pubky$signer", "spk=").forEach { query ->
-            val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&$query"
+            val authUrl = "pubkyauth://signin_grant?caps=/pub/bitkit.to/:rw&$query"
 
             listOf(
-                sut.approveAuth(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, "paykit.test"),
-                sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", byteArrayOf()),
+                sut.checkExpectedSigner(authUrl),
+                sut.approveAuth(authUrl, "/pub/bitkit.to/:rw", "paykit.test"),
             ).forEach { assertIs<PubkyAuthRequestError.InvalidUrl>(it.exceptionOrNull(), query) }
         }
         verifyBlocking(pubkyService, never()) { approveAuth(any(), any(), any(), any()) }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -369,8 +358,8 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
-        assertTrue(sut.checkExpectedSigner(base).isSuccess)
-        assertTrue(sut.checkExpectedSigner("$base&spk=$signer").isSuccess)
+        assertEquals(signer, sut.checkExpectedSigner(base).getOrThrow())
+        assertEquals(signer, sut.checkExpectedSigner("$base&spk=$signer").getOrThrow())
         assertEquals(
             PubkyAuthRequestError.SignerMismatch(other),
             sut.checkExpectedSigner("$base&spk=$other").exceptionOrNull(),
@@ -7009,63 +6998,12 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a shop's link that asks for receiving details is refused`() = test {
+    fun `a shop's link keeps the receiving details it asks for`() = test {
         val authUrl = "$SHOP_LINK&x-pubky-dispatch-request=a&x-bitkit-claim=watch-only-account-v1"
         stubSignInDetails(authUrl)
         whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
 
-        assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(sut.parseAuthUrl(authUrl).exceptionOrNull())
-    }
-
-    @Test
-    fun `approveAuthWithCompanionClaim forwards exact claim identifiers and capability`() = test {
-        val clientId = "paykit.test"
-        val secretKey = "local_secret"
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
-
-        val selections = listOf(
-            PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-            PubkyAuthClaim.BITCOIN_AND_USDT,
-        )
-        for (claimType in selections) {
-            val payload = if (claimType.includesWatchOnlyAccount) ByteArray(84).apply { this[0] = 1 } else byteArrayOf()
-            val authUrl = "pubkyauth://signin?x-bitkit-claim=${claimType.wireValue}"
-            val result = sut.approveAuthWithCompanionClaim(authUrl, clientId, payload)
-
-            assertTrue(result.isSuccess)
-            verifyBlocking(pubkyService) {
-                approveAuthWithCompanionClaim(
-                    authUrl = authUrl,
-                    expectedCapabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    approvedClientId = clientId,
-                    secretKeyHex = secretKey,
-                    claim = PubkyAuthCompanionClaim(
-                        queryParameter = PubkyAuthClaim.QUERY_PARAMETER,
-                        claimType = claimType.wireValue,
-                        unsignedPayload = payload,
-                    ),
-                )
-            }
-        }
-    }
-
-    @Test
-    fun `approveAuthWithCompanionClaim rejects the removed Paykit access claim alone or combined`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
-
-        val claims = listOf(
-            "paykit-access-v1",
-            "paykit-access-v1.watch-only-account-v1",
-            "watch-only-account-v1.paykit-access-v1",
-            "usdt-address-v1.paykit-access-v1",
-        )
-        for (claim in claims) {
-            val authUrl = "pubkyauth://signin?caps=/pub/paykit/:rw&x-bitkit-claim=$claim"
-            val result = sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", ByteArray(84))
-
-            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull(), claim)
-        }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
+        assertEquals(PubkyAuthClaim.WatchOnlyAccount, sut.parseAuthUrl(authUrl).getOrThrow().bitkitClaim)
     }
 
     @Test

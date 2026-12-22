@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.core.graphics.scale
 import coil3.ImageLoader
-import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
 import com.synonym.paykit.AppRequestView
@@ -81,7 +80,6 @@ import to.bitkit.models.BackupCategory
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
 import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
-import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyModerationBot
@@ -2780,10 +2778,7 @@ class PubkyRepo @Inject constructor(
                 relay = details.relay.orEmpty(),
                 capabilities = details.capabilities.orEmpty(),
                 appRequest = appRequest,
-            ).getOrThrow().also { request ->
-                // A shop's receiving details can't be sent yet, so its link is refused instead of half approved.
-                request.bitkitClaim?.let { throw PubkyAuthRequestError.UnsupportedBitkitClaim(it.wireValue) }
-            }
+            ).getOrThrow()
         }
     }
 
@@ -2870,39 +2865,16 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    suspend fun approveAuthWithCompanionClaim(
-        authUrl: String,
-        approvedClientId: String,
-        unsignedPayload: ByteArray,
-    ): Result<Unit> = identityChange {
-        withContext(ioDispatcher) {
-            val claim = PubkyAuthRequest.parseBitkitClaim(authUrl).getOrThrow()
-                ?: throw PubkyAuthRequestError.MissingBitkitClaim
-            val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
-                "No secret key available — use Ring to manage authorizations"
-            }
-            requireExpectedSigner(authUrl, secretKeyHex)
-            pubkyService.approveAuthWithCompanionClaim(
-                authUrl = authUrl,
-                expectedCapabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                approvedClientId = approvedClientId,
-                secretKeyHex = secretKeyHex,
-                claim = PubkyAuthCompanionClaim(
-                    queryParameter = PubkyAuthClaim.QUERY_PARAMETER,
-                    claimType = claim.wireValue,
-                    unsignedPayload = unsignedPayload,
-                ),
-            )
-        }
-    }
-
-    /** Fails when [authUrl] names a pubky other than the one that would sign it, before anything is prepared. */
-    suspend fun checkExpectedSigner(authUrl: String): Result<Unit> = runSuspendCatching {
+    /**
+     * The pubky that would sign [authUrl]. Fails when the link names another one, before anything is prepared.
+     */
+    suspend fun checkExpectedSigner(authUrl: String): Result<String> = runSuspendCatching {
         withContext(ioDispatcher) {
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
             requireExpectedSigner(authUrl, secretKeyHex)
+            pubkyService.publicKeyFromSecret(secretKeyHex)
         }
     }
 

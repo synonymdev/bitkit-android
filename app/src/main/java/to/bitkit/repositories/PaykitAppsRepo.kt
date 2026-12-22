@@ -23,6 +23,7 @@ import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyAuthShop
+import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -40,6 +41,7 @@ class PaykitAppsRepo @Inject constructor(
     private val walletService: PaykitWalletService,
     private val pubkyService: PubkyService,
     private val pubkyRepo: PubkyRepo,
+    private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -74,13 +76,24 @@ class PaykitAppsRepo @Inject constructor(
     /** How approvals ended that were still open when the user last saw them, each once. */
     val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
 
-    /** Lets [shop] join the identity. Its link [authUrl] was reviewed and accepted by the user. */
-    suspend fun approve(authUrl: String, shop: PubkyAuthShop): Result<AppApprovalOutcome> = runSuspendCatching {
+    /**
+     * Checks that the app behind [authUrl] can be approved here, does everything slow that has to be ready first, and
+     * returns the pubky that approves it.
+     */
+    suspend fun open(authUrl: String): Result<String> = runSuspendCatching {
         withContext(ioDispatcher) {
-            pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
+            val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
             // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
             walletService.startSigner()
+            withSigner { it.reviewApp(authUrl) }.close()
             pubkyService.republishIdentityIfNeeded()
+            publicKey
+        }
+    }.onFailure { Logger.warn("Failed to open wallet: '${PaykitWalletService.describe(it)}'", context = TAG) }
+
+    /** Lets [shop] join the identity, after [open]. Its link [authUrl] was reviewed and accepted by the user. */
+    suspend fun approve(authUrl: String, shop: PubkyAuthShop): Result<AppApprovalOutcome> = runSuspendCatching {
+        withContext(ioDispatcher) {
             _outcomes.update { it - shop.appId }
             val outcome = try {
                 approveOnce(authUrl, shop.appId)
@@ -88,6 +101,7 @@ class PaykitAppsRepo @Inject constructor(
                 // Whatever this approval left open goes on at the next return, though a resume may just have ended.
                 resumedAt = null
             }
+            if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(shop.appId)
             _outcomes.update { it + (shop.appId to outcome) }
             outcome
         }
@@ -163,13 +177,22 @@ class PaykitAppsRepo @Inject constructor(
         Logger.warn("Failed to resume app approvals: '${PaykitWalletService.describe(error)}'", context = TAG)
     }
 
-    private fun report(resumed: ResumedAppApprovals) {
+    // The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
+    private suspend fun finishSetup(appId: String) {
+        val seller = pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey() ?: return
+        val shop = WatchOnlyAccountShop.of(appId, seller) ?: return
+        runSuspendCatching { watchOnlyAccountRepo.finishSetup(shop) }
+            .onFailure { Logger.error("Failed to finish the setup of a shop's account", it, context = TAG) }
+    }
+
+    private suspend fun report(resumed: ResumedAppApprovals) {
         resumed.periodicWorkError?.let {
             Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
         resumed.approvals.forEach { approval ->
             val appId = approval.appId.toHex()
             val outcome = approval.outcome
+            if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(appId)
             val previous = _outcomes.getAndUpdate { it + (appId to outcome) }[appId]
             // Paykit names an unconfirmed approval again at every resume, for an hour.
             if (outcome != previous && outcome != AppApprovalOutcome.PENDING) _resumedOutcomes.trySend(outcome)

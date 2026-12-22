@@ -10,6 +10,8 @@ import to.bitkit.ext.toHex
 data class PubkyAuthShop(
     val appId: String,
     val label: String,
+    /** What the shop's request is recognized by, as hex: the statements that answer it name it. */
+    val requestHash: String,
 ) {
     companion object {
         /** Service name shown for a shop, whose link names only the shop's own record file. */
@@ -24,7 +26,7 @@ data class PubkyAuthShop(
             val label = request.scopes.filterIsInstance<AppScope.RequestLabel>().singleOrNull()?.label ?: return null
             val rights = setOf(AppScope.RequestLabel(label), AppScope.Settlements, AppScope.Contacts)
             if (request.scopes.size != rights.size || request.scopes.toSet() != rights) return null
-            return PubkyAuthShop(appId = request.appId.toHex(), label = label)
+            return PubkyAuthShop(request.appId.toHex(), label, request.requestHash.toHex())
         }
     }
 }

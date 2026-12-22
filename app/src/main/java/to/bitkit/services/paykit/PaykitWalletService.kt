@@ -9,6 +9,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletEvent
@@ -523,6 +524,10 @@ class PaykitWalletService @Inject constructor(
             identitySecret.fill(0)
         }
     }
+
+    /** Signs a statement of Bitkit's own protocol with this app's key, whichever app holds the identity's. */
+    suspend fun signStatement(label: String, fields: List<ByteArray>): SignedStatement =
+        (nativeWallet ?: throw PaykitWalletClosedError()).signStatement(label, fields)
 
     // Signed out, wiped or switched meanwhile, the key is gone: the app would join an identity the user has left.
     @VisibleForTesting

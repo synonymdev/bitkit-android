@@ -1687,18 +1687,13 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Autorisierung nicht bestätigt</string>
     <string name="profile__auth_approval_service_unknown">Unbekannter Dienst</string>
     <string name="profile__auth_approval_services_separator">" und "</string>
-    <string name="profile__auth_approval_share_usdt">Meine USDT-Adresse teilen</string>
     <string name="profile__auth_approval_share_usdt_optional">Auch meine USDT-Adresse teilen</string>
     <string name="profile__auth_approval_shared_bitcoin">Außerdem hast du ein Watch-only-Bitcoin-Konto mit Paykit geteilt.</string>
     <string name="profile__auth_approval_shared_both">Außerdem hast du ein Watch-only-Bitcoin-Konto und eine USDT-Adresse mit Paykit geteilt.</string>
-    <string name="profile__auth_approval_shared_usdt">Außerdem hast du eine USDT-Adresse mit Paykit geteilt.</string>
     <string name="profile__auth_approval_success">Autorisierung erfolgreich</string>
     <string name="profile__auth_approval_success_detail">Du hast dich mit dem pubky &lt;accent&gt;%1$s&lt;/accent&gt; autorisiert und dem Dienst die Berechtigung erteilt, auf deine &lt;accent&gt;%2$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>
     <string name="profile__auth_approval_success_detail_named">Du hast dich mit dem pubky &lt;accent&gt;%1$s&lt;/accent&gt; autorisiert und &lt;accent&gt;%2$s&lt;/accent&gt; die Berechtigung erteilt, auf deine &lt;accent&gt;%3$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>
     <string name="profile__auth_approval_trust_warning">Stelle sicher, dass du dem Dienst, dem Browser und dem Gerät vertraust, bevor du dich mit deinem pubky autorisierst.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT ist deaktiviert.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Um zu verdienen, musst du deine USDT-Adresse mit Paykit teilen. Paykit kann Verkaufsaktivitäten sehen, aber kein Guthaben ausgeben.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Du kannst deine USDT-Adresse mit Paykit teilen, um Einnahmen zu empfangen. Paykit kann Verkaufsaktivitäten sehen, aber kein Guthaben ausgeben.</string>
     <string name="profile__auth_approval_usdt_loading">USDT-Adresse wird geladen…</string>
     <string name="profile__auth_approval_usdt_unavailable">Deine USDT-Adresse ist nicht verfügbar. Bitte versuche es erneut.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">%1$s-Server</string>
@@ -1709,7 +1704,6 @@
     <string name="profile__auth_error_duplicate_claim">Diese Autorisierung enthält mehr als einen Bitkit-Claim.</string>
     <string name="profile__auth_error_invalid_capabilities">Der angeforderte Zugriff passt nicht zu diesem Bitkit-Claim.</string>
     <string name="profile__auth_error_invalid_url">Dieser Pubky-Autorisierungslink ist ungültig.</string>
-    <string name="profile__auth_error_missing_claim">Dieser Autorisierung fehlt der erforderliche Bitkit-Claim.</string>
     <string name="profile__auth_error_signup_code_rejected">Der Homeserver hat diesen Registrierungscode nicht akzeptiert. Versuche es erneut oder nutze einen anderen Registrierungslink.</string>
     <string name="profile__auth_error_timeout">Das Autorisierungs-Relay hat nicht rechtzeitig geantwortet. Bitte versuche es erneut.</string>
     <string name="profile__auth_error_title">Autorisierung fehlgeschlagen</string>

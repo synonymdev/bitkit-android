@@ -1,6 +1,7 @@
 package to.bitkit.ui.utils
 
 import android.content.Context
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
@@ -41,6 +42,8 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             WalletException.InvalidInput("sign-in link relay") to R.string.profile__auth_error_invalid_url,
             WalletException.InvalidInput("identity secret") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.ApprovalRefused() to R.string.profile__auth_approval_service_sign_in_again,
+            PubkyCompanionClaimException.InvalidClaim("x") to R.string.profile__auth_approval_service_sign_in_again,
+            PubkyCompanionClaimException.RelayDeliveryFailure("x") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
             WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.Recovery(stopped) to R.string.pubky_auth__identity_unavailable_desc,
