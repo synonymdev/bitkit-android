@@ -21,6 +21,7 @@ enum class PaykitPaymentFailure(
     /** The node's own reason, which has its words already. */
     private val nodeReason: PaymentFailureReason? = null,
 ) {
+    ALREADY_PAID(R.string.wallet__send_quickpay__already_paid),
     INVOICE_EXPIRED(R.string.other__scan__error__expired),
     RESTORED_INVOICE(R.string.wallet__payment_restored_invoice),
     BALANCE_TOO_LOW(R.string.wallet__send_amount_exceeded__description),

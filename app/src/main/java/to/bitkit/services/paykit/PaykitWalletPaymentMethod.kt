@@ -56,9 +56,16 @@ interface PaykitPaymentRails {
 
     /**
      * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null.
-     * Throws [PaykitRailNotSent] only when nothing went out.
+     * [beforeSubmit] runs right before this send leaves, never for an invoice an earlier send paid or may still pay,
+     * and when it throws nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing of
+     * this send went out.
      */
-    suspend fun payLightning(bolt11: String, amountMsats: ULong, maxRoutingFeeMsats: ULong?)
+    suspend fun payLightning(
+        bolt11: String,
+        amountMsats: ULong,
+        maxRoutingFeeMsats: ULong?,
+        beforeSubmit: () -> Unit,
+    )
 
     /** The latest outbound attempt of [paymentHash] on any Lightning rail, null when none is known. */
     suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
@@ -493,11 +500,13 @@ class PaykitWalletPaymentMethod(
             attempt.payload
         }
         val paymentHash = rails.paymentHash(bolt11) ?: return markFailed(attempt, "invalid invoice")
-        val saved = saveBeforeSend(attempt.attemptId) { it.copy(bolt11 = bolt11, paymentHash = paymentHash) }
-        if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
-        runSuspendCatching { rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) }.onFailure {
+        runSuspendCatching {
+            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) {
+                claimInvoice(attempt.attemptId, bolt11, paymentHash)
+            }
+        }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
-            throw MethodException.Unknown("lightning send unanswered")
+            throw it as? MethodException ?: MethodException.Unknown("lightning send unanswered")
         }
         val deadline = TimeSource.Monotonic.markNow() + lightningWait
         while (deadline.hasNotPassedNow()) {
@@ -627,7 +636,7 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun lightningOutcome(lookup: Lookup): MethodOutcome {
         val attempt = lookup.attempt
-        // Nothing is sent before the payment hash is saved, so once `pay` stopped without one nothing went out.
+        // The payment hash is saved right before the send leaves, so once `pay` stopped without one nothing went out.
         val paymentHash = attempt.paymentHash ?: return endUnpaid(lookup, "never sent")
         val payment = runSuspendCatching { rails.lightningPayment(paymentHash) }.getOrNull()
             ?: return MethodOutcome.Pending
@@ -779,7 +788,12 @@ class PaykitWalletPaymentMethod(
         reason: String,
         failure: PaykitPaymentFailure? = null,
     ): MethodOutcome {
-        save(attempt.attemptId) { it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure) }
+        // Only from submitting, so an attempt that ended meanwhile keeps how it ended.
+        val saved = save(attempt.attemptId) {
+            if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@save it
+            it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure)
+        }
+        if (saved?.state == PaykitMethodAttempt.State.PAID) return paidOutcome(saved)
         Logger.info("Failed Paykit method attempt before sending: '$reason'", context = TAG)
         return MethodOutcome.Failed
     }
@@ -788,6 +802,13 @@ class PaykitWalletPaymentMethod(
         runCatching { journal.update(attemptId, change) }.getOrElse {
             throw MethodException.Unknown("journal unavailable")
         }
+
+    private fun claimInvoice(attemptId: String, bolt11: String, paymentHash: String) {
+        val claimed = runCatching { journal.claimInvoice(attemptId, bolt11, paymentHash) }
+            .getOrElse { if (it is PaykitRailNotSent) throw it else null }
+            ?: throw MethodException.NotSubmitted("journal unavailable")
+        if (claimed.state != PaykitMethodAttempt.State.SUBMITTING) throw PaykitRailNotSent("attempt ended")
+    }
 
     // Saved only on an attempt still submitting; nothing is sent unless it is.
     private fun saveBeforeSend(

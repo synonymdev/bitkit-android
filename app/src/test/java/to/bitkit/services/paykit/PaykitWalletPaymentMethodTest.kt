@@ -299,6 +299,53 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an invoice another attempt paid is not paid again and does not pay this one`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "first")))
+
+        val second = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second"))
+
+        assertEquals(MethodOutcome.Failed, second)
+        assertEquals(1, rails.lightningSends)
+        assertEquals(MethodOutcome.Failed, sut.payment("second"))
+        assertEquals(PaykitPaymentFailure.ALREADY_PAID, journal().attempt("second")?.failure)
+        assertIs<MethodOutcome.Paid>(sut.payment("first"))
+    }
+
+    @Test
+    fun `an invoice another attempt may still pay is not sent again, and can be once that attempt failed`() = runTest {
+        rails.payError = IllegalStateException("timeout")
+        assertFailsWith<MethodException.Unknown> {
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "first"))
+        }
+        rails.payError = null
+
+        assertEquals(
+            MethodOutcome.Failed,
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "second")),
+        )
+        assertEquals(1, rails.lightningSends)
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
+        assertEquals(2, rails.lightningSends)
+        assertEquals(MethodOutcome.Failed, sut.payment("first"))
+    }
+
+    @Test
+    fun `an attempt whose send never left stays unpaid, also when its invoice is paid elsewhere`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        rails.isRefusedBeforeSubmit = true
+        rails.payError = PaykitRailNotSent("refused", PaykitPaymentFailure.ALREADY_PAID)
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+        assertNull(journal().attempt("attempt")?.paymentHash)
+    }
+
+    @Test
     fun `a repeat of an open attempt answers pending without sending`() = runTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
 
@@ -1236,6 +1283,7 @@ class PaykitWalletPaymentMethodTest {
         var lightning: PaykitRailPayment? = null
         var invoiceError: Throwable? = null
         var payError: Throwable? = null
+        var isRefusedBeforeSubmit = false
         var onchainError: Throwable? = null
         var onPay: suspend () -> Unit = {}
         var lnurlAsked: Pair<String, ULong>? = null
@@ -1273,7 +1321,14 @@ class PaykitWalletPaymentMethodTest {
             return INVOICE
         }
 
-        override suspend fun payLightning(bolt11: String, amountMsats: ULong, maxRoutingFeeMsats: ULong?) {
+        override suspend fun payLightning(
+            bolt11: String,
+            amountMsats: ULong,
+            maxRoutingFeeMsats: ULong?,
+            beforeSubmit: () -> Unit,
+        ) {
+            if (isRefusedBeforeSubmit) throw requireNotNull(payError)
+            beforeSubmit()
             onPay()
             lightningSends++
             lightningFeeCaps += maxRoutingFeeMsats

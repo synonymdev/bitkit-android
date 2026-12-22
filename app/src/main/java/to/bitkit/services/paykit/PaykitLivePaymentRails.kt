@@ -15,6 +15,7 @@ import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -49,8 +50,10 @@ import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
+import to.bitkit.services.paykit.PaykitPaymentFailure.ALREADY_PAID
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import to.bitkit.utils.asNodeException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -84,6 +87,9 @@ class PaykitLivePaymentRails @Inject constructor(
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
         private const val ONCHAIN_SENDS_FILE = "paykit-onchain-sends.json"
+
+        /** Which of the wallet's calls to a Lightning send's check comes right before the send leaves. */
+        private const val LAST_CHECK = 2
 
         /**
          * Whether a refused send went nowhere: neither rail knows it, or, for an invoice paid only this once such as a
@@ -198,7 +204,12 @@ class PaykitLivePaymentRails @Inject constructor(
         return invoice.bolt11
     }
 
-    override suspend fun payLightning(bolt11: String, amountMsats: ULong, maxRoutingFeeMsats: ULong?) {
+    override suspend fun payLightning(
+        bolt11: String,
+        amountMsats: ULong,
+        maxRoutingFeeMsats: ULong?,
+        beforeSubmit: () -> Unit,
+    ) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
             invoiceMsats != null && invoiceMsats != amountMsats -> throw PaykitRailNotSent("invoice amount differs")
@@ -212,6 +223,7 @@ class PaykitLivePaymentRails @Inject constructor(
             sats = sats,
             reason = "lightning send refused",
             maxRoutingFeeMsat = maxRoutingFeeMsats,
+            beforeSubmit = beforeSubmit,
         )
     }
 
@@ -237,23 +249,39 @@ class PaykitLivePaymentRails @Inject constructor(
         reason: String,
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
+        beforeSubmit: () -> Unit = {},
     ) {
         val repo = lightningRepo.get()
         failureWatch.start()
-        val result = if (maxRoutingFeeMsat == null) {
-            repo.payInvoice(bolt11, sats)
-        } else {
-            repo.payInvoice(bolt11, sats, null, maxRoutingFeeMsat, onBeforeSend = { true })
+        // Asked once the invoice's earlier sends were checked, and again as the last step before this one leaves.
+        var checks = 0
+        var refusal: Throwable? = null
+        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
+            checks++
+            if (checks == LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
+            refusal == null
         }
-        result.onFailure { error ->
-            // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
-            val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
-            if (isUnsent(known, isFreshInvoice) && lightningRepo.get().canListSparkPayments()) {
-                Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-                throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
-            }
-            throw error
+        refusal?.let { throw it }
+        val error = result.exceptionOrNull()
+        if (checks < LAST_CHECK) {
+            // The answer is that of an earlier send of the invoice, or says why this one never left.
+            Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
+            throw PaykitRailNotSent(reason, if (error == null) ALREADY_PAID else PaykitPaymentFailure.of(error))
         }
+        error ?: return
+        if (error.asNodeException() is NodeException.DuplicatePayment) {
+            Logger.warn("Refused Paykit Lightning send of an invoice sent before", error, context = TAG)
+            val isPaid = runSuspendCatching { lightningPayment(paymentHash) }.getOrNull()?.status ==
+                PaykitRailPayment.Status.SUCCEEDED
+            throw PaykitRailNotSent(reason, ALREADY_PAID.takeIf { isPaid })
+        }
+        // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
+        val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
+        if (isUnsent(known, isFreshInvoice) && repo.canListSparkPayments()) {
+            Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
+            throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
+        }
+        throw error
     }
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
