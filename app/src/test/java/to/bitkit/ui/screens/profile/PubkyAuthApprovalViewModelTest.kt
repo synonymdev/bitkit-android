@@ -9,6 +9,8 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -50,6 +52,7 @@ import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -95,10 +98,16 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private val paykitAppsRepo: PaykitAppsRepo = mock {
         on { outcomes } doReturn shopOutcomes
     }
-    private val connectShop: ConnectShopUseCase = mock()
+    private val isAskingRing = MutableStateFlow(false)
+    private val linksApprovedByRing = MutableSharedFlow<String>()
+    private val connectShop: ConnectShopUseCase = mock {
+        on { isAskingRing } doReturn isAskingRing
+        on { linksApprovedByRing } doReturn linksApprovedByRing
+    }
 
     @Before
     fun setUp() {
+        whenever { connectShop.sharesUsdtAfterRing(any()) }.thenReturn(Result.success(null))
         whenever { connectShop(any(), any()) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
         whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed_title))
             .thenReturn("Not confirmed")
@@ -1001,6 +1010,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
         }
         sut.cancelLocalAuth(SHOP_LINK)
+        sut.stopAskingRing(SHOP_LINK)
         advanceTimeBy(90.seconds)
         assertFalse(isCanceled)
 
@@ -1187,6 +1197,116 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
         verifyBlocking(connectShop, times(2)) { invoke(any(), any()) }
+    }
+
+    @Test
+    fun `while ring has the shop's link the sheet can be tried again and tells nothing`() = test {
+        whenever(connectShop(any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+        assertFalse(sut.uiState.value.isAnswered)
+    }
+
+    @Test
+    fun `once ring approved the shop its open sheet goes on without another tap`() = test {
+        existingAccounts.value = listOf(watchOnlyAccount())
+        whenever(connectShop(any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        sut.effects.test {
+            linksApprovedByRing.emit("pubkyauth://other")
+            advanceUntilIdle()
+            assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+
+            whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(false))
+            whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+            linksApprovedByRing.emit(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertFalse(sut.uiState.value.showsAccountChoice)
+        linksApprovedByRing.emit(SHOP_LINK)
+        advanceUntilIdle()
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+    }
+
+    @Test
+    fun `a sheet that opens for a shop ring approved goes on by itself, and a failure can be tried again`() = test {
+        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(true))
+        whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        val sut = createSut()
+
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertTrue(sut.uiState.value.isAnswered)
+        assertTrue(sut.uiState.value.shareUsdt)
+        assertTrue(sut.uiState.value.canAuthorize)
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any()) }
+
+        whenever(connectShop(any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+        assertEquals(ApprovalState.Success, sut.uiState.value.state)
+    }
+
+    @Test
+    fun `a sheet that opens after the time of an approved link closes and says to start again`() = test {
+        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.failure(PaykitRingShopTimedOutError()))
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.effects.test {
+                loadShop(sut)
+                assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+            }
+            assertEquals("Sign in again", awaitItem().description)
+        }
+        verifyBlocking(connectShop, never()) { invoke(any(), any()) }
+    }
+
+    @Test
+    fun `leaving the sheet stops the wait for ring to approve bitkit, which never says bitkit finishes it`() = test {
+        var isCanceled = false
+        whenever(connectShop(any(), any())).doSuspendableAnswer {
+            isAskingRing.value = true
+            try {
+                awaitCancellation()
+            } finally {
+                isAskingRing.value = false
+                isCanceled = true
+            }
+        }
+        val sut = createSut()
+        loadShop(sut)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceTimeBy(6.seconds)
+        assertEquals(ApprovalState.Authorizing, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
+
+        sut.stopAskingRing("pubkyauth://other")
+        assertFalse(isCanceled)
+        sut.stopAskingRing(SHOP_LINK)
+        advanceUntilIdle()
+
+        assertTrue(isCanceled)
+        assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isFinishing)
     }
 
     private suspend fun verifyNothingShared() {

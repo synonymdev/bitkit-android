@@ -25,6 +25,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -91,7 +92,7 @@ class SharedPubkyClientTest : BaseUnitTest() {
 
     @Test
     fun `openRing gives the link to no app without the trusted ring`() = test {
-        assertTrue(sut.openRing(SIGN_IN_LINK).isFailure)
+        assertIs<RingUnavailableError>(sut.openRing(SIGN_IN_LINK).exceptionOrNull())
         installRing("dead")
 
         assertTrue(sut.openRing(SIGN_IN_LINK).isFailure)

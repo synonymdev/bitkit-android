@@ -5,10 +5,13 @@ import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.WalletException
 import to.bitkit.R
+import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.repositories.AppLabelTakenError
+import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.usecases.isBeforeSending
 
@@ -44,6 +47,7 @@ private fun WalletException.isInvalidAppLink() =
 /** Whether an app's sign-in link was refused for good, so that authorizing it again can't help. */
 fun Throwable.isRefusedAppLink() =
     this is AppLabelTakenError || isBeforeSending() || this is WalletException.ApprovalRefused ||
+        this is PaykitRingShopTimedOutError ||
         this is WalletException && isInvalidAppLink()
 
 private fun Throwable.pubkyAuthMessageResource() = when (this) {
@@ -58,7 +62,11 @@ private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is AppLabelTakenError -> R.string.pubky_auth__service_label_taken
     is WalletException.NotSigner -> R.string.pubky_auth__service_other_signer
     is WalletException if isInvalidAppLink() -> R.string.profile__auth_error_invalid_url
-    is WalletException.ApprovalRefused -> R.string.profile__auth_approval_service_sign_in_again
+    is WalletException.ApprovalRefused,
+    is PaykitRingShopTimedOutError,
+    -> R.string.profile__auth_approval_service_sign_in_again
+
+    is RingUnavailableError, is RingSignInError -> R.string.authorized_apps__try_again
     is PubkyCompanionClaimException if isBeforeSending() -> R.string.profile__auth_approval_service_sign_in_again
     is PubkyException.Transport,
     is PubkyCompanionClaimException.RelayDeliveryFailure,

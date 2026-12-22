@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
@@ -87,6 +88,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 if (newlyEnabled) loadUsdtAddress(_uiState.value.authUrl)
             }
         }
+        viewModelScope.launch {
+            // Only the user can finish it in Ring, so the sheet doesn't say that Bitkit does.
+            connectShop.isAskingRing.filter { it }.collect { _uiState.update { it.copy(isFinishing = false) } }
+        }
+        viewModelScope.launch { connectShop.linksApprovedByRing.collect { goOnAfterRing(it) } }
     }
 
     private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
@@ -183,7 +189,27 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
             request.shop?.let { showAnswer(it, authUrl) }
             if (usdtEnabled) loadUsdtAddress(authUrl)
+            if (request.shop != null) goOnAfterRing(authUrl)
         }
+    }
+
+    /** Shares what the seller chose once Ring approved the shop, without asking again: they said yes to it before. */
+    private suspend fun goOnAfterRing(authUrl: String) {
+        if (_uiState.value.authUrl != authUrl || !_uiState.value.state.isBeforeAuthorizing) return
+        val sharesUsdt = connectShop.sharesUsdtAfterRing(authUrl).getOrElse {
+            handleApprovalFailure(it, authUrl)
+            dismiss(authUrl)
+            return
+        } ?: return
+        _uiState.update { state ->
+            if (state.authUrl == authUrl && state.state.isBeforeAuthorizing) {
+                state.withoutAccountChoice()
+                    .copy(state = ApprovalState.Authorize, isAnswered = true, shareUsdt = sharesUsdt)
+            } else {
+                state
+            }
+        }
+        confirmAuthorize(authUrl)
     }
 
     fun setShareUsdt(enabled: Boolean) {
@@ -283,6 +309,14 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
+    /** The user left the sheet, so Bitkit stops waiting for Ring to approve it before the shop. */
+    fun stopAskingRing(authUrl: String) {
+        val authorization = inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl } ?: return
+        if (!connectShop.isAskingRing.value) return
+        authorization.job?.cancel()
+        _uiState.update { if (it.authUrl == authUrl) it.copy(state = ApprovalState.Authorize) else it }
+    }
+
     fun confirmAuthorize(authUrl: String) {
         val authorization = InFlightAuthorization(authUrl)
         if (!inFlightAuthorization.compareAndSet(null, authorization)) return
@@ -293,7 +327,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         authorization.uiState = authorizingState
 
-        viewModelScope.launch {
+        authorization.job = viewModelScope.launch {
             try {
                 authorize(authUrl)
             } finally {
@@ -352,9 +386,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         pendingApproval?.cancel()
         val finishing = viewModelScope.launch {
             delay(FINISHING_DELAY)
-            showFinishing(authUrl)
+            if (!connectShop.isAskingRing.value) showFinishing(authUrl)
         }
-        val result = connectShop(request, choice).also { finishing.cancel() }
+        val result = try {
+            connectShop(request, choice)
+        } finally {
+            finishing.cancel()
+        }
         showAnswer(shop, authUrl)
         val outcome = result.getOrElse {
             handleApprovalFailure(it, authUrl)
@@ -366,7 +404,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             dropAccountChoiceIfSetupUnfinished(authUrl, shop)
             if (choice.usdtAddress != null && !_uiState.value.isAnswered) loadUsdtAddress(authUrl)
             return
-        }
+        } ?: return showAuthorize(authUrl)
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
         when (outcome) {
             AppApprovalOutcome.COMPLETED -> showSuccess(authUrl)
@@ -417,6 +455,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             it.uiState = it.uiState?.copy(isFinishing = true)
         }
         _uiState.update { if (it.authUrl == authUrl) it.copy(isFinishing = true) else it }
+    }
+
+    private fun showAuthorize(authUrl: String) = _uiState.update {
+        if (it.authUrl == authUrl) it.copy(state = ApprovalState.Authorize, isFinishing = false) else it
     }
 
     private fun showSuccess(authUrl: String) =
@@ -486,7 +528,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             _effects.emit(PubkyAuthApprovalEffect.Dismiss)
             return
         }
-        _uiState.update { it.copy(state = ApprovalState.Authorize, isFinishing = false) }
+        showAuthorize(authUrl)
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
@@ -551,6 +593,10 @@ data class PubkyAuthApprovalUiState(
 }
 
 sealed interface ApprovalState {
+    /** Whether the request is shown and the user hasn't authorized it. */
+    val isBeforeAuthorizing: Boolean
+        get() = this == WatchOnlyConsent || this == ChooseAccount || this == Authorize || this == Authenticating
+
     data object Loading : ApprovalState
     data object WatchOnlyConsent : ApprovalState
     data object ChooseAccount : ApprovalState
@@ -570,4 +616,7 @@ private class InFlightAuthorization(
 ) {
     @Volatile
     var uiState: PubkyAuthApprovalUiState? = null
+
+    @Volatile
+    var job: Job? = null
 }

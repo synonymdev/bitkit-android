@@ -2,7 +2,17 @@ package to.bitkit.usecases
 
 import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.WalletException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PreparedWatchOnlyAccountClaim
@@ -14,11 +24,14 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitRingShopState
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitShopMessage
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
@@ -45,7 +58,8 @@ class ShopAnswer(
 
 /**
  * Connects the shop whose sign-in link the seller accepted: shares the account the shop watches and, if the seller
- * agreed, their USDT address, and only then approves the shop, once.
+ * agreed, their USDT address, and only then approves the shop, once. Where Pubky Ring manages the pubky, Ring approves
+ * the shop first and Bitkit shares only after that.
  */
 @Singleton
 class ConnectShopUseCase @Inject constructor(
@@ -55,6 +69,8 @@ class ConnectShopUseCase @Inject constructor(
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
     private val usdtRepo: UsdtRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
+    private val ringSignInRepo: RingSignInRepo,
+    private val sharedPubkyClient: SharedPubkyClient,
 ) {
     companion object {
         private const val TAG = "ConnectShopUseCase"
@@ -71,13 +87,90 @@ class ConnectShopUseCase @Inject constructor(
         watchOnlyAccountRepo.currentWalletAccounts.first().any { it.id == answer.accountId }
     }
 
-    suspend operator fun invoke(request: PubkyAuthRequest, choice: ShopChoice): Result<AppApprovalOutcome> =
+    private val _isAskingRing = MutableStateFlow(false)
+
+    /**
+     * Whether a call is about to open Ring with a shop's link. It may wait for Ring to approve Bitkit first, and
+     * cancelling it then leaves nothing behind.
+     */
+    val isAskingRing: StateFlow<Boolean> = _isAskingRing.asStateFlow()
+
+    /** The links Ring approved: calling with one again shares what the seller chose for it, without Ring. */
+    val linksApprovedByRing: SharedFlow<String> get() = walletService.ringShop.approvedLinks
+
+    /** Whether the seller shares USDT with the shop whose link [authUrl] Ring approved, or null before it did. */
+    suspend fun sharesUsdtAfterRing(authUrl: String): Result<Boolean?> = runSuspendCatching {
+        walletService.ringShop.approved(authUrl)?.let { it.usdtAddress != null }
+    }
+
+    /**
+     * Connects the shop of [request], or answers null when that is open: Ring has the link now, or the user cancelled
+     * there before it got it.
+     */
+    suspend operator fun invoke(request: PubkyAuthRequest, choice: ShopChoice): Result<AppApprovalOutcome?> =
         runSuspendCatching {
             val shop = checkNotNull(request.shop) { "Not a shop's link" }
-            val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId).getOrThrow()
+            walletService.ringShop.approved(request.rawUrl)
+                ?.let { return@runSuspendCatching finishAfterRing(request, shop, it) }
+            val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId).getOrElse {
+                val ringPubky = walletService.ringPubky().takeIf { _ -> it is WalletException.NotSigner } ?: throw it
+                askRing(request, choice, ringPubky)
+                return@runSuspendCatching null
+            }
             request.bitkitClaim?.let { share(request, it, shop, seller, choice) }
             paykitAppsRepo.approve(request.rawUrl, shop).getOrThrow()
         }
+
+    // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo.
+    private suspend fun askRing(request: PubkyAuthRequest, choice: ShopChoice, pubky: String) {
+        val ringShop = walletService.ringShop
+        val authUrl = request.rawUrl
+        _isAskingRing.update { true }
+        try {
+            ringShop.begin(
+                link = authUrl,
+                pubky = pubky,
+                accountName = choice.accountName,
+                accountId = choice.accountId,
+                usdtAddress = if (request.bitkitClaim?.sharesUsdt == true) approvedUsdtAddress(choice) else null,
+            )
+            // The shop takes the account only from an app of the seller, so Bitkit has to be one first.
+            if (!ringSignInRepo.openPaykitWallet().getOrThrow()) return
+            sharedPubkyClient.openRing(ringShop.ringLink(authUrl))
+                .onFailure { ringShop.finish(authUrl) }
+                .getOrThrow()
+        } finally {
+            _isAskingRing.update { false }
+            withContext(NonCancellable) { ringShop.leave(authUrl) }
+        }
+    }
+
+    private suspend fun finishAfterRing(
+        request: PubkyAuthRequest,
+        shop: PubkyAuthShop,
+        approved: PaykitRingShopState,
+    ): AppApprovalOutcome {
+        val ringShop = walletService.ringShop
+        request.bitkitClaim?.let {
+            // The node may have stopped while Ring was in front, and the wallet with it.
+            walletService.startIfNodeRunning()
+            withTimeoutOrNull(ringShop.timeLeft(approved)) { walletService.openToken.first { open -> open != 0L } }
+                ?: run {
+                    ringShop.finish(approved.link)
+                    throw PaykitRingShopTimedOutError()
+                }
+            val choice = ShopChoice(approved.accountName, approved.accountId, approved.usdtAddress)
+            share(request, it, shop, approved.pubky, choice)
+        }
+        // First, so that nothing is shared again once the account counts as set up.
+        ringShop.finish(approved.link)
+        if (request.bitkitClaim != null) paykitAppsRepo.finishSetup(shop.appId)
+        return if (approved.step == PaykitRingShopState.Step.UNCONFIRMED) {
+            AppApprovalOutcome.UNCONFIRMED
+        } else {
+            AppApprovalOutcome.COMPLETED
+        }
+    }
 
     private suspend fun share(
         request: PubkyAuthRequest,

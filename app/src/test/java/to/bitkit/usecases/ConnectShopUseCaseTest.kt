@@ -9,6 +9,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -42,9 +43,11 @@ import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -66,7 +69,8 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
-    private val walletService = mock<PaykitWalletService>()
+    private val ringShop = PaykitRingShopApproval(memoryKeychain(), Json, ringPubky = { null })
+    private val walletService = mock<PaykitWalletService> { on { ringShop } doReturn ringShop }
     private val accounts = MutableStateFlow(listOf(account()))
     private val accountRepo = mock<WatchOnlyAccountRepo> { on { currentWalletAccounts } doReturn accounts }
     private val usdtRepo = mock<UsdtRepo>()
@@ -109,7 +113,8 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         sut(request(claim = null), ShopChoice("paykit server")).getOrThrow()
 
         verifyBlocking(paykitAppsRepo) { approve(LINK, SHOP) }
-        verifyNoInteractions(accountRepo, pubkyService, walletService)
+        verifyNoInteractions(accountRepo, pubkyService)
+        verifyBlocking(walletService, never()) { signStatement(any(), any()) }
     }
 
     @Test
@@ -339,8 +344,16 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         assertNull(sut.answerTo(SHOP))
     }
 
-    private fun createSut() =
-        ConnectShopUseCase(paykitAppsRepo, pubkyService, walletService, accountRepo, usdtRepo, usdtPreferences)
+    private fun createSut() = ConnectShopUseCase(
+        paykitAppsRepo,
+        pubkyService,
+        walletService,
+        accountRepo,
+        usdtRepo,
+        usdtPreferences,
+        mock(),
+        mock(),
+    )
 
     private fun prepare(account: WatchOnlyAccountRecord) {
         whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }

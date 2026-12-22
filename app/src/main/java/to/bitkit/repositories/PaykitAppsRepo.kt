@@ -302,8 +302,11 @@ class PaykitAppsRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to save an app's name", it, context = TAG) }
     }
 
-    // The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
-    private suspend fun finishSetup(appId: String) {
+    /**
+     * Marks the account shared with the shop [appId] as set up. The shop has joined even when that fails, and its next
+     * link goes on with an account whose setup didn't finish.
+     */
+    suspend fun finishSetup(appId: String) {
         val seller = pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey() ?: return
         val shop = WatchOnlyAccountShop.of(appId, seller) ?: return
         runSuspendCatching { watchOnlyAccountRepo.finishSetup(shop) }
