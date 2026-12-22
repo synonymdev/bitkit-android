@@ -1062,6 +1062,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a proof for a request that reads cancelled is credited, gets its receipt and shows paid`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.CANCELLED)),
+            listOf(payee(PayeeStatus.PROOF_RECEIVED)),
+            listOf(payee(PayeeStatus.RECEIPTED)),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
+        whenever(orderPayments.keys(any())).thenReturn(listOf("hash"))
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
+
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        sut.afterReceive(wallet)
+
+        verify(wallet).confirmPayment(RECORD, null)
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
     fun `the usdt a proof names is kept with its request, once, and tells who paid`() = runTest {
         val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)
         orders.save(listOf(sent, sent.copy(id = "other", requestHash = "ff", attemptId = "a2")))
