@@ -53,9 +53,10 @@ fun SendPinCheckScreen(
 
     BackHandler(onBack = onBack)
 
-    LaunchedEffect(pin) {
-        if (pin.length == Env.PIN_LENGTH) {
-            if (app.validatePin(pin)) {
+    val entry = pin
+    LaunchedEffect(entry) {
+        if (entry.length == Env.PIN_LENGTH) {
+            if (app.validatePin(entry)) {
                 onSuccess()
             }
             pin = ""
@@ -90,7 +91,7 @@ private fun PinCheckContent(
     onClickForgotPin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isLastAttempt = attemptsRemaining == 1
+    val showAttempts = attemptsRemaining in 1 until Env.PIN_ATTEMPTS
 
     Column(
         modifier = modifier
@@ -114,8 +115,8 @@ private fun PinCheckContent(
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            AnimatedVisibility(visible = attemptsRemaining < Env.PIN_ATTEMPTS) {
-                if (isLastAttempt) {
+            AnimatedVisibility(visible = showAttempts) {
+                if (attemptsRemaining == 1) {
                     BodyS(
                         text = stringResource(R.string.security__pin_last_attempt),
                         color = Colors.Brand,
@@ -124,7 +125,7 @@ private fun PinCheckContent(
                             .padding(horizontal = 32.dp)
                             .testTag("LastAttempt")
                     )
-                } else {
+                } else if (showAttempts) {
                     BodyS(
                         text = stringResource(R.string.security__pin_attempts)
                             .replace("{attemptsRemaining}", "$attemptsRemaining"),

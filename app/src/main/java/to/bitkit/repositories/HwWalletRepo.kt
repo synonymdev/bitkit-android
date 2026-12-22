@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.ComposeResult
 import com.synonym.bitkitcore.JadeException
 import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.TransactionDetails
 import com.synonym.bitkitcore.TrezorFeatures
 import com.synonym.bitkitcore.WatcherEvent
@@ -150,6 +151,7 @@ class HwWalletRepo @Inject constructor(
     private val activeWatchers = mutableSetOf<String>()
     private val activeWatcherElectrumUrls = mutableMapOf<String, String>()
     private val activeWatcherWalletIds = mutableMapOf<String, String>()
+    private val activeWatcherXpubs = mutableMapOf<String, String>()
     private val retryingWatcherStarts = mutableSetOf<String>()
     private val watcherSyncRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val _watcherData = MutableStateFlow<Map<String, HwWatcherData>>(emptyMap())
@@ -311,7 +313,11 @@ class HwWalletRepo @Inject constructor(
     private suspend fun transportDeviceId(walletId: String): String =
         requireNotNull(transportDeviceIdOrNull(walletId)) { "Unknown hardware wallet '$walletId'" }
 
-    suspend fun resetState() = withContext(ioDispatcher) {
+    /** Answers every hardware wallet prompt at once from the start of a wipe until its end, as nobody can enter one. */
+    fun setWiping(enabled: Boolean) = trezorRepo.setWiping(enabled)
+
+    /** Resets every vendor's state, failing when a hardware wallet credential is left behind. */
+    suspend fun resetState(): Result<Unit> = withContext(ioDispatcher) {
         watcherMutex.withLock {
             activeWatchers.toList().forEach { watcherId ->
                 trezorRepo.stopWatcher(watcherId)
@@ -320,6 +326,7 @@ class HwWalletRepo @Inject constructor(
             activeWatchers.clear()
             activeWatcherElectrumUrls.clear()
             activeWatcherWalletIds.clear()
+            activeWatcherXpubs.clear()
             retryingWatcherStarts.clear()
             trackedWalletIds.clear()
             lastPersistedHwSnapshots.clear()
@@ -327,8 +334,9 @@ class HwWalletRepo @Inject constructor(
             emittedReceivedTxIds.clear()
             _watcherData.update { emptyMap() }
         }
-        trezorRepo.resetState()
+        val trezorReset = trezorRepo.resetState()
         jadeRepo.resetState()
+        trezorReset
     }
 
     /** Pairing-code request raised by the device during connect; the UI shows the Pair Device sheet. */
@@ -621,7 +629,11 @@ class HwWalletRepo @Inject constructor(
     ): Result<HwFundingAccount> = withContext(ioDispatcher) {
         runSuspendCatching {
             val devices = devicesForWallet(walletId)
-            val target = requireNotNull(devices.firstOrNull { it.xpubs.containsKey(addressType.settingsKey) }) {
+            // The key the device reported over its link wins over one read from a QR code.
+            val target = requireNotNull(
+                devices.sortedBy { it.transportType == TransportType.QR }
+                    .firstOrNull { it.xpubs.containsKey(addressType.settingsKey) },
+            ) {
                 "Hardware wallet '$walletId' has no '${addressType.settingsKey}' account"
             }
             val xpub = requireNotNull(target.xpubs[addressType.settingsKey]) {
@@ -1090,12 +1102,14 @@ class HwWalletRepo @Inject constructor(
                 "Unknown hardware wallet '$walletId'"
             }
             val customLabel = label.trim().take(DEVICE_LABEL_MAX_LENGTH).ifEmpty { null }
-            val updated = devices.map {
-                // A Jade added by QR code and over a link shares the wallet id, not the key set.
-                val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
-                if (sameWallet) it.copy(customLabel = customLabel) else it
+            // Renamed on the stored list in the same write, so a merge landing meanwhile keeps its names.
+            hwWalletStore.saveRename(walletId, customLabel) { stored ->
+                stored.map {
+                    // A Jade added by QR code and over a link shares the wallet id, not the key set.
+                    val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
+                    if (sameWallet) it.copy(customLabel = customLabel) else it
+                }
             }
-            hwWalletStore.saveKnownDevices(updated)
         }
     }
 
@@ -1131,12 +1145,21 @@ class HwWalletRepo @Inject constructor(
                 val keptWalletId = targets.firstNotNullOfOrNull {
                     runCatching { jadeFundingWalletId(it.xpubs, it.vendor) }.getOrNull()
                 } ?: walletId
-                val keptTagMetadata = when {
-                    keepBackupData -> activityRepo.getTagMetadataForWallet(walletId)
-                        .getOrElse { throw HwBackupDataUnreadableError(it) }
-                        .map { it.copy(walletId = keptWalletId) }
-                    else -> emptyList()
-                }
+                var keptTagMetadata: List<PreActivityMetadata>
+                do {
+                    // A tag move a wired connect queued for this wallet lands first, so its tags follow the
+                    // keep-or-drop choice: read into the kept rows, or taken by the delete. Run after the delete
+                    // instead, it would be wiped with the wallet or write dropped tags back. A move queued while
+                    // the rows are read reads them again.
+                    jadeRepo.awaitTagMoves(walletId)
+                    val queuedMoves = jadeRepo.queuedTagMoves(walletId)
+                    keptTagMetadata = when {
+                        keepBackupData -> activityRepo.getTagMetadataForWallet(walletId)
+                            .getOrElse { throw HwBackupDataUnreadableError(it) }
+                            .map { it.copy(walletId = keptWalletId) }
+                        else -> emptyList()
+                    }
+                } while (jadeRepo.queuedTagMoves(walletId) != queuedMoves)
                 activeWatchers.toList()
                     .filter { it.toWalletId() == walletId }
                     .forEach {
@@ -1144,7 +1167,19 @@ class HwWalletRepo @Inject constructor(
                             throw AppError("Failed to stop hardware wallet watcher '$it'")
                         }
                     }
+                // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
+                // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
+                // stay in backups and come back on the next wired pairing. Deleted before the wallet's own data, so
+                // a failure stops the removal with the wallet and its pairing untouched, ready to retry.
+                val olderJadeIds = if (keepBackupData) {
+                    emptyList()
+                } else {
+                    olderJadeWalletIds(targets, walletId, knownDevices)
+                }
+                olderJadeIds.forEach { activityRepo.deleteForWallet(it).getOrThrow() }
                 activityRepo.deleteForWallet(walletId).getOrThrow()
+                // The wallet's activities are gone: a restarted watcher's same snapshot is stored again.
+                lastPersistedHwSnapshots -= walletId
                 // Written back only now: the deletion above drops the wallet's stored tag metadata
                 // along with its activities. Core re-attaches these once the watcher recreates them,
                 // so re-pairing the device brings the tags back.
@@ -1154,29 +1189,42 @@ class HwWalletRepo @Inject constructor(
                     preActivityMetadataRepo.upsertPreActivityMetadata(keptTagMetadata)
                 }
                 trackedWalletIds -= walletId
-                lastPersistedHwSnapshots -= walletId
                 // The name is stored in the same write that forgets the entries carrying it, so the
                 // store never publishes a device list still holding this wallet. A separate write would,
                 // and a reconcile reading it restarts the watcher of the wallet being removed.
-                val failures = targets.mapNotNull { device ->
+                val results = targets.map { device ->
                     val pendingName = PendingNameUpdate(keptWalletId, keptName)
-                    when (device.vendor) {
+                    device to when (device.vendor) {
                         HwWalletVendor.TREZOR -> trezorRepo.forgetDevice(
                             device.id,
                             walletKey = device.walletKey,
                             pendingName = pendingName,
                         )
+                        // A Jade added by QR code could not name every older id: its next wired connect drops what
+                        // is left. Marked in this same write, so losing the mark fails the removal.
                         HwWalletVendor.BLOCKSTREAM -> jadeRepo.forgetDevice(
                             device.id,
                             walletKey = device.walletKey,
                             pendingName = pendingName,
+                            droppedJadeWalletId = keptWalletId.takeUnless { keepBackupData },
+                            // Names kept under its older ids go in the same write, so a failed one leaves the removal
+                            // to retry: a name still pending there would come back on a wired re-add, or stay in
+                            // backups, after the user chose what to keep.
+                            droppedNameIds = olderJadeIds.toSet() +
+                                setOfNotNull(walletId.takeIf { it != keptWalletId }),
                         )
-                    }.exceptionOrNull()
+                    }
                 }
-                if (keptWalletId != walletId) {
-                    // A name still pending under the older id would come back on a wired re-add, or stay
-                    // in backups, after the user chose what to keep.
-                    hwWalletStore.setPendingName(walletId, name = null)
+                // A Jade's forget fails only on its store write, which drops every entry under its wallet key with
+                // the same name and mark: a Jade paired over both USB and Bluetooth is removed once one of them lands.
+                val removedJadeKeys = results
+                    .filter { (device, result) -> device.vendor == HwWalletVendor.BLOCKSTREAM && result.isSuccess }
+                    .map { (device, _) -> device.walletKey }
+                    .toSet()
+                val failures = results.mapNotNull { (device, result) ->
+                    result.exceptionOrNull()?.takeUnless {
+                        device.vendor == HwWalletVendor.BLOCKSTREAM && device.walletKey in removedJadeKeys
+                    }
                 }
                 val remaining = hwWalletStore.loadKnownDevices()
                 failures.firstOrNull()?.let { throw it }
@@ -1190,6 +1238,23 @@ class HwWalletRepo @Inject constructor(
         }.onFailure {
             watcherSyncRequests.tryEmit(Unit)
         }
+    }
+
+    /**
+     * The all-accounts ids of the Jade wallet [walletId] that no paired wallet holds: where an older version kept
+     * its data.
+     */
+    private fun olderJadeWalletIds(
+        targets: List<KnownDevice>,
+        walletId: String,
+        knownDevices: List<KnownDevice>,
+    ): List<String> {
+        val held = knownDevices.mapNotNull { it.resolvedWalletId() }.toSet()
+        return targets
+            .filter { it.vendor == HwWalletVendor.BLOCKSTREAM }
+            .flatMap { jadeRepo.olderWalletIds(it.xpubs, walletId) }
+            .filterNot { it in held }
+            .distinct()
     }
 
     val wallets: StateFlow<ImmutableList<HwWallet>> = combine(
@@ -1278,9 +1343,14 @@ class HwWalletRepo @Inject constructor(
 
     private fun observeWatcherEvents() {
         scope.launch {
-            trezorRepo.watcherEvents.collect { (watcherId, event) ->
+            trezorRepo.sourcedWatcherEvents.collect { sourced ->
+                val watcherId = sourced.watcherId
+                val event = sourced.event
                 if (event !is WatcherEvent.TransactionsChanged) return@collect
                 val outcome = watcherMutex.withLock {
+                    // Checked under the lock that replaces watchers: an event the old one sent may be read before a
+                    // key change restarts its watcher under the same id, and handled only after.
+                    if (!trezorRepo.isCurrent(sourced)) return@withLock null
                     val walletId = activeWatcherWalletIds[watcherId] ?: return@withLock null
                     val activities = event.activities
                         .filter { it.walletId() == walletId }
@@ -1417,7 +1487,8 @@ class HwWalletRepo @Inject constructor(
                 if (
                     isActive &&
                     activeWatcherElectrumUrls[spec.watcherId] == spec.electrumUrl &&
-                    activeWatcherWalletIds[spec.watcherId] == spec.walletId
+                    activeWatcherWalletIds[spec.watcherId] == spec.walletId &&
+                    activeWatcherXpubs[spec.watcherId] == spec.xpub
                 ) {
                     return@forEach
                 }
@@ -1434,6 +1505,7 @@ class HwWalletRepo @Inject constructor(
                     activeWatchers += spec.watcherId
                     activeWatcherElectrumUrls[spec.watcherId] = spec.electrumUrl
                     activeWatcherWalletIds[spec.watcherId] = spec.walletId
+                    activeWatcherXpubs[spec.watcherId] = spec.xpub
                     retryingWatcherStarts -= spec.watcherId
                 }.onFailure {
                     Logger.warn("Retrying watcher '${spec.watcherId}' after start failure", it, context = TAG)
@@ -1456,7 +1528,11 @@ class HwWalletRepo @Inject constructor(
         }
     }
 
-    private fun List<KnownDevice>.toWatcherSpecs(electrumUrl: String): List<WatcherSpec> = flatMap { device ->
+    // A wallet's watcher takes its key from the first entry holding that address type. Entries the device itself
+    // reported come first, so a key read from a QR code never stands in for the one it gave.
+    private fun List<KnownDevice>.toWatcherSpecs(electrumUrl: String): List<WatcherSpec> = sortedBy {
+        it.transportType == TransportType.QR
+    }.flatMap { device ->
         val walletId = device.resolvedWalletId() ?: return@flatMap emptyList()
         device.xpubs
             .filterKeys { it in SUPPORTED_WATCHER_ADDRESS_TYPES }
@@ -1475,6 +1551,7 @@ class HwWalletRepo @Inject constructor(
             activeWatchers -= watcherId
             activeWatcherElectrumUrls -= watcherId
             activeWatcherWalletIds -= watcherId
+            activeWatcherXpubs -= watcherId
             persistedActivityIds -= watcherId
             _watcherData.update { it - watcherId }
         }.isSuccess

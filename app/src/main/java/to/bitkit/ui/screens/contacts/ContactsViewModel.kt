@@ -74,8 +74,7 @@ class ContactsViewModel @Inject constructor(
         isLoadingFirstContacts,
         myProfile,
         _searchText,
-        paykitWalletService.signerTakeoverNeeded,
-    ) { contacts, isLoading, myProfileValue, search, isSignerTakeoverNeeded ->
+    ) { contacts, isLoading, myProfileValue, search ->
         val sortedContacts = contacts.sortedBy { it.name.lowercase() }.toImmutableList()
         val query = search.trim()
         val filtered = if (query.isEmpty()) {
@@ -93,12 +92,10 @@ class ContactsViewModel @Inject constructor(
             myProfile = myProfileValue,
             isLoading = isLoading,
             searchText = search,
-            showSignerTakeover = isSignerTakeoverNeeded,
         )
     }.combine(combine(isRingAdopted, isPreparingImport, ::Pair)) { state, (isRing, isPreparing) ->
         state.copy(
             isIdentityChecked = isRing != null,
-            showSignerTakeover = state.showSignerTakeover && isRing != true,
             canImportFromPubky = isRing == true,
             isPreparingImport = isPreparing,
         )
@@ -109,9 +106,8 @@ class ContactsViewModel @Inject constructor(
     }
 
     /**
-     * Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. A Pubky Ring
-     * identity has no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead. While the takeover
-     * question is open, the user's answer starts the wallet, so no start runs before it.
+     * Reloads the contacts, which opens the wallet again if a start was cancelled or failed. A Pubky Ring identity has
+     * no key here, so Paykit can't enroll it and Bitkit keeps its contacts instead.
      */
     fun refresh() {
         viewModelScope.launch {
@@ -172,9 +168,6 @@ class ContactsViewModel @Inject constructor(
             }
         }
     }
-
-    /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
-    fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 }
 
 @Stable
@@ -184,7 +177,6 @@ data class ContactsUiState(
     val myProfile: PubkyProfile? = null,
     val isLoading: Boolean = false,
     val searchText: String = "",
-    val showSignerTakeover: Boolean = false,
     /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
     /** A Pubky Ring identity can import its follows from the empty list. */
@@ -196,8 +188,8 @@ data class ContactsUiState(
     /** Whether the screen shows only its loading state: before the identity check, or while the contacts first load. */
     val isLoadingScreen: Boolean get() = !isIdentityChecked || isLoading && contacts.isEmpty()
 
-    /** Whether a contact can be added now: not while the signer takeover is asked or the loading state shows. */
-    val canAddContact: Boolean get() = !isLoadingScreen && !showSignerTakeover
+    /** Whether a contact can be added now: not while the loading state shows. */
+    val canAddContact: Boolean get() = !isLoadingScreen
 }
 
 sealed interface ContactsEffect {

@@ -45,6 +45,7 @@ import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.repositories.isEnded
+import to.bitkit.repositories.keepingDelivery
 import to.bitkit.repositories.toRecord
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -307,13 +308,17 @@ class ActivityDetailViewModel @Inject constructor(
                 .getOrNull()
             // Spark offline, without Orchestra's details or behind an ended delivery: the record stored on the
             // activity.
-            var latest = if (read == null || (stored?.isEnded == true && !read.isEnded)) stored else read
+            var latest = when {
+                read == null || (stored?.isEnded == true && !read.isEnded) -> stored
+                else -> read.keepingDelivery(stored)
+            }
             latest?.let { emit(it) }
             for (update in updates) {
                 // An update older than an ended delivery never takes it back to pending.
                 if (latest?.isEnded == true && !update.isEnded) continue
-                latest = update
-                emit(update)
+                val next = update.keepingDelivery(latest)
+                latest = next
+                emit(next)
             }
         }
     }

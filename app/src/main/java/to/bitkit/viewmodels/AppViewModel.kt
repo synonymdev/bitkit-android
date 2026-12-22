@@ -65,11 +65,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -95,6 +98,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -208,6 +212,10 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
+import to.bitkit.security.PinResult
+import to.bitkit.security.PinVerifier
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -248,6 +256,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -267,6 +276,8 @@ class AppViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val keychain: Keychain,
     private val connectionRecovery: WalletConnectionRecovery,
+    private val pinVerifier: PinVerifier,
+    private val wipeCoordinator: WipeCoordinator,
     private val lightningRepo: LightningRepo,
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val walletRepo: WalletRepo,
@@ -326,6 +337,7 @@ class AppViewModel @Inject constructor(
 
     @Volatile
     private var scheduledScan: ScheduledScan? = null
+    private var hardwareAvailableRefresh: Job? = null
     private var pubkyAuthWaitToast: Toast? = null
 
     private val deferredScanLock = Any()
@@ -422,6 +434,9 @@ class AppViewModel @Inject constructor(
 
     private val sendEvents = MutableSharedFlow<SendEvent>()
     private var amountContinuePending = false
+
+    /** Bumped when Amount is left, before the queue reaches the reset, so a Continue still waiting can tell. */
+    private var amountResets = 0L
     private var fundingSourceSwitchPending = false
     private var onchainSendRefreshJob: Job? = null
     private var sendStateGeneration = 0L
@@ -431,6 +446,23 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
+
+    /** Whether the payer is approving the send; see [onSendApprovalChange]. */
+    private val isSendApprovalPending = MutableStateFlow(false)
+
+    /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
+    private var swipedOnchainFee: Pair<Long, Long?>? = null
+
+    /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
+    private var confirmedSendSession: Long? = null
+
+    /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
+    @Volatile
+    private var withdrawConfirmVisit: String? = null
+
+    /** Whether the Send sheet shows a step that picks a recipient; see [onRecipientStepShown]. */
+    @Volatile
+    private var isRecipientStepShown = false
 
     /** The send session and amountless invoice whose amount Continue accepted; see [onAmountShown]. */
     private var acceptedAmountInvoice: Pair<Long, String>? = null
@@ -442,6 +474,11 @@ class AppViewModel @Inject constructor(
     /** True while a swipe of the current send, or the payment it confirmed, runs; the confirm stays locked. */
     val isSendSwipeRunning = _isSendSwipeRunning.asStateFlow()
 
+    /** Amount left the back stack, by any Back or a predictive gesture, so a waiting Continue stops. */
+    fun onAmountLeft() {
+        amountResets++
+    }
+
     fun setSendEvent(event: SendEvent) {
         if (preparedFeeReview != null && event.changesReviewedSend()) return
         when (event) {
@@ -449,6 +486,8 @@ class AppViewModel @Inject constructor(
                 if (amountContinuePending) return
                 amountContinuePending = true
             }
+
+            SendEvent.AmountReset -> amountResets++
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -461,7 +500,13 @@ class AppViewModel @Inject constructor(
     }
 
     private val _isAuthenticated = MutableStateFlow(false)
+    private val backgroundLocks = AtomicLong(0L)
     val isAuthenticated = _isAuthenticated.asStateFlow()
+
+    val wipeState = wipeCoordinator.state
+
+    val canUseBiometrics = pinVerifier.canUseBiometrics
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Cached so the app can be locked synchronously when the activity stops. */
     private val isPinEnabled = settingsStore.data
@@ -639,6 +684,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun setIsAuthenticated(value: Boolean) {
+        if (value && wipeState.value.isGateUp) return
         _isAuthenticated.value = value
         if (!value) {
             lockGeneration++
@@ -666,9 +712,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    val pinAttemptsRemaining = keychain.pinAttemptsRemaining()
-        .map { attempts -> attempts ?: Env.PIN_ATTEMPTS }
-        .stateIn(viewModelScope, SharingStarted.Lazily, Env.PIN_ATTEMPTS)
+    val pinAttemptsRemaining = pinVerifier.storedAttempts
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun addTagToSelected(newTag: String) {
         // A prepared send saved its tags with its attempt, before the fee review.
@@ -708,6 +753,14 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // The fee estimated before the wallet's first sync is a placeholder, since it had no coins yet. One from
+            // the coins of an earlier run can be out of date once this run has synced.
+            lightningRepo.lightningState.map { it.hasSavingsHistory to it.hasSyncedSavings }
+                .distinctUntilChanged()
+                .filter { (hasSavingsHistory, _) -> hasSavingsHistory }
+                .collectLatest { refreshSendAfterSavingsSync() }
+        }
+        viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
                 updateCanSwitchWallet()
             }
@@ -723,6 +776,19 @@ class AppViewModel @Inject constructor(
             resetIsAuthenticatedState()
             delay(AUTH_CHECK_SPLASH_DELAY_MS)
             splashVisible = false
+        }
+        viewModelScope.launch {
+            var wasGateUp = false
+            wipeState.collect {
+                if (it == WipeState.Running || it is WipeState.Failed) hideNewTransactionSheet()
+                when {
+                    it.isGateUp -> setIsAuthenticated(false)
+                    // A gate that drops without a wipe, e.g. once an unreadable intent reads as none, leaves the
+                    // launch auth state stale
+                    wasGateUp -> resetIsAuthenticatedStateInternal()
+                }
+                wasGateUp = it.isGateUp
+            }
         }
         viewModelScope.launch {
             quickPayRepo.unhandledFailures.collect {
@@ -1186,7 +1252,7 @@ class AppViewModel @Inject constructor(
                 return
             }
 
-            lightningRepo.getPayments().onSuccess { activityRepo.syncLdkNodePayments(it) }
+            activityRepo.syncLdkNodePayments()
             migrationService.reapplyMetadataAfterSync()
             activityRepo.syncActivities()
             walletRepo.syncBalances()
@@ -1203,6 +1269,11 @@ class AppViewModel @Inject constructor(
         } finally {
             isCompletingMigration = false
         }
+    }
+
+    /** Whether channels from the RN app wait for a node start to take them, so a wipe keeps their only copy. */
+    suspend fun isChannelMigrationPending(): Boolean = withContext(bgDispatcher) {
+        migrationService.shouldWarnAboutChannelsOnReset()
     }
 
     private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? {
@@ -1247,9 +1318,7 @@ class AppViewModel @Inject constructor(
         isCompletingMigration = true
 
         runCatching {
-            lightningRepo.getPayments().onSuccess { payments ->
-                activityRepo.syncLdkNodePayments(payments)
-            }.onFailure { e ->
+            activityRepo.syncLdkNodePayments().onFailure { e ->
                 Logger.warn("Failed to get payments during migration: $e", e, context = TAG)
             }
             activityRepo.markAllUnseenActivitiesAsSeen()
@@ -1274,9 +1343,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun finishMigrationSuccessfully() {
-        lightningRepo.getPayments().onSuccess { payments ->
-            activityRepo.syncLdkNodePayments(payments)
-        }
+        activityRepo.syncLdkNodePayments()
         transferRepo.syncTransferStates()
         migrationService.reapplyMetadataAfterSync()
 
@@ -1295,9 +1362,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun finishMigrationWithFallbackSync() {
         walletRepo.syncBalances()
-        lightningRepo.getPayments().onSuccess { payments ->
-            activityRepo.syncLdkNodePayments(payments)
-        }
+        activityRepo.syncLdkNodePayments()
         transferRepo.syncTransferStates()
         migrationService.reapplyMetadataAfterSync()
 
@@ -1958,8 +2023,11 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // A hardware wallet's exact maximum composes a transaction, which syncs its wallet first: several seconds
+        // per keystroke. Typing checks the cached balance instead. Continue composes the exact maximum before it
+        // navigates for an amount, a payment request or a zero cached estimate; otherwise it follows on Amount.
         val selectedMaxSendOnchain = hardwareWalletId?.let {
-            hardwareMaxSpendable(it, invoice.address, _sendUiState.value.speed)
+            hardwareEstimatedAvailable(it, _sendUiState.value.speed)
         } ?: walletRepo.balanceState.value.maxSendOnchainSats
         var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
@@ -1967,6 +2035,15 @@ class AppViewModel @Inject constructor(
             invoice.address,
             invoice.amountSatoshis,
         )
+
+        // The estimate holds back a worst-case fee, so a small balance or a near-max amount checks the exact
+        // maximum before it is refused.
+        if (hardwareWalletId != null && (maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain)) {
+            maxSendOnchain = maximumAvailableOnchainSats(
+                hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed),
+                hardwareWalletId,
+            )
+        }
 
         // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync. Once synced,
         // the published balance can still lag the node's, so a refusal reads the node's balances first.
@@ -2052,12 +2129,20 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /**
+     * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
+     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice.
+     */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
             ?.takeIf { lnInv ->
+                val isReplay = replaysOpenQuickPay(lnInv)
+                requireCurrentPaymentPreparation(walletGeneration)
+                if (isReplay) return@takeIf true
                 if (lnInv.isExpired) {
                     Logger.debug(
                         "Lightning invoice expired in unified URI, defaulting to onchain-only",
@@ -2104,6 +2189,9 @@ class AppViewModel @Inject constructor(
 
     private suspend fun LightningInvoice.isOwnSparkInvoice(): Boolean =
         lightningRepo.isOwnSparkInvoice(bolt11, paymentHash.toHex())
+
+    private suspend fun LightningInvoice.hasOpenQuickPay(): Boolean =
+        paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
 
     private fun LightningInvoice.isPayee(nodeId: String?): Boolean {
         val payee = payeeNodeId?.toHex() ?: return false
@@ -2651,6 +2739,7 @@ class AppViewModel @Inject constructor(
                 amount = amount,
                 isAmountInputValid = validateAmount(amount),
                 isMaxAmount = it.isMaxAmount && amount == it.amount,
+                isHardwareMax = it.isHardwareMax && amount == it.amount,
                 confirmedWarnings = persistentListOf(),
                 paykitSwapRoute = if (staleQuote) {
                     it.paykitSwapRoute.copy(quote = null, providerName = null, holdPaymentHash = null)
@@ -2667,7 +2756,10 @@ class AppViewModel @Inject constructor(
         onAmountChange(amount)
         _sendUiState.update {
             val isWalletOnchain = it.payMethod == SendMethod.ONCHAIN && it.hardwareWalletId == null
-            it.copy(isMaxAmount = isWalletOnchain && it.amount == amount)
+            it.copy(
+                isMaxAmount = isWalletOnchain && it.amount == amount,
+                isHardwareMax = it.hardwareWalletId != null && it.amount == amount,
+            )
         }
     }
 
@@ -2782,6 +2874,8 @@ class AppViewModel @Inject constructor(
                 paykitRateUnavailable = false,
                 amount = nextAmount,
                 isMaxAmount = it.isMaxAmount && nextAmount == it.amount,
+                // The maximum was the old source's, so the amount stays and is checked against the new one.
+                isHardwareMax = false,
                 paykitAmount = if (target == PaykitAsset.USDT) {
                     converted?.takeIf { amount -> amount.atomic > 0uL }?.inputValue.orEmpty()
                 } else {
@@ -2987,6 +3081,22 @@ class AppViewModel @Inject constructor(
     private suspend fun onAmountContinue() {
         if (_sendUiState.value.isLoading) return
         if (!isAmountlessInvoiceWithinLimit()) return
+        val session = sendSession
+        val resets = amountResets
+
+        // Back or a dismiss while Continue waits leaves this amount behind, so Continue stops.
+        fun isAmountLeft() = session != sendSession || resets != amountResets
+
+        // A Max amount is the estimate until the exact maximum lands; the fee is quoted for the exact one.
+        if (_sendUiState.value.isHardwareMax && hardwareAvailableRefresh?.isActive == true) {
+            _sendUiState.update { it.copy(isLoading = true) }
+            try {
+                hardwareAvailableRefresh?.join()
+            } finally {
+                _sendUiState.update { it.copy(isLoading = false) }
+            }
+            if (isAmountLeft()) return
+        }
         _sendUiState.update {
             it.copy(
                 selectedUtxos = null,
@@ -3018,7 +3128,7 @@ class AppViewModel @Inject constructor(
         updateCanSwitchWallet()
 
         setSendEffect(SendEffect.NavigateToConfirm) {
-            isAmountlessInvoiceWithinLimit().also { isAccepted ->
+            !isAmountLeft() && isAmountlessInvoiceWithinLimit().also { isAccepted ->
                 // Amount stays composed until Confirm replaces it: its quotes meanwhile must not reprice the amount
                 val bolt11 = _sendUiState.value.decodedInvoice?.bolt11
                 if (isAccepted && bolt11 != null) acceptedAmountInvoice = sendSession to bolt11
@@ -3466,6 +3576,7 @@ class AppViewModel @Inject constructor(
             is Scanner.LnurlChannel -> handleNonPaymentScan { onScanLnurlChannel(scan.data) }
             is Scanner.NodeId -> handleNonPaymentScan { onScanNodeId(scan) }
             else -> {
+                hideSheet()
                 val logMessage =
                     if (scan == null) "Failed to decode scan data" else "Received unhandled scan data '$scan'"
                 Logger.warn(logMessage, context = TAG)
@@ -3548,6 +3659,7 @@ class AppViewModel @Inject constructor(
         val validation = runSuspendCatching { coreService.validateBitcoinAddress(invoice.address) }
         requireCurrentPaymentPreparation(walletGeneration)
         val validatedAddress = validation.getOrElse {
+            hideSheet()
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.other__scan_err_decoding),
@@ -3558,6 +3670,7 @@ class AppViewModel @Inject constructor(
         }
 
         if (NetworkValidationHelper.isNetworkMismatch(validatedAddress.network.toLdkNetwork(), Env.network)) {
+            hideSheet()
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.other__scan_err_decoding),
@@ -3567,7 +3680,17 @@ class AppViewModel @Inject constructor(
             return
         }
         val hardwareWalletId = activeHardwareWalletId
-        val selectedMaxSendOnchain = if (hardwareWalletId != null) {
+        // With no amount the next screen is Amount, so it opens on the cached estimate and the exact maximum, which
+        // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
+        val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL
+        val hardwareEstimate = hardwareWalletId?.takeIf { defersHardwareMax }
+            ?.let { hardwareEstimatedAvailable(it, _sendUiState.value.speed) }
+        // A zero estimate composes the exact maximum here, so Amount opens on it and needs no refresh.
+        val refreshesHardwareMax = hardwareEstimate != null && hardwareEstimate > 0uL
+        val selectedMaxSendOnchain = if (hardwareWalletId != null && defersHardwareMax) {
+            hardwareEstimate?.takeIf { it > 0uL }
+                ?: hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
+        } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else {
             walletRepo.balanceState.value.maxSendOnchainSats
@@ -3579,10 +3702,26 @@ class AppViewModel @Inject constructor(
             invoice.amountSatoshis,
         )
 
+        var hasOpenQuickPay = false
         val lnInvoice = if (hardwareWalletId == null) {
-            extractViableLightningInvoice(invoice.params, walletGeneration)
+            extractViableLightningInvoice(invoice.params, walletGeneration) {
+                hasOpenQuickPay = it.amountSatoshis > 0uL && it.hasOpenQuickPay()
+                hasOpenQuickPay
+            }
         } else {
             null
+        }
+        if (hasOpenQuickPay && lnInvoice != null) {
+            // Still being paid over Lightning, so Savings is not offered: it would pay the code a second time
+            onScanLightning(
+                invoice = lnInvoice,
+                scanResult = scanResult,
+                fromMainScanner = fromMainScanner,
+                suppressQuickPay = suppressQuickPay,
+                walletGeneration = walletGeneration,
+                hasOpenQuickPay = true,
+            )
+            return
         }
         val amount = lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
         // A request below the on-chain minimum is refused on its amount alone, without waiting for the live max.
@@ -3687,6 +3826,36 @@ class AppViewModel @Inject constructor(
         )
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        // Outside the scan job, so the scan ends when Amount opens and a later Continue is not taken as a duplicate.
+        if (hardwareWalletId != null && refreshesHardwareMax) {
+            launchHardwareAvailableRefresh(hardwareWalletId, invoice.address, walletGeneration)
+        }
+    }
+
+    private fun launchHardwareAvailableRefresh(walletId: String, address: String, walletGeneration: Long?) {
+        hardwareAvailableRefresh?.cancel()
+        hardwareAvailableRefresh = viewModelScope.launch {
+            refreshHardwareAvailable(walletId, address, walletGeneration)
+        }
+    }
+
+    private suspend fun refreshHardwareAvailable(walletId: String, address: String, walletGeneration: Long?) {
+        val speed = _sendUiState.value.speed
+        val available = hardwareMaxSpendable(walletId, address, speed, walletGeneration)
+
+        // A speed change composes its own maximum, so a result for the old speed is dropped.
+        fun SendUiState.isSameTarget() = hardwareWalletId == walletId && this.address == address && this.speed == speed
+        _sendUiState.update {
+            if (!it.isSameTarget()) return@update it
+            it.copy(
+                hardwareAvailableSats = available,
+                amount = if (it.isHardwareMax) available else it.amount,
+            )
+        }
+        _sendUiState.update {
+            if (!it.isSameTarget()) return@update it
+            it.copy(isAmountInputValid = validateAmount(it.amount))
+        }
     }
 
     /**
@@ -3814,11 +3983,7 @@ class AppViewModel @Inject constructor(
         return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
     }
 
-    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
-    private fun hasSyncedSavings(): Boolean {
-        val state = lightningRepo.lightningState.value
-        return state.nodeLifecycleState.isRunning() && state.lastSuccessfulSyncAt != null
-    }
+    private fun hasSyncedSavings(): Boolean = lightningRepo.lightningState.value.hasSyncedSavings
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
         if (hardwareWalletId == null) maxOf(selectedMax, maximumHardwareFundingBalanceSats()) else selectedMax
@@ -3891,25 +4056,37 @@ class AppViewModel @Inject constructor(
         else -> SendFundingSource.Savings
     }
 
+    private fun rejectExpiredInvoiceScan() {
+        hideSheet()
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.other__scan_err_decoding),
+            description = context.getString(R.string.other__scan__error__expired),
+            testTag = "ExpiredLightningToast",
+        )
+    }
+
     private suspend fun onScanLightning(
         invoice: LightningInvoice,
         scanResult: String,
         fromMainScanner: Boolean,
         suppressQuickPay: Boolean,
         walletGeneration: Long?,
+        hasOpenQuickPay: Boolean? = null,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
-        if (invoice.isExpired) {
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__scan_err_decoding),
-                description = context.getString(R.string.other__scan__error__expired),
-                testTag = "ExpiredLightningToast",
-            )
+        // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
+        // channels, so it skips the waits. Its invoice can have expired since, which does not end a payment in flight.
+        // This wallet is paying it, so it is not the wallet's own invoice either, and the node id that check waits for
+        // on a cold start is not needed.
+        val replaysOpenQuickPay = hasOpenQuickPay ?: invoice.hasOpenQuickPay()
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (invoice.isExpired && !replaysOpenQuickPay) {
+            rejectExpiredInvoiceScan()
             return
         }
 
-        val isOwnInvoice = invoice.isOwnInvoice()
+        val isOwnInvoice = !replaysOpenQuickPay && invoice.isOwnInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
         if (isOwnInvoice) {
             rejectOwnInvoiceScan()
@@ -3918,14 +4095,28 @@ class AppViewModel @Inject constructor(
 
         val amount = invoice.amountSatoshis
 
-        // Checked before QuickPay, which pays without review. An open QuickPay payment of this invoice already holds
-        // its share of the balance, so it may reopen without it.
+        if (replaysOpenQuickPay) {
+            // Read once: if the tracked payment ends meanwhile, this stays its replay and never sends a new payment
+            val quickPayHandled = handleQuickPayIfApplicable(
+                amountSats = amount,
+                invoice = invoice,
+                hasOpenQuickPay = true,
+                fromMainScanner = fromMainScanner,
+                suppressQuickPay = suppressQuickPay,
+                walletGeneration = walletGeneration,
+            )
+            if (quickPayHandled) return
+            if (invoice.isExpired) {
+                rejectExpiredInvoiceScan()
+                return
+            }
+        }
+
+        // Checked before QuickPay, which pays without review
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
         val canSend = lightningRepo.canSend(amount)
-        val canReopenQuickPay = !canSend &&
-            invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
         requireCurrentPaymentPreparation(walletGeneration)
-        if (canSend || canReopenQuickPay) {
+        if (canSend && !replaysOpenQuickPay) {
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = amount,
                 invoice = invoice,
@@ -4182,6 +4373,7 @@ class AppViewModel @Inject constructor(
         suppressQuickPay: Boolean,
         lnurlPay: LnurlPayData? = null,
         invoice: LightningInvoice? = null,
+        hasOpenQuickPay: Boolean = false,
         walletGeneration: Long?,
     ): Boolean {
         requireCurrentPaymentPreparation(walletGeneration)
@@ -4193,9 +4385,7 @@ class AppViewModel @Inject constructor(
             )
             return false
         }
-        val invoiceHash = invoice?.paymentHash?.toHex()?.takeIf { it.isNotBlank() }
-        val open = invoiceHash != null && quickPayRepo.hasOpen(invoiceHash)
-        val canApply = open || canApplyQuickPay(amountSats)
+        val canApply = hasOpenQuickPay || canApplyQuickPay(amountSats)
         requireCurrentPaymentPreparation(walletGeneration)
         if (!canApply) return false
         // Checked again: the wallet can lock while the QuickPay checks above suspend.
@@ -4222,6 +4412,7 @@ class AppViewModel @Inject constructor(
                 id = quickPayRequestIds.incrementAndGet(),
                 data = quickPayData,
                 lockGeneration = scanLockGeneration ?: lockGeneration,
+                replaysOpenPayment = hasOpenQuickPay,
             )
         }
 
@@ -4261,6 +4452,7 @@ class AppViewModel @Inject constructor(
                 amount = 0u,
                 isAmountInputValid = false,
                 isMaxAmount = false,
+                isHardwareMax = false,
             )
         }
     }
@@ -4268,6 +4460,7 @@ class AppViewModel @Inject constructor(
     private fun onSwipeToPay() {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
+        swipedOnchainFee = sendSession to _sendUiState.value.onchainFeeUi.sats
         viewModelScope.launch {
             whileSendSwipeRuns {
                 val review = preparedFeeReview
@@ -4397,7 +4590,11 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun proceedWithPayment() {
-        val reviewedOnchainFeeSats = _sendUiState.value.onchainFeeUi.sats?.toULong() ?: 0uL
+        // Not the fee on screen now, which a refresh can replace while the PIN is entered. A swipe made without a fee
+        // approved none, so the fee is reviewed.
+        val swiped = swipedOnchainFee?.takeIf { it.first == sendSession }
+        val reviewedFee = if (swiped != null) swiped.second else _sendUiState.value.onchainFeeUi.sats
+        val reviewedOnchainFeeSats = reviewedFee?.toULong() ?: 0uL
         val session = sendSession
         val generation = sendStateGeneration
         delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
@@ -4475,7 +4672,7 @@ class AppViewModel @Inject constructor(
             tags = tags,
             beforeSendAttempt = { sendAttempted = true },
             approvedMiningFeeSats = reviewedFeeSats,
-            reviewHigherFee = { reviewPreparedFee(it, session) },
+            reviewHigherFee = { reviewPreparedFee(it, reviewedFeeSats, session) },
         ).onSuccess { outcome ->
             when (outcome) {
                 is OnchainSendOutcome.Accepted -> {
@@ -4597,11 +4794,10 @@ class AppViewModel @Inject constructor(
      * biometrics the first approval used. Throws when the send is cancelled, no longer the one on screen, or not
      * approved within [PREPARED_FEE_REVIEW_TIMEOUT]. The held transaction keeps the fee rate it was prepared at.
      */
-    private suspend fun reviewPreparedFee(receipt: OnchainPreparedReceipt, session: Long) =
+    private suspend fun reviewPreparedFee(receipt: OnchainPreparedReceipt, reviewedFeeSats: ULong, session: Long) =
         withContext(Dispatchers.Main.immediate) {
             val feeSats = requireNotNull(receipt.miningFeeSats)
             check(feeSats <= Long.MAX_VALUE.toULong())
-            val reviewedFeeSats = _sendUiState.value.onchainFeeUi.sats?.toULong() ?: 0uL
             val increase = formatMoneyValue(feeSats.safe() - reviewedFeeSats.safe())
             // The send was authorized, so leaving its confirmation before the review must not drop it silently.
             if (session != sendSession || currentSheet.value !is Sheet.Send || !isSendReviewVisible ||
@@ -4924,13 +5120,51 @@ class AppViewModel @Inject constructor(
         else -> context.getString(R.string.wallet__error_lnurl_invoice_fetch)
     }
 
+    /** Records the withdraw Confirm the Send sheet shows: its back stack entry's id, or null on any other step. */
+    fun onWithdrawConfirmVisit(visit: String?) {
+        withdrawConfirmVisit = visit
+    }
+
+    /** Records whether the Send sheet is on a step that picks a recipient, such as Enter Manually or Contacts. */
+    fun onRecipientStepShown(isShown: Boolean) {
+        isRecipientStepShown = isShown
+    }
+
     fun onConfirmWithdraw() {
         _sendUiState.update { it.copy(isLoading = true) }
+        // A late result belongs to the Send it started in: closing that Send or scanning another one starts a new
+        // session, whose sheet and screens the result must neither close nor replace.
+        val session = sendSession
+        val k1 = (_sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw)?.data?.k1
+        // The Send still shows this withdrawal: another sheet can replace it without a new session, and a recipient
+        // being prepared after Back holds the session until its state resets
+        val ownsSend = {
+            session == sendSession && currentSheet.value is Sheet.Send &&
+                (_sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw)?.data?.k1 == k1
+        }
+        // Back to Amount leaves this Confirm, so the result must not act on a Confirm shown again in the same Send
+        val visit = withdrawConfirmVisit
+        val isCurrentWithdrawal = { ownsSend() && visit == withdrawConfirmVisit }
+        // Amount's Continue waits while loading, so the same Send clears it even when the payer has left Confirm
+        val endLoading = { if (ownsSend()) _sendUiState.update { it.copy(isLoading = false) } }
+        val onWithdrawFailed = {
+            endLoading()
+            if (isCurrentWithdrawal()) {
+                setSendEffect(SendEffect.NavigateToWithdrawError)
+            } else {
+                // The payer left this Confirm or closed its Send: the failure is told without replacing what they see
+                toast(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.other__lnurl_withdr_error),
+                    description = context.getString(R.string.wallet__withdraw_error),
+                )
+            }
+        }
         viewModelScope.launch {
             val lnurl = _sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw
 
             if (lnurl == null) {
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                onWithdrawFailed()
                 return@launch
             }
 
@@ -4953,7 +5187,7 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
 
             if (invoice == null) {
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                onWithdrawFailed()
                 return@launch
             }
 
@@ -4967,12 +5201,16 @@ class AppViewModel @Inject constructor(
                     title = context.getString(R.string.other__lnurl_withdr_success_title),
                     description = context.getString(R.string.other__lnurl_withdr_success_msg),
                 )
+                endLoading()
+                // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
+                // The next payment being picked in this Send holds its session until a scan resets it, and closing
+                // would drop what was typed or scanned
+                val isPickingNext = isRecipientStepShown || sendVisitScanJob?.isActive == true
+                if (!ownsSend() || isPickingNext) return@onSuccess
                 hideSheet()
-                _sendUiState.update { it.copy(isLoading = false) }
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
-                _sendUiState.update { it.copy(isLoading = false) }
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                onWithdrawFailed()
             }
         }
     }
@@ -5136,11 +5374,23 @@ class AppViewModel @Inject constructor(
      * valid, so it is marked here as the fixed LNURL-pay path does: the request sets the amount, and paying
      * checks the funds. A check against the spending limit here could run before the node publishes it and
      * keep Swipe to Pay disabled.
+     *
+     * Returns false, closing the send, when its invoice has expired: one is opened only to replay a payment in flight,
+     * which has ended since or crossed a lock.
      */
-    fun fallBackFromQuickPay() {
+    fun fallBackFromQuickPay(): Boolean {
         resetQuickPay()
+        if (_sendUiState.value.decodedInvoice?.hasExpiredByNow() == true) {
+            rejectExpiredInvoiceScan()
+            return false
+        }
         _sendUiState.update { it.copy(isAmountInputValid = it.isAmountInputValid || it.amount > 0uL) }
+        return true
     }
+
+    /** [LightningInvoice.isExpired] is read when the invoice is decoded, so it misses one that expires afterwards. */
+    private fun LightningInvoice.hasExpiredByNow() = isExpired ||
+        timestampSeconds.safe() + expirySeconds.safe() <= Clock.System.now().epochSeconds.toULong()
 
     /**
      * Whether the QuickPay screen may start paying [request] now: the wallet is unlocked and has not locked since
@@ -5181,6 +5431,50 @@ class AppViewModel @Inject constructor(
         val job = onchainSendRefreshJob
         onchainSendRefreshJob = null
         job?.cancel()
+    }
+
+    /**
+     * Records whether the payer is approving the send: from the swipe gesture, through its warning, PIN or biometrics,
+     * until the payment starts or Confirm can be swiped again.
+     */
+    fun onSendApprovalChange(isPending: Boolean) = isSendApprovalPending.update { isPending }
+
+    /**
+     * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
+     * not change the amount or fee on screen. Refuses it if one is already changing them, or has changed them from what
+     * [shown] had when the payer swiped.
+     */
+    fun onSendSwipeRelease(shown: SendUiState): Boolean {
+        val state = _sendUiState.value
+        if (!state.canSwipeToPay() || state.hasOtherOnchainCostThan(shown)) return false
+        onSendApprovalChange(true)
+        return true
+    }
+
+    private fun isSendApprovedOrPending() = isSendApprovalPending.value || isSendSwipeRunning.value
+
+    /**
+     * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
+     * swipe cannot confirm the earlier one meanwhile. A send being approved keeps the fee the payer saw: it syncs
+     * before it goes out, with a higher fee reviewed again, and is refreshed here only if the approval ends unpaid.
+     */
+    private suspend fun refreshSendAfterSavingsSync() {
+        while (true) {
+            if (isSendApprovedOrPending()) {
+                combine(isSendApprovalPending, isSendSwipeRunning) { _, _ -> isSendApprovedOrPending() }.first { !it }
+            }
+            // A running refresh can have more to do than the fee, such as opening Confirm, so it is not replaced
+            val runningRefresh = onchainSendRefreshJob?.takeIf { it.isActive } ?: break
+            runningRefresh.join()
+        }
+        if (!isSendSheetShownOrPending() || confirmedSendSession == sendSession) return
+        // A hardware wallet's send does not depend on the Savings sync
+        if (_sendUiState.value.hardwareWalletId != null) return
+        refreshOnchainSendIfNeeded {
+            // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
+            if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
+            _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
+        }
     }
 
     /** Recheck the max sendable, reselect utxos for current amount & speed, then refresh fees using updated utxos */
@@ -5288,7 +5582,7 @@ class AppViewModel @Inject constructor(
     private suspend fun refreshMaxSendOnchain() {
         val generation = sendStateGeneration
         val state = _sendUiState.value
-        if (state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null) return
+        if (state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null || state.paykitUsesUsdt) return
         if (state.amount == 0uL || state.address.isEmpty()) return
 
         val max = lightningRepo.estimateMaxSendOnchain(
@@ -5321,7 +5615,8 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        val isAmountInputValid = state.amount <= max && validateAmount(state.amount, state.payMethod)
+        // Not the cached max, which is updated only after the sync that can have started this refresh
+        val isAmountInputValid = state.amount > Defaults.dustLimit.toULong() && state.amount <= max
         _sendUiState.update {
             if (generation != sendStateGeneration || it.divergedFrom(state)) return@update it
             it.copy(isAmountInputValid = isAmountInputValid)
@@ -5335,6 +5630,9 @@ class AppViewModel @Inject constructor(
             testTag = "InsufficientSavingsToast",
         )
     }
+
+    private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
+        (amount != shown.amount || onchainFeeUi.sats != shown.onchainFeeUi.sats)
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
         payMethod != snapshot.payMethod ||
@@ -5621,7 +5919,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun canShowTransactionSheet(): Boolean {
-        if (backupRepo.isRestoring.value) return false
+        if (wipeState.value.isGateUp || backupRepo.isRestoring.value) return false
 
         if (_isCriticalUpdateRequired.value) {
             Logger.verbose("Blocked NewTransactionSheet while a critical update is required", context = TAG)
@@ -5648,9 +5946,10 @@ class AppViewModel @Inject constructor(
     }
 
     fun consumePaymentReceivedInBackground() = viewModelScope.launch(bgDispatcher) {
+        val generation = connectionRecovery.currentGeneration() ?: return@launch
         val details = cacheStore.data.first().backgroundReceive ?: return@launch
         cacheStore.clearBackgroundReceive()
-        showTransactionSheet(details)
+        showTransactionSheet(details) { connectionRecovery.isCurrentGeneration(generation) }
     }
 
     fun isForegroundServiceRunning(): Boolean = nodeServiceFgState.isForegroundServiceRunning
@@ -5784,6 +6083,8 @@ class AppViewModel @Inject constructor(
     private fun isPubkyAuthSheetShownOrPending() = _currentSheet.value is Sheet.PubkyAuth ||
         (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.PubkyAuth)
 
+    private fun isSendSheetShownOrPending() = _currentSheet.value is Sheet.Send ||
+        (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.Send)
     fun hideSheet() = hideSheet(shouldFlushDeferredScan = true)
 
     private fun hideSheet(shouldFlushDeferredScan: Boolean) {
@@ -5875,6 +6176,10 @@ class AppViewModel @Inject constructor(
 
     // region security
     private suspend fun resetIsAuthenticatedStateInternal() {
+        if (wipeState.value.isGateUp) {
+            _isAuthenticated.update { false }
+            return
+        }
         val settings = settingsStore.data.first()
         val needsAuth = settings.isPinEnabled
         if (needsAuth) lockGeneration++
@@ -5894,6 +6199,11 @@ class AppViewModel @Inject constructor(
      * Runs without suspending so the lock is applied before the activity can resume.
      */
     fun lockOnBackground() {
+        backgroundLocks.incrementAndGet()
+        if (wipeState.value.isGateUp) {
+            setIsAuthenticated(false)
+            return
+        }
         if (!isPinEnabled.value) return
         if (!walletRepo.walletExists()) return
         if (lightningRepo.isRecoveryMode.value) return
@@ -5902,32 +6212,89 @@ class AppViewModel @Inject constructor(
         Logger.debug("Locked app on background", context = TAG)
     }
 
-    fun validatePin(pin: String): Boolean {
-        val storedPin = keychain.loadString(Keychain.Key.PIN.name)
-        val isValid = storedPin == pin
-
-        if (isValid) {
-            viewModelScope.launch {
-                keychain.upsertString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, Env.PIN_ATTEMPTS.toString())
+    /** Cold recovery reads must not treat the ordinary UI's initial false as a loaded PIN policy. */
+    val recoveryPinRequired
+        get() = flow<Boolean?> {
+            emit(null)
+            settingsStore.data.collect { settings ->
+                emit(settings.isPinEnabled || keychain.loadString(Keychain.Key.PIN.name) != null)
             }
-            return true
-        }
+        }.catch { emit(null) }
 
-        viewModelScope.launch(bgDispatcher) {
-            val newAttempts = pinAttemptsRemaining.value - 1
-            keychain.upsertString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, newAttempts.toString())
-
-            if (newAttempts <= 0) {
-                toast(
-                    type = Toast.ToastType.SUCCESS,
-                    title = context.getString(R.string.security__wiped_title),
-                    description = context.getString(R.string.security__wiped_message),
-                )
-                delay(250) // small delay for UI feedback
-                mainScreenEffect(MainScreenEffect.WipeWallet)
+    /** Recovery authentication cannot erase a wallet whose cleanup state is unknown. */
+    @Synchronized
+    fun validateRecoveryPin(pin: String): Boolean = runCatching {
+        keychain.accessBlocking {
+            val stored = load(Keychain.Key.PIN.name)?.decodeToString() ?: return@accessBlocking false
+            val encodedAttempts = load(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)?.decodeToString()
+            if (encodedAttempts == RECOVERY_PIN_EXHAUSTED) {
+                showRecoveryPinExhausted()
+                return@accessBlocking false
             }
+            val remaining = if (encodedAttempts == null) {
+                Env.PIN_ATTEMPTS
+            } else {
+                encodedAttempts.toIntOrNull() ?: return@accessBlocking false
+            }
+            if (remaining !in 1..Env.PIN_ATTEMPTS) return@accessBlocking false
+            val next = if (remaining == 1) RECOVERY_PIN_EXHAUSTED else (remaining - 1).toString()
+            upsert(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, next.toByteArray())
+            if (stored != pin) {
+                if (remaining == 1) showRecoveryPinExhausted()
+                return@accessBlocking false
+            }
+            restoreRecoveryPinAttempts()
+            true
         }
-        return false
+    }.getOrElse {
+        Logger.warn("Recovery authentication is unavailable", it, context = TAG)
+        false
+    }
+
+    private fun Keychain.BlockingAccess.restoreRecoveryPinAttempts() {
+        val counter = Keychain.Key.PIN_ATTEMPTS_REMAINING.name
+        try {
+            upsert(counter, Env.PIN_ATTEMPTS.toString().toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.warn("Failed to reset recovery PIN attempts", e, context = TAG)
+            // Only after a match, a missing counter restores the full allowance without encryption.
+            delete(counter)
+            check(load(counter) == null)
+        }
+    }
+
+    private fun showRecoveryPinExhausted() {
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.common__error),
+            description = context.getString(R.string.security__recovery_pin_exhausted),
+        )
+    }
+
+    suspend fun validatePin(pin: String): Boolean {
+        val locksBeforeCheck = backgroundLocks.get()
+        val result = pinVerifier.verify(pin)
+        // A check that ends after the app went to the background must not unlock it past that lock
+        if (backgroundLocks.get() != locksBeforeCheck) {
+            Logger.info("Discarded a PIN check that ended after the app was locked", context = TAG)
+            return false
+        }
+        return pinResultIsCorrect(result)
+    }
+
+    private suspend fun pinResultIsCorrect(result: PinResult): Boolean = when (result) {
+        PinResult.Correct -> true
+        is PinResult.Incorrect, PinResult.LockedOut -> false
+        PinResult.Unavailable -> {
+            toast(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.common__error),
+                description = context.getString(R.string.security__pin_check_error),
+            )
+            false
+        }
     }
 
     fun addPin(pin: String) {
@@ -6014,6 +6381,8 @@ class AppViewModel @Inject constructor(
             return
         }
         isSoftwarePaymentSubmissionActive = true
+        // Only an on-chain send: a failed Lightning one can be retried from Savings in the same session
+        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) confirmedSendSession = sendSession
         val submission = Any().also { confirmedPaymentSubmission = it }
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val finishSubmission = beginPaymentSubmission()
@@ -6563,6 +6932,12 @@ private data class DeferredScan(
 }
 
 // region send contract
+/** Whether the amount and fee on Confirm are final, so a swipe can approve them. */
+internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
+    !isFundingSourceLoading &&
+    isHardwareReviewReady &&
+    !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
+
 @Stable
 data class SendUiState(
     val address: String = "",
@@ -6572,6 +6947,8 @@ data class SendUiState(
     val amount: ULong = 0u,
     val isAmountInputValid: Boolean = false,
     val isMaxAmount: Boolean = false,
+    /** The amount was picked with Available on a hardware wallet, so it follows that wallet's exact maximum. */
+    val isHardwareMax: Boolean = false,
     val isUnified: Boolean = false,
     val canSwitchWallet: Boolean = false,
     val canSwitchFundingSource: Boolean = false,
@@ -6734,6 +7111,16 @@ data class RetainedSendCheck(
     val isBlocking: Boolean,
 )
 
+/**
+ * Whether this Savings send waits for the wallet's first on-chain sync ever: before it the wallet has no coins, so the
+ * fee estimate falls back to a placeholder. A wallet synced on an earlier run estimates from its stored coins. A
+ * hardware wallet pays from its own coins, a prepared fee review was estimated already, and a USDT payment leaves
+ * Savings out.
+ */
+internal fun SendUiState.awaitsSavingsSync(hasSavingsHistory: Boolean): Boolean =
+    payMethod == SendMethod.ONCHAIN && hardwareWalletId == null && !isPreparedFeeReview && !paykitUsesUsdt &&
+        !hasSavingsHistory
+
 /** Shows the fee of the signed bytes that will go out, and stops it being edited. */
 internal fun SendUiState.withLockedRetainedFee(feeRate: ULong, miningFeeSats: ULong): SendUiState = copy(
     isRetainedHardwarePayment = true,
@@ -6854,7 +7241,6 @@ sealed class MainScreenEffect {
     ) : MainScreenEffect()
 
     data object NavigateToPubkyChoice : MainScreenEffect()
-    data object WipeWallet : MainScreenEffect()
     data class ProcessClipboardAutoRead(val data: String) : MainScreenEffect()
 }
 
@@ -6956,6 +7342,11 @@ data class QuickPayRequest(
     val data: QuickPayData,
     /** The wallet's lock count when the scan behind this request started. */
     val lockGeneration: Long,
+    /**
+     * A rescan of a payment QuickPay already tracks: it shows that payment's status without waiting for the node, and
+     * never sends a new payment should the tracked one end first.
+     */
+    val replaysOpenPayment: Boolean = false,
 )
 // endregion
 

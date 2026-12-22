@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.CompletedTransaction
 import com.synonym.bitkitcore.ComposeAccount
 import com.synonym.bitkitcore.ComposeOutput
 import com.synonym.bitkitcore.ComposeResult
+import com.synonym.bitkitcore.EventListener
 import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
@@ -26,6 +27,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -33,9 +35,11 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -139,7 +143,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.loadKnownDevices() }.thenAnswer { storeData.value.knownDevices }
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(trezorRepo.state).thenReturn(trezorState)
-        whenever(trezorRepo.watcherEvents).thenReturn(watcherEvents)
+        val eventSource = mock<EventListener>()
+        whenever(trezorRepo.sourcedWatcherEvents).thenReturn(
+            watcherEvents.map { (watcherId, event) -> SourcedWatcherEvent(watcherId, event, eventSource) }
+        )
+        whenever(trezorRepo.isCurrent(any())).thenReturn(true)
         whenever(trezorRepo.deriveWalletId(any())).thenAnswer { invocation ->
             val xpubs = invocation.getArgument<Map<String, String>>(0)
             "derived-${xpubs.values.sorted().joinToString()}"
@@ -453,6 +461,18 @@ class HwWalletRepoTest : BaseUnitTest() {
             activities = event.activities,
             transactionDetails = event.transactionDetails,
         )
+    }
+
+    @Test
+    fun `a watcher event from a replaced watcher is dropped under the watcher lock`() = test {
+        val event = transactionsChanged(total = 0uL)
+        whenever(trezorRepo.isCurrent(any())).thenReturn(false)
+        val sut = createRepo()
+
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+
+        verify(activityRepo, never()).persistHwSnapshot(any(), any(), any())
+        assertTrue(sut.activities.value.isEmpty())
     }
 
     @Test
@@ -801,6 +821,44 @@ class HwWalletRepoTest : BaseUnitTest() {
             gapLimit = any(),
             accountType = anyOrNull(),
             electrumUrl = eq(secondServer),
+            walletId = any(),
+        )
+    }
+
+    @Test
+    fun `a wallet's watcher restarts on the key its device reported over a key read from a qr code`() = test {
+        val scanned = device.copy(
+            id = "qr",
+            transportType = TransportType.QR,
+            xpubs = mapOf("nativeSegwit" to "zpubScanned")
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(scanned))
+        wheneverStartWatcher().thenReturn(Result.success(Unit))
+        whenever(trezorRepo.stopWatcher(any())).thenReturn(Result.success(Unit))
+
+        createRepo()
+        runCurrent()
+        storeData.value = HwWalletData(knownDevices = listOf(scanned, device))
+        runCurrent()
+
+        val order = inOrder(trezorRepo)
+        order.verify(trezorRepo).startWatcher(
+            watcherId = eq("hardware-wallet|nativeSegwit"),
+            extendedKey = eq("zpubScanned"),
+            network = any(),
+            gapLimit = any(),
+            accountType = anyOrNull(),
+            electrumUrl = any(),
+            walletId = any(),
+        )
+        order.verify(trezorRepo).stopWatcher("hardware-wallet|nativeSegwit")
+        order.verify(trezorRepo).startWatcher(
+            watcherId = eq("hardware-wallet|nativeSegwit"),
+            extendedKey = eq("zpubNS"),
+            network = any(),
+            gapLimit = any(),
+            accountType = anyOrNull(),
+            electrumUrl = any(),
             walletId = any(),
         )
     }
@@ -1711,6 +1769,24 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `funding account takes the key the device reported over a key read from a qr code`() = test {
+        val scanned = device.copy(
+            id = "qr",
+            transportType = TransportType.QR,
+            xpubs = mapOf("nativeSegwit" to "zpubScanned"),
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(scanned, device))
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(scanned, device))
+        wheneverStartWatcher().thenReturn(Result.success(Unit))
+        val sut = createRepo()
+        runCurrent()
+
+        val account = sut.getFundingAccount(HARDWARE_WALLET_ID).getOrThrow()
+
+        assertEquals("zpubNS", account.xpub)
+    }
+
+    @Test
     fun `receive address uses synchronized watcher state without account scan`() = test {
         wheneverStartWatcher().thenReturn(Result.success(Unit))
         val sut = createRepo()
@@ -1931,6 +2007,26 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `setWiping passes the wipe to the Trezor prompts`() = test {
+        val sut = createRepo()
+
+        sut.setWiping(true)
+
+        verify(trezorRepo).setWiping(true)
+    }
+
+    @Test
+    fun `resetState fails when the Trezor reset keeps a credential, after resetting Jade`() = test {
+        whenever(trezorRepo.resetState()).thenReturn(Result.failure(IllegalStateException("credential file kept")))
+        val sut = createRepo()
+
+        val result = sut.resetState()
+
+        assertTrue(result.isFailure)
+        verify(jadeRepo).resetState()
+    }
+
+    @Test
     fun `resetState clears store and stops active watchers`() = test {
         storeData.value = HwWalletData(
             knownDevices = listOf(device.copy(xpubs = mapOf("nativeSegwit" to "zpubNS")))
@@ -2097,6 +2193,172 @@ class HwWalletRepoTest : BaseUnitTest() {
         }
     }
 
+    /**
+     * A wired Jade connect queues the move of tags kept under the wallet's older id. A removal confirmed before
+     * that move runs must still keep the moved tags, rather than read its rows first and have the delete wipe
+     * the moved copy.
+     */
+    @Test
+    fun `removeDevice keeping backup data keeps the tags a queued tag move brings`() = test {
+        val kept = preActivityMetadata()
+        val moved = preActivityMetadata().copy(paymentId = "legacy-txid", txId = "legacy-txid")
+        var moveDone = false
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { jadeRepo.awaitTagMoves(HARDWARE_WALLET_ID) }.doSuspendableAnswer { moveDone = true }
+        whenever { activityRepo.getTagMetadataForWallet(HARDWARE_WALLET_ID) }
+            .doSuspendableAnswer { Result.success(if (moveDone) listOf(kept, moved) else listOf(kept)) }
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(preActivityMetadataRepo).upsertPreActivityMetadata(listOf(kept, moved))
+    }
+
+    @Test
+    fun `removeDevice keeping backup data reads again after a tag move queued during the read`() = test {
+        val kept = preActivityMetadata()
+        val moved = preActivityMetadata().copy(paymentId = "legacy-txid", txId = "legacy-txid")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever(jadeRepo.queuedTagMoves(HARDWARE_WALLET_ID)).thenReturn(0, 1, 1, 1)
+        whenever { activityRepo.getTagMetadataForWallet(HARDWARE_WALLET_ID) }
+            .thenReturn(Result.success(listOf(kept)), Result.success(listOf(kept, moved)))
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(preActivityMetadataRepo).upsertPreActivityMetadata(listOf(kept, moved))
+    }
+
+    /** Without keeping data, a queued move lands before the delete, so its tags go with the wallet. */
+    @Test
+    fun `removeDevice without keeping data deletes after a queued tag move`() = test {
+        val order = mutableListOf<String>()
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { jadeRepo.awaitTagMoves(HARDWARE_WALLET_ID) }.doSuspendableAnswer { order += "move" }
+        whenever { activityRepo.deleteForWallet(HARDWARE_WALLET_ID) }.doSuspendableAnswer {
+            order += "delete"
+            Result.success(Unit)
+        }
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("move", "delete"), order)
+    }
+
+    @Test
+    fun `removeDevice fails and keeps the jade paired when the older data cannot be deleted`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice))
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.deleteForWallet(JADE_WALLET_ID) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.deleteForWallet("jade:all") }.thenReturn(Result.failure(AppError("core unavailable")))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isFailure)
+        verify(activityRepo, never()).deleteForWallet(JADE_WALLET_ID)
+        verify(jadeRepo, never()).forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `removeDevice succeeds when another write already removed a jade paired over both transports`() = test {
+        val bleEntry = jadeDevice.copy(id = "ble1", transportType = TransportType.BLUETOOTH)
+        val usbEntry = jadeDevice.copy(id = "usb1", transportType = TransportType.USB)
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(bleEntry, usbEntry), emptyList())
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { jadeRepo.forgetDevice(eq("ble1"), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.failure(AppError("write failed")))
+        whenever { jadeRepo.forgetDevice(eq("usb1"), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess, "err=${result.exceptionOrNull()}")
+        verify(hwRetainedSendRepo).abandon(JADE_WALLET_ID)
+    }
+
+    @Test
+    fun `removeDevice without keeping data drops what an older version kept under the jade's other ids`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice), emptyList())
+        whenever(
+            jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)
+        ).thenReturn(listOf("jade:all", "jade:no-taproot"))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo).deleteForWallet("jade:all")
+        verify(activityRepo).deleteForWallet("jade:no-taproot")
+        verify(jadeRepo).forgetDevice(
+            any(),
+            walletKey = anyOrNull(),
+            pendingName = anyOrNull(),
+            droppedJadeWalletId = eq(JADE_WALLET_ID),
+            droppedNameIds = eq(setOf("jade:all", "jade:no-taproot")),
+        )
+    }
+
+    @Test
+    fun `removeDevice keeping backup data leaves the jade's other ids alone`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice), emptyList())
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.getTagMetadataForWallet(JADE_WALLET_ID) }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo, never()).deleteForWallet("jade:all")
+        verify(jadeRepo).forgetDevice(
+            any(),
+            walletKey = anyOrNull(),
+            pendingName = anyOrNull(),
+            droppedJadeWalletId = isNull(),
+            droppedNameIds = eq(emptySet()),
+        )
+    }
+
+    @Test
+    fun `removeDevice leaves an older id that a paired wallet holds`() = test {
+        val other = jadeDevice.copy(id = "jade2", xpubs = mapOf("nativeSegwit" to "zpubOther"), walletId = "jade:all")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice, other), listOf(other))
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo, never()).deleteForWallet("jade:all")
+        verify(jadeRepo).forgetDevice(
+            any(),
+            walletKey = anyOrNull(),
+            pendingName = anyOrNull(),
+            droppedJadeWalletId = anyOrNull(),
+            droppedNameIds = eq(emptySet()),
+        )
+    }
+
     @Test
     fun `removeDevice keeping backup data reports unreadable data without touching the wallet`() = test {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
@@ -2220,6 +2482,21 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         assertEquals(true, result.isFailure)
         verify(trezorRepo).forgetDevice(eq("dev1"), eq("zpubNS"), anyOrNull())
+    }
+
+    @Test
+    fun `removeDevice fails when one trezor entry's credential cleanup fails though another succeeds`() = test {
+        val bleEntry = device.copy(id = "ble1")
+        val usbEntry = device.copy(id = "usb1", transportType = TransportType.USB)
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(bleEntry, usbEntry), emptyList())
+        whenever { trezorRepo.forgetDevice(eq("ble1"), anyOrNull(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("clear failed")))
+        whenever { trezorRepo.forgetDevice(eq("usb1"), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID)
+
+        assertTrue(result.isFailure)
     }
 
     @Test
@@ -2968,7 +3245,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "  My Cold Wallet  ")
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "My Cold Wallet")))
+        verifyRenamed(
+            given = listOf(device),
+            name = "My Cold Wallet",
+            expected = listOf(device.copy(customLabel = "My Cold Wallet")),
+        )
     }
 
     @Test
@@ -2979,7 +3260,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         val result = sut.setDeviceLabel(HARDWARE_WALLET_ID, "a".repeat(51))
 
         assertTrue(result.isSuccess)
-        verify(hwWalletStore).saveKnownDevices(listOf(device.copy(customLabel = "a".repeat(50))))
+        verifyRenamed(
+            given = listOf(device),
+            name = "a".repeat(50),
+            expected = listOf(device.copy(customLabel = "a".repeat(50))),
+        )
     }
 
     @Test
@@ -2990,7 +3275,11 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "   ")
 
-        verify(hwWalletStore).saveKnownDevices(listOf(labelled.copy(customLabel = null)))
+        verifyRenamed(
+            given = listOf(labelled),
+            name = null,
+            expected = listOf(labelled.copy(customLabel = null)),
+        )
     }
 
     @Test
@@ -3003,8 +3292,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Shared")
 
-        verify(hwWalletStore).saveKnownDevices(
-            listOf(ble.copy(customLabel = "Shared"), usb.copy(customLabel = "Shared")),
+        verifyRenamed(
+            given = listOf(ble, usb),
+            name = "Shared",
+            expected = listOf(ble.copy(customLabel = "Shared"), usb.copy(customLabel = "Shared")),
         )
     }
 
@@ -3022,8 +3313,10 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         sut.setDeviceLabel(HARDWARE_WALLET_ID, "Trezor only")
 
-        verify(hwWalletStore).saveKnownDevices(
-            listOf(device.copy(customLabel = "Trezor only"), jade),
+        verifyRenamed(
+            given = listOf(device, jade),
+            name = "Trezor only",
+            expected = listOf(device.copy(customLabel = "Trezor only"), jade),
         )
     }
 
@@ -3067,5 +3360,11 @@ class HwWalletRepoTest : BaseUnitTest() {
 
     private suspend fun verifyNoStartWatcher(watcherId: String) {
         verify(trezorRepo, never()).startWatcher(eq(watcherId), any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    private suspend fun verifyRenamed(given: List<KnownDevice>, name: String?, expected: List<KnownDevice>) {
+        val relabel = argumentCaptor<(List<KnownDevice>) -> List<KnownDevice>>()
+        verify(hwWalletStore).saveRename(eq(HARDWARE_WALLET_ID), eq(name), relabel.capture())
+        assertEquals(expected, relabel.firstValue(given))
     }
 }

@@ -27,6 +27,7 @@ import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.services.CurrencyService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.components.KEY_000
 import to.bitkit.ui.components.KEY_DECIMAL
@@ -72,6 +73,7 @@ class AmountInputViewModelTest : BaseUnitTest() {
             currencyService = currencyService,
             settingsStore = settingsStore,
             cacheStore = cacheStore,
+            nodeServiceFgState = NodeServiceFgState(),
             enablePolling = false,
             clock = clock,
         )
@@ -921,6 +923,7 @@ class AmountInputViewModelTest : BaseUnitTest() {
             currencyService = currencyService,
             settingsStore = settingsStore,
             cacheStore = cacheStore,
+            nodeServiceFgState = NodeServiceFgState(),
             enablePolling = false,
             clock = clock,
         )

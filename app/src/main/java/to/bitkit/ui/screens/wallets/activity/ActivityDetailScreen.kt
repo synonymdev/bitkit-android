@@ -202,10 +202,9 @@ fun ActivityDetailScreen(
                 var showAddTagSheet by remember { mutableStateOf(false) }
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
-                var crossChain by remember { mutableStateOf<CrossChainTransferRecord?>(null) }
-                // Keyed on the activity's id, so a reload of the same activity keeps following its delivery.
-                LaunchedEffect(item.rawId()) {
-                    crossChain = null
+                var crossChain by remember(item.rawId()) { mutableStateOf<CrossChainTransferRecord?>(null) }
+                // Keyed on the stored delivery too, so one a backup merge settles reaches the open screen.
+                LaunchedEffect(item.rawId(), (item as? Activity.Lightning)?.v1?.crossChain) {
                     detailViewModel.crossChainTransfers(item).collect { crossChain = it }
                 }
                 var boostTxDoesExist by remember { mutableStateOf<ImmutableMap<String, Boolean>>(persistentMapOf()) }

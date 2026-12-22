@@ -93,6 +93,7 @@ import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
@@ -168,6 +169,7 @@ class SparkRepoTest : BaseUnitTest() {
         contactResolver = { contactResolver },
         payoutChain = payoutChain,
         watchGuards = watchGuards,
+        nodeServiceFgState = NodeServiceFgState(),
     )
 
     @get:Rule

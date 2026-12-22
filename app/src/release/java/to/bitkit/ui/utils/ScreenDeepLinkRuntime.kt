@@ -10,6 +10,8 @@ internal object ScreenDeepLinkRuntime {
     val isEnabled = false
     val sheetIds: Set<String> = emptySet()
 
+    fun routeName(route: KClass<*>): String? = route.simpleName
+
     @Suppress("UNUSED_PARAMETER")
     fun <T : Routes.DeepLinkable> linksFor(route: KClass<T>): List<NavDeepLink> = emptyList()
 

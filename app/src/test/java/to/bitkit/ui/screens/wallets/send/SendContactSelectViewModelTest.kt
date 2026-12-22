@@ -24,7 +24,6 @@ class SendContactSelectViewModelTest : BaseUnitTest() {
     private val contactsFlow = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val loadingFlow = MutableStateFlow(true)
     private val startsInProgress = MutableStateFlow(0)
-    private val signerTakeoverNeeded = MutableStateFlow(false)
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn contactsFlow
         on { isLoadingContacts } doReturn loadingFlow
@@ -32,7 +31,6 @@ class SendContactSelectViewModelTest : BaseUnitTest() {
     }
     private val paykitWalletService = mock<PaykitWalletService> {
         on { startsInProgress } doReturn startsInProgress
-        on { signerTakeoverNeeded } doReturn signerTakeoverNeeded
     }
 
     private fun createSut() = SendContactSelectViewModel(pubkyRepo, paykitWalletService)
@@ -73,28 +71,13 @@ class SendContactSelectViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Pubky Ring identity's contacts stay unavailable and ask no signer takeover`() = test {
+    fun `a Pubky Ring identity's contacts stay unavailable`() = test {
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        signerTakeoverNeeded.value = true
         val sut = createSut()
         advanceUntilIdle()
 
         verify(pubkyRepo, never()).loadContacts()
         assertTrue(sut.uiState.value.isUnavailable)
-        assertFalse(sut.uiState.value.showSignerTakeover)
-    }
-
-    @Test
-    fun `a signer takeover asks the user and passes the answer on`() = test {
-        val sut = createSut()
-        advanceUntilIdle()
-
-        signerTakeoverNeeded.value = true
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.showSignerTakeover)
-
-        sut.answerSignerTakeover(true)
-        verify(paykitWalletService).answerSignerTakeover(true)
     }
 
     private fun profile(publicKey: String, name: String) = PubkyProfile.placeholder(publicKey).copy(name = name)

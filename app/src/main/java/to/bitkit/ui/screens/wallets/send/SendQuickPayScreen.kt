@@ -42,6 +42,7 @@ import to.bitkit.viewmodels.QuickPayViewModel
 fun SendQuickPayScreen(
     quickPayData: QuickPayData,
     isRequestActive: Boolean,
+    replaysOpenPayment: Boolean = false,
     canPayWithoutNode: Boolean,
     onPaymentComplete: (String, Long) -> Unit,
     onPaymentPending: (String, Long, String) -> Unit,
@@ -59,17 +60,21 @@ fun SendQuickPayScreen(
         onDispose { viewModel.detach(session) }
     }
 
-    // Spark pays a Quick Pay invoice it can cover without the node, so only an otherwise unpayable one waits.
+    // Spark pays a Quick Pay invoice it can cover without the node, so only an otherwise unpayable one waits. A
+    // payment already tracked only replays its status, which needs no node.
     val canPay = canSendWithoutWaiting(
         isNodeRunning = lightningState.nodeLifecycleState is NodeLifecycleState.Running,
         isHardwareWallet = false,
         sparkCanPay = canPayWithoutNode,
+        isSubmitted = replaysOpenPayment,
     )
+    // A replay never sends a new payment: if the tracked one ended meanwhile, the payer reviews it on Confirm
+    val canDispatch = { canStart() && !replaysOpenPayment }
     LaunchedEffect(quickPayData, canPay, isRequestActive) {
         if (isRequestActive && canPay) {
             // Checked where the payment starts and again at its first submission: navigation, waiting for funds and
             // preparing the invoice can all outlast a wallet lock.
-            if (canStart()) viewModel.pay(session, quickPayData, canDispatch = canStart) else onFallBackToConfirm()
+            if (canStart()) viewModel.pay(session, quickPayData, canDispatch = canDispatch) else onFallBackToConfirm()
         }
     }
 
