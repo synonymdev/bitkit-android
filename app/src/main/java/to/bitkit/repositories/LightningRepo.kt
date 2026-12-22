@@ -161,6 +161,11 @@ class LightningRepo @Inject constructor(
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
 
+    private val _monitoredTypesVersion = MutableStateFlow(0L)
+
+    /** Moves on each time the running node was told to watch other address types. */
+    val monitoredTypesVersion = _monitoredTypesVersion.asStateFlow()
+
     private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
     val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
     val nodeEvents = nodeEventUpdates.map { it.event }
@@ -1644,6 +1649,7 @@ class LightningRepo @Inject constructor(
             }
             lightningService.setPrimaryAddressType(addressType)
             syncMonitoredTypesFromNode()
+            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
         }.onFailure {
@@ -1684,6 +1690,7 @@ class LightningRepo @Inject constructor(
             } else {
                 lightningService.removeAddressTypeFromMonitor(addressType)
             }
+            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
         }.onFailure {
@@ -1738,7 +1745,10 @@ class LightningRepo @Inject constructor(
         lightningService.listOnchainWalletAccounts().size > 1
     }
 
-    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
+    /** Stops watching the types a restore found empty, but for those in [reservedTypes], which can still be paid. */
+    suspend fun pruneEmptyAddressTypesAfterRestore(
+        reservedTypes: Set<String>,
+    ): Result<Unit> = withContext(bgDispatcher) {
         if (isChangingAddressType.get()) return@withContext Result.success(Unit)
 
         val settings = settingsStore.data.first()
@@ -1747,7 +1757,7 @@ class LightningRepo @Inject constructor(
 
         val toRemove = monitored.filter { typeStr ->
             if (typeStr == DEFAULT_ADDRESS_TYPE_STRING) return@filter false
-            if (typeStr == settings.selectedAddressType) return@filter false
+            if (typeStr == settings.selectedAddressType || typeStr in reservedTypes) return@filter false
             val type = typeStr.toAddressType() ?: return@filter false
             val balance = getBalanceForAddressType(type).getOrNull() ?: return@filter false
             if (balance != 0uL) return@filter false

@@ -309,9 +309,6 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { privatePaykitAddressReservationRepo.restoredCeilings() }.thenReturn(emptyMap())
         whenever { privatePaykitAddressReservationRepo.backupSnapshot() }.thenReturn(Result.success(null))
         whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(MutableStateFlow(0L))
-        whenever {
-            privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk()
-        }.thenReturn(Result.success(Unit))
         whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
 
         whenever { vssBackupClient.listKeys() }.thenReturn(Result.success(emptyList()))
@@ -7717,15 +7714,16 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `full restore should fail when private Paykit reserved indexes fail to reconcile`() = test {
+    fun `full restore watches and reveals the restored reserved addresses`() = test {
         stubWalletBackup()
-        whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
-            .thenReturn(Result.failure(BackupRepoTestError("reconcile failed")))
 
-        val result = sut.performFullRestoreFromLatestBackup()
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
 
-        assertTrue(result.isFailure)
-        verify(settingsStore, never()).update(any())
+        inOrder(privatePaykitAddressReservationRepo) {
+            verifyBlocking(privatePaykitAddressReservationRepo) { restoreBackup(anyOrNull(), any(), any()) }
+            verifyBlocking(privatePaykitAddressReservationRepo) { monitorReservedAddressTypes() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { reconcileReservedIndexesWithLdk() }
+        }
     }
 
     private fun pendingPublicAddressRestoreRecord(type: String): JsonObject {

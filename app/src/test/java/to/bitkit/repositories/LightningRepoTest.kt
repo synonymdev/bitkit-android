@@ -9020,13 +9020,45 @@ class LightningRepoTest : BaseUnitTest() {
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2TR)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
         // Selected type (nativeSegwit/P2WPKH) must not be removed
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `pruneEmptyAddressTypesAfterRestore keeps an empty type someone holds an address of`() = test {
+        startNodeForTesting()
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        )
+        whenever(lightningService.getBalanceForAddressType(any()))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore(setOf("taproot")).isSuccess)
+
+        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2TR)
+    }
+
+    @Test
+    fun `a change of the watched address types is announced once the node knows of it`() = test {
+        startNodeForTesting()
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR))
+            .thenThrow(RuntimeException("node refused")).thenReturn(Unit)
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+        assertEquals(0, sut.monitoredTypesVersion.value)
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isSuccess)
+        assertEquals(1, sut.monitoredTypesVersion.value)
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+        assertEquals(2, sut.monitoredTypesVersion.value)
     }
 
     @Test
@@ -9043,7 +9075,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
             .thenReturn(AddressTypeBalance(totalSats = 5_000uL, spendableSats = 5_000uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9063,7 +9095,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2WPKH))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9081,7 +9113,7 @@ class LightningRepoTest : BaseUnitTest() {
             )
         )
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, never()).removeAddressTypeFromMonitor(any())
@@ -9106,7 +9138,7 @@ class LightningRepoTest : BaseUnitTest() {
         scope.async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())

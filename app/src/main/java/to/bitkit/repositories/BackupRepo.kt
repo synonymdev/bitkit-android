@@ -2356,10 +2356,12 @@ class BackupRepo @Inject constructor(
             parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
             parsed.paykitGivenAddresses.orEmpty(),
         ).getOrThrow()
+        // The node this restore starts watches these types from its first scan on.
+        addressReservationRepo.monitorReservedAddressTypes()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
         parsed.paykitWallet?.let { stored -> paykitWalletBackupStore.update { it + stored } }
-        addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
+        addressReservationRepo.reconcileReservedIndexesWithLdk()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
         restoredAttempt?.let { restored ->

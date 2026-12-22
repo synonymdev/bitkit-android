@@ -23,6 +23,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
@@ -35,7 +36,12 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val online = MutableStateFlow(ConnectivityState.CONNECTED)
     private val paykitWalletService = mock<PaykitWalletService>()
-    private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
+    private val monitoredTypes = MutableStateFlow(0L)
+    private val lightningRepo = mock<LightningRepo> {
+        on { lightningState } doReturn nodeState
+        on { monitoredTypesVersion } doReturn monitoredTypes
+    }
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val sut =
@@ -44,6 +50,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { pubkyRepo },
             { connectivityRepo },
             { paykitWalletService },
+            { addressReservationRepo },
             testDispatcher,
         )
 
@@ -62,6 +69,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("pubky", pubkyRepo),
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
+            lazy("reservations", addressReservationRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -75,6 +83,27 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
         runCurrent()
         assertTrue("connectivity" in resolved)
+    }
+
+    @Test
+    fun `each node start and each change of watched types reveals the reserved addresses, also signed out`() = test {
+        started()
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, never()) { reconcileReservedIndexesWithLdk() }
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(1)) { reconcileReservedIndexesWithLdk() }
+
+        monitoredTypes.value++
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(2)) { reconcileReservedIndexesWithLdk() }
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verifyBlocking(addressReservationRepo, times(3)) { reconcileReservedIndexesWithLdk() }
     }
 
     @Test

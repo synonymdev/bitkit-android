@@ -18,6 +18,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -25,7 +26,8 @@ import javax.inject.Singleton
 
 /**
  * Opens the Paykit wallet while the node runs and the identity's session is active, and shuts it down when the node
- * stops. It follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
+ * stops. Each node start also reveals the addresses contacts hold, as does a change of the watched address types. It
+ * follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
  * dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
@@ -34,6 +36,7 @@ class PaykitWalletStarter @Inject constructor(
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
+    private val addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -59,6 +62,17 @@ class PaykitWalletStarter @Inject constructor(
     internal fun start(scope: CoroutineScope) {
         if (!started.compareAndSet(false, true)) return
         scope.launch { followNode() }
+        scope.launch { revealReservedAddresses() }
+    }
+
+    private suspend fun revealReservedAddresses() {
+        // With or without an identity: an address given to a contact can be paid after a sign-out too.
+        val lightningRepo = lightningRepo.get()
+        combine(
+            lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
+            lightningRepo.monitoredTypesVersion,
+        ) { isRunning, _ -> isRunning }
+            .collectLatest { if (it) addressReservationRepo.get().reconcileReservedIndexesWithLdk() }
     }
 
     private suspend fun followNode() {

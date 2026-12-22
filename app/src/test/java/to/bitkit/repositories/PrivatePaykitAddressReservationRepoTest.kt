@@ -12,6 +12,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -548,9 +549,48 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             givenAddresses = mapOf(CONTACT_KEY to listOf(3, 57).map { PaykitGivenAddress("nativeSegwit", it) }),
         ).getOrThrow()
 
-        sut.reconcileReservedIndexesWithLdk().getOrThrow()
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Initializing)
+        sut.reconcileReservedIndexesWithLdk()
+        verify(lightningRepo, never()).revealReceiveAddresses(any(), any())
 
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sut.reconcileReservedIndexesWithLdk()
         verify(lightningRepo).revealReceiveAddresses(57, AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `one address type that fails to reveal doesn't stop the others`() = test {
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf(
+                "nativeSegwit" to setOf(41),
+                "taproot" to setOf(3),
+                "legacy" to setOf(5),
+            ),
+        )
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot"))
+        whenever(lightningRepo.revealReceiveAddresses(41, AddressType.P2WPKH))
+            .thenReturn(Result.failure(IllegalStateException("wallet busy")))
+        whenever(lightningRepo.revealReceiveAddresses(3, AddressType.P2TR)).thenReturn(Result.success(Unit))
+
+        sut.reconcileReservedIndexesWithLdk()
+
+        verify(lightningRepo).revealReceiveAddresses(41, AddressType.P2WPKH)
+        verify(lightningRepo).revealReceiveAddresses(3, AddressType.P2TR)
+        verify(lightningRepo, never()).revealReceiveAddresses(any(), eq(AddressType.P2PKH))
+    }
+
+    @Test
+    fun `a restore watches every type someone holds an address of`() = test {
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+        sut.restoreBackup(
+            highestReservedReceiveIndexByAddressType = mapOf("legacy" to 1, "unknown" to 1),
+            givenAddresses = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("taproot", 3))),
+        ).getOrThrow()
+
+        sut.monitorReservedAddressTypes()
+
+        assertEquals(setOf("legacy", "taproot"), sut.reservedAddressTypes())
+        assertEquals(listOf("nativeSegwit", "legacy", "taproot"), settingsData.value.addressTypesToMonitor)
     }
 
     @Test

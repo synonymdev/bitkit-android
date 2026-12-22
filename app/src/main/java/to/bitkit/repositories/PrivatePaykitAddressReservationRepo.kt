@@ -369,15 +369,33 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
-    suspend fun reconcileReservedIndexesWithLdk(): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
-            locked { reservationCeilings(it) }.forEach { (addressTypeKey, highestReserved) ->
-                val addressType = addressTypeKey.toAddressType() ?: return@forEach
-                if (!isAddressTypeMonitored(addressTypeKey)) return@forEach
-                reconcileAddressTypeWithLdk(addressType, highestReserved).getOrThrow()
+    /** The address types with an address someone else holds, who can still pay it. */
+    suspend fun reservedAddressTypes(): Set<String> = withContext(ioDispatcher) {
+        requireReadableLedger()
+        locked { reservationCeilings(it) }.keys.filterTo(mutableSetOf()) { it.toAddressType() != null }
+    }
+
+    /** After a restore, watches every type someone holds an address of, whatever the backed up settings say. */
+    suspend fun monitorReservedAddressTypes() = withContext(ioDispatcher) {
+        val reserved = reservedAddressTypes()
+        settingsStore.update { it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + reserved).distinct()) }
+    }
+
+    /**
+     * Reveals each watched address type up to its highest reserved index, so the node sees a payment to any address
+     * someone else holds, however far ahead. Each node start does this, so it is skipped while the node doesn't run.
+     */
+    suspend fun reconcileReservedIndexesWithLdk() = withContext(ioDispatcher) {
+        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withContext
+        val ceilings = runSuspendCatching { locked { reservationCeilings(it) } }
+            .onFailure { Logger.warn("Failed to read reserved addresses", it, context = TAG) }
+            .getOrDefault(emptyMap())
+        for ((addressTypeKey, highestReserved) in ceilings) {
+            val addressType = addressTypeKey.toAddressType()?.takeIf { isAddressTypeMonitored(addressTypeKey) }
+                ?: continue
+            reconcileAddressTypeWithLdk(addressType, highestReserved).onFailure {
+                Logger.warn("Failed to reveal reserved '$addressTypeKey' addresses", it, context = TAG)
             }
-        }.onFailure {
-            Logger.warn("Failed to reconcile Paykit address reservations", it, context = TAG)
         }
     }
 
