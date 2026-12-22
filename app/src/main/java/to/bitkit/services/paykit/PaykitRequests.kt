@@ -32,6 +32,8 @@ data class PaykitIncomingRequest(
      * do.
      */
     val held: PaymentRefusal? = null,
+    /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
+    val isMerchantRequest: Boolean = false,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -70,6 +72,7 @@ data class PaykitIncomingRequest(
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
             held = request.held,
+            isMerchantRequest = request.label != null,
         )
 
         @Suppress("CyclomaticComplexMethod")

@@ -140,6 +140,7 @@ class PaykitWalletRequestsTest {
         status: OneTimeRequestStatus,
         held: PaymentRefusal? = null,
         expiresAtMs: ULong? = null,
+        label: String? = null,
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
@@ -147,6 +148,7 @@ class PaykitWalletRequestsTest {
         on { this.status } doReturn status
         on { this.held } doReturn held
         on { proposalExpiresAtMs } doReturn expiresAtMs
+        on { this.label } doReturn label
     }
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
@@ -337,6 +339,15 @@ class PaykitWalletRequestsTest {
         sut.onReset()
         advanceTimeBy(60.seconds)
         assertEquals(2, changes.size)
+    }
+
+    @Test
+    fun `a shop's request is told from a contact's by the label it sells under`() = runTest {
+        val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop-1")
+        val contact = request(2, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(listOf(shop, contact))
+
+        assertEquals(listOf(true, false), sut.incomingRequests().map { it.isMerchantRequest })
     }
 
     @Test
