@@ -102,6 +102,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
+    private val contactLists = mock<PaykitContactLists> {
+        on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(2)()
+        }
+    }
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -302,15 +307,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.signOut()
 
-        verifyBlocking(wallet) { shutdown() }
+        inOrder(contactLists, wallet) {
+            verify(contactLists).withdrawAll(wallet)
+            verify(wallet).shutdown()
+        }
         verifyBlocking(keychain, never()) { delete(any()) }
         verify(store, never()).delete()
+        verify(contactLists, never()).reload()
         verify(paymentChecks, never()).reload()
         verify(usdtContacts, never()).reload()
         verify(receipts, never()).reload()
         verify(requests, times(2)).onReset()
         verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a sign-out waits only shortly for the payment lists to be withdrawn, and a stop leaves them`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallets = List(2) { mock<NativeWallet>() }
+        wallets.forEach { stubReads(it, ArrayDeque(listOf(report()))) }
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { awaitCancellation() }
+
+        service.runWallet(wallets.first())
+        service.shutdown()
+        verify(contactLists, never()).withdrawAll(any())
+
+        service.runWallet(wallets.last())
+        val start = testScheduler.currentTime
+        service.signOut()
+
+        assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        verify(contactLists).withdrawAll(wallets.last())
+        verify(wallets.last()).shutdown()
     }
 
     @Test
@@ -342,6 +371,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verify(store).delete()
+        verify(contactLists).reload()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
     }
@@ -591,10 +621,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.readFeedOnce(wallet)
 
-        val order = inOrder(requests)
+        val order = inOrder(requests, contactLists)
         order.verify(requests).onRead(wallet, report)
         order.verify(requests).afterReceive(wallet, hasEvents = false)
         order.verify(requests).onSynced()
+        order.verify(contactLists).afterReceive()
     }
 
     @Test
@@ -616,6 +647,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             sut.readFeedOnce(wallet)
 
             verify(requests, never()).onSynced()
+            verify(contactLists, never()).afterReceive()
         }
 
     @Test
@@ -722,6 +754,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(requests).onDenyListRead(wallet, emptyList())
         }
         verify(wallet, never()).allowConnect(any())
+        verify(contactLists).contactsSaved()
     }
 
     @Test
@@ -740,6 +773,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<IllegalStateException> { sut.keepContacts(listOf(ALICE)) }
         assertEquals(emptyList(), sut.contacts())
+        verify(contactLists).contactsSaved()
 
         isOffline = false
         sut.keepContacts(listOf(ALICE))
@@ -753,7 +787,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.deleteContact(ALICE)
 
-        val order = inOrder(wallet)
+        val order = inOrder(contactLists, wallet)
+        order.verify(contactLists).removing<Any?>(eq(wallet), eq(ALICE), any())
         order.verify(wallet).removeReply(ALICE_BYTES)
         order.verify(wallet).removeKeptPeer(ALICE_BYTES)
         verify(wallet, never()).block(any())
@@ -1180,6 +1215,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
+        contactLists = Lazy { contactLists },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = ioDispatcher,
     )

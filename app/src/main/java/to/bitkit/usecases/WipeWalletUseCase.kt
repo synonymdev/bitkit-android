@@ -108,6 +108,8 @@ class WipeWalletUseCase @Inject constructor(
                 // Before the admission below, which ends a session restore this still needs. A contact still on Paykit
                 // v0.1 would pay these after the wipe.
                 remoteStep("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
+                // While the wallet is open, which the node's stop closes: that alone leaves the lists payable.
+                remoteStep("withdraw payment lists") { paykitWalletService.withdrawContactLists() }
                 // Drain identity work first: backup reset must follow it and still precede VSS client suspension.
                 pubkyRepo.withWalletWipeAdmission {
                     connectionRecovery.withIdentityChange(
