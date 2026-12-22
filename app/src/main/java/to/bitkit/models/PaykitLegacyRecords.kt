@@ -10,12 +10,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import to.bitkit.di.json
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /** Reads the stores Paykit v0.1 kept on this phone, giving each the shape its wallet backup had. */
 object PaykitLegacyRecords {
+    private const val USED_LIST_VERSIONS = "consumedPrivatePaymentListVersions"
+    private const val USED_LIST_OWNERS = "consumedPrivatePaymentListOwners"
     private val proofKinds = mapOf(
         "Lightning" to "bitcoin-bolt11-preimage",
         "Onchain" to "bitcoin-onchain-txid",
@@ -80,6 +83,37 @@ object PaykitLegacyRecords {
         return PaykitPaymentStateBackup(sentReceipts = JsonObject(receipts).takeIf { it.isNotEmpty() })
     }
 
+    /** The private payment lists the phone marked as used, in the fields its SDK backup state had for them. */
+    fun usedPaymentLists(stored: JsonObject): String {
+        val contacts = stored["contacts"].orEmptyObject()
+        fun marks(field: String) = JsonObject(
+            contacts.mapValues { (_, cache) -> cache.jsonObject[field] ?: JsonNull }.filterValues { it !is JsonNull },
+        )
+        return JsonObject(
+            mapOf(
+                USED_LIST_VERSIONS to marks("consumedPrivatePaymentListVersion"),
+                USED_LIST_OWNERS to marks("consumedPrivatePaymentListOwner"),
+            ),
+        ).toString()
+    }
+
+    /**
+     * The v0.1 SDK backup [state] with each contact's payment list that [other] marks as used later, or a restored 3.2
+     * would pay to a used address again. A state this build can't read stays as it is.
+     */
+    fun withUsedPaymentLists(state: String, other: String?): String = runCatching {
+        val (backup, marks) = listOf(state, other ?: return state).map { json.parseToJsonElement(it).jsonObject }
+        val versions = backup[USED_LIST_VERSIONS].orEmptyObject()
+        val later = marks[USED_LIST_VERSIONS].orEmptyObject().filter { (contact, version) ->
+            versions[contact]?.let { version.jsonPrimitive.long > it.jsonPrimitive.long } != false
+        }
+        if (later.isEmpty()) return state
+        val owners = backup[USED_LIST_OWNERS].orEmptyObject() - later.keys +
+            marks[USED_LIST_OWNERS].orEmptyObject().filterKeys { it in later }
+        val lists = mapOf(USED_LIST_VERSIONS to JsonObject(versions + later), USED_LIST_OWNERS to JsonObject(owners))
+        JsonObject(backup + lists).toString()
+    }.getOrDefault(state)
+
     private fun allowance(state: JsonObject): JsonObject {
         val groups = state.records("groups").map { group ->
             val usdLimits = listOf("perPaymentUsd", "monthlyUsd")
@@ -117,8 +151,7 @@ object PaykitLegacyRecords {
 
 /**
  * This copy with every entry only [other] holds, so nothing either one recorded is lost. An entry both hold stays as
- * this copy has it, but for an allowance payment that got further in the other. The on-chain send guard stays this
- * copy's.
+ * this copy has it, but for a payment that got further in the other. The on-chain send guard stays this copy's.
  */
 fun PaykitPaymentStateBackup.mergedWith(other: PaykitPaymentStateBackup): PaykitPaymentStateBackup = copy(
     subscriptions = subscriptionRule.merge(JsonObject(subscriptions), JsonObject(other.subscriptions)).jsonObject,
@@ -169,6 +202,11 @@ private fun union(vararg by: String, inBoth: MergeRule? = null) = MergeRule { ow
 
 private val furtherPayment = MergeRule { own, other -> if (journalStage(other) > journalStage(own)) other else own }
 
+/** A send of this phone still under way is settled here, so its started on-chain proof never makes way for another. */
+private val furtherProof = MergeRule { own, other ->
+    if (proofStage(other) > proofStage(own) && !ActiveOnchainAttemptBackup.needsItsSend(own, json)) other else own
+}
+
 private val greater = MergeRule { own, other ->
     val (mine, theirs) = own.jsonPrimitive to other.jsonPrimitive
     val isGreater = if (mine.isString || theirs.isString) {
@@ -180,9 +218,9 @@ private val greater = MergeRule { own, other ->
 }
 
 private val idsRule = perKey(union())
-private val proofRule = union("identity", "requestId")
+private val proofRule = union("identity", "requestId", inBoth = furtherProof)
 private val usdtRule = fields(
-    "attempts" to union("wallet", "quoteId"),
+    "attempts" to union("wallet", "quoteId", inBoth = furtherProof),
     "receipts" to union("wallet", "paymentId"),
 )
 private val subscriptionRule = perKey(
@@ -208,6 +246,20 @@ private fun journalStage(entry: JsonElement): Int {
     val stages = listOf("prepared", "submitted", "sending", "unknown", "sent", "failed", "succeeded")
     val stage = (entry as? JsonObject)?.get("stage")?.jsonPrimitive?.contentOrNull
     return stages.indexOf(stage).takeIf { it >= 0 } ?: stages.indexOf("unknown")
+}
+
+/** How far the payment of a proof or a USDT attempt got: started, proven, its proof handed over. */
+private fun proofStage(entry: JsonElement): Int {
+    val fields = entry as? JsonObject ?: return 0
+    val isTrue = { field: String -> fields[field] == JsonPrimitive(true) }
+    val isAccepted = fields["kind"] != JsonPrimitive("bitcoin-onchain-txid") || isTrue("onchainAcceptanceVerified")
+    val proof = fields["proofData"] ?: fields["proof"] ?: JsonNull
+    return when {
+        isTrue("proofQueued") -> 3
+        proof !is JsonNull && isAccepted -> 2
+        isTrue("paymentStarted") -> 1
+        else -> 0
+    }
 }
 
 /** Without null fields, which one app writes where the other leaves the field out. */
