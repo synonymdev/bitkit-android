@@ -108,6 +108,9 @@ class PaykitWalletRequests internal constructor(
         /** How long after the feed was read to its end a payment needs no read of its own. */
         private val FRESH_READ = 5.seconds
 
+        /** The most reads that look for the end of the feed in one go. */
+        private const val MAX_FEED_READS = 20
+
         private val ENDED = setOf(
             OneTimeRequestStatus.CANCELLED,
             OneTimeRequestStatus.REJECTED,
@@ -196,6 +199,9 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = ExpiryReload()
     private val sentExpiry = ExpiryReload()
     private val ordersLock = Any()
+
+    // The orders a send is under way for, by ID, which decides them itself.
+    private val sendsInFlight = mutableSetOf<String>()
 
     @Volatile
     private var lastRead: FeedRead? = null
@@ -617,10 +623,19 @@ class PaykitWalletRequests internal constructor(
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openWallet()
-        // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
-        // "Selling with a request").
-        mutateOrders(wallet) { it + order }
-        val draft = RequestDraft(
+        synchronized(ordersLock) { sendsInFlight += order.id }
+        return try {
+            // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
+            // "Selling with a request").
+            mutateOrders(wallet) { it + order }
+            sendNow(order, draft(order, rates, endpoints), peer, wallet)
+        } finally {
+            synchronized(ordersLock) { sendsInFlight -= order.id }
+        }
+    }
+
+    private fun draft(order: PaykitSentRequest, rates: List<ConversionRate>, endpoints: List<ListEndpoint>) =
+        RequestDraft(
             amount = amountOf(order),
             destination = RequestDestination.Endpoints(endpoints),
             paymentReference = PaykitPaymentReference.of(order.note, order.id),
@@ -634,22 +649,20 @@ class PaykitWalletRequests internal constructor(
             metadataJson = null,
             inviteCode = null,
         )
+
+    private suspend fun sendNow(
+        order: PaykitSentRequest,
+        draft: RequestDraft,
+        peer: ByteArray,
+        wallet: NativeWallet,
+    ): PaykitSentRequest {
         val sent = runSuspendCatching {
             PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { wallet.sendRequest(peer, draft) }
-        }.getOrElse { error ->
-            // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
-            // the order to its record.
-            val isRecipientUnavailable = (error as? WalletException)?.let(::failure)?.code() in RECIPIENT_REFUSALS
-            if (isRecipientUnavailable || isNeverSent(error)) {
-                runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
-            }
-            throw if (isRecipientUnavailable) PaykitRequestsError.RecipientUnavailable() else error
-        }
+        }.getOrElse { return lookedUp(order, it, wallet) }
 
-        // The feed may have followed the order to its record meanwhile: what it found stays, except that the record
-        // reads requested before the payer's inbox has the request.
+        // A payment to the request's own address may have been found meanwhile, which stays.
         fun PaykitSentRequest.sent() = copy(
-            requestHash = requestHash ?: sent.request?.requestHash?.toHex(),
+            requestHash = sent.request?.requestHash?.toHex(),
             msgId = sent.msgId,
             status = if (isUnanswered) status(sent.delivery) else status,
         )
@@ -661,6 +674,109 @@ class PaykitWalletRequests internal constructor(
         }.onFailure { Logger.warn("Failed to record a sent Paykit request", it, context = TAG) }.getOrNull()
         notifyChanged()
         return recorded ?: order.sent()
+    }
+
+    /**
+     * What became of [order], whose send ended in [error]. Only Paykit's own refusal says that nothing went out. After
+     * any other error a second send could reach the payer beside the first, so this throws only once the feed shows
+     * that there is no first one. While that can't be read, the order stays sending, and the feed decides it later.
+     */
+    private suspend fun lookedUp(
+        order: PaykitSentRequest,
+        error: Throwable,
+        wallet: NativeWallet,
+    ): PaykitSentRequest {
+        if (error is WalletException.Closed) throw error
+        val isRefused = error is WalletException && !mayHaveGoneOut(error)
+        if (!isRefused) {
+            Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
+            val records = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
+                Logger.warn(
+                    "Failed to look up a Paykit request's send: '${PaykitWalletService.describe(it)}'",
+                    context = TAG,
+                )
+            }.getOrNull()
+            val saved = synchronized(ordersLock) { orders.load() }
+            if (records == null || hasTwinInFlight(order, saved)) return order
+            recordOf(order, records, saved)?.let { return link(order, it, wallet) }
+        }
+        runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
+        val isRecipientUnavailable = (error as? WalletException)?.let(::failure)?.code() in RECIPIENT_REFUSALS
+        throw if (isRecipientUnavailable) PaykitRequestsError.RecipientUnavailable() else error
+    }
+
+    private fun link(order: PaykitSentRequest, record: PayeeRequest, wallet: NativeWallet): PaykitSentRequest {
+        runCatching {
+            mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.linkedTo(record) else it } }
+        }.onFailure { Logger.warn("Failed to record a sent Paykit request", it, context = TAG) }
+        notifyChanged()
+        return order.linkedTo(record)
+    }
+
+    // What this wallet sold, once its feed was read to the end; null while something may still be missing.
+    private suspend fun activityOfWholeFeed(wallet: NativeWallet): List<PayeeRequest>? {
+        repeat(MAX_FEED_READS) {
+            when (readFeed(wallet, followsOrders = false)) {
+                PaykitFeedReadEnd.COMPLETE -> return ownActivity(wallet)
+                PaykitFeedReadEnd.INCOMPLETE -> return null
+                PaykitFeedReadEnd.MORE -> Unit
+            }
+        }
+        return null
+    }
+
+    // Decides the requests whose send ended without an answer, also when the app was closed during it: one with a
+    // record was sent, and one without never was. The feed is read after those sends ended, so none is judged by an
+    // older read.
+    private suspend fun decideUnclearSends(wallet: NativeWallet) {
+        val unclear = synchronized(ordersLock) {
+            orders.load().filter { it.isSendUnclear && it.id !in sendsInFlight }.map { it.id }.toSet()
+        }
+        if (unclear.isEmpty()) return
+        val records = activityOfWholeFeed(wallet) ?: return
+        val isChanged = mutateOrders(wallet) { orders ->
+            orders.indices.fold(orders) { decided, index ->
+                val order = decided[index]
+                if (order.id !in unclear || !order.isSendUnclear) return@fold decided
+                // The record found could be the one of a send still under way, so that one takes it first.
+                if (hasTwinInFlight(order, decided)) return@fold decided
+                val record = recordOf(order, records, decided)
+                decided.toMutableList().apply { set(index, record?.let(order::linkedTo) ?: order.neverSent()) }
+            }
+        }
+        if (isChanged) notifyChanged()
+    }
+
+    /** Whether a send under way asks for the same as [order], so that nothing in their records tells the two apart. */
+    private fun hasTwinInFlight(order: PaykitSentRequest, orders: List<PaykitSentRequest>): Boolean {
+        val inFlight = synchronized(ordersLock) { sendsInFlight - order.id }
+        return orders.any {
+            it.id in inFlight && it.amount == order.amount && it.note == order.note && it.invoice == order.invoice &&
+                it.address == order.address && PubkyPublicKeyFormat.matches(it.payer, order.payer)
+        }
+    }
+
+    /**
+     * The record of [order]'s request, by the payment reference it was sent with. A note is the reference of every
+     * request that carries it, so the payer, the amount and the order's own invoice or address must be the record's
+     * too, and one that another order holds is not this one's.
+     */
+    private fun recordOf(
+        order: PaykitSentRequest,
+        records: List<PayeeRequest>,
+        orders: List<PaykitSentRequest>,
+    ): PayeeRequest? {
+        val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: return null
+        val reference = PaykitPaymentReference.of(order.note, order.id)
+        val amount = amountOf(order)
+        val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
+        return records.firstOrNull { record ->
+            val hash = record.requestHash?.toHex()
+            val payloads = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty().map { it.payload }
+            hash != null && hash !in linked && !record.recurring && record.paymentReference == reference &&
+                record.payer.contentEquals(peer) && record.amount == amount &&
+                payloads.containsAll(listOfNotNull(order.invoice, order.address))
+        }
     }
 
     /** Whom each sent request gave its address and invoice, which tell the payer of a received payment. */
@@ -695,6 +811,12 @@ class PaykitWalletRequests internal constructor(
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
                 context = TAG
+            )
+        }
+        runSuspendCatching { decideUnclearSends(wallet) }.onFailure {
+            Logger.warn(
+                "Failed to look up Paykit requests whose send ended unclear: '${PaykitWalletService.describe(it)}'",
+                context = TAG,
             )
         }
         runSuspendCatching { followOrders(wallet) }.onFailure {
@@ -775,7 +897,7 @@ class PaykitWalletRequests internal constructor(
 
     suspend fun followOrders(wallet: NativeWallet) {
         val records = ownActivity(wallet)
-        // The orders are linked to their records first, so a payment credited next finds its own.
+        // The orders follow their records first, so a payment credited next finds its own.
         var isChanged = follow(records, wallet)
         var isStale = false
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
@@ -804,14 +926,12 @@ class PaykitWalletRequests internal constructor(
         closePaidOutside(wallet, current)
     }
 
-    /** Links each order to its record in [records] and takes on its status; returns whether an order changed. */
+    /** Each order takes on the status of its record in [records]; returns whether an order changed. */
     private suspend fun follow(records: List<PayeeRequest>, wallet: NativeWallet): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
         return mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { updated, index ->
-                val order = updated[index].let {
-                    if (it.requestHash != null) it else it.copy(requestHash = unlinkedRecord(it, records, updated))
-                }
+                val order = updated[index]
                 val hash = order.requestHash ?: return@fold updated
                 val record = records.firstOrNull { it.requestHash?.toHex() == hash } ?: return@fold updated
                 val isSending = record.status == PayeeStatus.REQUESTED &&
@@ -914,30 +1034,6 @@ class PaykitWalletRequests internal constructor(
                 }.getOrNull()
             }
 
-    /**
-     * The record an order whose send went unanswered made: the only one to that payer for that amount that no other
-     * order holds, while no other unlinked order asks that payer for that amount, as either could have made it.
-     */
-    private fun unlinkedRecord(
-        order: PaykitSentRequest,
-        records: List<PayeeRequest>,
-        orders: List<PaykitSentRequest>,
-    ): String? {
-        val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: return null
-        val isAmbiguous = orders.any {
-            it.id != order.id && it.requestHash == null && it.amount == order.amount &&
-                PubkyPublicKeyFormat.toBytes(it.payer).contentEquals(peer)
-        }
-        if (isAmbiguous) return null
-        val amount = amountOf(order)
-        val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
-        val matches = records.filter {
-            val hash = it.requestHash?.toHex()
-            it.payer.contentEquals(peer) && it.amount == amount && !it.recurring && hash != null && hash !in linked
-        }
-        return matches.singleOrNull()?.requestHash?.toHex()
-    }
-
     private fun amountOf(order: PaykitSentRequest) = Amount(order.amount.asset.code, order.amount.value)
 
     // endregion
@@ -973,14 +1069,6 @@ class PaykitWalletRequests internal constructor(
         (changed != current).also { isDropped ->
             if (isDropped) save(changed) { orders.load().any { it.id == order.id } }
         }
-    }
-
-    private fun isNeverSent(error: Throwable): Boolean = when (error) {
-        is WalletException.NotSent, is WalletException.InvalidInput, is WalletException.Closed,
-        is WalletException.NotJoined,
-        -> true
-
-        else -> PaykitRecordReadOwed.isRecordReadOwed(error)
     }
 
     /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */

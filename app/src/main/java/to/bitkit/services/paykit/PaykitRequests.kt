@@ -4,6 +4,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
@@ -264,6 +265,19 @@ data class PaykitSentRequest(
 
     /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
     val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
+
+    /** Whether its send ended, or the app was closed, before anything said that the request went out. */
+    val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
+
+    /** The request as it went out, which [record] shows. */
+    fun linkedTo(record: PayeeRequest) = copy(
+        requestHash = record.requestHash?.toHex(),
+        record = record.record.toHex(),
+        status = if (status == Status.SENDING) Status.REQUESTED else status,
+    )
+
+    /** The request that never went out; one paid all the same, at an address it alone names, stays paid. */
+    fun neverSent() = copy(status = if (status == Status.SENDING) Status.FAILED else status)
 
     /** The amount as it was asked for. */
     val amount: PaykitAmount
