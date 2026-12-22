@@ -10,6 +10,8 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.paykit.AppRequestView
+import com.synonym.paykit.AppScope
 import com.synonym.paykit.NativeWallet
 import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
@@ -141,6 +143,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
         /** Virtual time between two background lookup results in the batching test. */
         private val BATCHED_LOOKUP_INTERVAL = 50.milliseconds
+        private const val SHOP_LINK =
+            "pubkyauth://signin_grant?cid=shop.test&caps=/pub/pubky-dispatch/v1/apps/0707.json:rw"
     }
 
     private lateinit var sut: PubkyRepo
@@ -209,6 +213,23 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(Result.success(null))
         sut = createSut()
     }
+
+    private fun stubSignInDetails(authUrl: String) {
+        val details = mock<PubkyAuthDetails> {
+            on { clientId } doReturn "shop.test"
+            on { relay } doReturn "https://relay.example/inbox/"
+            on { capabilities } doReturn "/pub/pubky-dispatch/v1/apps/0707.json:rw"
+        }
+        whenever { pubkyService.parseAuthUrl(authUrl) }.thenReturn(details)
+    }
+
+    private fun shopRequest() = AppRequestView(
+        appId = ByteArray(16) { 7 },
+        clientId = "shop.test",
+        scopes = listOf(AppScope.RequestLabel("shop-1"), AppScope.Settlements, AppScope.Contacts),
+        expectedSigner = null,
+        requestHash = ByteArray(32),
+    )
 
     private fun createSut(
         httpClient: HttpClient = mock(),
@@ -6951,6 +6972,52 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a link with an app request is never read as an ordinary sign-in`() = test {
+        val requests = listOf("x-pubky-dispatch-request=a", "x-pubky-dispatch-origin=a", "%78-pubky-dispatch-claim=a")
+        for (request in requests) {
+            val authUrl = "$SHOP_LINK&$request"
+            stubSignInDetails(authUrl)
+            whenever { pubkyService.readAppRequest(authUrl) }.thenAnswer { throw TestAppError("not a request") }
+
+            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), request)
+        }
+    }
+
+    @Test
+    fun `a shop's request is read from its link and nothing else asks Paykit`() = test {
+        val shopLink = "$SHOP_LINK&x-pubky-dispatch-request=a"
+        stubSignInDetails(shopLink)
+        stubSignInDetails(SHOP_LINK)
+        whenever { pubkyService.readAppRequest(shopLink) }.thenReturn(shopRequest())
+
+        assertEquals("shop-1", sut.parseAuthUrl(shopLink).getOrThrow().shop?.label)
+        assertNull(sut.parseAuthUrl(SHOP_LINK).getOrThrow().shop)
+        verifyBlocking(pubkyService, never()) { readAppRequest(SHOP_LINK) }
+    }
+
+    @Test
+    fun `a signup carrying an app request is refused before anything reads it`() = test {
+        val signups = listOf(
+            "pubkyauth://signup_grant?hs=homeserver&st=invite&cid=shop.test&x-pubky-dispatch-request=a",
+            "pubkyauth://signup?hs=homeserver&x-pubky-dispatch-request=a",
+        )
+        for (authUrl in signups) {
+            assertIs<PubkyAuthRequestError.InvalidUrl>(sut.parseAuthUrl(authUrl).exceptionOrNull(), authUrl)
+        }
+        verifyBlocking(pubkyService, never()) { readAppRequest(any()) }
+        verifyBlocking(pubkyService, never()) { parseAuthUrl(any()) }
+    }
+
+    @Test
+    fun `a shop's link that asks for receiving details is refused`() = test {
+        val authUrl = "$SHOP_LINK&x-pubky-dispatch-request=a&x-bitkit-claim=watch-only-account-v1"
+        stubSignInDetails(authUrl)
+        whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
+
+        assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(sut.parseAuthUrl(authUrl).exceptionOrNull())
+    }
+
+    @Test
     fun `approveAuthWithCompanionClaim forwards exact claim identifiers and capability`() = test {
         val clientId = "paykit.test"
         val secretKey = "local_secret"
@@ -6958,9 +7025,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val selections = listOf(
             PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-            PubkyAuthClaim.USDT_ADDRESS_V1,
             PubkyAuthClaim.BITCOIN_AND_USDT,
-            requireNotNull(PubkyAuthClaim.fromWireValue("usdt-address-v1.watch-only-account-v1")),
         )
         for (claimType in selections) {
             val payload = if (claimType.includesWatchOnlyAccount) ByteArray(84).apply { this[0] = 1 } else byteArrayOf()

@@ -7,6 +7,7 @@ import coil3.ImageLoader
 import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.paykit.AppRequestView
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.post
@@ -2753,6 +2754,7 @@ class PubkyRepo @Inject constructor(
     suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> = runSuspendCatching {
         withContext(ioDispatcher) {
             validatedExpectedSigner(authUrl)
+            val appRequest = appRequest(authUrl)
             if (PubkyAuthRequest.isSignupUrl(authUrl) && !PubkyAuthRequest.isGrantSignupUrl(authUrl)) {
                 val request = PubkyAuthRequest.parseSignup(authUrl).getOrThrow()
                 pubkyService.validateSignupRequest(
@@ -2777,8 +2779,22 @@ class PubkyRepo @Inject constructor(
                 clientId = details.clientId.orEmpty(),
                 relay = details.relay.orEmpty(),
                 capabilities = details.capabilities.orEmpty(),
-            ).getOrThrow()
+                appRequest = appRequest,
+            ).getOrThrow().also { request ->
+                // A shop's receiving details can't be sent yet, so its link is refused instead of half approved.
+                request.bitkitClaim?.let { throw PubkyAuthRequestError.UnsupportedBitkitClaim(it.wireValue) }
+            }
         }
+    }
+
+    /** The request of the app [authUrl] would let join the identity, or null for a link that carries none. */
+    private suspend fun appRequest(authUrl: String): AppRequestView? {
+        if (!PubkyAuthRequest.hasAppRequest(authUrl)) return null
+        if (PubkyAuthRequest.isSignupUrl(authUrl)) {
+            throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Pubky signup carries an app request"))
+        }
+        return runSuspendCatching { pubkyService.readAppRequest(authUrl) }
+            .getOrElse { throw PubkyAuthRequestError.InvalidUrl(it) }
     }
 
     suspend fun approveSignupAuth(request: PubkyAuthRequest): Result<Unit> = identityChange {
@@ -2860,10 +2876,8 @@ class PubkyRepo @Inject constructor(
         unsignedPayload: ByteArray,
     ): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
-            val claim = PubkyAuthRequest.parseBitkitClaim(
-                authUrl,
-                PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            ).getOrThrow() ?: throw PubkyAuthRequestError.MissingBitkitClaim
+            val claim = PubkyAuthRequest.parseBitkitClaim(authUrl).getOrThrow()
+                ?: throw PubkyAuthRequestError.MissingBitkitClaim
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
