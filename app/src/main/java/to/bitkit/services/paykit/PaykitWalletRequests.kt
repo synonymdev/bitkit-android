@@ -488,6 +488,7 @@ class PaykitWalletRequests internal constructor(
             }
             throw if (isRecipientUnavailable) PaykitRequestsError.RecipientUnavailable() else error
         }
+
         // The feed may have followed the order to its record meanwhile: what it found stays, except that the record
         // reads requested before the payer's inbox has the request.
         fun PaykitSentRequest.sent() = copy(
