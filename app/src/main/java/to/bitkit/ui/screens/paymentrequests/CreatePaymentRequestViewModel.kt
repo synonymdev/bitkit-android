@@ -272,8 +272,8 @@ object PaymentRequestEndpoints {
     private val MIN_INVOICE_LIFETIME = 60.seconds
 
     /**
-     * The ways in [methods] that a request for [amount] can be paid. On-chain needs at least the dust limit, which
-     * payers refuse below; a dollar amount is held to it in the sats [rate] quotes.
+     * The ways in [methods] that a request for [amount] can be paid. On-chain needs more than the dust limit, which
+     * payers refuse; a dollar amount is held to it in the sats [rate] quotes.
      */
     fun available(
         amount: PaykitAmount,
@@ -284,7 +284,7 @@ object PaymentRequestEndpoints {
         val sats = runCatching {
             amount.convertedTo(PaykitAsset.BTC, rate, rate?.timestampMillis ?: 0).atomic
         }.getOrNull()
-        val isTooSmall = sats != null && sats < Defaults.dustLimit.toULong()
+        val isTooSmall = sats != null && sats <= Defaults.dustLimit.toULong()
         return methods.filter { !isTooSmall || MethodId.fromRawValue(it)?.isOnchain != true }
     }
 
