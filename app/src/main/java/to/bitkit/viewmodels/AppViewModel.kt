@@ -6688,24 +6688,58 @@ class AppViewModel @Inject constructor(
             isOnline
                 .drop(1)
                 .filter { it == ConnectivityState.CONNECTED }
-                .collect {
-                    pubkyRepo.restoreSessionIfNeeded()
-                    if (walletRepo.walletExists()) pubkyRepo.retryDeferredSessionRestoration()
-                    republishPubkyIdentity()
-                }
+                .collect { pubkyRepo.restoreSessionIfNeeded() }
         }
     }
 
-    private suspend fun republishPubkyIdentity() {
-        if (pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) return
-        pubkyRepo.republishIdentityIfNeeded()
+    private var pubkyMaintenanceJob: Job? = null
+
+    /** Keeps the signed-in pubky current while the app is open: its session, identity record and contacts. */
+    fun startPubkyMaintenance() {
+        if (pubkyMaintenanceJob?.isActive == true) return
+        pubkyMaintenanceJob = viewModelScope.launch {
+            launch { refreshPubkyContactsWhileOnline() }
+            isOnline.collectLatest { connectivity ->
+                if (connectivity != ConnectivityState.CONNECTED) return@collectLatest
+                coroutineScope {
+                    launch { if (walletRepo.walletExists()) pubkyRepo.retryDeferredSessionRestoration() }
+                    pubkyRepo.republishIdentityIfNeeded()
+                    var interval = PUBKY_MAINTENANCE_FIRST_INTERVAL
+                    while (true) {
+                        delay(interval)
+                        interval = PUBKY_MAINTENANCE_INTERVAL
+                        if (walletRepo.walletExists()) pubkyRepo.restoreSessionIfNeeded()
+                        pubkyRepo.republishIdentityIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopPubkyMaintenance() {
+        pubkyMaintenanceJob?.cancel()
+        pubkyMaintenanceJob = null
+    }
+
+    // Until the saved contacts are read once, there is no list to refresh or to add a Shop seller to.
+    private suspend fun refreshPubkyContactsWhileOnline() {
+        combine(isOnline, pubkyRepo.publicKey, pubkyRepo.contactsLoadVersion) { connectivity, publicKey, version ->
+            publicKey.takeIf { connectivity == ConnectivityState.CONNECTED && version > 0L }
+        }.distinctUntilChanged().collectLatest { publicKey ->
+            if (publicKey == null) return@collectLatest
+            coroutineScope {
+                launch { pubkyRepo.refreshContacts() }
+                while (true) {
+                    pubkyRepo.importShopContacts()
+                    delay(SHOP_CONTACT_IMPORT_INTERVAL)
+                }
+            }
+        }
     }
 
     fun onAppResumed() {
         viewModelScope.launch {
-            if (isOnline.value != ConnectivityState.CONNECTED) return@launch
-            pubkyRepo.restoreSessionIfNeeded()
-            republishPubkyIdentity()
+            if (isOnline.value == ConnectivityState.CONNECTED) pubkyRepo.restoreSessionIfNeeded()
         }
     }
 
@@ -6764,6 +6798,13 @@ class AppViewModel @Inject constructor(
 
         /** Pause between Pubky session restore attempts while a sign-in link waits. */
         private val PUBKY_AUTH_DEEPLINK_RETRY_INTERVAL = 3.seconds
+
+        /** Delays between two checks of the saved Pubky session and identity record while the app is open. */
+        private val PUBKY_MAINTENANCE_FIRST_INTERVAL = 30.seconds
+        private val PUBKY_MAINTENANCE_INTERVAL = 60.seconds
+
+        /** Delay between two looks for new Shop contacts while the app is open. */
+        private val SHOP_CONTACT_IMPORT_INTERVAL = 10.seconds
 
         /** Test tag of the toast shown while a sign-in link waits for the Pubky session. */
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"

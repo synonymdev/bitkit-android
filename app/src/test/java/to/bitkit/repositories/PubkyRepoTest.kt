@@ -5105,6 +5105,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import adds a new seller to the contacts bitkit keeps for a ring identity`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+
+        assertTrue(sut.importShopContacts().isSuccess)
+        advanceUntilIdle()
+
+        val kept = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, ""))
+        assertEquals(kept, store().ringContacts[VALID_SELF_KEY])
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
     fun `a ring identity's add, name edit and removal write the contacts bitkit keeps`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)

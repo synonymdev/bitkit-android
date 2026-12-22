@@ -330,11 +330,13 @@ fun ContentView(
                     }
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
+                    appViewModel.startPubkyMaintenance()
                     appViewModel.startSparkExitDriving()
                     appViewModel.startWakePresence()
                 }
 
                 Lifecycle.Event.ON_STOP -> {
+                    appViewModel.stopPubkyMaintenance()
                     appViewModel.stopSparkExitDriving()
                     appViewModel.stopWakePresence()
                     val keptAliveByService = notificationsGranted &&
@@ -352,6 +354,7 @@ fun ContentView(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            appViewModel.stopPubkyMaintenance()
             appViewModel.stopWakePresence()
         }
     }

@@ -43,7 +43,6 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.ext.isPubkyConnectionFailure
-import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
@@ -55,7 +54,6 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
@@ -77,12 +75,6 @@ class PubkyService @Inject constructor(
 
         /** Most follows read for one identity. */
         private const val FOLLOWS_MAX_ENTRIES = 10_000u
-
-        /** Minimum delay between successful identity republications. */
-        private val IDENTITY_REPUBLISH_INTERVAL = 30.minutes
-
-        /** Maximum time identity republication may delay its caller. */
-        private val IDENTITY_REPUBLISH_WAIT_TIMEOUT = 5.seconds
 
         /** Grant client id; the same one Paykit v0.1 used, so its stored sessions restore. */
         val clientId: String
@@ -127,9 +119,10 @@ class PubkyService @Inject constructor(
 
     private val configureMutex = Mutex()
     private var isConfigured = false
-    private val republishMutex = Mutex()
-    private var republishedKey: String? = null
-    private var nextRepublishAt = 0L
+    private val identityRepublisher = PubkyIdentityRepublisher(CoroutineScope(ServiceQueue.PUBKY.queueContext)) {
+        initialize()
+        pubkyRepublishIdentity(it)
+    }
 
     @Volatile
     private var session: PubkyGrantSession? = null
@@ -295,26 +288,9 @@ class PubkyService @Inject constructor(
         pubkyRepublishIdentity(publicKey)
     }
 
-    /** Rebroadcasts the identity record at most every [IDENTITY_REPUBLISH_INTERVAL], waiting a few seconds at most. */
+    /** Rebroadcasts the identity record once it is due, waiting a few seconds at most. */
     suspend fun republishIdentityIfNeeded(publicKey: String? = null) {
-        val identity = (publicKey ?: currentPublicKey())?.let(PubkyPublicKeyFormat::normalized) ?: return
-        withTimeoutOrNull(IDENTITY_REPUBLISH_WAIT_TIMEOUT) {
-            republishMutex.withLock {
-                val now = nowMillis()
-                if (identity == republishedKey && now < nextRepublishAt) return@withLock
-                runSuspendCatching {
-                    initialize()
-                    pubkyRepublishIdentity(identity)
-                }
-                    .onSuccess {
-                        // No record found yet (a DHT miss or a new identity): the next call tries again.
-                        if (!it) return@onSuccess
-                        republishedKey = identity
-                        nextRepublishAt = now + IDENTITY_REPUBLISH_INTERVAL.inWholeMilliseconds
-                    }
-                    .onFailure { Logger.warn("Failed to republish Pubky identity", it, context = TAG) }
-            }
-        } ?: Logger.debug("Continuing while Pubky identity publication is pending", context = TAG)
+        identityRepublisher.republishIfNeeded(publicKey ?: currentPublicKey() ?: return)
     }
 
     // endregion

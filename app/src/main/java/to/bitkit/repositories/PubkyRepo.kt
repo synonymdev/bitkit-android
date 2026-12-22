@@ -2081,8 +2081,16 @@ class PubkyRepo @Inject constructor(
             requireContactWritable(signIn)
             // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
             val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
-            paykitWalletService.importContacts(keys.filter { it !in deleted })
+            val sellers = keys.filter { it !in deleted }
+            if (keepsRingContacts()) addRingContacts(signIn, sellers) else paykitWalletService.importContacts(sellers)
         }
+    }
+
+    private suspend fun addRingContacts(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
+        val known = pubkyStore.data.first().ringContacts[ringKey(signIn.publicKey)].orEmpty().map { it.publicKey }
+        val added = publicKeys - known.toSet()
+        if (added.isNotEmpty()) updateRingContacts(signIn) { it + added.map { key -> RingContact(key, name = "") } }
+        return added
     }
 
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
