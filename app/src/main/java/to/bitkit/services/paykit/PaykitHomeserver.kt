@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.pubkySessionGet
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.WalletHomeserver
+import kotlinx.coroutines.CoroutineScope
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 
@@ -17,8 +18,12 @@ import to.bitkit.models.PubkyPublicKeyFormat
  * `pubky://` address.
  *
  * Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
+ *
+ * Each call runs in [scope], see [runPaykitCall]. It must not return before its request is over, so it has no time
+ * limit of its own: Paykit starts the next write on a path once this one has returned, and the older could land last.
  */
 class PaykitHomeserver(
+    private val scope: CoroutineScope,
     private val sessionSecret: (publicKey: String) -> String?,
 ) : WalletHomeserver {
     companion object {
@@ -77,9 +82,9 @@ class PaykitHomeserver(
             runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Refused() }
     }
 
-    override suspend fun get(identity: ByteArray, path: String): ByteArray? {
+    override suspend fun get(identity: ByteArray, path: String): ByteArray? = runPaykitCall(scope) {
         val publicKey = publicKey(identity)
-        return runSuspendCatching {
+        runSuspendCatching {
             sessionSecret(publicKey)?.let { return@runSuspendCatching pubkySessionGet(it, path, MAX_READ_BYTES) }
             if (!path.startsWith("/pub/")) throw HomeserverException.Refused()
             val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
@@ -88,14 +93,14 @@ class PaykitHomeserver(
         }.getOrElse { throw readError(it) }
     }
 
-    override suspend fun put(identity: ByteArray, path: String, bytes: ByteArray) {
+    override suspend fun put(identity: ByteArray, path: String, bytes: ByteArray) = runPaykitCall(scope) {
         val secret = ownSessionSecret(identity)
-        runSuspendCatching { pubkySessionPut(secret, path, bytes) }.onFailure { throw writeError(it) }
+        runSuspendCatching { pubkySessionPut(secret, path, bytes) }.getOrElse { throw writeError(it) }
     }
 
-    override suspend fun delete(identity: ByteArray, path: String) {
+    override suspend fun delete(identity: ByteArray, path: String) = runPaykitCall(scope) {
         val secret = ownSessionSecret(identity)
-        runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
+        runSuspendCatching { pubkySessionDelete(secret, path) }.getOrElse {
             if (!isMissingFile(it)) throw writeError(it)
         }
     }
