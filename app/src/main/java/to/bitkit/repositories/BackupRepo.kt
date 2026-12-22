@@ -1255,17 +1255,15 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * This device's copy merged with another device's stored one, keeping this device's own Paykit v0.1 SDK state,
-     * active on-chain send and proofs, which [mergeStoredPaykitRecords] added the other's to. Neither device applies the
-     * other's send or SDK state, so a value carried while this device has none, such as an ended send or the state of a
-     * signed-out profile, would come back on every write after the device that held it cleared it, and a restore would
-     * install it.
+     * This device's copy merged with another device's stored one, keeping this device's own active on-chain send and
+     * proofs, which [mergeStoredPaykitRecords] added the other's to. Neither device applies the other's send, so one
+     * carried while this device has none would come back on every write after the device that held it ended it, and a
+     * restore would install it.
      */
     private fun withStoredWallet(local: ByteArray, stored: ByteArray): ByteArray {
         val merged = vssBackupClient.mergeJson(BackupCategory.WALLET.name, local, stored)
         val own = json.parseToJsonElement(String(local)).jsonObject
         val result = json.parseToJsonElement(String(merged)).jsonObject
-            .withField(PAYKIT_SDK_STATE, own[PAYKIT_SDK_STATE])
         val payments = result[PAYKIT_PAYMENT_STATE] as? JsonObject ?: return result.toString().toByteArray()
         val ownPayments = own[PAYKIT_PAYMENT_STATE] as? JsonObject
         // The rules bring the proof of an attempt they hand over.
@@ -1278,8 +1276,8 @@ class BackupRepo @Inject constructor(
     /**
      * Applies the fields the client's WALLET rules merge from another device's stored copy: transfers, reserved address
      * indexes and public address exclusions, and watch-only account indexes. The Paykit v0.1 records only that copy
-     * holds join this device's too. The rest, such as the Paykit v0.1 SDK state, the USDT export and the active
-     * on-chain send with its proof, stays this device's.
+     * holds join this device's too. The rest, such as the USDT export and the active on-chain send with its proof,
+     * stays this device's.
      * A field or entry this build can't read is skipped, so it never gets the stored copy written over unmerged.
      */
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
@@ -1324,14 +1322,19 @@ class BackupRepo @Inject constructor(
     // or its next upload would drop them again.
     private suspend fun mergeStoredPaykitRecords(dataBytes: ByteArray) {
         val legacy = paykitLegacyBackupStore.load() ?: return
-        val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject[PAYKIT_PAYMENT_STATE]
-        val records = JsonObject((stored as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
-            .readAs<PaykitPaymentStateBackup>() ?: return
+        val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject
+        val records = JsonObject((stored[PAYKIT_PAYMENT_STATE] as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
+            .readAs<PaykitPaymentStateBackup>() ?: PaykitPaymentStateBackup()
         // The other device's send isn't applied, and may have ended here, so its proof stays out as well.
         val proofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(records.pendingProofs, active = null, json)
         val own = legacy.paymentState ?: PaykitPaymentStateBackup()
         val merged = own.mergedWith(records.copy(pendingProofs = proofs))
-        if (merged != own) paykitLegacyBackupStore.save(legacy.copy(paymentState = merged))
+        val updated = legacy.copy(
+            // Only v0.1 changes its SDK state, so another one than this device's is newer.
+            paykitSdkBackupState = stored.read<String>(PAYKIT_SDK_STATE) ?: legacy.paykitSdkBackupState,
+            paymentState = if (merged == own) legacy.paymentState else merged,
+        )
+        if (updated != legacy) paykitLegacyBackupStore.save(updated)
     }
 
     /**
@@ -2617,7 +2620,7 @@ private data class RestoredCoreBackup(
 
 private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
 
-/** The WALLET key of this device's Paykit v0.1 SDK state. */
+/** The WALLET key of the Paykit v0.1 SDK state. */
 private const val PAYKIT_SDK_STATE = "paykitSdkBackupState"
 
 /** The DataStore file Paykit v0.1 kept the receipts it saw sent in. */

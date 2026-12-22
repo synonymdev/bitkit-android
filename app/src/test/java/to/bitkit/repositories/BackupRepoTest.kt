@@ -63,6 +63,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -5974,13 +5975,12 @@ class BackupRepoTest : BaseUnitTest() {
     )
 
     @Test
-    fun `wallet merge never applies the other device's Paykit state, USDT export or payment guards`() = test {
+    fun `wallet merge never applies the other device's USDT export or payment guards`() = test {
         // A key only the stored copy has is taken by the rules, so the merged copy carries the other device's state.
         val merged = json.encodeToString(
             WalletBackupV1(
                 createdAt = 1,
                 transfers = emptyList(),
-                paykitSdkBackupState = "their-paykit-state",
                 usdtWallet = "their-usdt-export",
                 paykitPaymentState = goldenPaymentState(),
             )
@@ -6043,16 +6043,14 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `wallet upload keeps this device's own sdk state, on-chain send and proofs over the stored copy's`() = test {
-        // The other device's copy still carries this device's ended send and its proof, and a signed-out profile's
-        // state.
+    fun `wallet upload keeps this device's own on-chain send and proofs over the stored copy's`() = test {
+        // The other device's copy still carries this device's ended send and its proof.
         val ended = """{"requestId": "r1", "payerIdentity": "me"}"""
-        val stored = """{"createdAt": 1, "transfers": [], "paykitSdkBackupState": "their-sdk",
+        val stored = """{"createdAt": 1, "transfers": [],
             "paykitPaymentState": {"subscriptions": {}, "activeOnchainAttempt": $ended,
                 "pendingProofs": [{"requestId": "r1", "identity": "me"}]}}""".toByteArray()
         // What the client's rules return: a key this device has as null or none is taken from the stored copy.
         val merged = """{"createdAt": 2, "transfers": [], "usdtWallet": "their-usdt",
-            "paykitSdkBackupState": "their-sdk",
             "paykitPaymentState": {"subscriptions": {}, "activeOnchainAttempt": $ended,
                 "pendingProofs": [{"requestId": "r1", "identity": "me"}]}}""".toByteArray()
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), eq(stored))).thenReturn(merged)
@@ -6064,7 +6062,6 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
         val payments = upload.getValue("paykitPaymentState").jsonObject
-        assertEquals(JsonNull, upload["paykitSdkBackupState"])
         assertEquals(JsonNull, payments["activeOnchainAttempt"])
         assertEquals(JsonArray(emptyList()), payments["pendingProofs"])
         assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
@@ -6957,14 +6954,13 @@ class BackupRepoTest : BaseUnitTest() {
                 """"allowances":{"alice":{"endedAllowanceIds":["bob:2"]}}}""",
         )
 
-        val uploads = uploadsOver(theirs, PaykitLegacyBackup(paykitSdkBackupState = "mine", paymentState = ours))
+        val uploads = uploadsOver(theirs, PaykitLegacyBackup(paymentState = ours))
 
         val expected = json.decodeFromString<PaykitPaymentStateBackup>(
             """{"acceptedOneTimeRequests":{"alice":["theirs","mine"]},""" +
                 """"allowances":{"alice":{"endedAllowanceIds":["bob:2","bob:1"]}}}""",
         )
         assertEquals(listOf(expected, expected), uploads.map { it.paykitPaymentState })
-        assertEquals(listOf("mine", "mine"), uploads.map { it.paykitSdkBackupState })
     }
 
     @Test
@@ -6991,13 +6987,35 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(expected, paykitLegacyBackupStore.load()?.paymentState?.pendingProofs)
     }
 
+    // Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
+    @Test
+    fun `the v0 1 SDK state another phone backs up later replaces this phone's`() = test {
+        for ((own, theirs, expected) in listOf(
+            Triple("first", "later", "later"),
+            Triple(null, "later", "later"),
+            Triple("first", null, "first"),
+        )) {
+            clearInvocations(vssBackupClient)
+
+            val uploads = uploadsOver(PaykitPaymentStateBackup(), PaykitLegacyBackup(own), theirs)
+
+            assertEquals(listOf(expected, expected), uploads.map { it.paykitSdkBackupState })
+        }
+    }
+
     /** Two backups of a phone keeping [own], the first of which finds another phone's copy new. */
     private suspend fun uploadsOver(
         theirs: PaykitPaymentStateBackup,
         own: PaykitLegacyBackup,
+        theirSdkState: String? = null,
     ): List<WalletBackupV1> {
         val stored = json.encodeToString(
-            WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitPaymentState = theirs),
+            WalletBackupV1(
+                createdAt = 1,
+                transfers = emptyList(),
+                paykitSdkBackupState = theirSdkState,
+                paykitPaymentState = theirs,
+            ),
         ).toByteArray()
         stubLegacyRecords()
         paykitLegacyBackupStore.save(own)
