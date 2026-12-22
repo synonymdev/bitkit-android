@@ -437,6 +437,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request dismissed twice still reads rejected after a restart, though the second is refused`() = runTest {
+        var status = OneTimeRequestStatus.OPEN
+        whenever(wallet.requests()).thenAnswer { listOf(request(1, status)) }
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer {
+            if (status == OneTimeRequestStatus.REJECTED) throw WalletException.Permanent(failure("rejected"))
+            status = OneTimeRequestStatus.REJECTED
+            "message"
+        }
+        val id = sut.incomingRequests().single().id
+
+        sut.decline(id)
+        val refused = assertFailsWith<WalletException.Permanent> { sut.decline(id) }
+
+        assertEquals("rejected", sut.refusalCode(refused))
+        verify(wallet, never()).cancelRequest(any(), anyOrNull())
+        assertEquals(PaykitIncomingRequest.Status.DECLINED, createSut().incomingRequests().single().status)
+    }
+
+    @Test
     fun `a request being paid, or that may be paid, isn't dismissed and stays`() = runTest {
         val id = RequestId(PAYER_BYTES, HASH)
         val refusals = listOf(
