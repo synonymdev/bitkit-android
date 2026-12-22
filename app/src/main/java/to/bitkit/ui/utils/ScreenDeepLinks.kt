@@ -21,7 +21,7 @@ object ScreenDeepLinks {
     fun screenId(route: KClass<out Routes.DeepLinkable>): String? = kebabId(route)
 
     fun kebabId(route: KClass<*>): String? {
-        val name = route.simpleName ?: return null
+        val name = ScreenDeepLinkRuntime.routeName(route) ?: return null
         return CAMEL_HUMP.split(name).joinToString("-") { it.lowercase() }
     }
 

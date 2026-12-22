@@ -38,6 +38,7 @@ import to.bitkit.models.Toast
 import to.bitkit.models.asBtc
 import to.bitkit.models.formatCurrency
 import to.bitkit.services.CurrencyService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
@@ -56,6 +57,7 @@ class CurrencyRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val cacheStore: CacheStore,
     private val clock: Clock,
+    private val nodeServiceFgState: NodeServiceFgState,
     @Named("enablePolling") private val enablePolling: Boolean,
 ) : AmountInputHandler {
     private val repoScope = appScope(bgDispatcher, TAG)
@@ -151,7 +153,11 @@ class CurrencyRepo @Inject constructor(
                 }
                 Logger.debug("Currency rates refreshed successfully", context = TAG)
             }.onFailure { e ->
-                Logger.error("Currency rates refresh failed", e, context = TAG)
+                if (nodeServiceFgState.isNetworkRestricted) {
+                    Logger.debug("Currency rates refresh failed in the background: '$e'", context = TAG)
+                } else {
+                    Logger.error("Currency rates refresh failed", e, context = TAG)
+                }
                 _currencyState.update { it.copy(error = e) }
 
                 _currencyState.value.lastSuccessfulRefresh?.let { lastUpdatedAt ->

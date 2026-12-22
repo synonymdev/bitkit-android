@@ -175,7 +175,10 @@ release:
     set -eu
     symbols_dir="app/build/outputs/native-debug-symbols/mainnetRelease"
     rm -f "$symbols_dir"/native-debug-symbols*.zip
-    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:assembleMainnetRelease :app:bundleMainnetRelease
+    # Separate runs: a bundle build turns off ABI splits, which the APKs need (see app/build.gradle.kts).
+    # The APK run goes last so mapping.txt is the APKs' mapping; Play reads its own from the AAB.
+    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:bundleMainnetRelease
+    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:assembleMainnetRelease
     NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:syncNativeDebugSymbolArtifacts
     scripts/create-native-debug-symbols.sh
     symbols="$(find "$symbols_dir" -maxdepth 1 -name 'native-debug-symbols-*.zip' -type f | sort | tail -n 1)"
@@ -243,8 +246,8 @@ format:
 deps:
     scripts/update-verification-metadata.sh
 
-e2e mode="" value="" task=":app:assembleDevRelease":
-    {{ if mode == "" { "E2E=true " + gradle + " " + task } else if mode == "network" { "E2E=true E2E_BACKEND=network " + gradle + " " + if value == "" { task } else { value } } else { "E2E=true " + gradle + " " + mode } }}
+e2e mode="" value="" task=":app:assembleDevDebug":
+    E2E_MINIFY="${E2E_MINIFY:-true}" {{ if mode == "" { "E2E=true " + gradle + " " + task } else if mode == "network" { "E2E=true E2E_BACKEND=network " + gradle + " " + if value == "" { task } else { value } } else { "E2E=true " + gradle + " " + mode } }}
 
 changelog target="all":
     ./scripts/preview-changelog.sh --target {{ target }}

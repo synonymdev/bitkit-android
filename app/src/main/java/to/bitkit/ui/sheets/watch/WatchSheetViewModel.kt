@@ -67,6 +67,9 @@ class WatchSheetViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            watchLinkRepo.isActive.collect { isActive -> _uiState.update { it.copy(isLinkActive = isActive) } }
+        }
+        viewModelScope.launch {
             watchLinkRepo.pairing.collect { status ->
                 _uiState.update { if (it.pairing == null) it else it.withStep(step(status)) }
             }
@@ -264,7 +267,8 @@ class WatchSheetViewModel @Inject constructor(
 /**
  * [pairing] is the step of the pairing the user started from the sheet, or null while none shows. [isAuthShown]
  * while the app's PIN or biometric check covers the code, before a confirmation that sends the wallet.
- * [isUnpairDialogShown] while Unpair asks first, since it also erases the watch's wallet.
+ * [isUnpairDialogShown] while Unpair asks first, since it also erases the watch's wallet. [isLinkActive] is false once
+ * new pairings are off and no watch is paired.
  */
 @Immutable
 data class WatchSheetUiState(
@@ -275,7 +279,11 @@ data class WatchSheetUiState(
     val pairing: WatchPairStep? = null,
     val isAuthShown: Boolean = false,
     val isUnpairDialogShown: Boolean = false,
-)
+    val isLinkActive: Boolean = true,
+) {
+    /** The sheet has nothing left to offer, as after an unpair with new pairings off, so it closes. */
+    val isOver: Boolean get() = !isLinkActive && paired == null && pairing == null
+}
 
 /** A watch connected to this phone, with whether it has Bitkit and whether it is reached directly. */
 @Immutable

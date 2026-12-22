@@ -111,6 +111,7 @@ import to.bitkit.ui.screens.settings.LegacyRnRecoveryScreen
 import to.bitkit.ui.screens.settings.ProbingToolScreen
 import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
+import to.bitkit.ui.screens.shop.pubkyMarket.openPubkyMarket
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
@@ -301,8 +302,10 @@ fun ContentView(
 
                     appViewModel.consumePaymentReceivedInBackground()
 
-                    appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
-                    appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    appWidgetRefreshScheduler.runInBackground {
+                        ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
+                        requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    }
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
                     appViewModel.startSparkExitDriving()
@@ -390,8 +393,6 @@ fun ContentView(
                     }
                     appViewModel.onScanResult(it.data, routePubkyKeys = true)
                 }
-
-                else -> Unit
             }
         }
     }
@@ -771,7 +772,9 @@ fun ContentView(
                         onHomeCalculatorInputActiveChanged = { isHomeCalculatorInputActive = it },
                     )
 
-                    val currentRoute = navBackStackEntry?.destination?.route
+                    val currentDestination = navBackStackEntry?.destination
+                    val currentRoute = currentDestination?.route
+                    val isOnHome = currentDestination?.hasRoute<Routes.Home>() == true
                     LaunchedEffect(
                         isPaykitEnabled,
                         isPubkyProfileSetupPending,
@@ -780,7 +783,7 @@ fun ContentView(
                         currentRoute,
                     ) {
                         val canNavigate = currentSheet == null &&
-                            currentRoute != Routes.CreateProfile::class.qualifiedName
+                            currentDestination?.hasRoute<Routes.CreateProfile>() != true
                         if (pubkyProfileSetupNavigation.shouldNavigate(
                                 isEnabled = isPaykitEnabled,
                                 isPending = isPubkyProfileSetupPending,
@@ -795,17 +798,17 @@ fun ContentView(
                         ?.takeIf { it.destination.hasRoute<Routes.HardwareWallet>() }
                         ?.toRoute<Routes.HardwareWallet>()
                         ?.walletId
-                    val showTabBar = currentRoute in listOf(
-                        Routes.Home::class.qualifiedName,
-                        Routes.AllActivity::class.qualifiedName,
-                        Routes.Savings::class.qualifiedName,
-                        Routes.Spending::class.qualifiedName,
-                    ) || navBackStackEntry?.destination?.hasRoute<Routes.HardwareWallet>() == true
-                    val hideTabBarForCalculator =
-                        currentRoute == Routes.Home::class.qualifiedName && isHomeCalculatorInputActive
+                    val showTabBar = currentDestination != null && (
+                        isOnHome ||
+                            currentDestination.hasRoute<Routes.AllActivity>() ||
+                            currentDestination.hasRoute<Routes.Savings>() ||
+                            currentDestination.hasRoute<Routes.Spending>() ||
+                            currentDestination.hasRoute<Routes.HardwareWallet>()
+                        )
+                    val hideTabBarForCalculator = isOnHome && isHomeCalculatorInputActive
 
-                    LaunchedEffect(currentRoute) {
-                        if (currentRoute != Routes.Home::class.qualifiedName) {
+                    LaunchedEffect(isOnHome) {
+                        if (!isOnHome) {
                             isHomeCalculatorInputActive = false
                         }
                     }
@@ -1540,11 +1543,13 @@ private fun NavGraphBuilder.shop(
         )
     }
     deepLinkableComposable<Routes.ShopDiscover> {
+        val context = LocalContext.current
         ShopDiscoverScreen(
             onBack = { navController.popBackStack() },
             navigateWebView = { page, title ->
                 navController.navigateTo(Routes.ShopWebView(page = page, title = title))
-            }
+            },
+            navigateMarket = { categoryId -> openPubkyMarket(context, categoryId) },
         )
     }
     deepLinkableComposable<Routes.ShopWebView> {
