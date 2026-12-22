@@ -40,4 +40,13 @@ class PubkyStoreTest {
 
         assertEquals(mapOf("pubkyalice" to listOf(RingContact("pubkybob", "Bob"))), data.ringContacts)
     }
+
+    @Test
+    fun `deleted contacts are stored under their json keys`() = runTest {
+        val stored = """{"deletedContacts":{"pubkyalice":["pubkybob"]}}"""
+
+        val data = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+
+        assertEquals(mapOf("pubkyalice" to setOf("pubkybob")), data.deletedContacts)
+    }
 }

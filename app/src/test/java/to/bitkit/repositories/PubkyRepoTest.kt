@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -3806,6 +3807,27 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import leaves out a seller the user deleted until the user adds them again`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Bob")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = bob).isSuccess)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+
+        assertTrue(sut.importShopContacts().isSuccess)
+
+        verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
+        assertEquals(mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_B)), store.data.deletedContacts)
+
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = bob).isSuccess)
+
+        assertEquals(mapOf(VALID_SELF_KEY to emptySet()), store.data.deletedContacts)
+    }
+
+    @Test
     fun `refreshContacts does not count an older successful read as its own success`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val released = CompletableDeferred<Unit>()
@@ -6327,6 +6349,23 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
         authenticateForTesting(publicKey = VALID_CONTACT_KEY_B, secret = "next_secret")
         clearInvocations(pubkyService)
+    }
+
+    /** The signed-in identity bought from [sellers], each with a public storefront. */
+    private fun stubShopPurchases(vararg sellers: String) {
+        val root = "pubky://${VALID_SELF_KEY.removePrefix("pubky")}${ShopContactImporter.MARKER_PATH}"
+        val keys = sellers.map { it.removePrefix("pubky") }
+        whenever { pubkyService.listPublicDirectoryPage(root, null, 10u) }.thenReturn(keys.map { "$root$it.json" })
+        keys.forEach {
+            whenever { pubkyService.fetchFile("$root$it.json", ShopContactImporter.MARKER_MAX_BYTES) }
+                .thenReturn("{\"seller\":\"$it\",\"completedAt\":1}".toByteArray())
+            whenever {
+                val shop = "pubky://$it${ShopContactImporter.SHOP_PATH}"
+                pubkyService.fetchFile(shop, ShopContactImporter.SHOP_MAX_BYTES)
+            }.thenReturn(
+                "{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"$it\"}".toByteArray()
+            )
+        }
     }
 
     // Backs the store with data the test can read, starting with the signed-in identity's contacts.

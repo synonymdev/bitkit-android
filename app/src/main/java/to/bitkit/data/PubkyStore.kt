@@ -29,8 +29,9 @@ class PubkyStore @Inject constructor(
     }
 
     /**
-     * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, and
-     * the Ring identities' contacts, so signing in again with one shows them.
+     * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, the
+     * Ring identities' contacts, so signing in again with one shows them, and which contacts the user deleted, so no
+     * import brings them back.
      */
     suspend fun reset() {
         store.updateData {
@@ -38,6 +39,7 @@ class PubkyStore @Inject constructor(
                 pubkyAppProfileOwners = it.pubkyAppProfileOwners,
                 pubkyAppAvatarPending = it.pubkyAppAvatarPending,
                 ringContacts = it.ringContacts,
+                deletedContacts = it.deletedContacts,
                 legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
             )
         }
@@ -68,6 +70,11 @@ data class PubkyStoreData(
      * canonical pubky.
      */
     val ringContacts: Map<String, List<RingContact>> = emptyMap(),
+    /**
+     * Contacts the user deleted on this device, keyed by the identity's canonical pubky. The Shop import skips them
+     * until the user adds them again.
+     */
+    val deletedContacts: Map<String, Set<String>> = emptyMap(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)

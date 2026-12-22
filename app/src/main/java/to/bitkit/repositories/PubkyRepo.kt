@@ -1639,12 +1639,14 @@ class PubkyRepo @Inject constructor(
         whileSignedIn(signIn) { deleteWalletContacts(signIn) }
         // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
         requireCurrent(signIn)
+        val deleted = _contacts.value.map { it.publicKey }
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
             data.copy(
                 contactProfileOverrides = emptyMap(),
                 ringContacts = data.ringContacts - ringKey(signIn.publicKey),
+                deletedContacts = data.withDeleted(signIn, deleted),
             )
         }
         notifyBackupStateChanged()
@@ -2062,7 +2064,9 @@ class PubkyRepo @Inject constructor(
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
         contactWriteMutex.withLock {
             requireContactWritable(signIn)
-            paykitWalletService.importContacts(keys)
+            // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
+            val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
+            paykitWalletService.importContacts(keys.filter { it !in deleted })
         }
     }
 
@@ -2419,7 +2423,7 @@ class PubkyRepo @Inject constructor(
                     }
                     requireCurrent(signIn)
                     forgetContactProfile(prefixedKey)
-                    removeContactProfileOverride(prefixedKey, signIn)
+                    forgetDeletedContact(prefixedKey, signIn)
                     synchronized(contactsLock) {
                         requireCurrent(signIn)
                         updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
@@ -3500,8 +3504,21 @@ class PubkyRepo @Inject constructor(
 
     private fun ringKey(publicKey: String): String = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
 
+    private fun PubkyStoreData.withDeleted(signIn: PubkySignIn, publicKeys: List<String>): Map<String, Set<String>> {
+        val key = ringKey(signIn.publicKey)
+        val deleted = deletedContacts[key].orEmpty() + publicKeys
+        return if (deleted.isEmpty()) deletedContacts else deletedContacts + (key to deleted)
+    }
+
     // Under contactWriteMutex, after requireContactWritable.
     private suspend fun keepContacts(signIn: PubkySignIn, profiles: List<PubkyProfile>) {
+        val key = ringKey(signIn.publicKey)
+        val chosen = profiles.mapTo(mutableSetOf()) { it.publicKey }
+        if (pubkyStore.data.first().deletedContacts[key].orEmpty().any { it in chosen }) {
+            updateStoreWhile(signIn) {
+                it.copy(deletedContacts = it.deletedContacts + (key to it.deletedContacts[key].orEmpty() - chosen))
+            }
+        }
         if (keepsRingContacts()) {
             val kept = profiles.map { RingContact(it.publicKey, it.ringName()) }
             val keys = kept.mapTo(mutableSetOf()) { it.publicKey }
@@ -3557,7 +3574,7 @@ class PubkyRepo @Inject constructor(
         requireCurrent(signIn)
     }
 
-    private suspend fun removeContactProfileOverride(publicKey: String, signIn: PubkySignIn) {
+    private suspend fun forgetDeletedContact(publicKey: String, signIn: PubkySignIn) {
         val prefixedKey = publicKey.ensurePubkyPrefix()
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
@@ -3565,6 +3582,7 @@ class PubkyRepo @Inject constructor(
             data.copy(
                 ownerPublicKey = signIn.publicKey,
                 contactProfileOverrides = data.contactProfileOverrides - prefixedKey,
+                deletedContacts = data.withDeleted(signIn, listOf(prefixedKey)),
             )
         }
         notifyBackupStateChanged()
