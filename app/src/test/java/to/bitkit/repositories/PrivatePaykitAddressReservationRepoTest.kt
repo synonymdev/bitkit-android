@@ -758,12 +758,12 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     fun `each payment request gets an address of its own that Receive never shows, also after a restore`() = test {
         cacheData.value = AppCacheData(onchainAddress = "bcrt1qreceive")
         var revealed = -1
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenAnswer {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
             revealed++
             val address = if (revealed == 0) "bcrt1qreceive" else "bcrt1q$revealed"
             Result.success(AddressDerivationInfo(address, revealed))
         }
-        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenAnswer {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
             revealed = maxOf(revealed, it.getArgument(0))
             Result.success(Unit)
         }
