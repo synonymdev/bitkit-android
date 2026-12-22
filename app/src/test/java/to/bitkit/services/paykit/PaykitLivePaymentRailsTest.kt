@@ -772,6 +772,26 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a payment that covers the request paid it alone, whatever its own or an earlier block brought`() = runTest {
+        for (partHeight in listOf(1u, 2u)) {
+            val part = payment(confirmed(height = partHeight, timestamp = 7uL), PaymentDirection.INBOUND)
+            val whole = payment(confirmed(height = 2u, timestamp = 7uL), PaymentDirection.INBOUND, REPLACEMENT)
+            for (listed in listOf(listOf(part, whole), listOf(whole, part))) {
+                val repo = mock<LightningRepo>()
+                whenever(repo.listPaymentsOrNull()).thenReturn(listed)
+                val service = transactions(
+                    TXID to listOf(output(SCRIPT, 2_222L)),
+                    REPLACEMENT to listOf(output(SCRIPT, 10_000L)),
+                )
+                val sut = rails(repo, service = service)
+
+                assertEquals(listOf(REPLACEMENT), sut.receivedOnchain(SCRIPT, 10_000uL)?.txids)
+                assertEquals(setOf(TXID, REPLACEMENT), sut.receivedOnchain(SCRIPT, 12_222uL)?.txids?.toSet())
+            }
+        }
+    }
+
+    @Test
     fun `an address was paid when the node, spark or the activity shows a payment to it`() = runTest {
         val repo = mock<LightningRepo>()
         val spark = mock<SparkRepo>()

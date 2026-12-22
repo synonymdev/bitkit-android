@@ -721,20 +721,26 @@ class PaykitLivePaymentRails @Inject constructor(
             .mapNotNull { it.kind as? PaymentKind.Onchain }
             .mapNotNull { kind -> (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid to it } }
             .distinctBy { (txid, _) -> txid }
-            .sortedBy { (_, status) -> status.height }
+            .groupBy { (_, status) -> status.height }
+            .toSortedMap()
         val service = lightningService.get()
         val paidBy = mutableListOf<String>()
         var received = 0uL
         var hasUnread = false
-        for ((txid, status) in confirmed) {
-            val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
-            if (outputs == null) hasUnread = true
-            val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
-                .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
-            if (paid == 0uL) continue
-            paidBy += txid
-            received = received.safe() + paid.safe()
-            if (received >= sats) return PaykitOnchainReceived(status.timestamp.toLong() * MS_PER_SECOND, paidBy)
+        for (block in confirmed.values) {
+            val confirmedAtMs = block.first().second.timestamp.toLong() * MS_PER_SECOND
+            for ((txid, _) in block) {
+                val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
+                if (outputs == null) hasUnread = true
+                val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
+                    .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
+                if (paid == 0uL) continue
+                // One that covers the amount paid it alone, whatever else its block or an earlier one brought.
+                if (paid >= sats) return PaykitOnchainReceived(confirmedAtMs, listOf(txid))
+                paidBy += txid
+                received = received.safe() + paid.safe()
+            }
+            if (received >= sats) return PaykitOnchainReceived(confirmedAtMs, paidBy)
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
