@@ -50,6 +50,9 @@ interface PaykitPaymentRails {
     /** About what [amount] in another currency is in sats at this wallet's own rate; null when unknown. Never paid. */
     fun estimatedSats(amount: Amount): ULong?
 
+    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    fun began(attemptId: String)
+
     /** The payment hash of a BOLT11 invoice, lowercase hex, read locally; null for a malformed one. */
     fun paymentHash(bolt11: String): String?
 
@@ -487,6 +490,7 @@ class PaykitWalletPaymentMethod(
             tags = plan?.tags.orEmpty(),
             signedTransaction = plan?.signedTransaction,
         )
+        if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
@@ -652,6 +656,7 @@ class PaykitWalletPaymentMethod(
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
         )
+        if (plan?.usdtUnits == units) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
     }
 

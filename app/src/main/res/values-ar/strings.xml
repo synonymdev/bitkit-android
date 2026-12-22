@@ -1280,7 +1280,6 @@
     <string name="wallet__payment_request_status_expired">منتهي الصلاحية</string>
     <string name="wallet__payment_request_status_paid">مدفوع</string>
     <string name="wallet__payment_request_status_pending">معلق</string>
-    <string name="wallet__payment_request_status_pending_ask_new">معلق. اطلب إرسال طلب جديد.</string>
     <string name="wallet__payment_request_status_proof_submitted">تم تقديم الإثبات</string>
     <string name="wallet__payment_request_status_rejected">مرفوض</string>
     <string name="wallet__payment_request_status_unavailable">غير متاح</string>

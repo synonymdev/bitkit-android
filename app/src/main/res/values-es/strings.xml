@@ -1190,7 +1190,6 @@
     <string name="wallet__payment_request_status_expired">Caducada</string>
     <string name="wallet__payment_request_status_paid">Pagada</string>
     <string name="wallet__payment_request_status_pending">Pendiente</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Pendiente. Pide una solicitud nueva.</string>
     <string name="wallet__payment_request_status_proof_submitted">Prueba enviada</string>
     <string name="wallet__payment_request_status_rejected">Rechazada</string>
     <string name="wallet__payment_request_status_unavailable">No disponible</string>

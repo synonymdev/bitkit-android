@@ -704,6 +704,38 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertEquals(OTHER_BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
 
+    @Test
+    fun `an outgoing row written after its payment was reported takes the payee kept for its transaction`() = coreTest {
+        cacheData.value = cacheData.value.copy(paykitPaymentContacts = mapOf("transaction" to BUYER, "sent" to BUYER))
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment().copy(direction = PaymentDirection.OUTBOUND)) })
+        sut.createSentOnchainActivityFromSendResult(
+            txid = "SENT",
+            address = "address",
+            amount = 15_000uL,
+            fee = 1uL,
+            feeRate = 1uL,
+            isTransfer = false,
+            channelId = null,
+        )
+
+        assertEquals(listOf<String?>(BUYER, BUYER), updates.map { (it as Activity.Onchain).v1.contact })
+    }
+
+    @Test
+    fun `an outgoing row whose contact the user removed stays without it`() = coreTest {
+        val original = onchain().copy(id = "stored-id", txType = PaymentType.SENT)
+        rows = listOf(Activity.Onchain(original))
+        cacheData.value = cacheData.value.copy(
+            paykitPaymentContacts = mapOf("transaction" to BUYER),
+            detachedActivityContacts = setOf(scopedActivityId(original.walletId, original.id)),
+        )
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment().copy(direction = PaymentDirection.OUTBOUND)) })
+
+        assertNull((updates.single() as Activity.Onchain).v1.contact)
+    }
+
     private suspend fun receive(vararg addresses: String) {
         whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
         sut.handleOnchainTransactionReceived(

@@ -221,6 +221,7 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(0, rails.lightningSends)
         assertEquals(0, rails.onchainSends)
         assertTrue(usdt.sent.isEmpty())
+        assertTrue(rails.begun.isEmpty(), "None of them is the payment the user approved")
     }
 
     @Test
@@ -271,6 +272,7 @@ class PaykitWalletPaymentMethodTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
 
         val first = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        assertEquals(listOf("attempt"), rails.begun)
         val repeat = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
 
         assertIs<MethodOutcome.Paid>(first)
@@ -1212,6 +1214,7 @@ class PaykitWalletPaymentMethodTest {
         )
 
         assertIs<MethodOutcome.Pending>(sut.pay(payment))
+        assertEquals(listOf("attempt"), rails.begun)
         assertEquals("quote", journal.attempt("attempt")?.usdtTransferId)
         usdt.transfer = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.CONFIRMED, 7L)
         val paid = assertIs<MethodOutcome.Paid>(sut.pay(payment))
@@ -1559,6 +1562,7 @@ class PaykitWalletPaymentMethodTest {
         var onchainError: Throwable? = null
         var onPay: suspend () -> Unit = {}
         var lnurlAsked: Pair<String, ULong>? = null
+        val begun = mutableListOf<String>()
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
         var onchainSends = 0
@@ -1588,6 +1592,9 @@ class PaykitWalletPaymentMethodTest {
         override fun stagedPlan() = plan
         override fun isPreviewing() = isPreview
         override fun estimatedSats(amount: Amount) = estimate
+        override fun began(attemptId: String) {
+            begun += attemptId
+        }
         override fun paymentHash(bolt11: String) = hash
 
         override suspend fun invoice(lnurl: String, amountMsats: ULong): String {

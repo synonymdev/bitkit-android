@@ -298,8 +298,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The user opened the app or asked for the wallet, so its enrollment may restore the signer once. A retry that runs
-     * by itself never restores it again, so two devices of one identity can't take signing from each other in turns.
+     * The app was launched or a new sign-in begins, so its enrollment may restore the signer once. No retry restores it
+     * again, one the user asks for neither, so none takes signing back from a device that took it over since.
      */
     fun allowSignerRestore() = isSignerRestoreAllowed.set(true)
 
@@ -575,6 +575,7 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun deleteStore() = requests.get().betweenOutcomes {
         store.delete()
+        requests.get().forgetPayments()
         // The lists drop the requests of the store that went.
         requests.get().onReset()
         paymentChecks.get().reload()

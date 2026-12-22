@@ -98,15 +98,15 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
 
     internal suspend fun pendingState(): ProfileRemovalState = store.data.first()
 
+    /**
+     * Throws while a wallet reset is unfinished. A profile removal an earlier build left unfinished holds back nothing:
+     * no build finishes it any more, and Disconnect removes the profile that is still there.
+     */
     internal suspend fun requireWalletAvailable() {
         val state = store.data.first()
         if (state.attemptId != null && state.scope != ProfileRemovalScope.PROFILE) {
             throw ProfileRemovalPending()
         }
-    }
-
-    internal suspend fun requireNoPending() {
-        if (pendingAttempt() != null) throw ProfileRemovalPending()
     }
 
     /** Only for local completion after acknowledged credential teardown, while outer removal ownership is retained. */

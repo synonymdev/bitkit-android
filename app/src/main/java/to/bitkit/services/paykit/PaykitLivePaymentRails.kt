@@ -189,6 +189,8 @@ class PaykitLivePaymentRails @Inject constructor(
         currencyRepo.get().convertFiatToSats(it, amount.asset.uppercase()).getOrNull()
     }
 
+    override fun began(attemptId: String) = stage.plans.began(attemptId)
+
     override fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash().lowercase() }.getOrNull()
 
