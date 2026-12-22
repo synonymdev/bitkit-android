@@ -1307,7 +1307,6 @@
     <string name="wallet__payment_request_status_canceled">Geannuleerd</string>
     <string name="wallet__payment_request_status_expired">Verlopen</string>
     <string name="wallet__payment_request_status_paid">Betaald</string>
-    <string name="wallet__payment_request_status_pending_ask_new">In behandeling. Vraag om een nieuw verzoek.</string>
     <string name="wallet__payment_request_status_proof_submitted">Bewijs ingediend</string>
     <string name="wallet__payment_request_status_rejected">Geweigerd</string>
     <string name="wallet__payment_request_status_unavailable">Niet beschikbaar</string>

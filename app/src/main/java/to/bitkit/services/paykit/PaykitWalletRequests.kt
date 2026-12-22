@@ -349,9 +349,47 @@ class PaykitWalletRequests internal constructor(
         val expiresAtMs = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
             ?.proposalExpiresAtMs?.toLong()
         val reviewed = plan.copy(request = PaykitReviewedRequest(key, expiresAtMs, clock))
-        val result = unlessUnknown { plans.during(reviewed) { wallet.payRequest(id, options) } }
-            ?: return PaykitPayResult.Pending
-        return decide(result, wallet)
+        return paying(reviewed, id.requestHash, wallet) { wallet.payRequest(id, options) }
+    }
+
+    /** Pays with [plan] staged, and keeps the warning of a payment that began and that Paykit gave no answer for. */
+    private suspend fun paying(
+        plan: PaykitPaymentPlan,
+        requestHash: ByteArray?,
+        wallet: NativeWallet,
+        pay: suspend () -> PaymentResult,
+    ): PaykitPayResult {
+        var attemptId: String? = null
+        var isAnswered = false
+        try {
+            val answer = unlessUnknown {
+                plans.during(plan) {
+                    try {
+                        pay()
+                    } finally {
+                        attemptId = plans.attemptId
+                    }
+                }
+            }
+            return (answer?.let { decide(it, wallet) } ?: PaykitPayResult.Pending)
+                .also { isAnswered = it !is PaykitPayResult.Pending }
+        } finally {
+            if (!isAnswered) keepUnanswered(attemptId, requestHash)
+        }
+    }
+
+    // Nothing went out when the method never began an attempt or knows it failed, and an outcome that came meanwhile
+    // says more than the missing answer.
+    private suspend fun keepUnanswered(attemptId: String?, requestHash: ByteArray?) = withContext(NonCancellable) {
+        attemptId ?: return@withContext
+        runSuspendCatching {
+            outcomesMutex.withLock {
+                val attempt = journal.attempt(attemptId)?.takeIf { it.state != PaykitMethodAttempt.State.FAILED }
+                val rank = ledger.load()[attemptId] ?: PaykitOutcomeRank.OPEN
+                if (attempt != null && rank == PaykitOutcomeRank.OPEN) effects()?.keepUnanswered(attempt, requestHash)
+            }
+        }.onFailure { Logger.warn("Failed to keep that a Paykit payment may have gone out", it, context = TAG) }
+        notifyChanged()
     }
 
     private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
@@ -370,6 +408,15 @@ class PaykitWalletRequests internal constructor(
         failedAttempts += attemptId
         val requestHash = payment?.requestHash ?: return@synchronized
         sentOut -= PaykitIncomingRequest.key(RequestId(payment.payee, requestHash))
+    }
+
+    /**
+     * The store was deleted: the payments that went out were that store's, and the next one may list their requests as
+     * open again.
+     */
+    fun forgetPayments() = synchronized(sentOutLock) {
+        sentOut.clear()
+        failedAttempts.clear()
     }
 
     /**
@@ -397,9 +444,7 @@ class PaykitWalletRequests internal constructor(
             unconfirmedIdentityConfirmed = false,
             confirmedRefusals = emptyList(),
         )
-        val result = unlessUnknown { plans.during(plan) { payer.payWithoutRequest(payee, amount, options) } }
-            ?: return@withContext PaykitPayResult.Pending
-        decide(result, wallet)
+        paying(plan, requestHash = null, wallet) { payer.payWithoutRequest(payee, amount, options) }
     }
 
     /** The public endpoints a contact may be paid at now. */
@@ -925,6 +970,9 @@ class PaykitWalletRequests internal constructor(
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
     suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?)
+
+    /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
+    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?)
 }
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {

@@ -30,7 +30,7 @@ in the foreground unless a step says otherwise.
 - The sheet is the only review: its Pay (`PaymentRequestConfirmPay`) asks nothing more after the PIN
   check. A request the payee may have canceled since the backup this wallet was restored from says so
   on the sheet (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid
-  is never paid again: the list shows "Pending. Ask for a new request." without Pay, and if that is
+  is never paid again: the list shows "This payment may already have been paid." without Pay, and if that is
   found only while paying, a toast says so and the sheet closes. The open requests of a blocked payee
   are not listed.
 - The Home bell (`PaymentRequestsBell`) shows while a request waits for the user, its state description

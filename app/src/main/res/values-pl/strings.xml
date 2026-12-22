@@ -1204,7 +1204,6 @@
     <string name="wallet__payment_request_status_canceled">Anulowane</string>
     <string name="wallet__payment_request_status_expired">Wygasłe</string>
     <string name="wallet__payment_request_status_paid">Opłacone</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Oczekujące. Poproś o nowe żądanie.</string>
     <string name="wallet__payment_request_status_proof_submitted">Przesłano dowód</string>
     <string name="wallet__payment_request_status_rejected">Odrzucone</string>
     <string name="wallet__payment_request_status_unavailable">Niedostępne</string>

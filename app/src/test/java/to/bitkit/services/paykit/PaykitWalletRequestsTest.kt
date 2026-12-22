@@ -134,6 +134,18 @@ class PaykitWalletRequestsTest {
         return seen
     }
 
+    private fun journal() = PaykitMethodJournal(
+        PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+            emptyList()
+        },
+    )
+
+    private fun checks() = PaykitPaymentChecks(
+        PaykitJsonFile(File(folder.root, "checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+            emptyList()
+        },
+    )
+
     private fun createSut(
         contactPay: PaykitContactPayWallet? = null,
         canPayWithoutRequest: Boolean = false,
@@ -144,11 +156,7 @@ class PaykitWalletRequestsTest {
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
-        journal = PaykitMethodJournal(
-            PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
-                emptyList()
-            },
-        ),
+        journal = journal(),
         ledger = PaykitJsonFile(
             File(folder.root, "outcomes.json"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
@@ -683,6 +691,78 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment without an answer keeps its warning across a restart until its outcome arrives`() = runTest {
+        val unknown = WalletException.OutcomeUnknown(failure("timeout"))
+        val payment = mock<PaymentEntry> { on { attemptId } doReturn "attempt" }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        for (error in listOf(null, unknown, WalletException.Closed())) {
+            folder.root.listFiles()?.forEach { it.delete() }
+            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = {})
+            val paying = createSut(effects = effects)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                journal().begin(lightningAttempt())
+                stage.began("attempt")
+                error?.let { throw it }
+                PaymentResult(PaymentDecision.Error(unknown), emptyList())
+            }
+
+            runCatching {
+                paying.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+            }
+
+            // What a relaunched app reads.
+            val check = checks().all().single()
+            assertEquals("attempt", check.attemptId, "Thrown: $error")
+            assertEquals(HASH.toHex(), check.requestHash)
+            assertTrue(check.isFor("abcd"))
+
+            paying.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
+            assertTrue(checks().all().isEmpty())
+        }
+    }
+
+    @Test
+    fun `a payment known to have ended keeps no warning`() = runTest {
+        val unknown = WalletException.OutcomeUnknown(failure("timeout"))
+        val failed = lightningAttempt().copy(state = PaykitMethodAttempt.State.FAILED)
+        whenever(wallet.payments()).thenReturn(emptyList())
+        listOf(
+            "The method was never asked" to suspend { journal().begin(lightningAttempt()) },
+            "The method sent nothing" to suspend {
+                journal().begin(failed)
+                stage.began("attempt")
+            },
+            "Its outcome came first" to suspend {
+                journal().begin(lightningAttempt())
+                stage.began("attempt")
+                createSut().handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
+            },
+        ).forEach { (reason, happens) ->
+            folder.root.listFiles()?.forEach { it.delete() }
+            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = {})
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                happens()
+                PaymentResult(PaymentDecision.Error(unknown), emptyList())
+            }
+
+            createSut(effects = effects)
+                .pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+            assertTrue(checks().all().isEmpty(), reason)
+        }
+    }
+
+    private fun lightningAttempt() = PaykitMethodAttempt(
+        attemptId = "attempt",
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "lnbcrt1",
+        amountValue = "0.00001",
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        createdAtMs = 1,
+        paymentHash = "abcd",
+    )
+
+    @Test
     fun `a contact payment that may have gone out is pending, never refused`() = runTest {
         val errors = listOf(
             WalletException.Recovery(failure("storage_failed")),
@@ -720,6 +800,21 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
 
         sut.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+    }
+
+    @Test
+    fun `a request of a new store isn't held back by a payment of the one before`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val pending = PaymentDecision.Outcome(PaymentOutcome.Pending("attempt"))
+        whenever(wallet.requests()).thenReturn(listOf(open))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(pending, emptyList()))
+        sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
+
+        sut.forgetPayments()
 
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
     }
@@ -1324,6 +1419,8 @@ class PaykitWalletRequestsTest {
                 yield()
                 applied += outcome
             }
+
+            override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) = Unit
         }
         val concurrent = createSut(effects = effects)
         whenever(wallet.payments()).thenReturn(emptyList())
