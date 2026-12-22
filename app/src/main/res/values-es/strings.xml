@@ -1142,7 +1142,6 @@
     <string name="wallet__activity_contact">Contacto</string>
     <string name="wallet__activity_detach">Separar</string>
     <string name="wallet__contact_pay_clock_behind">El reloj de tu dispositivo va atrasado. Corrígelo e inténtalo de nuevo.</string>
-    <string name="wallet__contact_pay_public_title">Dirección pública</string>
     <string name="wallet__contact_pay_refused">Este pago no se puede hacer ahora mismo. No se ha enviado nada.</string>
     <string name="wallet__drawer__activity">Actividad</string>
     <string name="wallet__drawer__contacts">Contactos</string>

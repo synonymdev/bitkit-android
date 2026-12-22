@@ -1145,7 +1145,6 @@
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Trennen</string>
     <string name="wallet__contact_pay_clock_behind">Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.</string>
-    <string name="wallet__contact_pay_public_title">Öffentliche Adresse</string>
     <string name="wallet__contact_pay_refused">Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.</string>
     <string name="wallet__drawer__wallet">Wallet</string>
     <string name="wallet__drawer__activity">Aktivität</string>
