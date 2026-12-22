@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
+import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
@@ -81,10 +82,10 @@ class PaykitWalletRequests internal constructor(
         const val OUTCOMES_FILE = "outcomes.json"
 
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status = when (status) {
-            PayeeStatus.REQUESTED -> if (current == PaykitSentRequest.Status.CANCELLED) {
-                current
-            } else {
-                PaykitSentRequest.Status.REQUESTED
+            // This wallet's own record reads requested whatever became of the message, so it undoes neither.
+            PayeeStatus.REQUESTED -> when (current) {
+                PaykitSentRequest.Status.CANCELLED, PaykitSentRequest.Status.FAILED -> current
+                else -> PaykitSentRequest.Status.REQUESTED
             }
 
             PayeeStatus.ACCEPTED -> PaykitSentRequest.Status.ACCEPTED
@@ -93,6 +94,13 @@ class PaykitWalletRequests internal constructor(
             PayeeStatus.PROOF_RECEIVED -> PaykitSentRequest.Status.PROOF_RECEIVED
             PayeeStatus.RECEIPTED -> PaykitSentRequest.Status.PAID
             PayeeStatus.OTHER -> current
+        }
+
+        /** A request asks the payer once their inbox took it; until then Paykit holds it and tries again. */
+        fun status(delivery: MessageDelivery?): PaykitSentRequest.Status = when (delivery) {
+            is MessageDelivery.Accepted -> PaykitSentRequest.Status.REQUESTED
+            is MessageDelivery.Failed -> PaykitSentRequest.Status.FAILED
+            else -> PaykitSentRequest.Status.SENDING
         }
     }
 
@@ -389,20 +397,17 @@ class PaykitWalletRequests internal constructor(
             }
             throw error
         }
-        val requestHash = sent.request?.requestHash?.toHex()
-        // The feed may have followed the order to its record meanwhile: what it found stays.
-        mutateOrders(wallet) { orders ->
-            orders.map {
-                if (it.id != order.id) return@map it
-                it.copy(
-                    requestHash = it.requestHash ?: requestHash,
-                    status = if (it.status == order.status) PaykitSentRequest.Status.REQUESTED else it.status,
-                )
-            }
-        }
+        // The feed may have followed the order to its record meanwhile: what it found stays, except that the record
+        // reads requested before the payer's inbox has the request.
+        val isUnanswered = setOf(PaykitSentRequest.Status.SENDING, PaykitSentRequest.Status.REQUESTED)
+        fun PaykitSentRequest.sent() = copy(
+            requestHash = requestHash ?: sent.request?.requestHash?.toHex(),
+            msgId = sent.msgId,
+            status = if (status in isUnanswered) status(sent.delivery) else status,
+        )
+        mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.sent() else it } }
         notifyChanged()
-        return synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == order.id }
-            ?: order.copy(requestHash = requestHash, status = PaykitSentRequest.Status.REQUESTED)
+        return synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == order.id } ?: order.sent()
     }
 
     /** Whom each sent request gave its address and invoice, which tell the payer of a received payment. */
@@ -517,6 +522,7 @@ class PaykitWalletRequests internal constructor(
             }
         // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
         val current = if (isChanged || hasReceived) ownActivity(wallet) else records
+        val deliveries = deliveriesUnderWay(wallet)
         val isFollowed = mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index].let {
@@ -524,12 +530,32 @@ class PaykitWalletRequests internal constructor(
                 }
                 val hash = order.requestHash ?: return@fold updated
                 val record = current.firstOrNull { it.requestHash?.toHex() == hash } ?: return@fold updated
-                val followed = order.copy(record = record.record.toHex(), status = status(record.status, order.status))
-                updated.toMutableList().apply { set(index, followed) }
+                val isSending = record.status == PayeeStatus.REQUESTED &&
+                    order.status == PaykitSentRequest.Status.SENDING && order.msgId != null
+                val status = if (isSending) {
+                    status(deliveries[order.msgId])
+                } else {
+                    status(record.status, order.status)
+                }
+                updated.toMutableList().apply { set(index, order.copy(record = record.record.toHex(), status = status)) }
             }
         }
         if (isFollowed || isChanged) notifyChanged()
     }
+
+    // Where the requests still on their way stand; one that can't be read now stays as it is until the next pass.
+    private suspend fun deliveriesUnderWay(wallet: NativeWallet): Map<String, MessageDelivery?> =
+        synchronized(ordersLock) { orders.load() }
+            .filter { it.status == PaykitSentRequest.Status.SENDING }
+            .mapNotNull { it.msgId }
+            .associateWith { msgId ->
+                runSuspendCatching { wallet.messageDelivery(msgId) }.onFailure {
+                    Logger.warn(
+                        "Failed to read a Paykit request's delivery: '${PaykitWalletService.describe(it)}'",
+                        context = TAG,
+                    )
+                }.getOrNull()
+            }
 
     /**
      * The record an order whose send went unanswered made: the only one to that payer for that amount that no other

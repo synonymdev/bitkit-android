@@ -1245,6 +1245,7 @@
     <string name="wallet__payment_request_pay">Zaplatit</string>
     <string name="wallet__payment_request_pay_from">Platit z</string>
     <string name="wallet__payment_request_priced_by_rate">Částka tohoto požadavku závisí na směnném kurzu. Zaplatit za aktuální kurz?</string>
+    <string name="wallet__payment_request_queued_description">Vaše žádost o platbu je ve frontě a bude odeslána automaticky</string>
     <string name="wallet__payment_request_recipient">PŘÍJEMCE</string>
     <string name="wallet__payment_request_recipient_no_match">Žádný odpovídající uložený kontakt se soukromým spojením.</string>
     <string name="wallet__payment_request_recipient_unavailable">Žádosti o platbu lze posílat pouze uloženým kontaktům se soukromým spojením.</string>

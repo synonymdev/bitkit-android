@@ -1242,6 +1242,7 @@
     <string name="wallet__payment_request_pay">Betalen</string>
     <string name="wallet__payment_request_pay_from">Betalen vanaf</string>
     <string name="wallet__payment_request_priced_by_rate">Het bedrag van dit verzoek hangt af van een wisselkoers. Betalen tegen de huidige koers?</string>
+    <string name="wallet__payment_request_queued_description">Uw betaalverzoek staat in de wachtrij en wordt automatisch verzonden</string>
     <string name="wallet__payment_request_recipient">ONTVANGER</string>
     <string name="wallet__payment_request_recipient_no_match">Geen overeenkomend opgeslagen contact met een privéverbinding.</string>
     <string name="wallet__payment_request_recipient_unavailable">Betaalverzoeken kunnen alleen worden verzonden naar een opgeslagen contact met een privéverbinding.</string>

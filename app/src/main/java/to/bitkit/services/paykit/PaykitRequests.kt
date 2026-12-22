@@ -189,6 +189,8 @@ data class PaykitSentRequest(
     val status: Status = Status.SENDING,
     /** A USDT request's amount in atomic units; [sats] is then 0. */
     val usdtUnits: ULong? = null,
+    /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
+    val msgId: String? = null,
 ) {
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }

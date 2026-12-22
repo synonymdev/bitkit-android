@@ -1246,6 +1246,7 @@
     <string name="wallet__payment_request_pay">Pagar</string>
     <string name="wallet__payment_request_pay_from">Pagar com</string>
     <string name="wallet__payment_request_priced_by_rate">O valor desta solicitação depende de uma taxa de câmbio. Pagar pela taxa atual?</string>
+    <string name="wallet__payment_request_queued_description">Sua solicitação de pagamento está na fila e será enviada automaticamente</string>
     <string name="wallet__payment_request_recipient">DESTINATÁRIO</string>
     <string name="wallet__payment_request_recipient_no_match">Nenhum contato salvo correspondente com uma conexão privada.</string>
     <string name="wallet__payment_request_recipient_unavailable">Solicitações de pagamento só podem ser enviadas a um contato salvo com uma conexão privada.</string>

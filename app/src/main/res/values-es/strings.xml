@@ -1135,6 +1135,7 @@
     <string name="wallet__payment_request_pay">Pagar</string>
     <string name="wallet__payment_request_pay_from">Pagar desde</string>
     <string name="wallet__payment_request_priced_by_rate">El importe de esta solicitud depende de un tipo de cambio. ¿Pagarla al tipo actual?</string>
+    <string name="wallet__payment_request_queued_description">Su solicitud de pago está en cola y se enviará automáticamente</string>
     <string name="wallet__payment_request_recipient">DESTINATARIO</string>
     <string name="wallet__payment_request_recipient_no_match">No hay ningún contacto guardado con conexión privada que coincida.</string>
     <string name="wallet__payment_request_recipient_unavailable">Las solicitudes de pago solo pueden enviarse a un contacto guardado con conexión privada.</string>

@@ -49,6 +49,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -287,7 +288,7 @@ class PaykitWalletRequestsTest {
     fun `the order is saved before the request goes out and gets its hash after`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(
@@ -310,7 +311,7 @@ class PaykitWalletRequestsTest {
         assertTrue(payers(sut).isEmpty())
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             assertEquals(setOf(PAYER), payers(sut))
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         sut.sendRequest(PAYER, 1uL, "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
@@ -344,7 +345,7 @@ class PaykitWalletRequestsTest {
         var draft: RequestDraft? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             draft = it.getArgument<RequestDraft>(1)
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendUsdtRequest(PAYER, 1_500_000uL, "coffee", null)
@@ -363,7 +364,7 @@ class PaykitWalletRequestsTest {
     fun `a send the feed followed meanwhile keeps what the feed found`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             orders.save(orders.load().map { it.copy(status = PaykitSentRequest.Status.PAID, requestHash = "followed") })
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(PAYER, 1_000uL, "coffee", null, emptyList())
@@ -377,7 +378,7 @@ class PaykitWalletRequestsTest {
         var reference: String? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             reference = it.getArgument<RequestDraft>(1).paymentReference
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(PAYER, 1_000uL, "", null, emptyList())
@@ -495,7 +496,7 @@ class PaykitWalletRequestsTest {
         var calls = 0
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         sut.sendRequest(PAYER, 1uL, "", null, emptyList())
@@ -525,6 +526,53 @@ class PaykitWalletRequestsTest {
         sut.followOrders(wallet)
 
         assertFalse(File(folder.root, "sent.json").exists())
+    }
+
+    @Test
+    fun `a request Paykit still holds queued is not shown as waiting for payment`() = runTest {
+        val queued = MessageDelivery.Queued(1uL, null)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            // The feed reads this wallet's own record before the send returns.
+            sut.followOrders(wallet)
+            SentRequest("msg", queued, RequestId(PAYER_BYTES, HASH))
+        }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+
+        whenever(wallet.messageDelivery("msg")).thenReturn(queued)
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+
+        whenever(wallet.messageDelivery("msg")).thenThrow(WalletException.Closed())
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+
+        reset(wallet)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.messageDelivery("msg")).thenReturn(MessageDelivery.Accepted(2uL))
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+        verify(wallet).messageDelivery("msg")
+
+        sut.followOrders(wallet)
+        verify(wallet).messageDelivery("msg")
+    }
+
+    @Test
+    fun `a request that couldn't be delivered stays failed until the payer answers it`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.sendRequest(any(), any())).thenReturn(
+            SentRequest("msg", MessageDelivery.Failed("unknown", 1uL), RequestId(PAYER_BYTES, HASH)),
+        )
+
+        assertEquals(PaykitSentRequest.Status.FAILED, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
+
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status)
     }
 
     @Test
