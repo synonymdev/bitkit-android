@@ -695,6 +695,7 @@ class PaykitWalletService @Inject constructor(
         rails = rails.get(),
         usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
         journal = requests.get().journal,
+        scope = scope,
         isUsdtEnabled = requests.get().isUsdtEnabled,
     )
 

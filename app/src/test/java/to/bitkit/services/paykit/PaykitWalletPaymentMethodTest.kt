@@ -6,6 +6,11 @@ import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.MethodProof
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
@@ -21,6 +26,7 @@ import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.whenever
+import to.bitkit.async.appScope
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
 import to.bitkit.repositories.OnchainSendInput
@@ -54,6 +60,7 @@ class PaykitWalletPaymentMethodTest {
     val folder = TemporaryFolder()
 
     private val rails = FakeRails()
+    private val scope = appScope(Dispatchers.Unconfined, "PaykitWalletPaymentMethodTest")
     private lateinit var file: File
     private lateinit var journal: PaykitMethodJournal
     private lateinit var sut: PaykitWalletPaymentMethod
@@ -76,6 +83,7 @@ class PaykitWalletPaymentMethodTest {
             rails = rails,
             usdt = usdt,
             journal = journal,
+            scope = scope,
             lightningWait = 50.milliseconds,
             lightningPoll = 10.milliseconds,
             isUsdtEnabled = { isUsdtEnabled() },
@@ -219,6 +227,45 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(5uL, first.paidAtMs)
         assertIs<MethodOutcome.Paid>(repeat)
         assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
+    fun `a payment Paykit stops waiting for runs to its end, and any later method tells how it ended`() = runTest {
+        val submitted = CompletableDeferred<Unit>()
+        rails.onPay = { submitted.await() }
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        val call = launch(start = CoroutineStart.UNDISPATCHED) {
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        }
+
+        call.cancelAndJoin()
+        // As when the wallet opened again meanwhile.
+        val reopened = method()
+
+        assertEquals(MethodOutcome.Pending, reopened.payment("attempt"))
+        assertEquals(0, rails.lightningSends)
+        submitted.complete(Unit)
+        assertEquals(1, rails.lightningSends)
+        assertIs<MethodOutcome.Paid>(reopened.payment("attempt"))
+        assertEquals(PaykitMethodAttempt.State.PAID, journal.attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `a payment Paykit stops waiting for is never read as unsent before it went out`() = runTest {
+        val quoted = CompletableDeferred<Unit>()
+        val usdt = FakeUsdt().apply {
+            transfer = null
+            onSend = { quoted.await() }
+        }
+        rails.plan = usdtPlan(feeCap = 100uL)
+        val call = launch(start = CoroutineStart.UNDISPATCHED) { method(usdt).pay(usdtPayment("attempt")) }
+
+        call.cancelAndJoin()
+
+        assertEquals(MethodOutcome.Pending, method(usdt).payment("attempt"))
+        quoted.complete(Unit)
+        assertEquals(listOf("quote"), usdt.sent)
+        assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt("attempt")?.state)
     }
 
     @Test
@@ -912,6 +959,7 @@ class PaykitWalletPaymentMethodTest {
             rails = rails,
             usdt = usdt,
             journal = spied,
+            scope = scope,
             lightningWait = 50.milliseconds,
             lightningPoll = 10.milliseconds,
         )
@@ -1088,7 +1136,7 @@ class PaykitWalletPaymentMethodTest {
         var invoiceError: Throwable? = null
         var payError: Throwable? = null
         var onchainError: Throwable? = null
-        var onPay: () -> Unit = {}
+        var onPay: suspend () -> Unit = {}
         var lnurlAsked: Pair<String, ULong>? = null
         var lightningSends = 0
         var onchainSends = 0

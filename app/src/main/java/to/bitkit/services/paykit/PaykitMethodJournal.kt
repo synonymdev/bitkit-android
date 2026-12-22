@@ -101,6 +101,9 @@ class PaykitJsonFile<T>(
 class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAttempt>>) {
     private val lock = Any()
 
+    /** The attempts being paid now. Kept here, as a payment can outlast the wallet that asked for it. */
+    val running = PaykitRunningPays()
+
     fun attempt(attemptId: String): PaykitMethodAttempt? =
         synchronized(lock) { file.load().firstOrNull { it.attemptId == attemptId } }
 
@@ -123,4 +126,34 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             file.save(attempts.toMutableList().also { it[index] = changed })
             changed
         }
+}
+
+/** The attempts whose `pay` runs in this process, and when each last started or ended. */
+class PaykitRunningPays {
+    // Counted per call: a repeated `pay` never ends the mark of one still sending.
+    private val counts = mutableMapOf<String, Int>()
+    private val lastEvent = mutableMapOf<String, Long>()
+    private var events = 0L
+
+    @Synchronized
+    fun start(attemptId: String) {
+        counts[attemptId] = (counts[attemptId] ?: 0) + 1
+        lastEvent[attemptId] = ++events
+    }
+
+    @Synchronized
+    fun end(attemptId: String) {
+        val count = (counts[attemptId] ?: 0) - 1
+        if (count > 0) counts[attemptId] = count else counts.remove(attemptId)
+        lastEvent[attemptId] = ++events
+    }
+
+    /** The count of starts and ends so far, to pass to [isMoving]. */
+    @Synchronized
+    fun events(): Long = events
+
+    /** Whether more than [ownCalls] pay the attempt now, or one started or ended after [since]. */
+    @Synchronized
+    fun isMoving(attemptId: String, since: Long, ownCalls: Int): Boolean =
+        (counts[attemptId] ?: 0) > ownCalls || (lastEvent[attemptId] ?: 0L) > since
 }
