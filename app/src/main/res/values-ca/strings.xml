@@ -1325,6 +1325,9 @@
     <string name="wallet__payment_requests_today">Avui</string>
     <string name="wallet__payment_restored_invoice">Bitkit no pot confirmar que aquesta factura no es va pagar abans que restauressis la cartera. Sol·licita una factura nova.</string>
     <string name="wallet__peer_disconnected">Parell desconnectat.</string>
+    <string name="wallet__receipt_failed">No s\'ha pogut enviar el rebut</string>
+    <string name="wallet__receipt_sending">S\'està enviant el rebut</string>
+    <string name="wallet__receipt_sent">Rebut enviat</string>
     <string name="wallet__receive">Rebre</string>
     <string name="wallet__receive_bitcoin">Rebre Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Factura de Bitcoin</string>

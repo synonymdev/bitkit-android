@@ -1330,6 +1330,9 @@
     <string name="wallet__payment_requests_today">Dnes</string>
     <string name="wallet__payment_restored_invoice">Bitkit nemůže potvrdit, že tato faktura nebyla zaplacena před obnovením vaší peněženky. Požádejte prosím o novou fakturu.</string>
     <string name="wallet__peer_disconnected">Peer odpojen.</string>
+    <string name="wallet__receipt_failed">Odeslání potvrzení selhalo</string>
+    <string name="wallet__receipt_sending">Odesílání potvrzení</string>
+    <string name="wallet__receipt_sent">Potvrzení odesláno</string>
     <string name="wallet__receive">Přijmout</string>
     <string name="wallet__receive_bitcoin">Přijmout bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">bitcoinová faktura</string>

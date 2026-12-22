@@ -1330,6 +1330,9 @@
     <string name="wallet__payment_requests_today">Hoje</string>
     <string name="wallet__payment_restored_invoice">O Bitkit não consegue confirmar que esta fatura não foi paga antes de você restaurar sua carteira. Peça uma nova fatura.</string>
     <string name="wallet__peer_disconnected">Peer desconectado.</string>
+    <string name="wallet__receipt_failed">Falha ao enviar o recibo</string>
+    <string name="wallet__receipt_sending">Enviando recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive">Receber</string>
     <string name="wallet__receive_bitcoin">Receber Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Invoice Bitcoin</string>

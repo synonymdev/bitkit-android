@@ -40,6 +40,9 @@ import to.bitkit.ext.timestamp
 import to.bitkit.ext.txType
 import to.bitkit.ext.walletId
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NewTransactionSheetDirection
+import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
@@ -47,6 +50,8 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
+import to.bitkit.services.paykit.PaykitReceiptStatus
+import to.bitkit.services.paykit.PaykitReceipts
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.ui.screens.wallets.activity.components.ActivityTab
 import to.bitkit.utils.Logger
@@ -61,6 +66,7 @@ class ActivityListViewModel @Inject constructor(
     settingsStore: SettingsStore,
     paykitPaymentChecks: PaykitPaymentChecks,
     paykitUsdtContacts: PaykitUsdtContacts,
+    paykitReceipts: PaykitReceipts,
 ) : ViewModel() {
     private val _filteredActivities = MutableStateFlow<ImmutableList<Activity>?>(null)
     val filteredActivities = _filteredActivities.asStateFlow()
@@ -117,6 +123,15 @@ class ActivityListViewModel @Inject constructor(
     val usdtContacts: StateFlow<ImmutableMap<String, String>> =
         combine(paykitUsdtContacts.contacts, arePaykitPaymentsOn) { contacts, isOn ->
             if (isOn) contacts.toImmutableMap() else persistentMapOf()
+        }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
+
+    /**
+     * How far the receipt of each payment received through Paykit got, by payment hash, on-chain address or USDT
+     * transfer ID, lowercase, while Paykit payments are on.
+     */
+    val receiptStatuses: StateFlow<ImmutableMap<String, PaykitReceiptStatus>> =
+        combine(paykitReceipts.statuses, arePaykitPaymentsOn) { statuses, isOn ->
+            if (isOn) statuses.toImmutableMap() else persistentMapOf()
         }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
 
     val availableTags: StateFlow<ImmutableList<String>> =
@@ -293,6 +308,16 @@ class ActivityListViewModel @Inject constructor(
 
     fun removeAllActivities() = viewModelScope.launch(bgDispatcher) {
         activityRepo.removeAllActivities()
+    }
+
+    /** What the receipt of the payment a received sheet shows is kept by, null while its activity isn't known. */
+    suspend fun receiptPayment(details: NewTransactionSheetDetails): String? {
+        if (details.direction != NewTransactionSheetDirection.RECEIVED) return null
+        val payment = details.usdtTransferId ?: details.paymentHashOrTxId?.let {
+            if (details.type == NewTransactionSheetType.LIGHTNING) return@let it
+            activityRepo.getOnchainActivityByTxId(it)?.address
+        }
+        return payment?.lowercase()
     }
 
     suspend fun isCpfpChildTransaction(txId: String, walletId: String): Boolean {

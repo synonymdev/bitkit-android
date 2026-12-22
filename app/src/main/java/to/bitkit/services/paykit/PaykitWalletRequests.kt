@@ -81,6 +81,7 @@ class PaykitWalletRequests internal constructor(
     private val effects: () -> PaykitOutcomeEffects?,
     private val usdtAddress: suspend () -> String,
     private val orderPayments: PaykitOrderPayments,
+    private val receipts: PaykitReceipts,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
     private val contactPay: () -> PaykitContactPayWallet? = { null },
@@ -143,6 +144,7 @@ class PaykitWalletRequests internal constructor(
         rails: Lazy<PaykitLivePaymentRails>,
         usdtRail: Lazy<PaykitUsdtLiveRail>,
         activityRepo: Lazy<ActivityRepo>,
+        receipts: PaykitReceipts,
         usdtPreferences: Lazy<UsdtPreferencesRepo>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -174,6 +176,7 @@ class PaykitWalletRequests internal constructor(
             rails = { rails.get() },
             paymentsVersion = { activityRepo.get().activitiesChanged.value },
         ),
+        receipts = receipts,
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
     )
@@ -506,6 +509,9 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { followOrders(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit sent requests: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
+        runSuspendCatching { receipts.refresh(wallet) }.onFailure {
+            Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
         if (hasEvents) notifyChanged()
     }
 
@@ -550,17 +556,21 @@ class PaykitWalletRequests internal constructor(
 
     suspend fun followOrders(wallet: NativeWallet) {
         val records = ownActivity(wallet)
-        var isChanged = false
-        var hasReceived = false
+        // The orders are linked to their records first, so a payment credited next finds its own.
+        var isChanged = follow(records, wallet)
+        var isStale = false
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .forEach { record ->
                 runSuspendCatching {
                     val receive: suspend () -> Unit = {
-                        hasReceived = true
+                        isStale = true
                         receiveForRetry(wallet, followsOrders = false)
                     }
                     PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record.record, null) }
-                }.onSuccess { isChanged = true }.onFailure {
+                }.onSuccess {
+                    isStale = true
+                    if (it != null) keepReceipt(it, record)
+                }.onFailure {
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
                         context = TAG
@@ -568,15 +578,23 @@ class PaykitWalletRequests internal constructor(
                 }
             }
         // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
-        val current = if (isChanged || hasReceived) ownActivity(wallet) else records
+        val current = if (isStale) ownActivity(wallet) else records
+        if (isStale && follow(current, wallet)) isChanged = true
+        if (creditReceived(wallet)) isChanged = true
+        if (isChanged) notifyChanged()
+        closePaidOutside(wallet, current)
+    }
+
+    /** Links each order to its record in [records] and takes on its status; returns whether an order changed. */
+    private suspend fun follow(records: List<PayeeRequest>, wallet: NativeWallet): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
-        val isFollowed = mutateOrders(wallet) { orders ->
+        return mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index].let {
-                    if (it.requestHash != null) it else it.copy(requestHash = unlinkedRecord(it, current, updated))
+                    if (it.requestHash != null) it else it.copy(requestHash = unlinkedRecord(it, records, updated))
                 }
                 val hash = order.requestHash ?: return@fold updated
-                val record = current.firstOrNull { it.requestHash?.toHex() == hash } ?: return@fold updated
+                val record = records.firstOrNull { it.requestHash?.toHex() == hash } ?: return@fold updated
                 val isSending = record.status == PayeeStatus.REQUESTED &&
                     order.status == PaykitSentRequest.Status.SENDING && order.msgId != null
                 val status = if (isSending) {
@@ -588,9 +606,15 @@ class PaykitWalletRequests internal constructor(
                 updated.toMutableList().apply { set(index, followed) }
             }
         }
-        val isPaid = creditReceived(wallet)
-        if (isFollowed || isChanged || isPaid) notifyChanged()
-        closePaidOutside(wallet, current)
+    }
+
+    // The payment is credited and its receipt sent already, so a file that can't be written loses only the line.
+    private fun keepReceipt(msgId: String, record: PayeeRequest) {
+        val order = synchronized(ordersLock) { orders.load() }.firstOrNull { it.record == record.record.toHex() }
+            ?: return
+        runCatching { receipts.add(msgId, orderPayments.keys(order)) }.onFailure {
+            Logger.warn("Failed to keep a Paykit receipt", it, context = TAG)
+        }
     }
 
     // A request's own address or invoice says who paid what, so its payment counts also when no proof of it comes.

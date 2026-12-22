@@ -1326,6 +1326,9 @@
     <string name="wallet__payment_requests_today">Hoy</string>
     <string name="wallet__payment_restored_invoice">Bitkit no puede confirmar que esta factura no se pagó antes de restaurar tu monedero. Solicita una nueva factura.</string>
     <string name="wallet__peer_disconnected">Par desconectado.</string>
+    <string name="wallet__receipt_failed">Error al enviar el recibo</string>
+    <string name="wallet__receipt_sending">Enviando recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive">Recibir</string>
     <string name="wallet__receive_bitcoin">Recibir Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Factura bitcoin</string>

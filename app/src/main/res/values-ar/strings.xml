@@ -1312,6 +1312,9 @@
     <string name="wallet__payment_requests_today">اليوم</string>
     <string name="wallet__payment_restored_invoice">لا يستطيع Bitkit التأكد من أن هذه الفاتورة لم تُدفع قبل استعادة محفظتك. يرجى طلب فاتورة جديدة.</string>
     <string name="wallet__peer_disconnected">انقطع اتصال النظير.</string>
+    <string name="wallet__receipt_failed">فشل إرسال الإيصال</string>
+    <string name="wallet__receipt_sending">جارٍ إرسال الإيصال</string>
+    <string name="wallet__receipt_sent">تم إرسال الإيصال</string>
     <string name="wallet__receive">استلام</string>
     <string name="wallet__receive_bitcoin">استلام Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">فاتورة Bitcoin</string>

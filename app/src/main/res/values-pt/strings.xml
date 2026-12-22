@@ -1086,6 +1086,9 @@
     <string name="wallet__payment_requests_this_year">Este ano</string>
     <string name="wallet__payment_requests_today">Hoje</string>
     <string name="wallet__payment_restored_invoice">A Bitkit não consegue confirmar que esta fatura não foi paga antes de restaurar a sua carteira. Peça uma nova fatura.</string>
+    <string name="wallet__receipt_failed">Falha ao enviar o recibo</string>
+    <string name="wallet__receipt_sending">A enviar recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive_scan_or_tap">Leia ou aproxime para pagar</string>
     <string name="wallet__send">Enviar</string>
     <string name="wallet__receive">Receber</string>

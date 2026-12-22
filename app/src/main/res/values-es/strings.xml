@@ -1218,6 +1218,9 @@
     <string name="wallet__payment_requests_this_year">Este año</string>
     <string name="wallet__payment_requests_today">Hoy</string>
     <string name="wallet__payment_restored_invoice">Bitkit no puede confirmar que esta factura no se pagó antes de restaurar tu monedero. Solicita una nueva factura.</string>
+    <string name="wallet__receipt_failed">Error al enviar el recibo</string>
+    <string name="wallet__receipt_sending">Enviando recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive_scan_or_tap">Escanea o toca para pagar</string>
     <string name="wallet__send">Enviar</string>
     <string name="wallet__receive">Recibir</string>

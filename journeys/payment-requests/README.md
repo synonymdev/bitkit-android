@@ -38,6 +38,9 @@ in the foreground unless a step says otherwise.
   with PAYMENT REQUESTS for active requests and TODAY, THIS WEEK, THIS MONTH, THIS YEAR and EARLIER for
   the others. A row opens the request's details, where tags for its payment can be added. A request that
   expires before the user opened it shows a toast once.
+- A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
+  Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request paid without a
+  payment proof has no receipt.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay; it and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). Otherwise the picker is hidden and Contact Detail shows Request in Pay's place.
 
@@ -64,6 +67,9 @@ request's status.
 `../paykit-quoted-usdt.xml` checks creating a dollar request and how both sides show it.
 
 `request-list-and-details.xml` checks the bell's sheet, the list's sections and a request's details.
+
+`paid-request-receipt.xml` checks the receipt line, also for a payment that arrived while the
+requester's app was closed.
 
 `paid-outside-paykit.xml` checks that a request paid without a payment proof reads paid and is closed at the payer.
 
@@ -99,6 +105,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   `PaymentRequestExpiry`, `PaymentRequestHeldAfterRestore`, `PaymentRequestPayFrom-spending` and
   `-savings`, `PaymentRequestFee` or `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
 - Outcome toasts: `PaymentRequestPaidToast`, `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`
+- Receipt line of a received payment: `PaykitReceiptStatus`
 - Request flow: `PaymentRequestRecipient`, `PaymentRequestContact<pubky>`, `PaymentRequestAmount`,
   `PaymentRequestAmountContinue`, `PaymentRequestDetails`, `PaymentRequestNote`,
   `PaymentRequestAccept-savings` and `-spending`, `PaymentRequestSend`, `PaymentRequestSent`,

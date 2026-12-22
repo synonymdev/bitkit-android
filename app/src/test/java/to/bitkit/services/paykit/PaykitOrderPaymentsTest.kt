@@ -41,6 +41,13 @@ class PaykitOrderPaymentsTest {
     }
 
     @Test
+    fun `a request's payment is known by its invoice's hash and its address`() {
+        assertEquals(listOf(HASH, ADDRESS), sut.keys(order))
+        assertEquals(listOf(ADDRESS), sut.keys(order.copy(invoice = null)))
+        assertEquals(emptyList(), sut.keys(order.copy(invoice = null, address = null)))
+    }
+
+    @Test
     fun `payments are searched again only after the wallet took one in`() = runTest {
         assertEquals(emptyMap(), sut.find(listOf(order)))
         assertEquals(emptyMap(), sut.find(listOf(order)))

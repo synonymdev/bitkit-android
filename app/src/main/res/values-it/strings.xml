@@ -1325,6 +1325,9 @@
     <string name="wallet__payment_requests_today">Oggi</string>
     <string name="wallet__payment_restored_invoice">Bitkit non può confermare che questa fattura non sia stata pagata prima del ripristino del tuo wallet. Richiedi una nuova fattura.</string>
     <string name="wallet__peer_disconnected">Peer disconnesso.</string>
+    <string name="wallet__receipt_failed">Invio della ricevuta non riuscito</string>
+    <string name="wallet__receipt_sending">Invio della ricevuta</string>
+    <string name="wallet__receipt_sent">Ricevuta inviata</string>
     <string name="wallet__receive">Ricevi</string>
     <string name="wallet__receive_bitcoin">Ricevi Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Bitcoin invoice</string>

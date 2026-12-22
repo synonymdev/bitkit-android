@@ -1312,6 +1312,9 @@
     <string name="wallet__payment_requests_today">Σήμερα</string>
     <string name="wallet__payment_restored_invoice">Το Bitkit δεν μπορεί να επιβεβαιώσει ότι αυτό το τιμολόγιο δεν πληρώθηκε πριν επαναφέρεις το πορτοφόλι σου. Ζήτησε νέο τιμολόγιο.</string>
     <string name="wallet__peer_disconnected">Ο ομότιμος αποσυνδέθηκε.</string>
+    <string name="wallet__receipt_failed">Η αποστολή της απόδειξης απέτυχε</string>
+    <string name="wallet__receipt_sending">Αποστολή απόδειξης</string>
+    <string name="wallet__receipt_sent">Η απόδειξη στάλθηκε</string>
     <string name="wallet__receive">Λήψη</string>
     <string name="wallet__receive_bitcoin">Λήψη Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Τιμολόγιο Bitcoin</string>

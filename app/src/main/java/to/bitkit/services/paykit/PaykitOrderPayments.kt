@@ -24,6 +24,9 @@ class PaykitOrderPayments(
     @Volatile
     private var searchedVersion: Long? = null
 
+    /** What a payment of [order] in bitcoin is known by: its invoice's payment hash and its on-chain address. */
+    fun keys(order: PaykitSentRequest): List<String> = listOfNotNull(paymentHash(order), order.address)
+
     /** The payments of [orders] that weren't known yet, by order id. */
     suspend fun find(orders: List<PaykitSentRequest>): Map<String, PaykitOrderPayment> {
         val version = paymentsVersion()
@@ -52,9 +55,11 @@ class PaykitOrderPayments(
 
     private suspend fun receivedLightning(order: PaykitSentRequest): Long? {
         if (order.sats == 0uL) return null
-        val hash = order.invoice?.let { rails().paymentHash(it) } ?: return null
+        val hash = paymentHash(order) ?: return null
         return rails().receivedLightning(hash, order.sats.safe() * MSATS_PER_SAT.safe())
     }
+
+    private fun paymentHash(order: PaykitSentRequest): String? = order.invoice?.let { rails().paymentHash(it) }
 
     private suspend fun receivedOnchain(order: PaykitSentRequest): Long? {
         if (order.sats == 0uL) return null

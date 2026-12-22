@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -91,6 +92,7 @@ class PaykitWalletRequestsTest {
     private val wallet = mock<NativeWallet>()
     private val stage = PaykitPaymentPlans()
     private val orderPayments = mock<PaykitOrderPayments>()
+    private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -99,6 +101,11 @@ class PaykitWalletRequestsTest {
         orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
             emptyList()
         }
+        receipts = PaykitReceipts(
+            PaykitJsonFile(File(folder.root, "receipts.json"), ListSerializer(PaykitReceipt.serializer())) {
+                emptyList()
+            },
+        )
         val report = receiveReport()
         whenever { wallet.receive() }.thenReturn(report)
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
@@ -140,6 +147,7 @@ class PaykitWalletRequestsTest {
         effects = { effects },
         usdtAddress = { "0xabc" },
         orderPayments = orderPayments,
+        receipts = receipts,
         ioDispatcher = ioDispatcher,
         clock = clock,
         contactPay = { contactPay },
@@ -787,6 +795,33 @@ class PaykitWalletRequestsTest {
         val order = orders.load().single()
         assertEquals(PaykitSentRequest.Status.PAID, order.status)
         assertEquals(RECORD.toHex(), order.record)
+    }
+
+    @Test
+    fun `the receipt Paykit sends for a credited payment is kept for that payment and followed`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)), listOf(payee(PayeeStatus.RECEIPTED)))
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
+        whenever(orderPayments.keys(any())).thenReturn(listOf("hash"))
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a proof that credits nothing yet leaves no receipt`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)))
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn(null)
+
+        sut.followOrders(wallet)
+
+        assertEquals(emptyMap(), receipts.statuses.first())
+        assertEquals(PaykitSentRequest.Status.PROOF_RECEIVED, orders.load().single().status)
     }
 
     @Test

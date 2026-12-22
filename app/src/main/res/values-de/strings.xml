@@ -1220,6 +1220,9 @@
     <string name="wallet__payment_requests_this_year">Dieses Jahr</string>
     <string name="wallet__payment_requests_today">Heute</string>
     <string name="wallet__payment_restored_invoice">Bitkit kann nicht bestätigen, dass diese Rechnung nicht bezahlt wurde, bevor du deine Wallet wiederhergestellt hast. Bitte fordere eine neue Rechnung an.</string>
+    <string name="wallet__receipt_failed">Beleg konnte nicht gesendet werden</string>
+    <string name="wallet__receipt_sending">Beleg wird gesendet</string>
+    <string name="wallet__receipt_sent">Beleg gesendet</string>
     <string name="wallet__receive_scan_or_tap">Scannen oder antippen zum Bezahlen</string>
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>

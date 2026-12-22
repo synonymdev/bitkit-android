@@ -1223,6 +1223,9 @@
     <string name="wallet__payment_requests_this_year">W tym roku</string>
     <string name="wallet__payment_requests_today">Dzisiaj</string>
     <string name="wallet__payment_restored_invoice">Bitkit nie może potwierdzić, że ta faktura nie została opłacona przed przywróceniem portfela. Poproś o nową fakturę.</string>
+    <string name="wallet__receipt_failed">Nie udało się wysłać potwierdzenia</string>
+    <string name="wallet__receipt_sending">Wysyłanie potwierdzenia</string>
+    <string name="wallet__receipt_sent">Potwierdzenie wysłane</string>
     <string name="wallet__receive_scan_or_tap">Zeskanuj lub zbliż, aby zapłacić</string>
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>

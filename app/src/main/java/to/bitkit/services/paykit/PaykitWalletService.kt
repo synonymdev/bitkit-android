@@ -72,6 +72,7 @@ class PaykitWalletService @Inject constructor(
     private val usdtRail: Lazy<PaykitUsdtLiveRail>,
     private val paymentChecks: Lazy<PaykitPaymentChecks>,
     private val usdtContacts: Lazy<PaykitUsdtContacts>,
+    private val receipts: Lazy<PaykitReceipts>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -571,6 +572,7 @@ class PaykitWalletService @Inject constructor(
         requests.get().onReset()
         paymentChecks.get().reload()
         usdtContacts.get().reload()
+        receipts.get().reload()
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */

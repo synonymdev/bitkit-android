@@ -50,14 +50,15 @@ import to.bitkit.repositories.CrossChainTransferRecordStatus
 import to.bitkit.repositories.isFailedOrRefunded
 import to.bitkit.repositories.toUsdtUnits
 import to.bitkit.repositories.usdtToken
+import to.bitkit.services.paykit.PaykitReceiptStatus
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
+import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
-import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.HorizontalSpacer
 import to.bitkit.ui.components.LargeRow
 import to.bitkit.ui.components.PaykitPaymentCheckNote
@@ -84,14 +85,13 @@ internal fun UsdtActivityRow(transfer: UsdtTransfer, hideBalance: Boolean, onCli
         HorizontalSpacer(16.dp)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
             BodyMSB(paykitContactName(transfer.id) ?: stringResource(transfer.titleResource), maxLines = 1)
-            CaptionB(
-                text = if (transfer.status == UsdtTransferStatus.BRIDGING) {
+            ActivitySubtitleWithReceipt(
+                subtitle = if (transfer.status == UsdtTransferStatus.BRIDGING) {
                     stringResource(R.string.usdt__to_network).replace("{network}", transfer.destination.label)
                 } else {
                     uiDateText(transfer.timestamp, uiDateStyleFor(transfer.timestamp))
                 },
-                color = Colors.White64,
-                maxLines = 1,
+                receiptStatus = paykitReceiptStatus(transfer),
             )
         }
         HorizontalSpacer(16.dp)
@@ -111,6 +111,13 @@ private fun paykitContactName(transferId: String): String? {
     val usdtContacts by listViewModel.usdtContacts.collectAsStateWithLifecycle()
     val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
     return usdtContacts[transferId]?.let { contacts.contactFor(it).name }
+}
+
+@Composable
+private fun paykitReceiptStatus(transfer: UsdtTransfer): PaykitReceiptStatus? {
+    val listViewModel = activityListViewModel ?: return null
+    val statuses by listViewModel.receiptStatuses.collectAsStateWithLifecycle()
+    return statuses[transfer.id.lowercase()].takeIf { transfer.isIncoming }
 }
 
 @Composable

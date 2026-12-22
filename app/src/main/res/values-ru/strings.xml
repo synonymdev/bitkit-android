@@ -1343,6 +1343,9 @@
     <string name="wallet__payment_requests_today">Сегодня</string>
     <string name="wallet__payment_restored_invoice">Bitkit не может подтвердить, что этот счёт не был оплачен до восстановления вашего кошелька. Запросите новый счёт.</string>
     <string name="wallet__peer_disconnected">Пир отключён.</string>
+    <string name="wallet__receipt_failed">Не удалось отправить квитанцию</string>
+    <string name="wallet__receipt_sending">Отправка квитанции</string>
+    <string name="wallet__receipt_sent">Квитанция отправлена</string>
     <string name="wallet__receive">Получить</string>
     <string name="wallet__receive_bitcoin">Получить Биткоин</string>
     <string name="wallet__receive_bitcoin_invoice">Биткоин инвойс</string>

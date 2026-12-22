@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -41,15 +42,18 @@ import to.bitkit.R
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
+import to.bitkit.services.paykit.PaykitReceiptStatus
 import to.bitkit.ui.LocalBottomSheetOverlayState
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BottomSheet
 import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.components.BottomSheetPreview
+import to.bitkit.ui.components.PaykitReceiptStatusView
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SHEET_INTRO_IMAGE_WIDTH_FRACTION
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.UsdtAmountHeader
+import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.usdtOverviewAmount
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -58,17 +62,24 @@ import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.localizedRandom
+import to.bitkit.viewmodels.ActivityListViewModel
 import to.bitkit.viewmodels.AppViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewTransactionSheet(
     appViewModel: AppViewModel,
+    activityListViewModel: ActivityListViewModel,
     bottomSheetOverlayState: BottomSheetOverlayState,
     hideBalance: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val details by appViewModel.transactionSheet.collectAsStateWithLifecycle()
+    val receiptStatuses by activityListViewModel.receiptStatuses.collectAsStateWithLifecycle()
+    // An on-chain payment's address is read again with each receipt, as its activity may come after the sheet.
+    val receiptPayment by produceState<String?>(initialValue = null, details, receiptStatuses) {
+        value = activityListViewModel.receiptPayment(details)
+    }
 
     CompositionLocalProvider(LocalBottomSheetOverlayState provides bottomSheetOverlayState) {
         BottomSheet(
@@ -83,6 +94,7 @@ fun NewTransactionSheet(
                 onDetailClick = {
                     appViewModel.onClickActivityDetail()
                 },
+                receiptStatus = receiptPayment?.let(receiptStatuses::get),
                 modifier = modifier
                     .sheetHeight(isModal = true)
                     .then(
@@ -106,6 +118,7 @@ fun NewTransactionSheetView(
     onDetailClick: () -> Unit,
     modifier: Modifier = Modifier,
     hideBalance: Boolean = false,
+    receiptStatus: PaykitReceiptStatus? = null,
 ) {
     Box(modifier = modifier) {
         TransactionConfetti(details)
@@ -165,6 +178,11 @@ fun NewTransactionSheetView(
                     sats = details.sats,
                     modifier = Modifier.fillMaxWidth().testTag("ReceivedTransaction")
                 )
+            }
+
+            receiptStatus?.let {
+                VerticalSpacer(16.dp)
+                PaykitReceiptStatusView(status = it)
             }
 
             Spacer(modifier = Modifier.weight(1f))
