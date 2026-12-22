@@ -9,9 +9,11 @@ import com.synonym.paykit.Amount
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -307,27 +309,55 @@ class PaykitLivePaymentRails @Inject constructor(
             else -> amountMsats / MSATS_PER_SAT
         }
         val paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
-        labelled(paymentHash, tags) {
+        labelled(paymentHash, tags) { setLabels ->
             submit(
                 paymentHash = paymentHash,
                 bolt11 = bolt11,
                 sats = sats,
                 reason = "lightning send refused",
                 maxRoutingFeeMsat = maxRoutingFeeMsats,
+                onAdmitted = setLabels,
                 beforeSubmit = beforeSubmit,
             )
         }
     }
 
     /**
-     * Sets [tags] and the comment before [send], as the wallet can record the payment at any moment. When nothing went
+     * Runs [send], which sets [tags] and the comment once the payment may leave, as the wallet can record it at any
+     * moment then. Not earlier, as a payment of the invoice that settles meanwhile would take them. When nothing went
      * out, what an earlier payment of the invoice had is put back.
      */
     @VisibleForTesting
-    internal suspend fun labelled(paymentHash: String, tags: List<String>, send: suspend () -> Unit) {
+    internal suspend fun labelled(
+        paymentHash: String,
+        tags: List<String>,
+        send: suspend (setLabels: suspend () -> Unit) -> Unit,
+    ) {
+        val comment = sentComments.remove(paymentHash)
+        var putBack: suspend () -> Unit = {}
+        try {
+            send {
+                // A payment that may leave isn't stopped by a cancellation any more.
+                withContext(NonCancellable) {
+                    runSuspendCatching { label(paymentHash, tags, comment) }
+                        .onSuccess { putBack = it }
+                        .onFailure { Logger.warn("Failed to label a payment", it, context = TAG) }
+                }
+            }
+        } catch (error: PaykitRailNotSent) {
+            putBack()
+            throw error
+        }
+        runSuspendCatching {
+            cacheStore.data.first().pendingLightningMessages[paymentHash]
+                ?.let { activityRepo.get().setLightningMessageIfEmpty(paymentHash, it) }
+        }.onFailure { Logger.warn("Failed to show the comment of a payment", it, context = TAG) }
+    }
+
+    // Returns what puts back the labels an earlier payment of the invoice had.
+    private suspend fun label(paymentHash: String, tags: List<String>, comment: String?): suspend () -> Unit {
         val metadata = preActivityMetadataRepo.get()
         val activity = activityRepo.get()
-        val comment = sentComments.remove(paymentHash)
         val earlierComment = cacheStore.data.first().pendingLightningMessages[paymentHash]
         val earlierTags = if (tags.isEmpty()) null else metadata.getPreActivityMetadata(paymentHash).getOrNull()
         if (comment != null) activity.savePendingLightningMessage(paymentHash, comment)
@@ -340,9 +370,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 tags = tags,
             )
         }
-        try {
-            send()
-        } catch (error: PaykitRailNotSent) {
+        return {
             when {
                 tags.isEmpty() -> Unit
                 earlierTags != null -> metadata.addPreActivityMetadata(earlierTags)
@@ -353,12 +381,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 earlierComment != null -> activity.savePendingLightningMessage(paymentHash, earlierComment)
                 else -> activity.clearPendingLightningMessage(paymentHash)
             }
-            throw error
         }
-        runSuspendCatching {
-            cacheStore.data.first().pendingLightningMessages[paymentHash]
-                ?.let { activityRepo.get().setLightningMessageIfEmpty(paymentHash, it) }
-        }.onFailure { Logger.warn("Failed to show the comment of a payment", it, context = TAG) }
     }
 
     override fun lightningSpendableSats(): ULong = spendableSats().lightning
@@ -373,7 +396,7 @@ class PaykitLivePaymentRails @Inject constructor(
         beforeSubmit: () -> Unit,
     ) {
         val paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
-        labelled(paymentHash, tags) {
+        labelled(paymentHash, tags) { setLabels ->
             submit(
                 paymentHash = paymentHash,
                 bolt11 = bolt11,
@@ -381,6 +404,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 reason = "swap hold invoice refused",
                 isFreshInvoice = true,
                 maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
+                onAdmitted = setLabels,
                 beforeSubmit = beforeSubmit,
             )
         }
@@ -394,6 +418,7 @@ class PaykitLivePaymentRails @Inject constructor(
         reason: String,
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
+        onAdmitted: suspend () -> Unit = {},
         beforeSubmit: () -> Unit = {},
     ) {
         val repo = lightningRepo.get()
@@ -404,6 +429,11 @@ class PaykitLivePaymentRails @Inject constructor(
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
             checks++
             if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
+            if (checks == LAST_CHECK && refusal == null) {
+                onAdmitted()
+                // That took a moment, so it is asked again.
+                refusal = runCatching(beforeSubmit).exceptionOrNull()
+            }
             refusal == null
         }
         // Spark asks again before it repeats a try, whose end only the rails can tell then.
