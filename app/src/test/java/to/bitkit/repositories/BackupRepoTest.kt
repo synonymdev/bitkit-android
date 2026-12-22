@@ -49,6 +49,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.putJsonArray
@@ -228,6 +229,8 @@ class BackupRepoTest : BaseUnitTest() {
             )
         }
         whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(1_000))
+        whenever(context.applicationContext).thenReturn(context)
+        whenever(context.filesDir).thenReturn(tempFolder.root)
         whenever(db.transferDao()).thenReturn(transferDao)
         whenever(db.configDao()).thenReturn(mock())
         whenever(db.configDao().getAll()).thenReturn(MutableStateFlow(listOf(to.bitkit.data.entities.ConfigEntity())))
@@ -6848,8 +6851,65 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(uploaded, uploadedPaymentState())
     }
 
-    private suspend fun stubLegacyUsdtPayments(local: String) {
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)).thenReturn(local)
+    @Test
+    fun `the first wallet backup carries every v0 1 record that only this phone held`() = test {
+        val id = """{"paymentRequestId":"new","counterparty":"c"}"""
+        val uploaded = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"subscriptions":{"payer":{"acceptances":[{"id":{"paymentRequestId":"old","counterparty":"c"},""" +
+                """"acceptedAt":"2025-01-01T00:00:00Z"}],"presentedProposalIds":[]}},""" +
+                """"sentReceipts":{"payer":["r1"]}}""",
+        )
+        stubWalletBackup(paykitPaymentState = uploaded)
+        stubLegacyRecords(
+            Keychain.Key.PAYKIT_PRESENTED_PAYMENT_REQUESTS to """{"subscriptionStatesByIdentity":{"payer":""" +
+                """{"acceptances":[{"id":$id,"acceptedAt":"2026-12-01T00:00:00Z"}]}}}""",
+            Keychain.Key.PAYKIT_ACCEPTED_PAYMENT_REQUESTS to """{"payer":[$id]}""",
+            Keychain.Key.PAYKIT_ALLOWANCE_STATE to
+                """{"statesByIdentity":{"payer":{"endedAllowanceIds":["c:ended"]}}}""",
+            Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS to """{"proofs":[{"identity":"payer","requestId":$id,""" +
+                """"paymentEndpointIdentifier":"btc-lightning-bolt11","kind":"Lightning"}]}""",
+        )
+        File(tempFolder.root, "datastore").mkdirs()
+        File(tempFolder.root, "datastore/paykit_outbound_delivery.json")
+            .writeText("""{"identities":{"payer":{"sentReceiptIds":["r2"]}}}""")
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val state = checkNotNull(uploadedPaymentState())
+        val acceptances = state.subscriptions.getValue("payer").jsonObject.getValue("acceptances").jsonArray
+        assertEquals(
+            listOf("old", "new"),
+            acceptances.map { it.jsonObject.getValue("id").jsonObject["paymentRequestId"]?.jsonPrimitive?.content },
+        )
+        assertEquals(json.parseToJsonElement("""{"payer":[$id]}"""), state.acceptedOneTimeRequests)
+        assertEquals(json.parseToJsonElement("""{"payer":["r1","r2"]}"""), state.sentReceipts)
+        assertEquals(
+            json.parseToJsonElement("""["c:ended"]"""),
+            state.allowances?.jsonObject?.getValue("payer")?.jsonObject?.get("endedAllowanceIds"),
+        )
+        assertEquals(id, state.pendingProofs.single().jsonObject["requestId"].toString())
+    }
+
+    @Test
+    fun `an unreadable v0 1 record leaves the others in the first wallet backup`() = test {
+        stubWalletBackup(paykitPaymentState = null)
+        stubLegacyRecords(
+            Keychain.Key.PAYKIT_ALLOWANCE_STATE to "[]",
+            Keychain.Key.PAYKIT_ACCEPTED_PAYMENT_REQUESTS to """{"payer":["accepted"]}""",
+        )
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val state = checkNotNull(uploadedPaymentState())
+        assertNull(state.allowances)
+        assertEquals(json.parseToJsonElement("""{"payer":["accepted"]}"""), state.acceptedOneTimeRequests)
+    }
+
+    private suspend fun stubLegacyUsdtPayments(local: String) =
+        stubLegacyRecords(Keychain.Key.PAYKIT_USDT_PAYMENTS to local)
+
+    private suspend fun stubLegacyRecords(vararg records: Pair<Keychain.Key, String>) {
+        records.forEach { (key, value) -> whenever(keychain.loadString(key.name)).thenReturn(value) }
         var stored: PaykitLegacyBackup? = null
         whenever(paykitLegacyBackupStore.load()).thenAnswer { stored }
         whenever { paykitLegacyBackupStore.save(any()) }.doSuspendableAnswer {
