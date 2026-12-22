@@ -1325,10 +1325,8 @@ class BackupRepo @Inject constructor(
         val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject
         val records = JsonObject((stored[PAYKIT_PAYMENT_STATE] as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
             .readAs<PaykitPaymentStateBackup>() ?: PaykitPaymentStateBackup()
-        // The other device's send isn't applied, and may have ended here, so its proof stays out as well.
-        val proofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(records.pendingProofs, active = null, json)
         val own = legacy.paymentState ?: PaykitPaymentStateBackup()
-        val merged = own.mergedWith(records.copy(pendingProofs = proofs))
+        val merged = own.mergedWith(records.withoutUnsettledSends())
         val updated = legacy.copy(
             // Only v0.1 changes its SDK state, so another one than this device's is newer.
             paykitSdkBackupState = stored.read<String>(PAYKIT_SDK_STATE) ?: legacy.paykitSdkBackupState,
@@ -1894,12 +1892,16 @@ class BackupRepo @Inject constructor(
         if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
         val uploaded = PaykitLegacyBackup.from(
             stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) },
-        )
+        ).let { it.copy(paymentState = it.paymentState?.withoutUnsettledSends()) }
         val legacy = localPaykitRecords().fold(uploaded) { backup, records ->
             backup.copy(paymentState = records.mergedWith(backup.paymentState ?: PaykitPaymentStateBackup()))
         }
         paykitLegacyBackupStore.save(legacy)
     }
+
+    // The stored copy's send isn't applied here, and may have ended on this device, so its proof stays out as well.
+    private fun PaykitPaymentStateBackup.withoutUnsettledSends() =
+        copy(pendingProofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(pendingProofs, active = null, json))
 
     private fun localPaykitRecords(): List<PaykitPaymentStateBackup> {
         val sentReceipts = context.dataStoreFile(PAYKIT_SENT_RECEIPTS_FILE).takeIf { it.exists() }?.readText()

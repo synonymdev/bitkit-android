@@ -6990,6 +6990,35 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(expected, paykitLegacyBackupStore.load()?.paymentState?.pendingProofs)
     }
 
+    @Test
+    fun `a proof another phone on v0 1 completes later replaces the started one`() = test {
+        val started = goldenPaymentState().pendingProofs.single().jsonObject
+        val lightning = JsonObject(started + ("kind" to JsonPrimitive("bitcoin-bolt11-preimage")))
+        val paid = JsonObject(lightning + ("proofData" to JsonPrimitive("preimage")))
+
+        val uploads = uploadsOver(
+            PaykitPaymentStateBackup(pendingProofs = listOf(paid)),
+            PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup(pendingProofs = listOf(lightning))),
+        )
+
+        assertEquals(List(2) { listOf<JsonElement>(paid) }, uploads.map { it.paykitPaymentState?.pendingProofs })
+    }
+
+    @Test
+    fun `the first wallet backup leaves the proof of another phone's send for that phone to finish`() = test {
+        val started = goldenPaymentState().pendingProofs.single().jsonObject
+        val accepted = JsonObject(started + ("onchainAcceptanceVerified" to JsonPrimitive(true)))
+        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(pendingProofs = listOf(started)))
+        stubLegacyRecords()
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        val captured = checkNotNull(paykitLegacyBackupStore.load())
+        clearInvocations(vssBackupClient)
+
+        val uploads = uploadsOver(PaykitPaymentStateBackup(pendingProofs = listOf(accepted)), captured)
+
+        assertEquals(List(2) { listOf<JsonElement>(accepted) }, uploads.map { it.paykitPaymentState?.pendingProofs })
+    }
+
     // Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
     @Test
     fun `the v0 1 SDK state another phone backs up later replaces this phone's`() = test {
