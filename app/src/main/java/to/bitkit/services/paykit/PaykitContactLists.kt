@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.AllowList
+import com.synonym.paykit.ListWaitReason
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
@@ -54,8 +55,6 @@ class PaykitContactLists internal constructor(
     private val activityRepo: Lazy<ActivityRepo>,
     private val backupRepo: Lazy<BackupRepo>,
     private val requests: Lazy<PaykitWalletRequests>,
-    /** Whose list Paykit knows to need new endpoints, by public key, each with the reason for the log. */
-    private val waitingForEndpoints: suspend (NativeWallet) -> Map<String, String>,
     private val parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
     private val clock: Clock = Clock.System,
 ) {
@@ -75,6 +74,9 @@ class PaykitContactLists internal constructor(
         /** How long a list that couldn't be sent waits, twice as long after each try. */
         private val FIRST_SEND_PAUSE = 1.minutes
         private val LONGEST_SEND_PAUSE = 1.hours
+
+        /** How long a list that didn't reach its contact stays before a new one takes another address. */
+        private val UNDELIVERED_PAUSE = 1.hours
 
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
@@ -106,7 +108,6 @@ class PaykitContactLists internal constructor(
         activityRepo = activityRepo,
         backupRepo = backupRepo,
         requests = requests,
-        waitingForEndpoints = { emptyMap() },
     )
 
     private class SendPause(val length: Duration, val endsAtMs: Long)
@@ -284,7 +285,7 @@ class PaykitContactLists internal constructor(
         hasNewActivities: Boolean,
     ): Map<String, String> {
         val lists = record().lists.filterKeys { it in contacts }
-        val waiting = waitingContacts(open, lists)
+        val waiting = waitingContacts(open.native, lists)
         val paid = if (hasNewActivities) paidLists(lists) else emptySet()
         val unwatched = addressReservationRepo.get().unwatchedAddresses(lists.values.map { it.address })
         val usdt = usdtAddress()
@@ -293,7 +294,7 @@ class PaykitContactLists internal constructor(
             val list = lists[contact]
             val reason = when {
                 list == null -> "none"
-                contact in waiting -> waiting.getValue(contact)
+                contact in waiting -> "waiting, ${waiting.getValue(contact).name.lowercase()}"
                 contact in paid -> "paid"
                 list.address in unwatched -> "address type off"
                 list.invoice?.let { isPayable(it) } == false -> "invoice unpayable"
@@ -305,12 +306,21 @@ class PaykitContactLists internal constructor(
         }.toMap()
     }
 
-    // Paykit speaks of the last list it got, so one that didn't reach it yet is not asked for again.
-    private suspend fun waitingContacts(open: OpenWallet, lists: Map<String, PaykitContactList>): Map<String, String> =
-        runSuspendCatching { waitingForEndpoints(open.native) }
-            .onFailure { warn("Failed to read who waits for a payment list", it) }
-            .getOrDefault(emptyMap())
-            .filterKeys { lists[it]?.isSent == true }
+    // Whose list Paykit says needs new endpoints. The reason is for the log: a used list doesn't mean money arrived.
+    private suspend fun waitingContacts(
+        wallet: NativeWallet,
+        lists: Map<String, PaykitContactList>,
+    ): Map<String, ListWaitReason> {
+        val undeliveredBeforeMs = clock.nowMs() - UNDELIVERED_PAUSE.inWholeMilliseconds
+        return wallet.listsWaitingForEndpoints()
+            .mapNotNull { waiting -> PubkyPublicKeyFormat.fromBytes(waiting.recipient)?.let { it to waiting.reason } }
+            .filter { (contact, reason) ->
+                // Paykit speaks of the last list it got, not of one still to be sent.
+                val list = lists[contact]?.takeIf { it.isSent } ?: return@filter false
+                reason != ListWaitReason.NOT_DELIVERED || list.madeAtMs <= undeliveredBeforeMs
+            }
+            .toMap()
+    }
 
     private suspend fun paidLists(lists: Map<String, PaykitContactList>): Set<String> {
         val used = addressReservationRepo.get().usedAddresses(lists.values.map { it.address })
@@ -360,6 +370,7 @@ class PaykitContactLists internal constructor(
             address = address,
             invoice = invoice,
             usdtAddress = usdtAddress().getOrDefault(record().lists[contact]?.usdtAddress),
+            madeAtMs = clock.nowMs(),
         )
         change {
             val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(invoice?.paymentHash)
@@ -454,6 +465,7 @@ data class PaykitContactList(
     val address: String,
     val invoice: PaykitListInvoice? = null,
     val usdtAddress: String? = null,
+    val madeAtMs: Long,
     /** Whether Paykit took it, and so brings it to the contact. */
     val isSent: Boolean = false,
 )

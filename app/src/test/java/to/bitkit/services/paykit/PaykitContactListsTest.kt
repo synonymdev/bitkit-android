@@ -7,6 +7,8 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.ListEndpoint
+import com.synonym.paykit.ListWaitReason
+import com.synonym.paykit.ListWaitingForEndpoints
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
@@ -91,7 +93,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val sent = mutableListOf<Pair<String, List<PrivateListEndpoint>>>()
     private val peers = mutableListOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
     private val denied = mutableListOf<ByteArray>()
-    private val waiting = mutableMapOf<String, String>()
+    private val waiting = mutableMapOf<String, ListWaitReason>()
     private val usedAddresses = mutableSetOf<String>()
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
@@ -158,7 +160,6 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         activityRepo = Lazy { activityRepo },
         backupRepo = Lazy { backupRepo },
         requests = Lazy { requests },
-        waitingForEndpoints = { waiting },
         parseInvoice = ::invoice,
         clock = object : Clock {
             override fun now() = this@PaykitContactListsTest.now
@@ -198,6 +199,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
         }
         whenever(wallet.withdrawListFrom(any())).thenAnswer { steps += "withdraw" }
+        whenever(wallet.listsWaitingForEndpoints()).thenAnswer {
+            waiting.map { (contact, reason) ->
+                ListWaitingForEndpoints(checkNotNull(PubkyPublicKeyFormat.toBytes(contact)), reason)
+            }
+        }
         return wallet
     }
 
@@ -263,7 +269,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a list that was used or can't be paid any more is replaced whole, once`() = test {
         val changes = listOf<Pair<String, (Int) -> Unit>>(
-            "paykit asks for it" to { waiting[ALICE] = "used" },
+            "used" to { waiting[ALICE] = ListWaitReason.USED },
+            "expiring" to { waiting[ALICE] = ListWaitReason.EXPIRING },
+            "requested" to { waiting[ALICE] = ListWaitReason.REQUESTED },
+            "waiting for another reason" to { waiting[ALICE] = ListWaitReason.OTHER },
             "address paid" to { usedAddresses += "bcrt1qaddress$it" },
             "invoice paid" to { paidInvoices += "hash$it" },
             "address type off" to { unwatchedAddresses += "bcrt1qaddress$it" },
@@ -282,6 +291,23 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             waiting.clear()
             read()
             assertEquals(emptyList(), seen(), name)
+        }
+    }
+
+    @Test
+    fun `a list that didn't reach its contact is replaced at most once an hour`() = test {
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+        waiting[ALICE] = ListWaitReason.NOT_DELIVERED
+
+        for (number in 2..3) {
+            now += 1.hours - 1.seconds
+            read()
+            assertEquals(emptyList(), seen())
+
+            now += 1.seconds
+            read()
+            assertEquals(listOf(ALICE to list(number)), seen())
         }
     }
 
@@ -351,7 +377,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         close(first)
 
         // Paykit still speaks of the list before.
-        waiting[ALICE] = "used"
+        waiting[ALICE] = ListWaitReason.USED
         val reopened = createSut()
         refusals += "transport"
         open(reopened)
@@ -577,7 +603,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `the last hundred invoices of a contact name them`() = test {
         open()
         repeat(100) {
-            waiting[ALICE] = "used"
+            waiting[ALICE] = ListWaitReason.USED
             read()
         }
 
