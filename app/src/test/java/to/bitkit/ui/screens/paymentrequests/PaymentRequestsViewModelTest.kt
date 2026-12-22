@@ -86,7 +86,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a load after a cancel shows what it read, never the load still under way`() = test {
+    fun `a load after a decline shows what it read, never the load still under way`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
@@ -105,7 +105,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
         runCurrent()
 
-        sut.cancel(SENT)
+        sut.decline(OPEN)
         runCurrent()
         firstRead.complete(Unit)
         advanceUntilIdle()

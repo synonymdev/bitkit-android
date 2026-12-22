@@ -84,8 +84,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - Pending-request bell: `PaymentRequestsBell`
 - Payment Requests list: `PaymentRequestsScreen`, rows `PaymentRequestRow-<requestHash>` (incoming)
   and `PaymentRequestRow-<sentId>` (sent), `PaymentRequestPay-<requestHash>`,
-  `PaymentRequestDismiss-<requestHash>`, `PaymentRequestCancel-<sentId>`, empty state
-  `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestRequestPayment`
+  `PaymentRequestDismiss-<requestHash>`, empty state `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestRequestPayment`
 - Payment Request sheet: `PaymentRequestSheet`, `PaymentRequestFrom`, `PaymentRequestFor`,
   `PaymentRequestExpiry`, `PaymentRequestHeldAfterRestore`, `PaymentRequestPayFrom-spending` and
   `-savings`, `PaymentRequestFee` or `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`

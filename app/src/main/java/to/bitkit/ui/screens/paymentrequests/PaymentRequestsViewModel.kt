@@ -114,16 +114,13 @@ class PaymentRequestsViewModel @Inject constructor(
         if (it.isPayable && it.key in paying) it.copy(status = PaykitIncomingRequest.Status.BEING_PAID) else it
     }
 
-    fun decline(request: PaykitIncomingRequest) = act(request.key) { requests.decline(request.id) }
-
-    fun cancel(request: PaykitSentRequest) = act(request.id) { requests.cancelSentRequest(request.id) }
-
-    private fun act(key: String, action: suspend () -> Unit) {
+    fun decline(request: PaykitIncomingRequest) {
+        val key = request.key
         if (key in _uiState.value.busyKeys) return
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
         viewModelScope.launch {
-            runSuspendCatching { action() }.onFailure {
-                Logger.error("Failed to update a payment request", it, context = TAG)
+            runSuspendCatching { requests.decline(request.id) }.onFailure {
+                Logger.error("Failed to decline a payment request", it, context = TAG)
                 ToastEventBus.send(it)
             }
             load()
@@ -137,7 +134,7 @@ data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
     val hasLoaded: Boolean = false,
-    /** Requests with a decline or cancel in flight, by incoming key or sent ID. */
+    /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
