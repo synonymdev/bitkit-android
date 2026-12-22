@@ -44,6 +44,7 @@ import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.services.paykit.PaykitReceiptStatus
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.blocktankViewModel
@@ -94,7 +95,7 @@ fun ActivityRow(
     val isTransfer = item.isTransfer()
     val activityListViewModel = activityListViewModel
     val receiptStatuses by activityListViewModel?.receiptStatuses?.collectAsStateWithLifecycle() ?: remember {
-        mutableStateOf(persistentMapOf())
+        mutableStateOf(persistentMapOf<String, PaykitReceiptStatus>())
     }
     val receiptPayment = when (item) {
         is Activity.Lightning -> item.v1.id

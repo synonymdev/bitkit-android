@@ -68,7 +68,7 @@ class PaykitReceiptsTest {
     @Test
     fun `a delivery that can't be read leaves the receipt as it was, and a settled one is not read again`() = runTest {
         sut.add("msg", listOf("hash"))
-        whenever(wallet.messageDelivery("msg")).thenThrow(WalletException.RetryLater(mock()))
+        whenever(wallet.messageDelivery("msg")).thenThrow(WalletException.Closed())
         sut.refresh(wallet)
         assertEquals(PaykitReceiptStatus.SENDING, sut.status("hash"))
 
