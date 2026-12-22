@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -29,6 +31,7 @@ import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountError
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyProfile
@@ -96,6 +99,12 @@ class CreatePaymentRequestViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            currencyRepo.currencyState.map { it.paykitRate }.distinctUntilChanged().collect { rate ->
+                _uiState.first { !it.isSending }
+                _uiState.update { it.copy(rate = rate) }
+            }
+        }
+        viewModelScope.launch {
             requests.changes.collect { refreshSent() }
         }
     }
@@ -115,13 +124,14 @@ class CreatePaymentRequestViewModel @Inject constructor(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
             note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
             receivingMethods = it.receivingMethods,
+            rate = it.rate,
             hasPrefilledAmount = true,
         )
     }
 
     /** Starts a request from Receive's contacts, with nothing kept from an invoice edited before. */
     fun startFromContacts() = _uiState.update {
-        CreatePaymentRequestUiState(receivingMethods = it.receivingMethods)
+        CreatePaymentRequestUiState(receivingMethods = it.receivingMethods, rate = it.rate)
     }
 
     /** Reads the contacts again for the recipient step when they weren't loaded yet. */
@@ -151,17 +161,19 @@ class CreatePaymentRequestViewModel @Inject constructor(
     }
 
     fun send() {
+        if (_uiState.value.isSending) return
+        // Read again as the request is built: the rate decides which ways can take a dollar amount.
+        _uiState.update { it.copy(rate = currencyRepo.currencyState.value.paykitRate) }
         val state = _uiState.value
         val payer = state.payer ?: return
-        if (state.isSending || !state.canSend) return
+        if (!state.canSend) return
         _uiState.update { it.copy(isSending = true) }
         viewModelScope.launch {
             val note = state.note.trim()
             runSuspendCatching {
                 val now = clock.now()
                 val expiresAt = now + state.expiration.duration
-                val rate = currencyRepo.currencyState.value.paykitRate
-                val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, rate, now)
+                val price = PaykitRequestPrice.at(state.amount, state.selectedMethods, state.rate, now)
                 requests.sendRequest(
                     payer = payer,
                     price = price,
@@ -228,6 +240,8 @@ data class CreatePaymentRequestUiState(
     /** The endpoint identifiers this wallet can be paid by now. */
     val receivingMethods: ImmutableList<String> = persistentListOf(),
     val excludedMethods: ImmutableSet<PaykitPaymentOption> = persistentSetOf(),
+    /** The market rate a dollar amount is quoted at, null while none is known. */
+    val rate: PaykitExchangeRate? = null,
     val isSending: Boolean = false,
     val sent: PaykitSentRequest? = null,
     /** The amount came from the invoice being edited, so the recipient step leads straight to the details. */
@@ -235,7 +249,7 @@ data class CreatePaymentRequestUiState(
 ) {
     /** The ways this request can be paid. */
     val availableMethods: ImmutableList<String>
-        get() = PaymentRequestEndpoints.available(amount, receivingMethods).toImmutableList()
+        get() = PaymentRequestEndpoints.available(amount, receivingMethods, rate).toImmutableList()
 
     val selectedMethods: ImmutableList<String>
         get() {
@@ -259,11 +273,19 @@ object PaymentRequestEndpoints {
 
     /**
      * The ways in [methods] that a request for [amount] can be paid. On-chain needs at least the dust limit, which
-     * payers refuse below.
+     * payers refuse below; a dollar amount is held to it in the sats [rate] quotes.
      */
-    fun available(amount: PaykitAmount, methods: List<String>): List<String> = methods.filter {
-        val isTooSmall = amount.asset == PaykitAsset.BTC && amount.atomic < Defaults.dustLimit.toULong()
-        !isTooSmall || MethodId.fromRawValue(it)?.isOnchain != true
+    fun available(
+        amount: PaykitAmount,
+        methods: List<String>,
+        rate: PaykitExchangeRate? = null,
+    ): List<String> {
+        // Only the size is asked here, so the rate's age doesn't count: sending prices the request at a fresh one.
+        val sats = runCatching {
+            amount.convertedTo(PaykitAsset.BTC, rate, rate?.timestampMillis ?: 0).atomic
+        }.getOrNull()
+        val isTooSmall = sats != null && sats < Defaults.dustLimit.toULong()
+        return methods.filter { !isTooSmall || MethodId.fromRawValue(it)?.isOnchain != true }
     }
 
     /** An invoice for exactly [sats] that lives as long as the request, an on-chain address and USDT, for [methods]. */

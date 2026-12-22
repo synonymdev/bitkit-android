@@ -9,6 +9,7 @@ import to.bitkit.R
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import kotlin.test.assertEquals
@@ -93,6 +94,20 @@ class PaymentRequestEndpointsTest {
         assertEquals(listOf(LIGHTNING), available(PaykitAsset.BTC, 545uL))
         assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.BTC, 546uL))
         assertEquals(listOf(LIGHTNING, ONCHAIN), available(PaykitAsset.USD, 545uL))
+    }
+
+    @Test
+    fun `savings is offered for a dollar amount only when its quote reaches the dust limit`() {
+        val rate = PaykitExchangeRate(price = "100000", timestampMillis = 0)
+        fun available(cents: ULong) = PaymentRequestEndpoints.available(
+            PaykitAmount(PaykitAsset.USD, cents),
+            listOf(LIGHTNING, ONCHAIN),
+            rate,
+        )
+
+        assertEquals(listOf(LIGHTNING), available(1uL))
+        assertEquals(listOf(LIGHTNING), available(54uL))
+        assertEquals(listOf(LIGHTNING, ONCHAIN), available(55uL))
     }
 
     @Test
