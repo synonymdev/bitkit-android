@@ -54,6 +54,7 @@ updates:
       # Kotlin, AGP, KSP, the Compose compiler and the stability analyzer form a compatibility
       # matrix that has to move as one deliberate change; see #1121 and #1127.
       - dependency-name: "org.jetbrains.kotlin:*"
+      - dependency-name: "org.jetbrains.kotlin.jvm"
       - dependency-name: "org.jetbrains.kotlin.plugin.*"
       - dependency-name: "com.android.*"
       - dependency-name: "com.google.devtools.ksp*"
@@ -62,6 +63,9 @@ updates:
       # Navigation 2.10 breaks predictive back transitions (wrong pair, then a snap); stay on 2.9.x.
       - dependency-name: "androidx.navigation:*"
         versions: [">= 2.10.0"]
+      # Coil 3.7 needs Kotlin 2.5, compileSdk 37.1 and Compose 1.13; bump it with the Kotlin matrix above.
+      - dependency-name: "io.coil-kt.coil3:*"
+        versions: [">= 3.7.0"]
     groups:
       gradle:
         patterns:
