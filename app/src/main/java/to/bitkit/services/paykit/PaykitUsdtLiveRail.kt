@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.UsdtDestination
+import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.UsdtPaymentProofBinding
 import com.synonym.bitkitcore.UsdtQuote
@@ -85,5 +86,7 @@ class PaykitUsdtLiveRail @Inject constructor(
         usdtRepo.operation {
             val core = UsdtPaymentProof(proof.chainId, proof.transactionHash, proof.receiptLogIndex, proof.signature)
             wallet().verifyPaymentProof(binding(payee, attemptId), core)
-        }.getOrThrow()?.let { PaykitUsdtVerified(it.recipient, it.amount, it.timestamp.toLong()) }
+        }.getOrElse {
+            if (it is UsdtException.InvalidPaymentProof) null else throw it
+        }?.let { PaykitUsdtVerified(it.recipient, it.amount, it.timestamp.toLong()) }
 }

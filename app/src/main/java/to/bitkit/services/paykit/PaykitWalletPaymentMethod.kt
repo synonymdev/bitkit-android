@@ -736,10 +736,11 @@ class PaykitWalletPaymentMethod(
         val usdt = usdt ?: return null
         val parsed = PaykitUsdtProfile.Proof.parse(proof.proofJson) ?: return null
         val units = PaykitUsdtProfile.units(proof.amount) ?: return null
-        val own = runSuspendCatching { usdt.ownAddress().lowercase() }.getOrNull() ?: return null
+        val own = received { usdt.ownAddress().lowercase() }
         val payload = proof.payload
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
-        val verified = runSuspendCatching { usdt.verify(own, proof.attemptId, parsed) }.getOrNull() ?: return null
+        val verified = received { usdt.verify(own, proof.attemptId, parsed) } ?: return null
+        // At least the amount, also for a payment without a request: nothing here tells whose amount it is.
         if (verified.recipient.lowercase() != own || verified.units < units) return null
         return (verified.timestampSeconds * MS_PER_SECOND).toULong()
     }

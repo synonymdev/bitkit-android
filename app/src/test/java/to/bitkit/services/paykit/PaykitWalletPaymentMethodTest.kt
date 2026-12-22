@@ -1077,6 +1077,37 @@ class PaykitWalletPaymentMethodTest {
         assertNull(sut.verify(proof(1_000_000uL, payload = USDT_ADDRESS)))
     }
 
+    @Test
+    fun `a usdt proof is unproven while its transfer isn't found, and can't be checked while the chain is out`() =
+        runTest {
+            val usdt = FakeUsdt()
+            val sut = method(usdt)
+            val amount = PaykitUsdtProfile.amount(1_000_000uL)
+            val proof = MethodProof(PaykitUsdtProfile.IDENTIFIER, USDT_OWN, amount, "a", usdt.proof.json)
+
+            usdt.verified = null
+            assertNull(sut.verify(proof))
+
+            usdt.readError = IllegalStateException("offline")
+            assertFailsWith<MethodException.Unknown> { sut.verify(proof) }
+        }
+
+    @Test
+    fun `a usdt payment transfers exactly the amount it reports`() = runTest {
+        val usdt = FakeUsdt()
+        rails.plan = usdtPlan(feeCap = 100uL)
+
+        listOf(999_999uL, 1_000_001uL).forEach { units ->
+            usdt.quotedUnits = units
+            assertEquals(MethodOutcome.Failed, method(usdt).pay(usdtPayment("quoted $units")))
+        }
+        assertTrue(usdt.sent.isEmpty())
+
+        usdt.quotedUnits = 1_000_000uL
+        assertEquals(MethodOutcome.Pending, method(usdt).pay(usdtPayment("attempt")))
+        assertEquals(listOf("quote"), usdt.sent)
+    }
+
     private fun savingsPlan() =
         PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
 
@@ -1107,11 +1138,20 @@ class PaykitWalletPaymentMethodTest {
         var onSend: suspend () -> Unit = {}
         var onTransfer: suspend () -> Unit = {}
         val proof = PaykitUsdtProfile.Proof("42161", USDT_HASH, "1", "0xsig")
+        var quotedUnits: ULong? = null
+        var verified: PaykitUsdtVerified? = PaykitUsdtVerified(USDT_OWN, 1_000_000uL, 9L)
+        var readError: Throwable? = null
 
         override fun spendableUnits() = spendable
         override suspend fun ownAddress() = USDT_OWN
-        override suspend fun quote(recipient: String, units: ULong) =
-            PaykitUsdtQuote("quote", units, 100uL, this.recipient, isArbitrum = true, expiresAtSeconds = Long.MAX_VALUE)
+        override suspend fun quote(recipient: String, units: ULong) = PaykitUsdtQuote(
+            id = "quote",
+            units = quotedUnits ?: units,
+            maximumFee = 100uL,
+            recipient = this.recipient,
+            isArbitrum = true,
+            expiresAtSeconds = Long.MAX_VALUE,
+        )
 
         override suspend fun quoted(quoteId: String) = quotes[quoteId]
 
@@ -1125,8 +1165,14 @@ class PaykitWalletPaymentMethodTest {
             return transfer
         }
         override suspend fun proof(transferId: String, payee: String, attemptId: String) = proof
-        override suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof) =
-            PaykitUsdtVerified(USDT_OWN, 1_000_000uL, 9L)
+        override suspend fun verify(
+            payee: String,
+            attemptId: String,
+            proof: PaykitUsdtProfile.Proof,
+        ): PaykitUsdtVerified? {
+            readError?.let { throw it }
+            return verified
+        }
     }
 
     private class FakeRails : PaykitPaymentRails {

@@ -141,5 +141,9 @@ interface PaykitUsdtRail {
 
     suspend fun proof(transferId: String, payee: String, attemptId: String): PaykitUsdtProfile.Proof?
 
+    /**
+     * The transfer [proof] names, signed for this payment; null for a wrong proof or a transfer not on the chain yet.
+     * Throws when the chain can't tell.
+     */
     suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof): PaykitUsdtVerified?
 }
