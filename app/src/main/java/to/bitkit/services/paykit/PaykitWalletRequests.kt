@@ -420,7 +420,8 @@ class PaykitWalletRequests internal constructor(
                     }
                 }
             }
-            val result = answer?.let { decide(it, wallet, hasBegun = began != null, isShown) } ?: PaykitPayResult.Pending
+            val result = answer?.let { decide(it, wallet, hasBegun = began != null, isShown) }
+                ?: PaykitPayResult.Pending
             isAnswered = result !is PaykitPayResult.Pending
             val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
             val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
