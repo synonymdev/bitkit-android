@@ -114,6 +114,8 @@ import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.paymentrequests.IncomingPaymentRequestDetailsScreen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsSheet
+import to.bitkit.ui.screens.profile.AuthorizedAppsScreen
+import to.bitkit.ui.screens.profile.AuthorizedAppsViewModel
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -1756,6 +1758,16 @@ private fun NavGraphBuilder.profile(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
                 onEditProfile = { navController.navigateTo(Routes.EditProfile) },
+                onAuthorizedApps = { navController.navigateTo(Routes.AuthorizedApps) },
+            )
+        }
+    }
+    composableWithDefaultTransitions<Routes.AuthorizedApps> {
+        PaykitRouteGuard(settingsViewModel, navController) {
+            val viewModel: AuthorizedAppsViewModel = hiltViewModel()
+            AuthorizedAppsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
             )
         }
     }
@@ -2767,6 +2779,9 @@ sealed interface Routes {
 
     @Serializable
     data object EditProfile : Routes.DeepLinkable
+
+    @Serializable
+    data object AuthorizedApps : Routes.InternalOnly
 
     @Serializable
     data class AddContact(val publicKey: String) : Routes.DeepLinkable

@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">ID приложения</string>
+    <string name="authorized_apps__app_id_short">ID приложения %1$s</string>
+    <string name="authorized_apps__calls_itself">Называет себя</string>
+    <string name="authorized_apps__cannot_spend">Не может тратить ваши средства.</string>
+    <string name="authorized_apps__details_title">Сведения о приложении</string>
+    <string name="authorized_apps__disconnect">Отключить</string>
+    <string name="authorized_apps__disconnect_error_title">Не удалось отключить приложение</string>
+    <string name="authorized_apps__disconnect_pending">Отключено. Bitkit сам завершит удаление доступа.</string>
+    <string name="authorized_apps__disconnect_service">%1$s больше не сможет запрашивать платежи для вас, а открытые запросы нельзя будет оплатить. Всё, чем вы уже поделились, останется у сервиса. Чтобы подключить его снова, войдите из сервиса.</string>
+    <string name="authorized_apps__disconnect_title">Отключить приложение</string>
+    <string name="authorized_apps__disconnect_wallet">Это приложение больше не сможет платить или запрашивать платежи с этим pubky.</string>
+    <string name="authorized_apps__disconnected">Отключено</string>
+    <string name="authorized_apps__empty">К этому pubky пока не подключено ни одного приложения.</string>
+    <string name="authorized_apps__expired">Истекло</string>
+    <string name="authorized_apps__expires">Истекает</string>
+    <string name="authorized_apps__load_error_title">Не удалось загрузить приложения</string>
+    <string name="authorized_apps__other_signer">Этим pubky управляет другое приложение или устройство. Его приложения перечислены там.</string>
+    <string name="authorized_apps__permissions">Разрешения</string>
+    <string name="authorized_apps__permissions_unavailable">Разрешения недоступны</string>
+    <string name="authorized_apps__this_device">Это устройство</string>
+    <string name="authorized_apps__title">Авторизованные приложения</string>
+    <string name="authorized_apps__try_again">Попробуйте ещё раз.</string>
+    <string name="authorized_apps__unnamed">Приложение %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Запрашивать платежи, платить из собственного кошелька и управлять вашими контактами.</string>
     <string name="btcpay__missing_mnemonic">Bitkit не смог прочитать вашу фразу восстановления.</string>
     <string name="cards__backupSeedPhrase__description">Храните ваш биткоин</string>
     <string name="cards__backupSeedPhrase__title">Резервная копия</string>

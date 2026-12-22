@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">App-ID</string>
+    <string name="authorized_apps__app_id_short">App-ID %1$s</string>
+    <string name="authorized_apps__calls_itself">Noemt zichzelf</string>
+    <string name="authorized_apps__cannot_spend">De app kan je geld niet uitgeven.</string>
+    <string name="authorized_apps__details_title">App-details</string>
+    <string name="authorized_apps__disconnect">Ontkoppelen</string>
+    <string name="authorized_apps__disconnect_error_title">App kon niet worden ontkoppeld</string>
+    <string name="authorized_apps__disconnect_pending">Ontkoppeld. Bitkit rondt het verwijderen van de toegang vanzelf af.</string>
+    <string name="authorized_apps__disconnect_service">%1$s kan geen betalingen meer voor je aanvragen en openstaande verzoeken kunnen niet meer worden betaald. Wat je al hebt gedeeld, blijft daar bewaard. Log in vanuit de dienst om opnieuw te verbinden.</string>
+    <string name="authorized_apps__disconnect_title">App ontkoppelen</string>
+    <string name="authorized_apps__disconnect_wallet">Deze app kan met deze pubky niet meer betalen of betalingen aanvragen.</string>
+    <string name="authorized_apps__disconnected">Ontkoppeld</string>
+    <string name="authorized_apps__empty">Er zijn nog geen apps verbonden met deze pubky.</string>
+    <string name="authorized_apps__expired">Verlopen</string>
+    <string name="authorized_apps__expires">Verloopt</string>
+    <string name="authorized_apps__load_error_title">Apps konden niet worden geladen</string>
+    <string name="authorized_apps__other_signer">Een andere app of een ander apparaat beheert deze pubky. De apps staan daar vermeld.</string>
+    <string name="authorized_apps__permissions">Machtigingen</string>
+    <string name="authorized_apps__permissions_unavailable">Machtigingen niet beschikbaar</string>
+    <string name="authorized_apps__this_device">Dit apparaat</string>
+    <string name="authorized_apps__title">Geautoriseerde apps</string>
+    <string name="authorized_apps__try_again">Probeer het opnieuw.</string>
+    <string name="authorized_apps__unnamed">App %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Betalingen aanvragen, betalen vanuit de eigen portemonnee en je contacten beheren.</string>
     <string name="btcpay__missing_mnemonic">Bitkit kon je herstelzin niet lezen.</string>
     <string name="cards__backupSeedPhrase__description">Bewaar je bitcoin</string>
     <string name="cards__backupSeedPhrase__title">Back-up</string>

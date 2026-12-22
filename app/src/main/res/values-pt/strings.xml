@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">ID da aplicação</string>
+    <string name="authorized_apps__app_id_short">ID da aplicação %1$s</string>
+    <string name="authorized_apps__calls_itself">Identifica-se como</string>
+    <string name="authorized_apps__cannot_spend">Não pode gastar os seus fundos.</string>
+    <string name="authorized_apps__details_title">Detalhes da aplicação</string>
+    <string name="authorized_apps__disconnect">Desligar</string>
+    <string name="authorized_apps__disconnect_error_title">Não foi possível desligar a aplicação</string>
+    <string name="authorized_apps__disconnect_pending">Desligada. O Bitkit vai concluir sozinho a remoção do acesso.</string>
+    <string name="authorized_apps__disconnect_service">%1$s deixará de poder solicitar pagamentos por si e os pedidos em aberto deixarão de poder ser pagos. Mantém o que já partilhou. Para voltar a ligar, inicie sessão a partir do serviço.</string>
+    <string name="authorized_apps__disconnect_title">Desligar aplicação</string>
+    <string name="authorized_apps__disconnect_wallet">Esta aplicação deixará de poder pagar ou solicitar pagamentos com este pubky.</string>
+    <string name="authorized_apps__disconnected">Desligada</string>
+    <string name="authorized_apps__empty">Ainda não há aplicações ligadas a este pubky.</string>
+    <string name="authorized_apps__expired">Expirada</string>
+    <string name="authorized_apps__expires">Expira</string>
+    <string name="authorized_apps__load_error_title">Não foi possível carregar as aplicações</string>
+    <string name="authorized_apps__other_signer">Outra aplicação ou dispositivo gere este pubky. As suas aplicações estão listadas aí.</string>
+    <string name="authorized_apps__permissions">Permissões</string>
+    <string name="authorized_apps__permissions_unavailable">Permissões indisponíveis</string>
+    <string name="authorized_apps__this_device">Este dispositivo</string>
+    <string name="authorized_apps__title">Aplicações autorizadas</string>
+    <string name="authorized_apps__try_again">Tente novamente.</string>
+    <string name="authorized_apps__unnamed">Aplicação %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Solicitar pagamentos, pagar a partir da sua própria carteira e gerir os seus contactos.</string>
     <string name="cards__backupSeedPhrase__title">Back up</string>
     <string name="btcpay__missing_mnemonic">Bitkit não conseguiu ler sua frase de recuperação.</string>
     <string name="cards__backupSeedPhrase__description">Guarde seu bitcoin</string>

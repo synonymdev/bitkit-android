@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">App-ID</string>
+    <string name="authorized_apps__app_id_short">App-ID %1$s</string>
+    <string name="authorized_apps__calls_itself">Nennt sich</string>
+    <string name="authorized_apps__cannot_spend">Dein Guthaben kann damit nicht ausgegeben werden.</string>
+    <string name="authorized_apps__details_title">App-Details</string>
+    <string name="authorized_apps__disconnect">Trennen</string>
+    <string name="authorized_apps__disconnect_error_title">App konnte nicht getrennt werden</string>
+    <string name="authorized_apps__disconnect_pending">Getrennt. Bitkit entfernt den restlichen Zugriff von selbst.</string>
+    <string name="authorized_apps__disconnect_service">%1$s kann keine Zahlungen mehr für dich anfordern, und offene Anforderungen können nicht mehr bezahlt werden. Was du bereits geteilt hast, bleibt dort gespeichert. Um die Verbindung wiederherzustellen, melde dich vom Dienst aus an.</string>
+    <string name="authorized_apps__disconnect_title">App trennen</string>
+    <string name="authorized_apps__disconnect_wallet">Diese App kann mit diesem pubky keine Zahlungen mehr senden oder anfordern.</string>
+    <string name="authorized_apps__disconnected">Getrennt</string>
+    <string name="authorized_apps__empty">Mit diesem pubky sind noch keine Apps verbunden.</string>
+    <string name="authorized_apps__expired">Abgelaufen</string>
+    <string name="authorized_apps__expires">Läuft ab</string>
+    <string name="authorized_apps__load_error_title">Apps konnten nicht geladen werden</string>
+    <string name="authorized_apps__other_signer">Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Seine Apps sind dort aufgeführt.</string>
+    <string name="authorized_apps__permissions">Berechtigungen</string>
+    <string name="authorized_apps__permissions_unavailable">Berechtigungen nicht verfügbar</string>
+    <string name="authorized_apps__this_device">Dieses Gerät</string>
+    <string name="authorized_apps__title">Autorisierte Apps</string>
+    <string name="authorized_apps__try_again">Bitte versuche es erneut.</string>
+    <string name="authorized_apps__unnamed">App %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Zahlungen anfordern, aus der eigenen Wallet bezahlen und deine Kontakte verwalten.</string>
     <string name="cards__backupSeedPhrase__title">Sichern</string>
     <string name="btcpay__missing_mnemonic">Bitkit konnte deine Wiederherstellungsphrase nicht lesen.</string>
     <string name="cards__backupSeedPhrase__description">Sichere deine bitcoin</string>

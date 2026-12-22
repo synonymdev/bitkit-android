@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">ID d\'aplicació</string>
+    <string name="authorized_apps__app_id_short">ID d\'aplicació %1$s</string>
+    <string name="authorized_apps__calls_itself">S\'identifica com a</string>
+    <string name="authorized_apps__cannot_spend">No pot gastar els teus fons.</string>
+    <string name="authorized_apps__details_title">Detalls de l\'aplicació</string>
+    <string name="authorized_apps__disconnect">Desconnectar</string>
+    <string name="authorized_apps__disconnect_error_title">No s\'ha pogut desconnectar l\'aplicació</string>
+    <string name="authorized_apps__disconnect_pending">Desconnectada. Bitkit acabarà de retirar-ne l\'accés tot sol.</string>
+    <string name="authorized_apps__disconnect_service">%1$s ja no podrà sol·licitar pagaments per a tu i les seves sol·licituds obertes ja no es podran pagar. Conservarà el que ja hi hagis compartit. Per tornar-la a connectar, inicia la sessió des del servei.</string>
+    <string name="authorized_apps__disconnect_title">Desconnectar l\'aplicació</string>
+    <string name="authorized_apps__disconnect_wallet">Aquesta aplicació ja no podrà pagar ni sol·licitar pagaments amb aquest pubky.</string>
+    <string name="authorized_apps__disconnected">Desconnectada</string>
+    <string name="authorized_apps__empty">Encara no hi ha cap aplicació connectada a aquest pubky.</string>
+    <string name="authorized_apps__expired">Caducada</string>
+    <string name="authorized_apps__expires">Caduca</string>
+    <string name="authorized_apps__load_error_title">No s\'han pogut carregar les aplicacions</string>
+    <string name="authorized_apps__other_signer">Una altra aplicació o dispositiu gestiona aquest pubky. Les seves aplicacions hi apareixen.</string>
+    <string name="authorized_apps__permissions">Permisos</string>
+    <string name="authorized_apps__permissions_unavailable">Permisos no disponibles</string>
+    <string name="authorized_apps__this_device">Aquest dispositiu</string>
+    <string name="authorized_apps__title">Aplicacions autoritzades</string>
+    <string name="authorized_apps__try_again">Torna-ho a provar.</string>
+    <string name="authorized_apps__unnamed">Aplicació %1$s</string>
+    <string name="authorized_apps__wallet_permissions">Sol·licitar pagaments, pagar des de la seva pròpia cartera i gestionar els teus contactes.</string>
     <string name="btcpay__missing_mnemonic">Bitkit no ha pogut llegir la teva frase de recuperació.</string>
     <string name="cards__backupSeedPhrase__description">Emmagatzema els teus bitcoin</string>
     <string name="cards__backupSeedPhrase__title">Còpia de seguretat</string>

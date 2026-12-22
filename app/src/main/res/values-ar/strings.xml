@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="authorized_apps__app_id">معرّف التطبيق</string>
+    <string name="authorized_apps__app_id_short">معرّف التطبيق %1$s</string>
+    <string name="authorized_apps__calls_itself">يسمّي نفسه</string>
+    <string name="authorized_apps__cannot_spend">لا يمكنه إنفاق أموالك.</string>
+    <string name="authorized_apps__details_title">تفاصيل التطبيق</string>
+    <string name="authorized_apps__disconnect">قطع الاتصال</string>
+    <string name="authorized_apps__disconnect_error_title">تعذّر قطع اتصال التطبيق</string>
+    <string name="authorized_apps__disconnect_pending">تم قطع الاتصال. سيُكمل Bitkit إزالة وصوله تلقائيًا.</string>
+    <string name="authorized_apps__disconnect_service">لن يتمكن %1$s بعد الآن من طلب المدفوعات لك، ولن يمكن دفع طلباته المفتوحة. سيحتفظ بما شاركته معه بالفعل. لتوصيله مرة أخرى، سجّل الدخول من الخدمة.</string>
+    <string name="authorized_apps__disconnect_title">قطع اتصال التطبيق</string>
+    <string name="authorized_apps__disconnect_wallet">لن يتمكن هذا التطبيق بعد الآن من الدفع أو طلب المدفوعات باستخدام هذا الـ pubky.</string>
+    <string name="authorized_apps__disconnected">تم قطع الاتصال</string>
+    <string name="authorized_apps__empty">لا توجد تطبيقات متصلة بهذا الـ pubky بعد.</string>
+    <string name="authorized_apps__expired">منتهي الصلاحية</string>
+    <string name="authorized_apps__expires">تنتهي الصلاحية</string>
+    <string name="authorized_apps__load_error_title">تعذّر تحميل التطبيقات</string>
+    <string name="authorized_apps__other_signer">يدير تطبيق أو جهاز آخر هذا الـ pubky. تطبيقاته مدرجة هناك.</string>
+    <string name="authorized_apps__permissions">الأذونات</string>
+    <string name="authorized_apps__permissions_unavailable">الأذونات غير متاحة</string>
+    <string name="authorized_apps__this_device">هذا الجهاز</string>
+    <string name="authorized_apps__title">التطبيقات المصرح لها</string>
+    <string name="authorized_apps__try_again">يرجى المحاولة مرة أخرى.</string>
+    <string name="authorized_apps__unnamed">التطبيق %1$s</string>
+    <string name="authorized_apps__wallet_permissions">طلب المدفوعات والدفع من محفظته الخاصة وإدارة جهات اتصالك.</string>
     <string name="btcpay__missing_mnemonic">تعذر على Bitkit قراءة عبارة الاسترداد.</string>
     <string name="cards__backupSeedPhrase__description">احفظ عملات Bitcoin الخاصة بك</string>
     <string name="cards__backupSeedPhrase__title">نسخ احتياطي</string>

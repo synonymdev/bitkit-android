@@ -20,6 +20,11 @@
 - `signin-unreadable-app-request.xml` checks a `pubkyauth://signin_grant` link that carries an app's request to
   join the identity, or a part of one, which Bitkit can't read: it is an invalid request, never an ordinary sign-in.
 
+## Authorized Apps
+
+- `authorized-apps.xml` checks the list of the apps connected to this pubky, their details, and that a disconnected
+  Paykit Server can't request payments anymore. It needs a server that was approved from this phone.
+
 ## Grant signup
 
 - `grant-signup.xml` checks consent, cancellation, homeserver registration, and profile setup for a fresh identity.
