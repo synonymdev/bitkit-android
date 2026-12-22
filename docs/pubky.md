@@ -62,7 +62,7 @@ A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the s
 
 A shop joins a pubky linked from Pubky Ring the same way. Everything signed as the identity uses the key the wallet opened with, Bitkit's own or the one Ring shares, which is read at each use and never stored. Without it nothing is approved or sent. When Ring manages the pubky, Bitkit approves nothing and the sheet says to approve the request there.
 
-`ConnectShopUseCase` connects the shop. `PaykitAppsRepo.open()` opens the Paykit wallet, checks with Paykit that the link can be approved here and republishes the homeserver record. A link whose relay isn't public HTTPS on port 443 is refused there and shown as an invalid link. If the link asks for [receiving details](pubky-auth-companion-claims.md), Bitkit sends them next. `PaykitAppsRepo.approve()` then lets Paykit approve the link. One tap on Authorize is one approval on a review of its own, never repeated by Bitkit: when it could not be saved, a resume tells whether Paykit kept it and how it ended, and with nothing kept the sheet offers Authorize again. Opening the link of a running or pending approval again shows that approval. `PaykitGrantApprover` makes the homeserver grant for Paykit. It reports `NotSent` only when nothing can have reached the homeserver, because Paykit repeats a grant only then, and gives a grant up after 30 seconds as unknown. The approval ends in one of four ways:
+`ConnectShopUseCase` connects the shop. `PaykitAppsRepo.open()` opens the Paykit wallet, checks with Paykit that the link can be approved here and republishes the homeserver record. A link whose relay isn't public HTTPS on port 443 is refused there and shown as an invalid link. A shop whose payment request label another connected app uses is refused too, because nothing would tell the requests of the two apart. What the shop calls itself is kept in `PubkyStore` for Authorized Apps. If the link asks for [receiving details](pubky-auth-companion-claims.md), Bitkit sends them next. `PaykitAppsRepo.approve()` then lets Paykit approve the link. One tap on Authorize is one approval on a review of its own, never repeated by Bitkit: when it could not be saved, a resume tells whether Paykit kept it and how it ended, and with nothing kept the sheet offers Authorize again. Opening the link of a running or pending approval again shows that approval. `PaykitGrantApprover` makes the homeserver grant for Paykit. It reports `NotSent` only when nothing can have reached the homeserver, because Paykit repeats a grant only then, and gives a grant up after 30 seconds as unknown. The approval ends in one of four ways:
 
 | Outcome | Meaning | Shown |
 | --- | --- | --- |
@@ -71,7 +71,17 @@ A shop joins a pubky linked from Pubky Ring the same way. Everything signed as t
 | `UNCONFIRMED` | The grant may have been made | A toast asks to check the service |
 | `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
 
-`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. No screen waits for it.
+`PaykitWalletStarter` calls `PaykitAppsRepo.resume()` once the wallet is open. It finishes the approvals and the disconnects that were cut short. When the app returns to the front it does so at most once an hour, unless one is still open or the last attempt failed. No screen waits for it.
+
+### Authorized Apps
+
+`AuthorizedAppsScreen` opens from the profile and lists the identity's apps, this phone's own first. The profile offers it while payments are on and Bitkit has the identity's key or can read the one Pubky Ring shares (`PaykitAppsRepo.canListApps()`), also before the Paykit wallet was set up on this phone. Where another app or device signs for the pubky, the screen says so instead of listing anything.
+
+- An app's name is what its sign-in link called itself when it was approved on this phone. An app approved elsewhere is shown by its App ID.
+- An app with exactly a shop's rights is a service, and one that may pay, request payments and manage contacts is another wallet. For anything else the permissions are shown as unavailable.
+- A list that can't be loaded is a failure with a retry, never an empty list.
+
+`PaykitAppsRepo.disconnect()` revokes the app in Paykit and then ends every homeserver grant that names its app record. It fails only while the app is still connected. If Paykit kept the revocation but couldn't publish it, or the grants couldn't be ended, the app stays listed as disconnected and `resume()` finishes it. `PubkyStore` keeps which disconnects are finished, because Paykit lists a removed app for good. An expired app is never disconnected by itself: it can be renewed under its App ID and needs its grants for that.
 
 ## Repository Layer (`PubkyRepo`)
 
