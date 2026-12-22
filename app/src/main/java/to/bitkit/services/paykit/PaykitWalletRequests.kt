@@ -593,28 +593,29 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Paykit doesn't know the outcome, or paid and couldn't write its record, which the last three can mean. Once the
-    // method has begun to pay, an error that refuses nothing, as when the wallet closes, may hide a payment too. Either
-    // way the payment may have gone out, so it is pending, never "nothing was sent".
-    private fun mayHaveGoneOut(error: WalletException, hasBegun: Boolean) = when (error) {
-        is WalletException.OutcomeUnknown, is WalletException.Recovery, is WalletException.Storage,
-        is WalletException.RestoreQuestionOpen,
-        -> true
-
+    // Paykit answers a payment that may have gone out with its outcome, also when the wallet stopped meanwhile, so an
+    // error that says what failed paid nothing. One that doesn't, or once the method has begun to pay any other that
+    // refuses nothing, as when the wallet closes, may hide a payment: it is pending, never "nothing was sent".
+    private fun mayHavePaid(error: WalletException, hasBegun: Boolean) = when (error) {
+        is WalletException.OutcomeUnknown, is WalletException.Storage, is WalletException.RestoreQuestionOpen -> true
         else -> hasBegun && failure(error) == null
     }
+
+    // A request also when the wallet stopped before it could write that it went out.
+    private fun mayHaveSent(error: WalletException) =
+        error is WalletException.Recovery || mayHavePaid(error, hasBegun = false)
 
     // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
     private suspend fun unlessUnknown(hasBegun: () -> Boolean, pay: suspend () -> PaymentResult): PaymentResult? =
         runSuspendCatching { pay() }.getOrElse { error ->
-            if (error is WalletException && !mayHaveGoneOut(error, hasBegun())) throw error
+            if (error is WalletException && !mayHavePaid(error, hasBegun())) throw error
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             notifyChanged()
             null
         }
 
     private fun refusedResult(error: WalletException, hasBegun: Boolean): PaykitPayResult {
-        if (mayHaveGoneOut(error, hasBegun)) {
+        if (mayHavePaid(error, hasBegun)) {
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             return PaykitPayResult.Pending
         }
@@ -783,7 +784,7 @@ class PaykitWalletRequests internal constructor(
         wallet: NativeWallet,
     ): PaykitSentRequest {
         if (error is WalletException.Closed) throw error
-        val isRefused = error is WalletException && !mayHaveGoneOut(error, hasBegun = false)
+        val isRefused = error is WalletException && !mayHaveSent(error)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
             val records = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {

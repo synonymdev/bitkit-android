@@ -14555,6 +14555,56 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     @Test
+    fun `a request paid while the wallet stopped shows as paid or pending, never as an error`() = test {
+        val bolt11 = "lnbcrt1stoppedwallet"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        val pending = PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt"))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(pending, attempt))
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertIs<SendEffect.NavigateToPending>(expectMostRecentItem())
+        }
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        val paid = PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported("attempt"))
+        whenever { payReviewedRequest() }.thenReturn(PaykitPayment(paid, attempt))
+        confirmCurrentPayment()
+
+        assertEquals("010203", sut.successSendUiState.value.paymentHashOrTxId)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request Paykit refuses to pay says why and stays unpaid`() = test {
+        val bolt11 = "lnbcrt1refusedpayment"
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val toasts = mapOf(
+            // By this phone's clock too, before Paykit records anything.
+            "deadline_passed" to "PaymentRequestExpiredToast",
+            "message_too_large" to "PaymentRequestRefusedToast",
+            "endpoint_reused" to "PaymentRequestRefusedToast",
+        )
+        for ((code, testTag) in toasts) {
+            clearInvocations(toastManager)
+            openRequest(incomingRequest(), lightningDestination(bolt11))
+            whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.Refused(code), null))
+
+            confirmCurrentPayment()
+
+            verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag, code) })
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `a request whose payment failed opens the error with a retry`() = test {
         val bolt11 = "lnbcrt1failedrequest"
         stubLightningScan(bolt11, 2_000u)
