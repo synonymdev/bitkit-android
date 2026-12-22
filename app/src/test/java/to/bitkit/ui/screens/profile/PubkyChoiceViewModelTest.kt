@@ -154,7 +154,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
             RingRow("failed", RING_PUBKY, failure, rowName = "3rsd...w5xg", handoff = null),
             RingRow("another key", OTHER_RING_PUBKY, Result.success(satoshi), rowName = "1rsd...w5xy", handoff = null),
         ).forEachCase({ it.name }) { case ->
-            reset(pubkyRepo)
+            reset(pubkyRepo, ringSignInRepo)
             setUp()
             whenever(pubkyRepo.ringIdentities()).thenReturn(Result.success(persistentListOf(case.pubky)))
             whenever(pubkyRepo.fetchDisplayProfile(case.pubky)).thenReturn(case.lookup)
