@@ -13797,6 +13797,54 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a link opened while a request is prepared keeps its own payment`() = test {
+        val bolt11 = "lnbcrt1slowrequest"
+
+        assertLinkOutlivesPreparation(bolt11) {
+            sut.openPaymentRequest(incomingRequest(), persistentListOf(), listOf(lightningDestination(bolt11)))
+        }
+
+        assertNull(assertIs<Sheet.Send>(sut.currentSheet.value).request)
+    }
+
+    @Test
+    fun `a link opened while a contact's payment is prepared keeps its own payment`() = test {
+        val bolt11 = "lnbcrt1slowcontact"
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11)) })
+
+        assertLinkOutlivesPreparation(bolt11) { sut.openContactPayment(testPublicKey) }
+
+        assertNull(sut.openingContact.value)
+    }
+
+    private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: () -> Unit) {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        val decoded = CompletableDeferred<Unit>()
+        whenever { coreService.decode(bolt11) }.doSuspendableAnswer {
+            decoded.await()
+            Scanner.Lightning(lightningInvoice(bolt11, 2_000u))
+        }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        prepare()
+        advanceUntilIdle()
+        verifyBlocking(coreService) { decode(bolt11) }
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+        advanceUntilIdle()
+        decoded.complete(Unit)
+        advanceUntilIdle()
+
+        val state = sut.sendUiState.value
+        assertEquals(
+            listOf(REGTEST_ADDRESS, 10_000uL, SendMethod.ONCHAIN, null),
+            listOf(state.address, state.amount, state.payMethod, state.decodedInvoice?.bolt11),
+        )
+        assertNull(state.paykitRoute)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+    }
+
+    @Test
     fun `a request that ends while its review is open closes it with the reason`() = test {
         val bolt11 = "lnbcrt1endedrequest"
         val request = incomingRequest()

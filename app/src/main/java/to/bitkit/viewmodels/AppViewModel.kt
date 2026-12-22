@@ -6936,6 +6936,7 @@ class AppViewModel @Inject constructor(
         val rates = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
         if (!canPrepareSend(walletGeneration)) return false
+        if (payment == null) dropPaymentPreparation()
         sendStateGeneration++
         sendSession++
         refreshSendSwipeRunning()
@@ -6970,6 +6971,12 @@ class AppViewModel @Inject constructor(
     fun contactProfile(publicKey: String): PubkyProfile =
         pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?: PubkyProfile.placeholder(publicKey)
+
+    /** Another payment takes Send over, so a request or contact still being prepared must not write over it. */
+    private fun dropPaymentPreparation() {
+        paymentRequestJob?.cancel()
+        _currentSheet.update { if (it is Sheet.Send) it.copy(request = null, isPreparing = false) else it }
+    }
 
     private suspend fun requireCurrentPaymentPreparation(walletGeneration: Long?) {
         currentCoroutineContext().ensureActive()
