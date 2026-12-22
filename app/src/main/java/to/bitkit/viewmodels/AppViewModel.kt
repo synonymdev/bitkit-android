@@ -2826,7 +2826,7 @@ class AppViewModel @Inject constructor(
         if (takesUsdtOnly && !isUsdtEnabled.value) {
             requestUsdtEnable(onCancel = { if (currentSheet.value === sheet) hideSheet() }) {
                 if (activeContactPayment === payment && canPrepareSend(walletGeneration)) {
-                    reviewPaymentRequest(sheet, walletGeneration)
+                    prepareReview { reviewPaymentRequest(sheet, walletGeneration) }
                 }
             }
             return
@@ -3185,7 +3185,7 @@ class AppViewModel @Inject constructor(
         when {
             previewed == null -> if (session == sendSession) offerReviewAgain()
             previewed.hasSameEndpoints(payment) -> return previewed
-            else -> reviewChangedContactPayment()
+            else -> prepareReview { reviewChangedContactPayment() }
         }
         return null
     }
@@ -3451,7 +3451,7 @@ class AppViewModel @Inject constructor(
         isContactPaymentUnderWay = false
         if (refusal == PaykitRefusal.CHANGED) {
             // The review itself shows where the payment goes now.
-            if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment()
+            prepareReview { if (readContactPaymentAgain(payment, session)) reviewChangedContactPayment() }
             return
         }
         toastPaykitRefusal(refusal, isRequest = payment.request != null)
@@ -6971,6 +6971,14 @@ class AppViewModel @Inject constructor(
     fun contactProfile(publicKey: String): PubkyProfile =
         pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
             ?: PubkyProfile.placeholder(publicKey)
+
+    /** Runs [prepare] to its end as the one preparation there is, so another payment taking Send over ends it. */
+    private suspend fun prepareReview(prepare: suspend () -> Unit) {
+        paymentRequestJob?.cancel()
+        val job = viewModelScope.launch { prepare() }
+        paymentRequestJob = job
+        job.join()
+    }
 
     /** Another payment takes Send over, so a request or contact still being prepared must not write over it. */
     private fun dropPaymentPreparation() {
