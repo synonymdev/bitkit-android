@@ -17,7 +17,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -76,10 +75,6 @@ fun NewTransactionSheet(
 ) {
     val details by appViewModel.transactionSheet.collectAsStateWithLifecycle()
     val receiptStatuses by activityListViewModel.receiptStatuses.collectAsStateWithLifecycle()
-    // An on-chain payment's address is read again with each receipt, as its activity may come after the sheet.
-    val receiptPayment by produceState<String?>(initialValue = null, details, receiptStatuses) {
-        value = activityListViewModel.receiptPayment(details)
-    }
 
     CompositionLocalProvider(LocalBottomSheetOverlayState provides bottomSheetOverlayState) {
         BottomSheet(
@@ -94,7 +89,7 @@ fun NewTransactionSheet(
                 onDetailClick = {
                     appViewModel.onClickActivityDetail()
                 },
-                receiptStatus = receiptPayment?.let(receiptStatuses::get),
+                receiptStatus = activityListViewModel.receiptPayment(details)?.let(receiptStatuses::get),
                 modifier = modifier
                     .sheetHeight(isModal = true)
                     .then(

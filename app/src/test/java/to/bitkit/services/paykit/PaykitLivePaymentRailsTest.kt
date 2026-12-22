@@ -324,11 +324,24 @@ class PaykitLivePaymentRailsTest {
             )
             val sut = rails(repo, service = service)
 
-            assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 600uL))
-            assertEquals(9_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+            assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 600uL)?.confirmedAtMs)
+            assertEquals(9_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
             assertNull(sut.receivedOnchain(SCRIPT, 1_001uL))
             assertNull(sut.receivedOnchain("0014ee", 1uL))
         }
+
+    @Test
+    fun `a request's payment is the one that reached the amount, not a later one to the same address`() = runTest {
+        val repo = mock<LightningRepo>()
+        val first = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+        val second = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(second, first))
+        val paid = listOf(output(SCRIPT, 1_000L))
+        val sut = rails(repo, service = transactions(TXID to paid, REPLACEMENT to paid))
+
+        assertEquals(listOf(TXID), sut.receivedOnchain(SCRIPT, 1_000uL)?.txids)
+        assertEquals(listOf(TXID, REPLACEMENT), sut.receivedOnchain(SCRIPT, 1_001uL)?.txids)
+    }
 
     @Test
     fun `an address was paid when the node, spark or the activity shows a payment to it`() = runTest {
@@ -419,7 +432,7 @@ class PaykitLivePaymentRailsTest {
         )
         val sut = rails(repo, service = service)
 
-        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
         // The address's balance is 0 by now, so it is never what the check asks for.
         verifyBlocking(repo, never()) { getAddressBalance(any()) }
     }
@@ -433,7 +446,7 @@ class PaykitLivePaymentRailsTest {
         val outputs = listOf(output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, 2L))
         val sut = rails(repo, service = transactions(TXID to outputs))
 
-        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
     }
 
     @Test
@@ -477,7 +490,7 @@ class PaykitLivePaymentRailsTest {
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(read, unread))
         val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 400L))))
 
-        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 400uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 400uL)?.confirmedAtMs)
         assertFailsWith<PaykitRailUnavailable> { sut.receivedOnchain(SCRIPT, 401uL) }
     }
 

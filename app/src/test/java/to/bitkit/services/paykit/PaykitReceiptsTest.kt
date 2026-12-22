@@ -38,10 +38,10 @@ class PaykitReceiptsTest {
 
     @Test
     fun `a receipt reads sending until the payer's inbox took it, and is known again after a restart`() = runTest {
-        sut.add("msg", listOf("HASH", "BCRT1Q"))
+        sut.add("msg", listOf("HASH", "TXID"))
         sut.add("msg", listOf("other"))
         assertEquals(
-            mapOf("hash" to PaykitReceiptStatus.SENDING, "bcrt1q" to PaykitReceiptStatus.SENDING),
+            mapOf("hash" to PaykitReceiptStatus.SENDING, "txid" to PaykitReceiptStatus.SENDING),
             sut.statuses.first(),
         )
 
@@ -49,7 +49,7 @@ class PaykitReceiptsTest {
         sut.refresh(wallet)
 
         assertEquals(PaykitReceiptStatus.SENT, sut.status("hash"))
-        assertEquals(PaykitReceiptStatus.SENT, createSut().status("bcrt1q"))
+        assertEquals(PaykitReceiptStatus.SENT, createSut().status("txid"))
     }
 
     @Test
@@ -85,18 +85,18 @@ class PaykitReceiptsTest {
 
     @Test
     fun `a backup holds the payments whose receipt was sent, and a restore only adds`() = runTest {
-        sut.add("sent", listOf("hash", "BCRT1Q"))
+        sut.add("sent", listOf("hash", "TXID"))
         whenever(wallet.messageDelivery("sent")).thenReturn(MessageDelivery.Accepted(1uL))
         sut.refresh(wallet)
         sut.add("sending", listOf("newer"))
-        assertEquals(listOf("bcrt1q", "hash"), sut.backup())
+        assertEquals(listOf("hash", "txid"), sut.backup())
 
         sut.restore(listOf("NEWER", "Restored", "hash"))
         sut.restore(emptyList())
 
         assertEquals(PaykitReceiptStatus.SENDING, sut.status("newer"))
         assertEquals(PaykitReceiptStatus.SENT, sut.status("restored"))
-        assertEquals(listOf("bcrt1q", "hash", "restored"), createSut().backup())
+        assertEquals(listOf("hash", "restored", "txid"), createSut().backup())
     }
 
     @Test
