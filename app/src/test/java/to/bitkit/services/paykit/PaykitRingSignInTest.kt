@@ -623,7 +623,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
             authSecret: ByteArray,
         ): SelfEnrollmentApproval = error("Bitkit signed for a Ring identity")
 
-        override suspend fun restoreOwnSigner(identitySecret: ByteArray) = error("Bitkit took over a Ring identity")
+        override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray =
+            error("Bitkit took over a Ring identity")
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {
             acceptError?.let { throw it }
