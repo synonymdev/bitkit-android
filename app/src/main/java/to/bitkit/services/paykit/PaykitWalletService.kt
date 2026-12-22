@@ -257,6 +257,9 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var resumedWallet: NativeWallet? = null
 
+    // Doubles while the records stay unlisted, up to the usual retry delay.
+    private var listingDelay = LISTING_DELAY
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -366,6 +369,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        listingDelay = LISTING_DELAY
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         _openToken.update { open }
@@ -626,9 +630,11 @@ class PaykitWalletService @Inject constructor(
         }
         if (report.more) return false
         if (!isListed) {
-            delay(LISTING_DELAY)
+            delay(listingDelay)
+            listingDelay = minOf(listingDelay * 2, RETRY_DELAY)
             return false
         }
+        listingDelay = LISTING_DELAY
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
             FeedWake.READ_LATER, FeedWake.OTHER -> true

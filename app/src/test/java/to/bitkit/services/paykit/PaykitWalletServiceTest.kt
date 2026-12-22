@@ -468,6 +468,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `records that stay unlisted are asked for less and less often, and anew once listed`() = test {
+        val wallet = mock<NativeWallet>()
+        val readAt = mutableListOf<Long>()
+        var isListed = false
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        stubReads(wallet) {
+            if (readAt.size == 11) awaitCancellation()
+            readAt += testScheduler.currentTime / 1_000
+            report(recordsUnlisted = if (isListed) null else "retry").also { isListed = false }
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(100.seconds)
+        assertEquals(listOf<Long>(0, 1, 3, 7, 15, 31, 61, 91), readAt)
+
+        isListed = true
+        advanceTimeBy(24.seconds)
+        assertEquals(listOf<Long>(121, 121, 122), readAt.drop(8))
+    }
+
+    @Test
     fun `a payment resume that failed is tried again at the next read`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report(), report())))
@@ -769,8 +790,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     /** The feed takes one of [reports] at each read, then waits. */
-    private suspend fun stubReads(wallet: NativeWallet, reports: ArrayDeque<WalletReceiveReport>) {
-        whenever(wallet.receive()).doSuspendableAnswer { reports.removeFirstOrNull() ?: awaitCancellation() }
+    private suspend fun stubReads(wallet: NativeWallet, reports: ArrayDeque<WalletReceiveReport>) =
+        stubReads(wallet) { reports.removeFirstOrNull() ?: awaitCancellation() }
+
+    private suspend fun stubReads(wallet: NativeWallet, read: suspend () -> WalletReceiveReport) {
+        whenever(wallet.receive()).doSuspendableAnswer { read() }
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
