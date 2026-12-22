@@ -335,6 +335,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity adopted from Ring before the update is never signed for`() = test {
+        // As Bitkit has saved one since 2.6.0: the Ring source and a session, and no key of its own.
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
+        sut.allowSignerRestore()
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+        verifyBlocking(pubkyService, never()) { publicKeyFromSecret(any()) }
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()) }
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `the signer is restored once for each time the user opens the app`() = test {
         // A process started in the background, as by a push.
         assertFalse(sut.mayRestoreSigner { true })
