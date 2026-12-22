@@ -381,4 +381,24 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         assertTrue(sut.uiState.value.hasLoaded)
         assertEquals(1, sut.uiState.value.sent.size)
     }
+
+    @Test
+    fun `the list shows it is loading until its first load ends, also when the wallet can't open`() = test {
+        val opening = CompletableDeferred<Unit>()
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            opening.await()
+            throw PaykitWalletClosedError()
+        }
+
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        opening.complete(Unit)
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.items.isEmpty())
+    }
 }

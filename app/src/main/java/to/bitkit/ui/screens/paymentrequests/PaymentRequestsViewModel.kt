@@ -178,6 +178,9 @@ data class PaymentRequestsUiState(
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
+    /** Whether the list shows only its loading state. */
+    val isLoadingScreen: Boolean get() = !isIdentityChecked || !hasLoaded && items.isEmpty()
+
     val items: ImmutableList<PaymentRequestItem>
         get() = (
             incoming.map {

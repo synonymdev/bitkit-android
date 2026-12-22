@@ -234,13 +234,13 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                !uiState.isIdentityChecked -> LoadingState(
+                uiState.isLoadingScreen -> LoadingState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding)
                 )
 
-                uiState.hasLoaded && items.isEmpty() -> EmptyState(
+                items.isEmpty() -> EmptyState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
