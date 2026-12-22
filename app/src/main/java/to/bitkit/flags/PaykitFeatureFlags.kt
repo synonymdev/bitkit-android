@@ -14,8 +14,8 @@ object PaykitFeatureFlags {
     const val arePaymentsAvailable = false
 
     /**
-     * Paying a contact without a request (Send's contact picker, a contact's Pay action) waits for a Paykit release
-     * whose bindings carry it; rc1 has none.
+     * Paying a contact without a request (Send's contact picker, a contact's Pay action), which stays off until its
+     * review was tried on devices.
      */
     const val canPayWithoutRequest = false
 

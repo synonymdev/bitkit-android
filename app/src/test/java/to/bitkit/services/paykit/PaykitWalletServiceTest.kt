@@ -55,6 +55,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -63,6 +64,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -1114,6 +1116,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = ioDispatcher,
     )
 }

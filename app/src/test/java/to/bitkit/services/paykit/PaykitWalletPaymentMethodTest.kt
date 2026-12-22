@@ -114,7 +114,7 @@ class PaykitWalletPaymentMethodTest {
         sats: ULong = 1_000uL,
         attemptId: String = "attempt",
         reference: String = "",
-    ) = MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference)
+    ) = MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference, userStarted = true)
 
     private fun candidate(id: UInt, identifier: String) =
         EndpointCandidate(id, identifier, if (identifier == onchain) ADDRESS else "payload")
@@ -1285,6 +1285,7 @@ class PaykitWalletPaymentMethodTest {
             PaykitUsdtProfile.amount(1_000_000uL),
             "attempt",
             "",
+            userStarted = true,
         )
 
         assertIs<MethodOutcome.Pending>(sut.pay(payment))
@@ -1308,6 +1309,7 @@ class PaykitWalletPaymentMethodTest {
             PaykitUsdtProfile.amount(1_000_000uL),
             "attempt",
             "",
+            userStarted = true,
         )
         var lookup: MethodOutcome? = null
         var isRailAsked = false
@@ -1342,6 +1344,7 @@ class PaykitWalletPaymentMethodTest {
             PaykitUsdtProfile.amount(1_000_000uL),
             "attempt",
             "",
+            userStarted = true,
         )
         usdt.transfer = null
         var hasPaid = false
@@ -1371,6 +1374,7 @@ class PaykitWalletPaymentMethodTest {
             PaykitUsdtProfile.amount(1_000_000uL),
             "attempt",
             "",
+            userStarted = true,
         )
         assertIs<MethodOutcome.Pending>(sut.pay(payment))
 
@@ -1391,6 +1395,7 @@ class PaykitWalletPaymentMethodTest {
             PaykitUsdtProfile.amount(1_000_000uL),
             "attempt",
             "",
+            userStarted = true,
         )
         rails.plan = usdtPlan(feeCap = 99uL)
         val costly = FakeUsdt()
@@ -1530,6 +1535,7 @@ class PaykitWalletPaymentMethodTest {
         PaykitUsdtProfile.amount(1_000_000uL),
         attemptId,
         "",
+        userStarted = true,
     )
 
     private fun usdtPlan(feeCap: ULong) = PaykitPaymentPlan(

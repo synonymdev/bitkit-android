@@ -3,7 +3,6 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
-import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
@@ -166,14 +165,6 @@ object PaykitStopReason {
 
     fun of(text: String?): String? = text?.trim()?.take(MAX_LENGTH)?.takeIf { it.isNotEmpty() }
 }
-
-/** Paykit tells why the payee canceled a request in a later release; until then nothing. */
-@Suppress("UnusedReceiverParameter")
-internal val OneTimeRequest.stopReason: String? get() = null
-
-/** Paykit tells why the payer rejected or canceled a request in the same release. */
-@Suppress("UnusedReceiverParameter")
-internal val PayeeRequest.stopReason: String? get() = null
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable

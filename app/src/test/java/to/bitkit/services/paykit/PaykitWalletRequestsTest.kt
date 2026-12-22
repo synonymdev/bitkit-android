@@ -630,6 +630,7 @@ class PaykitWalletRequestsTest {
         paymentChecks = Lazy { mock() },
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
+        walletBackup = mock(),
         ioDispatcher = ioDispatcher,
     )
 
@@ -1644,12 +1645,25 @@ class PaykitWalletRequestsTest {
         record = RECORD,
         payer = PAYER_BYTES,
         requestHash = HASH,
+        paymentReference = null,
+        destination = null,
         amount = PaykitBitcoin.amount(1uL),
         label = label,
         attemptId = attemptId,
         status = status,
+        stopReason = null,
         divergent = false,
         recurring = false,
+        recurrence = null,
+        perPeriodEndpoints = false,
+        createdAtMs = null,
+        acceptanceCreatedAtMs = null,
+        proposalExpiresAtMs = null,
+        paymentDeadlineMs = null,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
         periods = emptyList(),
     )
 }

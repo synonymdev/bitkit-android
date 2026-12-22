@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
@@ -78,6 +79,7 @@ class PaykitWalletService @Inject constructor(
     private val paymentChecks: Lazy<PaykitPaymentChecks>,
     private val usdtContacts: Lazy<PaykitUsdtContacts>,
     private val receipts: Lazy<PaykitReceipts>,
+    private val walletBackup: PaykitWalletBackupStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -165,10 +167,9 @@ class PaykitWalletService @Inject constructor(
             WalletNoticeKind.SETTLEMENT_CREDITED_TWICE -> "settlement_credited_twice"
             WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE -> "settlement_credited_elsewhere"
             WalletNoticeKind.DROPPED_MESSAGES_LOST -> "dropped_messages_lost"
-            WalletNoticeKind.BLOCK_FLOOR_HELD -> "block_floor_held"
             WalletNoticeKind.FLOOR_RAISE_WAITING -> "floor_raise_waiting"
-            WalletNoticeKind.AUTOMATIC_PAYMENTS_HELD -> "automatic_payments_held"
             WalletNoticeKind.STOP_NOT_RECORDED -> "stop_not_recorded"
+            WalletNoticeKind.REQUESTS_NOT_RECORDED -> "requests_not_recorded"
             WalletNoticeKind.PUBLIC_ENDPOINT_CHANGE_NOT_PUBLISHED -> "public_endpoint_change_not_published"
             WalletNoticeKind.OTHER -> "other"
         }
@@ -212,7 +213,7 @@ class PaykitWalletService @Inject constructor(
         fun describe(error: Throwable): String = when (error) {
             is WalletException -> when (error) {
                 is WalletException.InvalidInput -> "invalid_input field=${error.field}"
-                is WalletException.SourceDeviceUnaccountedFor -> "source_device_unaccounted_for"
+                is WalletException.NotSigner -> "not_signer"
                 is WalletException.NotJoined -> "not_joined"
                 is WalletException.RestoreQuestionOpen -> "restore_question_open"
                 is WalletException.EnrollmentUnavailable -> "enrollment_unavailable"
@@ -689,6 +690,7 @@ class PaykitWalletService @Inject constructor(
             val flow = PaykitEnrollmentFlow(
                 steps = PaykitSdkEnrollmentSteps(WalletEnrollment(store), host),
                 stateStore = stateStore,
+                walletBackup = walletBackup,
                 clientId = PubkyService.clientId,
             )
             return flow.enroll(identity, identitySecret, dispatchOrigin) { mayRestoreSigner(isCurrent) }
