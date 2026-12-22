@@ -28,7 +28,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import to.bitkit.di.json
-import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.AppError
 import java.io.IOException
 import java.io.InputStream
@@ -66,8 +65,6 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
     constructor(@ApplicationContext context: Context) : this(context.profileRemovalDataStore)
 
     private val observationRevision = MutableStateFlow(0L)
-    private val receiptSnapshotMutex = Mutex()
-    internal val generation: Long get() = observationRevision.value
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val observedState: Flow<ProfileRemovalState?> = observationRevision.flatMapLatest {
@@ -77,12 +74,6 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
                 delay((250L shl attempt.coerceAtMost(8).toInt()).coerceAtMost(60_000).milliseconds)
                 true
             }
-    }
-
-    internal val pending: Flow<Boolean> = observedState.map { it == null || it.attemptId != null }
-
-    internal val localDisconnectAvailable: Flow<Boolean> = observedState.map {
-        it?.attemptId != null && it.scope == ProfileRemovalScope.PROFILE
     }
 
     val walletResetRecovery: Flow<WalletResetRecovery> = observedState.map {
@@ -105,9 +96,6 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
 
     internal suspend fun pendingAttempt(): String? = store.data.first().attemptId
 
-    /** Reads the marker after any in-flight write lands, which a cancelled writer cannot wait for itself. */
-    internal suspend fun settledAttempt(): String? = store.updateData { it }.attemptId
-
     internal suspend fun pendingState(): ProfileRemovalState = store.data.first()
 
     internal suspend fun requireWalletAvailable() {
@@ -121,20 +109,8 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
         if (pendingAttempt() != null) throw ProfileRemovalPending()
     }
 
-    internal suspend fun requireAccess() {
-        val state = store.data.first()
-        val pending = state.attemptId ?: return
-        val access = currentCoroutineContext()[Access]
-        if (access?.store !== this || access.attemptId != pending || !access.active.get() ||
-            state.scope != access.scope
-        ) {
-            throw ProfileRemovalPending()
-        }
-        access.job.ensureActive()
-    }
-
     /** Only for local completion after acknowledged credential teardown, while outer removal ownership is retained. */
-    internal suspend fun requireCompletionAccess() {
+    private suspend fun requireCompletionAccess() {
         val state = store.data.first()
         val pending = state.attemptId ?: return
         val access = currentCoroutineContext()[Access]
@@ -200,32 +176,7 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
         observationRevision.update { it + 1 }
     }
 
-    /** Copy local associations only; never hold this gate over SDK, Core or address derivation. */
-    internal suspend fun <T> withReceiptSnapshot(read: suspend () -> T): T = receiptSnapshotMutex.withLock {
-        val state = readReceiptState()
-        if (state.localCleanupStarted) throw ReceiptAssociationsUnavailable()
-        val snapshot = read()
-        check(readReceiptState() == state) { "Receipt source changed while being copied" }
-        snapshot
-    }
-
-    private suspend fun readReceiptState(): ProfileRemovalState {
-        val state = runSuspendCatching { store.data.first() }.getOrElse { throw ProfileRemovalPending(it) }
-        if (state.attemptId != null && state.scope != ProfileRemovalScope.PROFILE) throw ProfileRemovalPending()
-        return state
-    }
-
-    internal suspend fun requireReceiptAccountingAccess() { readReceiptState() }
-
-    /** A failed local clear remains unavailable after restart; admitted snapshots keep their own lifetime. */
-    internal suspend fun <T> withReceiptCleanup(clear: suspend () -> T): T = receiptSnapshotMutex.withLock {
-        armReceiptCleanup()
-        clear()
-    }
-
-    internal suspend fun beginLocalCleanup() = receiptSnapshotMutex.withLock { armReceiptCleanup() }
-
-    private suspend fun armReceiptCleanup() {
+    internal suspend fun beginLocalCleanup() {
         requireCompletionAccess()
         store.updateData { state ->
             check(state.attemptId != null) { "Durable cleanup admission is required" }
@@ -315,5 +266,3 @@ internal class ProfileRemovalPending(cause: Throwable? = null) : AppError(
     "Local recovery is pending. Open the profile for recovery options.",
     cause,
 )
-
-internal class ReceiptAssociationsUnavailable : AppError("Receipt associations are being cleared")

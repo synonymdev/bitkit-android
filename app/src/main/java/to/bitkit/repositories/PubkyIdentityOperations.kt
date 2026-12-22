@@ -21,9 +21,7 @@ internal class PubkyIdentityOperations(
 ) {
     private val lock = Any()
     private val active = mutableSetOf<Operation>()
-    private var removal: Operation? = null
     private var wiping = false
-    private var wipeOperation: Operation? = null
     private var restoreRefused = false
 
     /** A wipe cancels a retryable [cancelOnWipe] transition (a restore); its caller sees [PubkyIdentityBusy]. */
@@ -34,7 +32,7 @@ internal class PubkyIdentityOperations(
         }
         val operation = synchronized(lock) {
             if (wiping && cancelOnWipe) restoreRefused = true
-            if (wiping || removal != null) throw PubkyIdentityBusy
+            if (wiping) throw PubkyIdentityBusy
             Operation(this, cancelOnWipe).also(active::add)
         }
         return try {
@@ -48,38 +46,13 @@ internal class PubkyIdentityOperations(
         }
     }
 
-    suspend fun <T> remove(block: suspend () -> T): T {
-        val operation = synchronized(lock) {
-            if (wiping || active.isNotEmpty()) throw PubkyIdentityBusy
-            Operation(this).also {
-                removal = it
-                active.add(it)
-            }
-        }
-        return run(operation, block)
-    }
-
-    suspend fun requireRemoval() {
-        val operation = currentCoroutineContext()[Operation]
-        check(synchronized(lock) { operation != null && operation === removal && operation in active }) {
-            "Profile removal admission is required"
-        }
-    }
-
-    suspend fun requireWipe() {
-        val operation = currentCoroutineContext()[Operation]
-        check(synchronized(lock) { operation != null && operation === wipeOperation && operation in active }) {
-            "Wallet wipe admission is required"
-        }
-    }
-
     /** A wipe that fails after cancelling or refusing a restore calls [afterInterruptedRestore] to run it again. */
     suspend fun <T> wipe(block: suspend () -> T): T {
         check(currentCoroutineContext()[Operation]?.owner !== this) { "Pubky operation cannot start a wallet wipe" }
         val (draining, cancelled) = synchronized(lock) {
             if (wiping) throw PubkyIdentityBusy
             wiping = true
-            active.toList() to (active.filter { it.cancelOnWipe } + listOfNotNull(removal))
+            active.toList() to active.filter { it.cancelOnWipe }
         }
         // Revoke and drain before the SDK barrier; no monitor or session mutex is held while awaiting cleanup.
         cancelled.forEach { it.cancel() }
@@ -87,19 +60,13 @@ internal class PubkyIdentityOperations(
         try {
             beforeWipeDrain()
             awaitWipeDrain { draining.forEach { it.drained.await() } }
-            val operation = synchronized(lock) {
-                Operation(this).also {
-                    active.add(it)
-                    wipeOperation = it
-                }
-            }
+            val operation = synchronized(lock) { Operation(this).also(active::add) }
             return run(operation, block).also { wiped = true }
         } finally {
             afterWipe()
             val restoreInterrupted = synchronized(lock) {
                 wiping = false
-                wipeOperation = null
-                (restoreRefused || cancelled.any { it.cancelOnWipe }).also { restoreRefused = false }
+                (restoreRefused || cancelled.isNotEmpty()).also { restoreRefused = false }
             }
             if (!wiped && restoreInterrupted) afterInterruptedRestore()
         }
@@ -113,10 +80,7 @@ internal class PubkyIdentityOperations(
                 block()
             }
         } finally {
-            synchronized(lock) {
-                active.remove(operation)
-                if (removal === operation) removal = null
-            }
+            synchronized(lock) { active.remove(operation) }
             operation.drained.complete(Unit)
         }
     }
