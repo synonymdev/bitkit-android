@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.lightningdevkit.ldknode.OutPoint
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -22,6 +23,7 @@ import org.mockito.kotlin.spy
 import org.mockito.kotlin.whenever
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
+import to.bitkit.repositories.OnchainSendInput
 import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -41,6 +43,7 @@ class PaykitWalletPaymentMethodTest {
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
         private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
         private const val OTHER_ADDRESS = "bcrt1qzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3lgth6c"
+        private val OTHER_SCRIPT = "0014" + "11".repeat(20)
         private const val TAPROOT_ADDRESS = "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
         private const val USDT_ADDRESS = "0x00000000000000000000000000000000000000aa"
         private const val USDT_OWN = "0x00000000000000000000000000000000000000bb"
@@ -667,6 +670,104 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the coins, tags and send of everything the user chose are sent and kept in the attempt`() = runTest {
+        val coins = listOf(OutPoint(HASH, 1u))
+        rails.plan = savingsPlan().copy(coins = coins, sendMax = true, tags = listOf("lunch"))
+
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(onchain, ADDRESS)))
+
+        val saved = listOf(OnchainSendInput(HASH, 1u))
+        assertEquals(PaykitSavingsChoice(saved, sendMax = true, tags = listOf("lunch")), rails.onchainSavings)
+        val attempt = requireNotNull(journal().attempt("attempt"))
+        assertEquals(saved, attempt.coins)
+        assertTrue(attempt.sendMax)
+        assertEquals(listOf("lunch"), attempt.tags)
+    }
+
+    @Test
+    fun `picked coins and a send of everything pay only from savings`() = runTest {
+        val spending = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+        rails.plan = spending.copy(coins = listOf(OutPoint(HASH, 1u)))
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "coins")))
+
+        rails.plan = spending.copy(sendMax = true)
+        assertEquals(
+            MethodOutcome.Failed,
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "max")),
+        )
+
+        rails.plan = savingsPlan().copy(coins = emptyList())
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "none")))
+
+        assertEquals(0, rails.onchainSends)
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `a payment a hardware wallet signed is offered for the address and amount it pays, whatever savings hold`() {
+        rails.spendable = PaykitSpendable(lightning = 0uL, onchain = 0uL)
+        rails.plan = signedPlan(signedTransaction(SCRIPT to 1_000uL))
+        val candidates = listOf(
+            EndpointCandidate(0u, onchain, OTHER_ADDRESS),
+            EndpointCandidate(1u, onchain, ADDRESS),
+        )
+
+        assertEquals(listOf(1u), sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable)
+
+        rails.plan = signedPlan(signedTransaction(SCRIPT to 999uL))
+        assertTrue(sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable.isEmpty())
+    }
+
+    @Test
+    fun `a payment a hardware wallet signed is only broadcast, and kept in the attempt with its proof`() = runTest {
+        val signed = signedTransaction(OTHER_SCRIPT to 5_000uL, SCRIPT to 1_000uL)
+        rails.plan = signedPlan(signed)
+
+        val outcome = assertIs<MethodOutcome.Paid>(sut.pay(payment(onchain, ADDRESS)))
+
+        assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, signed.txid).json, outcome.proofJson)
+        assertEquals(listOf(signed), rails.signedSends)
+        assertEquals(0, rails.onchainSends)
+        assertEquals(signed, journal().attempt("attempt")?.signedTransaction)
+    }
+
+    @Test
+    fun `a signed transaction for another address, amount or id is not broadcast`() = runTest {
+        val others = listOf(
+            signedTransaction(OTHER_SCRIPT to 1_000uL),
+            signedTransaction(SCRIPT to 999uL),
+            signedTransaction(SCRIPT to 1_000uL, SCRIPT to 1uL),
+            signedTransaction(SCRIPT to 1_000uL).copy(txid = TXID),
+            signedTransaction(SCRIPT to 1_000uL).let { it.copy(bytes = it.bytes.dropLast(2)) },
+        )
+
+        others.forEachIndexed { index, signed ->
+            rails.plan = signedPlan(signed)
+            assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "attempt$index")))
+        }
+
+        assertTrue(rails.signedSends.isEmpty())
+    }
+
+    @Test
+    fun `an attempt is never broadcast with another signed transaction`() = runTest {
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        rails.signedError = PaykitRailInDoubt()
+        rails.plan = signedPlan(signed)
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+
+        rails.plan = signedPlan(signedTransaction(SCRIPT to 1_000uL, OTHER_SCRIPT to 1uL))
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+
+        assertEquals(listOf(signed), rails.signedSends)
+        assertEquals(signed, journal().attempt("attempt")?.signedTransaction)
+        // After a restart the answer needs nothing but the attempt and the rail.
+        rails.plan = null
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(signed.txid)
+        assertIs<MethodOutcome.Paid>(method().payment("attempt"))
+    }
+
+    @Test
     fun `usdt is offered only on the rail the user chose with the fee cap covered`() {
         val usdt = FakeUsdt(spendable = 1_100_000uL)
         val sut = method(usdt)
@@ -813,6 +914,35 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a usdt payment sends exactly the quote the user reviewed`() = runTest {
+        val usdt = FakeUsdt()
+        usdt.quotes["reviewed"] = usdt.quote(USDT_ADDRESS, 1_000_000uL).copy(id = "reviewed")
+        rails.plan = usdtPlan(feeCap = 100uL).copy(usdtQuoteId = "reviewed")
+
+        method(usdt).pay(usdtPayment("attempt"))
+
+        assertEquals(listOf("reviewed"), usdt.sent)
+        assertEquals("reviewed", journal().attempt("attempt")?.usdtQuoteId)
+    }
+
+    @Test
+    fun `a reviewed usdt quote that is unknown, expired or for another payment sends nothing`() = runTest {
+        val usdt = FakeUsdt()
+        val quote = usdt.quote(USDT_ADDRESS, 1_000_000uL)
+        usdt.quotes["expired"] = quote.copy(id = "expired", expiresAtSeconds = 1L)
+        usdt.quotes["amount"] = quote.copy(id = "amount", units = 999_999uL)
+        usdt.quotes["recipient"] = quote.copy(id = "recipient", recipient = USDT_OWN)
+        usdt.quotes["fee"] = quote.copy(id = "fee", maximumFee = 101uL)
+
+        listOf("unknown", "expired", "amount", "recipient", "fee").forEach {
+            rails.plan = usdtPlan(feeCap = 100uL).copy(usdtQuoteId = it)
+            assertEquals(MethodOutcome.Failed, method(usdt).pay(usdtPayment(it)), it)
+        }
+
+        assertTrue(usdt.sent.isEmpty())
+    }
+
+    @Test
     fun `a usdt proof is accepted only for this wallet's address and the full amount`() = runTest {
         val usdt = FakeUsdt()
         val sut = method(usdt)
@@ -825,6 +955,20 @@ class PaykitWalletPaymentMethodTest {
         assertNull(sut.verify(proof(1_000_000uL, payload = USDT_ADDRESS)))
     }
 
+    private fun savingsPlan() =
+        PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+
+    private fun signedPlan(signed: PaykitSignedTransaction) =
+        PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, signedTransaction = signed)
+
+    private fun usdtPayment(attemptId: String) = MethodPayment(
+        PaykitUsdtProfile.IDENTIFIER,
+        USDT_ADDRESS,
+        PaykitUsdtProfile.amount(1_000_000uL),
+        attemptId,
+        "",
+    )
+
     private fun usdtPlan(feeCap: ULong) = PaykitPaymentPlan(
         rail = PaykitMethodAttempt.Rail.USDT,
         usdtUnits = 1_000_000uL,
@@ -836,6 +980,7 @@ class PaykitWalletPaymentMethodTest {
         private val recipient: String = USDT_ADDRESS,
     ) : PaykitUsdtRail {
         val sent = mutableListOf<String>()
+        val quotes = mutableMapOf<String, PaykitUsdtQuote>()
         var transfer: PaykitUsdtTransfer? = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.PENDING, 0L)
         var onSend: suspend () -> Unit = {}
         var onTransfer: suspend () -> Unit = {}
@@ -845,6 +990,8 @@ class PaykitWalletPaymentMethodTest {
         override suspend fun ownAddress() = USDT_OWN
         override suspend fun quote(recipient: String, units: ULong) =
             PaykitUsdtQuote("quote", units, 100uL, this.recipient, isArbitrum = true, expiresAtSeconds = Long.MAX_VALUE)
+
+        override suspend fun quoted(quoteId: String) = quotes[quoteId]
 
         override suspend fun send(quoteId: String) {
             onSend()
@@ -876,6 +1023,9 @@ class PaykitWalletPaymentMethodTest {
         var onchainTxidBeforeError = true
         var onchainSpending: Pair<Boolean, ULong?>? = null
         var onchainNote: String? = null
+        var onchainSavings: PaykitSavingsChoice? = null
+        val signedSends = mutableListOf<PaykitSignedTransaction>()
+        var signedError: Throwable? = null
         val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
@@ -914,16 +1064,29 @@ class PaykitWalletPaymentMethodTest {
             maxFeeSats: ULong?,
             attemptId: String,
             note: String,
+            savings: PaykitSavingsChoice,
             onTxid: suspend (String) -> Unit,
         ): String {
             onOnchainSend()
             onchainSends++
             onchainSpending = viaSpending to maxFeeSats
             onchainNote = note
+            onchainSavings = savings
             if (onchainTxidBeforeError) onTxid(TXID)
             onchainError?.let { throw it }
             onchainSent = Triple(address, sats, satsPerVbyte)
             return TXID
+        }
+
+        override suspend fun sendSigned(
+            address: String,
+            sats: ULong,
+            transaction: PaykitSignedTransaction,
+            attemptId: String,
+        ): String {
+            signedSends += transaction
+            signedError?.let { throw it }
+            return transaction.txid
         }
 
         override suspend fun isOnchainSent(txid: String) = txid in sentTxids

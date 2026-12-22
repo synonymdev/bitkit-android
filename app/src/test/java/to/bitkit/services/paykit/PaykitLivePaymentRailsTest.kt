@@ -1,20 +1,25 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.AccountUtxo
+import com.synonym.bitkitcore.BroadcastException
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.any
@@ -25,23 +30,31 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
+import to.bitkit.services.OnchainService
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -63,6 +76,10 @@ class PaykitLivePaymentRailsTest {
         private const val ON_PREPARED = 20
         private val SAVINGS_SEND =
             PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, startedAtMs = 0L)
+
+        private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        private val SIGNED = signedTransaction(SCRIPT to 1_000uL, "0014" + "ff".repeat(20) to 5_000uL)
+        private val COIN = OnchainSendInput(HASH, 1u)
     }
 
     private fun lnurl(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
@@ -333,6 +350,119 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a savings send spends only the coins the user picked and carries its tags`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubSendOnChain(repo)
+        val savings = PaykitSavingsChoice(coins = listOf(COIN), tags = listOf("lunch"))
+
+        rails(repo, store = sendsStore())
+            .sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+
+        verifySendOnChain(repo, listOf(SpendableUtxo(OutPoint(HASH, 1u), 0uL)), isMaxAmount = false, listOf("lunch"))
+    }
+
+    @Test
+    fun `a send of everything sweeps the wallet only while every coin was picked`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubSendOnChain(repo)
+        val sut = rails(repo, store = sendsStore())
+        val picked = listOf(SpendableUtxo(OutPoint(HASH, 1u), 0uL))
+        val received = SpendableUtxo(OutPoint(TXID, 0u), 700uL)
+        val savings = PaykitSavingsChoice(coins = listOf(COIN), sendMax = true)
+
+        whenever(repo.listSpendableOutputs())
+            .thenReturn(Result.success(listOf(SpendableUtxo(OutPoint(HASH, 1u), 9_000uL), received)))
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+        verifySendOnChain(repo, picked, isMaxAmount = false)
+
+        whenever(repo.listSpendableOutputs())
+            .thenReturn(Result.success(listOf(SpendableUtxo(OutPoint(HASH, 1u), 9_000uL))))
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+        verifySendOnChain(repo, picked, isMaxAmount = true)
+
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", PaykitSavingsChoice(sendMax = true)) {}
+        verifySendOnChain(repo, null, isMaxAmount = true)
+    }
+
+    @Test
+    fun `a signed transaction is broadcast as it is, and only when it pays the address the exact amount`() = runTest {
+        val trezor = broadcaster(Result.success(SIGNED.txid))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 999uL, SIGNED, ATTEMPT) }
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED.copy(txid = TXID), ATTEMPT) }
+        verifyBlocking(trezor, never()) { broadcastRawTxAtBoundary(any(), anyOrNull(), any()) }
+
+        assertEquals(SIGNED.txid, sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT))
+        verifyBlocking(trezor) { broadcastRawTxAtBoundary(eq(SIGNED.bytes), anyOrNull(), any()) }
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction no server got was never sent`() = runTest {
+        val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
+        val sut = rails(mock(), store = sendsStore(), trezor = broadcaster(Result.failure(unreached)))
+
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction in doubt stays pending until the chain shows it`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val onchain = mock<OnchainService>()
+        val chain = mock<SparkPayoutChain>()
+        val sut = rails(
+            mock(),
+            store = sendsStore(),
+            trezor = broadcaster(Result.failure(unanswered)),
+            onchain = onchain,
+            chain = chain,
+        )
+        whenever(onchain.unspentOutputs(any(), any(), anyOrNull())).thenThrow(IllegalStateException("offline"))
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+
+        whenever(chain.isMined(SIGNED.txid)).thenReturn(true)
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `an unspent output of a signed transaction at the payee's address shows it went out`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val onchain = mock<OnchainService>()
+        val output = mock<AccountUtxo> { on { txid } doReturn SIGNED.txid }
+        whenever(onchain.unspentOutputs(eq(ADDRESS), any(), anyOrNull())).thenReturn(listOf(output))
+        val trezor = broadcaster(Result.failure(unanswered))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain)
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `an attempt broadcasts the same signed transaction again but never another one`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
+        val trezor = broadcaster(Result.failure(unanswered))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        val other = signedTransaction(SCRIPT to 1_000uL)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, other, ATTEMPT) }
+        verifyBlocking(trezor, never()) { broadcastRawTxAtBoundary(eq(other.bytes), anyOrNull(), any()) }
+
+        // The first broadcast may have gone out, so one that reached no server proves nothing.
+        stubBroadcast(trezor, Result.failure(unreached))
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        verifyBlocking(trezor, times(2)) { broadcastRawTxAtBoundary(eq(SIGNED.bytes), anyOrNull(), any()) }
+    }
+
+    @Test
     fun `an attempt without a send record stays pending, and only a refusal mark makes it never sent`() = runTest {
         assertEquals(PaykitRailOnchainStatus.Pending, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
 
@@ -429,18 +559,66 @@ class PaykitLivePaymentRailsTest {
         service: LightningService = mock(),
         store: PaykitWalletStore = mock(),
         wallet: WalletRepo = mock(),
+        trezor: TrezorRepo = mock(),
+        onchain: OnchainService = mock(),
+        chain: SparkPayoutChain = mock(),
     ) =
         PaykitLivePaymentRails(
             lightningRepo = { repo },
             lightningService = { service },
             sparkRepo = { spark },
             walletRepo = { wallet },
-            coreService = { mock<CoreService>() },
+            coreService = { mock<CoreService> { on { this.onchain } doReturn onchain } },
             swaps = { mock<PubkySwapsRouteRepo>() },
+            trezorRepo = { trezor },
+            chain = chain,
+            settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) },
             store = store,
             stage = PaykitPaymentPlanStage(),
             cacheStore = mock<CacheStore>(),
         )
+
+    private suspend fun broadcaster(result: Result<String>) = mock<TrezorRepo>().also { stubBroadcast(it, result) }
+
+    private suspend fun stubBroadcast(trezor: TrezorRepo, result: Result<String>) {
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            result
+        }
+    }
+
+    private suspend fun stubSendOnChain(repo: LightningRepo) {
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+            ),
+        ).thenReturn(Result.success(OnchainSendOutcome.Accepted(TXID)))
+    }
+
+    private fun verifySendOnChain(
+        repo: LightningRepo,
+        utxos: List<SpendableUtxo>?,
+        isMaxAmount: Boolean,
+        tags: List<String> = emptyList(),
+    ) = verifyBlocking(repo) {
+        sendOnChain(
+            any(), any(), anyOrNull(), eq(utxos), anyOrNull(), any(), anyOrNull(),
+            eq(isMaxAmount), eq(tags), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+            onPrepared = any(),
+        )
+    }
 
     private fun attempt(
         txid: String?,

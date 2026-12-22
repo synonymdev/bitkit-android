@@ -254,12 +254,12 @@ class PaykitSpendingOnchain(
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail
      * refused it before anything went out, failed while the rail reads it as ended unpaid (Spark sent nothing, the
      * swap failed), else pending. A missing or unreadable record is pending too: a restore onto a fresh store loses
-     * records of sends that went out, and only a positive mark proves one never did. [savings] reads a send from
-     * savings. It saves only a txid it found: only the send itself marks a send never sent.
+     * records of sends that went out, and only a positive mark proves one never did. [other] reads a send that didn't
+     * go out from spending. It saves only a txid it found: only the send itself marks a send never sent.
      */
     suspend fun status(
         attemptId: String,
-        savings: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
+        other: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
     ): PaykitRailOnchainStatus {
         val send = runCatching { sends.send(attemptId) }
             .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
@@ -276,7 +276,7 @@ class PaykitSpendingOnchain(
             }
 
             PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.Pending
-            PaykitRailOnchainSend.Route.SAVINGS -> savings(send)
+            PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
         if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
         return status
@@ -297,18 +297,39 @@ class PaykitSpendingOnchain(
     )
 
     /**
-     * Saves the txid of the transaction a savings send prepared, before it goes out, so a restart finds it. Throws
-     * [PaykitRailNotSent] when it can't, and the send stops unsent.
+     * Saves the send of the transaction [txid] a hardware wallet signed, before it goes out. Returns whether that
+     * transaction may have gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with
+     * another one, as it is only ever made with one, and [PaykitRailNotSent] when it can't save.
      */
-    fun noteSavingsPrepared(attemptId: String, txid: String) {
+    fun beginSignedSend(attemptId: String, address: String, sats: ULong, txid: String): Boolean {
+        val earlier = runCatching { sends.send(attemptId) }.getOrElse { throw PaykitRailInDoubt() }
+        if (earlier == null) {
+            persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now()))
+            return false
+        }
+        val candidate = earlier.candidateTxid ?: txid
+        val isSameSend = earlier.route == PaykitRailOnchainSend.Route.SIGNED &&
+            candidate.equals(txid, ignoreCase = true)
+        if (!isSameSend) throw PaykitRailInDoubt()
+        return earlier.candidateTxid != null && !earlier.notSent
+    }
+
+    /**
+     * Saves the txid of the transaction a send from savings or a hardware wallet prepared, before it goes out, so a
+     * restart finds it. Throws [PaykitRailNotSent] when it can't, and the send stops unsent.
+     */
+    fun notePrepared(attemptId: String, txid: String) {
         val send = runCatching { sends.send(attemptId) }.getOrNull()
             ?: throw PaykitRailNotSent("send record unavailable")
-        persist(attemptId, send.copy(candidateTxid = txid))
+        persist(attemptId, send.copy(candidateTxid = txid, notSent = false))
     }
 
     /** Notes the transaction a savings send broadcast. */
     fun noteSavingsBroadcast(attemptId: String, txid: String) =
         sends.update(attemptId) { it.copy(candidateTxid = txid) }
+
+    /** Notes the transaction a send went out with. */
+    fun noteSent(attemptId: String, txid: String) = sends.update(attemptId) { it.copy(txid = txid) }
 
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
@@ -354,13 +375,13 @@ data class PaykitRailOnchainSend(
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
     val holdHash: String? = null,
     val txid: String? = null,
-    /** A savings transaction once broadcast, or whose broadcast outcome was unknown or refused. */
+    /** A savings or signed transaction once broadcast, or whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
     /** Refused by the rail before anything went out: the one proof that the send never happened. */
     val notSent: Boolean = false,
 ) {
     @Serializable
-    enum class Route { SPARK, SWAP, SAVINGS }
+    enum class Route { SPARK, SWAP, SAVINGS, SIGNED }
 }
 
 /** The attempts' on-chain sends, by attempt ID. Every write reaches the file before it returns. */

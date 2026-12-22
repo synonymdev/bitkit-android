@@ -3,29 +3,38 @@ package to.bitkit.services.paykit
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
 import dagger.Lazy
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.SpendableUtxo
 import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
+import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
+import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
+import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
@@ -37,8 +46,8 @@ import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /**
  * The wallet's real rails under the Paykit payment method: Lightning through [LightningRepo] (channels, else Spark),
- * LNURL-pay through bitkit-core, on-chain from savings, or from spending as a Spark withdrawal, else a Pubky Swaps
- * route.
+ * LNURL-pay through bitkit-core, on-chain from savings, as a hardware wallet signed it, or from spending as a Spark
+ * withdrawal, else a Pubky Swaps route.
  */
 @Singleton
 class PaykitLivePaymentRails @Inject constructor(
@@ -48,6 +57,9 @@ class PaykitLivePaymentRails @Inject constructor(
     private val walletRepo: Lazy<WalletRepo>,
     private val coreService: Lazy<CoreService>,
     private val swaps: Lazy<PubkySwapsRouteRepo>,
+    private val trezorRepo: Lazy<TrezorRepo>,
+    private val chain: SparkPayoutChain,
+    private val settingsStore: SettingsStore,
     private val store: PaykitWalletStore,
     private val stage: PaykitPaymentPlanStage,
     private val cacheStore: CacheStore,
@@ -259,6 +271,7 @@ class PaykitLivePaymentRails @Inject constructor(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        savings: PaykitSavingsChoice,
         onTxid: suspend (String) -> Unit,
     ): String {
         if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
@@ -270,9 +283,13 @@ class PaykitLivePaymentRails @Inject constructor(
             address = address,
             sats = sats,
             speed = TransactionSpeed.Custom(satsPerVbyte),
+            // The wallet reads a coin's value itself, as when it recovers a send from its saved inputs.
+            utxosToSpend = savings.coins?.map { SpendableUtxo(OutPoint(it.txid, it.vout), 0uL) },
+            isMaxAmount = savings.sendMax && isWholeWallet(savings.coins),
+            tags = savings.tags,
             // A prepared fee above the reviewed one sends nothing.
             approvedMiningFeeSats = maxFeeSats,
-            onPrepared = { txid -> spending.noteSavingsPrepared(attemptId, txid) },
+            onPrepared = { txid -> spending.notePrepared(attemptId, txid) },
             onBroadcast = { txid ->
                 broadcast = txid
                 spending.noteSavingsBroadcast(attemptId, txid)
@@ -300,6 +317,48 @@ class PaykitLivePaymentRails @Inject constructor(
         }
     }
 
+    // A send of everything sweeps whatever the wallet holds, so it is one only while the user picked every coin; else
+    // the picked coins alone pay the amount.
+    private suspend fun isWholeWallet(coins: List<OnchainSendInput>?): Boolean {
+        coins ?: return true
+        val spendable = lightningRepo.get().listSpendableOutputs().getOrNull() ?: return false
+        return spendable.map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }.toSet() == coins.toSet()
+    }
+
+    override suspend fun sendSigned(
+        address: String,
+        sats: ULong,
+        transaction: PaykitSignedTransaction,
+        attemptId: String,
+    ): String {
+        if (!transaction.pays(address, sats)) throw PaykitRailNotSent("signed transaction pays something else")
+        val mayBeOut = spending.beginSignedSend(attemptId, address, sats, transaction.txid)
+        var isHandedOver = false
+        trezorRepo.get().broadcastRawTxAtBoundary(transaction.bytes, paymentDeadlineAt = null) {
+            spending.notePrepared(attemptId, transaction.txid)
+            isHandedOver = true
+        }.onFailure {
+            val isUnsent = !isHandedOver || it.isDefiniteHardwarePreBroadcastFailure() ||
+                it.isHardwareBroadcastNotSubmitted()
+            if (mayBeOut || !isUnsent) throw PaykitRailInDoubt()
+            spending.noteNotSent(attemptId)
+            throw PaykitRailNotSent("signed transaction not broadcast")
+        }
+        spending.noteSent(attemptId, transaction.txid)
+        return transaction.txid
+    }
+
+    // The node never sees a hardware wallet's transaction, so the payee's address shows whether it went out, or its
+    // block once the payee spent it.
+    private suspend fun signedStatus(address: String, txid: String): PaykitRailOnchainStatus {
+        val outputs = runSuspendCatching {
+            val electrumUrl = settingsStore.data.first().electrumServer
+            coreService.get().onchain.unspentOutputs(address, electrumUrl, Env.network)
+        }.onFailure { Logger.warn("Failed to look up signed transaction '$txid'", it, context = TAG) }.getOrNull()
+        val isOut = outputs?.any { it.txid.equals(txid, ignoreCase = true) } == true || chain.isMined(txid) == true
+        return if (isOut) PaykitRailOnchainStatus.Sent(txid) else PaykitRailOnchainStatus.Pending
+    }
+
     override suspend fun isOnchainSent(txid: String): Boolean =
         spending.isSent(txid) || lightningService.get().walletKnowsTransaction(txid)
 
@@ -308,6 +367,7 @@ class PaykitLivePaymentRails @Inject constructor(
             // A send with no txid noted stays pending: the txid is saved before the transaction goes out, so only a
             // send stopped before that is without one, and only its refusal mark says it never went out.
             val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
+            if (send.route == PaykitRailOnchainSend.Route.SIGNED) return@status signedStatus(send.address, candidate)
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }

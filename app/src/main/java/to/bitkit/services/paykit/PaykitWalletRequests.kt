@@ -167,6 +167,7 @@ class PaykitWalletRequests internal constructor(
         plan: PaykitPaymentPlan,
         confirmed: List<PaymentRefusal> = emptyList(),
     ): PaykitPayResult = withContext(ioDispatcher) {
+        if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(id)
         _paying.update { it + key }
@@ -602,5 +603,6 @@ interface PaykitOutcomeEffects {
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
+    class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }

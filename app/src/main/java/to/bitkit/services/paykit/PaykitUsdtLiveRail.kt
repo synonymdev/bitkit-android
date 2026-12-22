@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.UsdtPaymentProofBinding
+import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransferStatus
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.UsdtRepo
@@ -35,17 +36,19 @@ class PaykitUsdtLiveRail @Inject constructor(
     override suspend fun ownAddress(): String = usdtRepo.operation { wallet().receiveAddress() }.getOrThrow()
 
     override suspend fun quote(recipient: String, units: ULong): PaykitUsdtQuote = usdtRepo.paymentOperation {
-        wallet().quoteTransfer(recipient, units, UsdtDestination.ARBITRUM)
-    }.getOrThrow().let { quote ->
-        PaykitUsdtQuote(
-            id = quote.id,
-            units = quote.amount,
-            maximumFee = quote.maximumFee,
-            recipient = quote.recipient,
-            isArbitrum = quote.destination == UsdtDestination.ARBITRUM,
-            expiresAtSeconds = quote.expiresAt.toLong(),
-        )
-    }
+        wallet().quoteTransfer(recipient, units, UsdtDestination.ARBITRUM).also(usdtRepo::keep)
+    }.getOrThrow().toPaykit()
+
+    override suspend fun quoted(quoteId: String): PaykitUsdtQuote? = usdtRepo.quoted(quoteId)?.toPaykit()
+
+    private fun UsdtQuote.toPaykit() = PaykitUsdtQuote(
+        id = id,
+        units = amount,
+        maximumFee = maximumFee,
+        recipient = recipient,
+        isArbitrum = destination == UsdtDestination.ARBITRUM,
+        expiresAtSeconds = expiresAt.toLong(),
+    )
 
     override suspend fun send(quoteId: String) {
         usdtRepo.sendQuoted(quoteId).getOrElse { error ->

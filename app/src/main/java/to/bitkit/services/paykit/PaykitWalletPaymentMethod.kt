@@ -14,12 +14,16 @@ import com.synonym.paykit.MethodTransfer
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.SelectedEndpoints
 import kotlinx.coroutines.delay
+import kotlinx.serialization.Serializable
+import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.safe
+import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import to.bitkit.utils.SignedTransactionId
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -48,10 +52,10 @@ interface PaykitPaymentRails {
     suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
 
     /**
-     * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte], or with
-     * [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most [maxFeeSats]
-     * in fees. [note] is the payment's note, empty for none. [onTxid] runs with the txid as soon as it is known.
-     * Throws [PaykitRailNotSent] only when nothing went out.
+     * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
+     * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
+     * [maxFeeSats] in fees. [note] is the payment's note, empty for none. [onTxid] runs with the txid as soon as it is
+     * known. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun sendOnchain(
@@ -62,7 +66,20 @@ interface PaykitPaymentRails {
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        savings: PaykitSavingsChoice = PaykitSavingsChoice(),
         onTxid: suspend (String) -> Unit,
+    ): String
+
+    /**
+     * Broadcasts [transaction], which pays [address] exactly [sats], under the attempt's key and returns its txid. The
+     * same transaction can be broadcast again, another one for the attempt never is. Throws [PaykitRailNotSent] only
+     * when nothing went out.
+     */
+    suspend fun sendSigned(
+        address: String,
+        sats: ULong,
+        transaction: PaykitSignedTransaction,
+        attemptId: String,
     ): String
 
     /** Whether [txid] went out: the wallet sees it in the mempool or a block, or it is a spending send's own. */
@@ -105,6 +122,27 @@ sealed interface PaykitRailOnchainStatus {
 /** Nothing went out, and nothing will for this call. */
 class PaykitRailNotSent(val reason: String) : AppError(reason)
 
+/** What the user picked for a payment from savings beside its fee. */
+data class PaykitSavingsChoice(
+    /** The only coins the payment may spend; null when the wallet picks them. */
+    val coins: List<OnchainSendInput>? = null,
+    val sendMax: Boolean = false,
+    val tags: List<String> = emptyList(),
+)
+
+/** A transaction a hardware wallet signed, its consensus-encoded [bytes] in hex. */
+@Serializable
+data class PaykitSignedTransaction(val txid: String, val bytes: String, val feeSats: ULong) {
+    /** Whether [bytes] are the transaction of [txid] and pay [address] exactly [sats]. */
+    fun pays(address: String, sats: ULong): Boolean {
+        val script = PaykitBitcoin.script(address) ?: return false
+        val transaction = runCatching { SignedTransactionId.decode(bytes) }.getOrNull() ?: return false
+        val paid = transaction.outputs.filter { it.script == script }
+            .fold(0uL) { total, output -> total.safe() + output.sats.safe() }
+        return transaction.txid.equals(txid, ignoreCase = true) && paid == sats
+    }
+}
+
 /** The user's choice for the next payment Paykit makes: which rail, for on-chain the fee rate, for USDT the fee cap. */
 data class PaykitPaymentPlan(
     val rail: PaykitMethodAttempt.Rail,
@@ -123,6 +161,16 @@ data class PaykitPaymentPlan(
     val usdtUnits: ULong? = null,
     /** The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee. */
     val usdtFeeCap: ULong? = null,
+    /** For a payment from savings, the only coins it may spend; null when the wallet picks them. */
+    val coins: List<OutPoint>? = null,
+    /** For a payment from savings of everything in it. Never for a request, whose amount is fixed. */
+    val sendMax: Boolean = false,
+    /** For a payment from savings, the tags its activity gets. */
+    val tags: List<String> = emptyList(),
+    /** The quote the user reviewed, the only one sent; null to quote the transfer as it is paid. */
+    val usdtQuoteId: String? = null,
+    /** The payment as the user's hardware wallet signed it: paying only broadcasts it. */
+    val signedTransaction: PaykitSignedTransaction? = null,
 ) {
     companion object {
         /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
@@ -140,6 +188,9 @@ data class PaykitPaymentPlan(
         if (rail == PaykitMethodAttempt.Rail.USDT) return PaykitUsdtProfile.units(amount) == usdtUnits
         return PaykitBitcoin.satsRoundedUp(amount) == amountSats
     }
+
+    /** Whether the user picked something only a payment from savings or from a hardware wallet can honor. */
+    val isSavingsOnly: Boolean get() = coins != null || sendMax || signedTransaction != null
 
     /** Whether the plan pays an endpoint on [rail]. */
     fun covers(rail: PaykitMethodAttempt.Rail): Boolean = this.rail == rail ||
@@ -164,6 +215,7 @@ class PaykitWalletPaymentMethod(
     companion object {
         private const val TAG = "PaykitPaymentMethod"
         private const val UNREVIEWED = "needs the user"
+        private const val SIGNED_FOR_ANOTHER = "signed transaction pays something else"
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
 
@@ -239,7 +291,7 @@ class PaykitWalletPaymentMethod(
                 rail == PaykitMethodAttempt.Rail.ONCHAIN && !isAddress(candidate.identifier, candidate.payload) ->
                     "invalid address"
 
-                else -> bitcoinFailure(rail, sats, plan, balances)
+                else -> bitcoinFailure(rail, candidate.payload, sats, plan, balances)
             }
             if (failure == null) {
                 payable += candidate.id to rank(candidate.identifier)
@@ -255,12 +307,15 @@ class PaykitWalletPaymentMethod(
 
     private fun bitcoinFailure(
         rail: PaykitMethodAttempt.Rail,
+        payload: String,
         sats: ULong?,
         plan: PaykitPaymentPlan,
         balances: PaykitSpendable,
     ): String? {
         if (sats == null) return "unsupported endpoint"
         if (!plan.covers(rail)) return "not the rail chosen"
+        // A hardware wallet's own coins pay, so this wallet's balance doesn't matter.
+        plan.signedTransaction?.let { return if (it.pays(payload, sats)) null else SIGNED_FOR_ANOTHER }
         val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan.viaSpending
         val fee = plan.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
         val needed = sats.safe() + fee.safe()
@@ -311,11 +366,19 @@ class PaykitWalletPaymentMethod(
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
+            coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
+            sendMax = plan?.sendMax == true,
+            tags = plan?.tags.orEmpty(),
+            signedTransaction = plan?.signedTransaction,
         )
         return payOnce(fresh) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
                 plan == null -> markFailed(attempt, UNREVIEWED)
+                plan.isSavingsOnly && (rail != PaykitMethodAttempt.Rail.ONCHAIN || plan.viaSpending) ->
+                    markFailed(attempt, "not a savings payment")
+
+                plan.coins?.isEmpty() == true -> markFailed(attempt, "no coins picked")
                 rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
                 else -> payOnchain(attempt, msats, PaykitPaymentReference.note(payment.paymentReference.orEmpty()))
             }
@@ -399,18 +462,26 @@ class PaykitWalletPaymentMethod(
     private suspend fun payOnchain(attempt: PaykitMethodAttempt, msats: ULong, note: String): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
+        val sats = msats / MSATS_PER_SAT
+        val signed = attempt.signedTransaction
+        if (signed?.pays(attempt.payload, sats) == false) return markFailed(attempt, SIGNED_FOR_ANOTHER)
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
-        val isReviewed = attempt.satsPerVbyte != null || attempt.viaSpending && attempt.spendingFeeCapSats != null
+        val isReviewed = signed != null || attempt.satsPerVbyte != null ||
+            attempt.viaSpending && attempt.spendingFeeCapSats != null
         if (!isReviewed) return markFailed(attempt, UNREVIEWED)
         val txid = runSuspendCatching {
+            if (signed != null) {
+                return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId)
+            }
             rails.sendOnchain(
                 address = attempt.payload,
-                sats = msats / MSATS_PER_SAT,
+                sats = sats,
                 satsPerVbyte = attempt.satsPerVbyte ?: 0u,
                 viaSpending = attempt.viaSpending,
                 maxFeeSats = if (attempt.viaSpending) attempt.spendingFeeCapSats else attempt.savingsFeeCapSats,
                 attemptId = attempt.attemptId,
                 note = note,
+                savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
@@ -434,6 +505,7 @@ class PaykitWalletPaymentMethod(
             rail = PaykitMethodAttempt.Rail.USDT,
             createdAtMs = clock.nowMs(),
             usdtFeeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT },
+            usdtQuoteId = plan?.usdtQuoteId,
         )
         return payOnce(fresh) { sendUsdt(usdt, it, units, plan) }
     }
@@ -451,9 +523,10 @@ class PaykitWalletPaymentMethod(
         val feeCap = attempt.usdtFeeCap?.takeIf { plan?.usdtUnits == units }
             ?: return markFailed(attempt, UNREVIEWED)
         val address = PaykitUsdtProfile.address(attempt.payload) ?: return markFailed(attempt, "invalid address")
-        val quote = runSuspendCatching { usdt.quote(address, units) }.getOrElse {
-            return markFailed(attempt, "quote unavailable")
-        }
+        val quoteId = attempt.usdtQuoteId
+        val quote = runSuspendCatching {
+            if (quoteId == null) usdt.quote(address, units) else usdt.quoted(quoteId)
+        }.getOrNull() ?: return markFailed(attempt, "quote unavailable")
         if (quote.maximumFee > feeCap) return markFailed(attempt, "fee above the approved cap")
         val nowSeconds = clock.nowMs() / MS_PER_SECOND
         val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address &&

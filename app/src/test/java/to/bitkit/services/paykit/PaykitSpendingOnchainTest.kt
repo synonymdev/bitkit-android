@@ -117,10 +117,10 @@ class PaykitSpendingOnchainTest {
     fun `a savings send keeps the prepared transaction's txid from before it goes out`() = runTest {
         sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
 
-        sut.noteSavingsPrepared(ATTEMPT, TXID)
+        sut.notePrepared(ATTEMPT, TXID)
 
         assertEquals(TXID, sends().send(ATTEMPT)?.candidateTxid)
-        assertFailsWith<PaykitRailNotSent> { sut.noteSavingsPrepared("unknown", TXID) }
+        assertFailsWith<PaykitRailNotSent> { sut.notePrepared("unknown", TXID) }
     }
 
     @Test

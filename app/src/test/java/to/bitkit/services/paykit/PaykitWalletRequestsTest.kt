@@ -165,6 +165,15 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request is never paid with a send of everything`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 5uL, sendMax = true)
+
+        assertFailsWith<PaykitRequestsError.FixedAmount> { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+
+        verify(wallet, never()).payRequest(any(), any())
+    }
+
+    @Test
     fun `a request is known to be being paid from the call until its outcome is recorded`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
         val id = RequestId(PAYER_BYTES, HASH)

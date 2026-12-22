@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.repositories.OnchainSendInput
 import java.io.File
 
 /**
@@ -33,8 +34,17 @@ data class PaykitMethodAttempt(
     val spendingFeeCapSats: ULong? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
+    /** The coins the user picked for a payment from savings; null when the wallet picks them. */
+    val coins: List<OnchainSendInput>? = null,
+    /** A payment of everything in savings. */
+    val sendMax: Boolean = false,
+    val tags: List<String> = emptyList(),
+    /** The transaction a hardware wallet signed for this payment, the only one it is ever made with. */
+    val signedTransaction: PaykitSignedTransaction? = null,
     /** The most a USDT payment may pay in fees, in atomic units, as the user reviewed it. */
     val usdtFeeCap: ULong? = null,
+    /** The USDT quote the user reviewed, the only one sent; null when the payment is quoted as it is made. */
+    val usdtQuoteId: String? = null,
     /** The USDT transfer sent, saved before it is sent. */
     val usdtTransferId: String? = null,
     /** The USDT proof's JSON once the transfer confirmed. */
