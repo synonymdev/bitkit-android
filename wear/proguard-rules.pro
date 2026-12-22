@@ -30,3 +30,7 @@
 # Keep line numbers for crash reports, with the source file name hidden.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# Exception and launch request class names show in the watch app's logs.
+-keepnames class * extends java.lang.Throwable
+-keepnames class to.bitkit.wear.ui.LaunchRequest, to.bitkit.wear.ui.LaunchRequest$*

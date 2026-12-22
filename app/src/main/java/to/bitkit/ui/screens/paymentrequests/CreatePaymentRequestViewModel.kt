@@ -35,6 +35,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -171,7 +172,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
                             if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
                         }
                     },
-                    address = { walletRepo.getOnchainAddress().ifEmpty { walletRepo.newAddress().getOrThrow() } },
+                    address = { walletRepo.newRequestAddress().getOrThrow() },
                 )
                 if (endpoints.isEmpty()) {
                     ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(R.string.common__error))
@@ -182,7 +183,15 @@ class CreatePaymentRequestViewModel @Inject constructor(
                 _uiState.update { it.copy(isSending = false, sent = sent) }
             }.onFailure {
                 Logger.error("Failed to send payment request", it, context = TAG)
-                ToastEventBus.send(it)
+                if (it is PaykitRequestsError.RecipientUnavailable) {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.common__error),
+                        description = context.getString(R.string.wallet__payment_request_recipient_unavailable),
+                    )
+                } else {
+                    ToastEventBus.send(it)
+                }
                 _uiState.update { it.copy(isSending = false) }
             }
         }

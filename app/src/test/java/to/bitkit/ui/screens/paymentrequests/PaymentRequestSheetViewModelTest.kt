@@ -5,7 +5,6 @@ import app.cash.turbine.test
 import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
-import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,15 +16,14 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
@@ -38,13 +36,13 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
-import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitUsdtQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -97,29 +95,23 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             .thenReturn(Result.success(feeSats))
     }
 
-    private fun confirmation(): PaykitPaymentConfirmation {
-        val refusal = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.Blocked>() }
-        return checkNotNull(PaykitPaymentConfirmation.from(refusal))
-    }
-
     @Test
     fun `pays from spending with a lightning plan for the request's sats`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = createSut()
         sut.load(request)
         advanceUntilIdle()
 
-        sut.effects.test {
-            sut.pay()
-            advanceUntilIdle()
-            assertEquals(PaymentRequestSheetEffect.Close, awaitItem())
-        }
+        sut.pay()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isFinished)
         verify(requests).pay(
             request.id,
             PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
-            emptyList(),
+            null,
         )
     }
 
@@ -159,7 +151,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         whenever(usdtRail.quote(any(), any())).doSuspendableAnswer {
             if (isQuotable) quote else error("down")
         }
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request.copy(amount = PaykitUsdtProfile.amount(5_000_000uL)))
@@ -175,12 +167,12 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         isQuotable = true
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
 
         sut.pay()
         advanceUntilIdle()
-        verify(requests).pay(eq(request.id), any(), any())
+        verify(requests).pay(eq(request.id), any(), anyOrNull())
     }
 
     @Test
@@ -214,7 +206,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         assertTrue(isOpenQuoteEnded)
         assertFalse(sut.uiState.value.isPaying)
         assertEquals(40_000uL, sut.uiState.value.usdtFeeCap)
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
     }
 
     @Test
@@ -388,7 +380,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = createSut()
         sut.load(request)
@@ -399,14 +391,14 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         assertEquals(false, sut.uiState.value.authorization)
         sut.onAuthorizationCancelled()
         advanceUntilIdle()
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
 
         sut.pay()
         advanceUntilIdle()
         sut.onAuthorized()
         advanceUntilIdle()
         assertNull(sut.uiState.value.authorization)
-        verify(requests).pay(any(), any(), any())
+        verify(requests).pay(any(), any(), anyOrNull())
     }
 
     @Test
@@ -417,7 +409,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         val fee = CompletableDeferred<ULong?>()
         whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
         val paid = CompletableDeferred<PaykitPayResult>()
-        whenever(requests.pay(any(), any(), any())).doSuspendableAnswer { paid.await() }
+        whenever(requests.pay(any(), any(), anyOrNull())).doSuspendableAnswer { paid.await() }
         val sut = createSut()
         sut.load(request)
         advanceUntilIdle()
@@ -442,7 +434,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         verify(requests).pay(
             request.id,
             PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
-            emptyList(),
+            null,
         )
     }
 
@@ -484,7 +476,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     fun `pays from savings held to the fee of the inputs coin selection picks, plus a payee output's room`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
         stubSavingsFee(1_484uL)
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -503,7 +495,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
                 satsPerVbyte = 7u,
                 savingsFeeCapSats = 1_484uL,
             ),
-            emptyList(),
+            null,
         )
     }
 
@@ -520,7 +512,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
 
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(2_884uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
     }
@@ -543,14 +535,14 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         assertNull(sut.uiState.value.authorization)
         assertFalse(sut.uiState.value.isPaying)
         assertEquals(2_884uL, sut.uiState.value.estimatedFeeSats)
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
     }
 
     @Test
     fun `a savings fee that can't be quoted now pays nothing and keeps the reviewed fee for a retry`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
         stubSavingsFee(1_484uL)
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -561,14 +553,14 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             .thenReturn(Result.failure(IllegalStateException("node restarting")))
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
 
         stubSavingsFee(1_484uL)
         sut.pay()
         advanceUntilIdle()
-        verify(requests).pay(eq(request.id), any(), any())
+        verify(requests).pay(eq(request.id), any(), anyOrNull())
     }
 
     @Test
@@ -577,7 +569,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(null)
         whenever(lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("node starting")))
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -592,12 +584,12 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         stubSavingsFee(1_484uL)
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
 
         sut.pay()
         advanceUntilIdle()
-        verify(requests).pay(eq(request.id), any(), any())
+        verify(requests).pay(eq(request.id), any(), anyOrNull())
     }
 
     @Test
@@ -650,7 +642,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         openRate.complete(Result.success(5uL))
         advanceUntilIdle()
 
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(7u, sut.uiState.value.satsPerVbyte)
         assertEquals(1_484uL, sut.uiState.value.savingsFeeSats)
     }
@@ -674,41 +666,63 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         stubSavingsFee(1_484uL)
         sut.pay()
         advanceUntilIdle()
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(7u, sut.uiState.value.satsPerVbyte)
         assertEquals(1_484uL, sut.uiState.value.estimatedFeeSats)
     }
 
     @Test
-    fun `a confirmed refusal pays again with every refusal said yes to`() = test {
-        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        val first = confirmation()
-        val second = confirmation()
-        whenever(requests.pay(any(), any(), any())).thenReturn(
-            PaykitPayResult.NeedsConfirmation(first),
-            PaykitPayResult.NeedsConfirmation(second),
-            PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")),
-        )
+    fun `a request a restore held is paid with that refusal and no question`() = test {
+        val held = mock<PaymentRefusal>()
+        whenever(requests.pay(any(), any(), anyOrNull()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = createSut()
-        sut.load(request)
+        sut.load(request.copy(status = PaykitIncomingRequest.Status.HELD, held = held))
         advanceUntilIdle()
 
         sut.pay()
         advanceUntilIdle()
-        assertEquals(first, sut.uiState.value.confirmation)
-        sut.confirmPay()
-        advanceUntilIdle()
-        assertEquals(second, sut.uiState.value.confirmation)
-        sut.confirmPay()
+
+        verify(requests).pay(eq(request.id), any(), eq(held))
+        assertTrue(sut.uiState.value.isFinished)
+    }
+
+    @Test
+    fun `a request that may already be paid is not paid again and closes with a word about it`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_needs_check)).thenReturn("may be paid")
+        whenever(requests.pay(any(), any(), anyOrNull())).thenReturn(PaykitPayResult.MayBePaid)
+        val sut = createSut()
+        sut.load(request)
         advanceUntilIdle()
 
-        assertNull(sut.uiState.value.confirmation)
-        val confirmed = argumentCaptor<List<PaymentRefusal>>()
-        verify(requests, times(3)).pay(eq(request.id), any(), confirmed.capture())
-        assertEquals(
-            listOf(emptyList(), listOf(first.refusal), listOf(first.refusal, second.refusal)),
-            confirmed.allValues,
-        )
+        ToastEventBus.events.test {
+            sut.pay()
+            advanceUntilIdle()
+            assertEquals("may be paid", awaitItem().description)
+        }
+
+        assertTrue(sut.uiState.value.isFinished)
+        sut.pay()
+        advanceUntilIdle()
+        verify(requests).pay(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a payee whose details can't be checked now is said so and the request stays open`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_identity_unconfirmed)).thenReturn("try later")
+        whenever(requests.pay(any(), any(), anyOrNull())).thenReturn(PaykitPayResult.Refused("identity_unconfirmed"))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        ToastEventBus.events.test {
+            sut.pay()
+            advanceUntilIdle()
+            assertEquals("try later", awaitItem().description)
+        }
+
+        assertFalse(sut.uiState.value.isFinished)
+        assertFalse(sut.uiState.value.isPaying)
     }
 
     @Test
@@ -718,11 +732,10 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.load(request)
         advanceUntilIdle()
 
-        sut.effects.test {
-            sut.decline()
-            advanceUntilIdle()
-            assertEquals(PaymentRequestSheetEffect.Close, awaitItem())
-        }
+        sut.decline()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isFinished)
         verify(requests).decline(request.id)
     }
 

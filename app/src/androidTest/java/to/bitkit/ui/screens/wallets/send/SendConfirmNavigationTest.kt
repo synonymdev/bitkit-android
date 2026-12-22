@@ -28,6 +28,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -65,6 +66,8 @@ class SendConfirmNavigationTest {
 
     @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
 
+    @Inject lateinit var watchLinkGate: WatchLinkGate
+
     @Before
     fun setup() {
         hiltRule.inject()
@@ -95,7 +98,8 @@ class SendConfirmNavigationTest {
                     pubkyRepo,
                     widgetsStore,
                     widgetsRepo,
-                    usdtPreferences
+                    usdtPreferences,
+                    watchLinkGate,
                 )
             }
             AppThemeSurface {

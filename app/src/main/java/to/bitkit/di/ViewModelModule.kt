@@ -1,5 +1,6 @@
 package to.bitkit.di
 
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import dagger.Module
 import dagger.Provides
@@ -16,6 +17,12 @@ object ViewModelModule {
     @Provides
     fun provideFirebaseMessaging(): FirebaseMessaging {
         return FirebaseMessaging.getInstance()
+    }
+
+    @Singleton
+    @Provides
+    fun provideFirebaseInstallations(): FirebaseInstallations {
+        return FirebaseInstallations.getInstance()
     }
 
     @Provides

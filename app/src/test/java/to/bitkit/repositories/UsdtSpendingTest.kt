@@ -127,6 +127,8 @@ class UsdtSpendingTest : BaseUnitTest() {
 
         assertTrue(quote.isMaximum)
         assertEquals(10_000uL, quote.debitSats)
+        // As a typed amount: the payment with Orchestra's fee, which the recipient gets less that fee.
+        assertEquals(quote.recipientGets + quote.fee, quote.usdtAmount)
     }
 
     @Test
@@ -240,6 +242,29 @@ class UsdtSpendingTest : BaseUnitTest() {
         assertEquals("02ab", usdtSpendingActivity(payment, withoutKey, existing = existing).crossChain?.sourcePubkey)
         val behind = UsdtSpendingFixtures.orchestra().toCrossChainTransfer("02ab")
         assertEquals(stored, usdtSpendingActivity(payment, behind, existing = existing).crossChain)
+    }
+
+    @Test
+    fun `a settled read keeps the delivered amount and transaction stored for its order`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
+        val transfer = UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED).toCrossChainTransfer(null)
+        val existing = usdtSpendingActivity(payment, transfer.copy(deliveredAmount = "9800000", txHash = "0xabc"), null)
+
+        val stored = usdtSpendingActivity(payment, transfer.copy(deliveredAmount = null, txHash = null), existing)
+
+        assertEquals("9800000", stored.crossChain?.deliveredAmount)
+        assertEquals("0xabc", stored.crossChain?.txHash)
+    }
+
+    @Test
+    fun `a settled read takes only another read of its own ended order's delivery`() {
+        val delivered = UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED).toCrossChainTransfer(null)
+            .copy(deliveredAmount = "9800000", txHash = "0xabc")
+        val bare = delivered.copy(deliveredAmount = null, txHash = null)
+
+        assertEquals(delivered, bare.keepingDelivery(delivered))
+        assertEquals(bare, bare.keepingDelivery(delivered.copy(orderId = "other")))
+        assertEquals(bare, bare.keepingDelivery(delivered.copy(status = CrossChainTransferRecordStatus.PENDING)))
     }
 
     @Test

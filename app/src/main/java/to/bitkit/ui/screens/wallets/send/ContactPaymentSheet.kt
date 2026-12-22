@@ -49,10 +49,8 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SendCell
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestAmountContent
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestDisplay
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
 import to.bitkit.ui.screens.paymentrequests.SpendingOnchainFee
 import to.bitkit.ui.screens.paymentrequests.contactFor
@@ -79,13 +77,7 @@ fun ContactPaymentSheet(
     val contact = contacts.contactFor(publicKey)
 
     LaunchedEffect(publicKey) { viewModel.load(publicKey) }
-    LaunchedEffect(viewModel) {
-        viewModel.effects.collect {
-            when (it) {
-                ContactPaymentEffect.Close -> onClose()
-            }
-        }
-    }
+    LaunchedEffect(uiState.isFinished) { if (uiState.isFinished) onClose() }
     BackHandler { if (!viewModel.back()) onClose() }
 
     val modifier = Modifier
@@ -130,19 +122,6 @@ fun ContactPaymentSheet(
                 modifier = modifier
             )
         }
-    }
-
-    uiState.confirmation?.let {
-        AppAlertDialog(
-            title = stringResource(R.string.wallet__payment_request_confirm_title),
-            text = stringResource(PaymentRequestDisplay.confirmationRes(it.reason)),
-            confirmText = stringResource(R.string.wallet__payment_request_pay),
-            dismissText = stringResource(R.string.common__cancel),
-            onConfirm = viewModel::confirmPay,
-            onDismiss = viewModel::dismissConfirmation,
-            confirmTestTag = "ContactPaymentConfirmYes",
-            modifier = Modifier.testTag("ContactPaymentConfirmDialog")
-        )
     }
 }
 

@@ -32,7 +32,7 @@ fun SparkExitConfirmScreen(
     SparkExitStartedEffect(viewModel, onStart)
     // Asked as the exit starts: the notifications are how a stalled background run reaches the user.
     val requestNotifications = rememberSubscriptionNotificationsRequest()
-    Content(
+    SparkExitConfirmContent(
         uiState = uiState,
         onBack = onBack,
         onSwipe = {
@@ -43,7 +43,7 @@ fun SparkExitConfirmScreen(
 }
 
 @Composable
-private fun Content(
+internal fun SparkExitConfirmContent(
     uiState: SparkExitUiState,
     onBack: () -> Unit = {},
     onSwipe: () -> Unit = {},
@@ -76,6 +76,7 @@ private fun Content(
                     text = stringResource(R.string.lightning__spark_exit__swipe),
                     color = Colors.Yellow,
                     loading = uiState.isStarting,
+                    confirmed = uiState.isStarting,
                     enabled = uiState.quote != null && !uiState.isStarting,
                     onConfirm = onSwipe,
                     modifier = Modifier.testTag("SparkExitSwipe")
@@ -90,6 +91,6 @@ private fun Content(
 @Composable
 private fun Preview() {
     AppThemeSurface {
-        Content(uiState = SparkExitUiState())
+        SparkExitConfirmContent(uiState = SparkExitUiState())
     }
 }

@@ -20,9 +20,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
+import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
@@ -42,6 +45,7 @@ class SettingsViewModel @Inject constructor(
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
+    watchLinkGate: WatchLinkGate,
 ) : ViewModel() {
     private companion object {
         const val TAG = "SettingsViewModel"
@@ -243,6 +247,18 @@ class SettingsViewModel @Inject constructor(
 
     val isPaykitStateLoaded = settingsStore.isPaykitEnabled.map { true }
         .asStateFlow(initialValue = false)
+
+    /** Starts with what holds before the stores are read, so off mainnet it never reads as off. */
+    val isWatchLinkActive = watchLinkGate.isActive.asStateFlow(
+        initialValue = WatchLinkFlags.isEnabled(Env.network, isDevModeEnabled = false, isMainnetOverride = null),
+    )
+
+    val isWatchLinkMainnetOverride = settingsStore.isWatchLinkMainnetOverride
+        .asStateFlow(initialValue = false)
+
+    fun setWatchLinkMainnetOverride(value: Boolean) {
+        viewModelScope.launch { settingsStore.setWatchLinkMainnetOverride(value) }
+    }
 
     val isPinEnabled = settingsStore.data.map { it.isPinEnabled }
         .asStateFlow(SharingStarted.Eagerly, false)

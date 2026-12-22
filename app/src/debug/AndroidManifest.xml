@@ -3,8 +3,9 @@
     xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:debuggable="true"
         android:usesCleartextTraffic="true"
-        tools:ignore="MissingApplicationIcon">
+        tools:ignore="MissingApplicationIcon,HardcodedDebugMode">
 
         <provider
             android:name="to.bitkit.dev.DevToolsProvider"

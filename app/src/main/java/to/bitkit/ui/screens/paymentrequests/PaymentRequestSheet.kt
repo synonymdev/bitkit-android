@@ -31,6 +31,7 @@ import to.bitkit.ext.UiDateStyle
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.transactionSpeedUiText
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.MoneySSB
@@ -43,7 +44,6 @@ import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SendCell
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.usdtExactAmount
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
@@ -64,13 +64,7 @@ fun PaymentRequestSheet(
     LaunchedEffect(uiState.isLocked) { onLockChange(uiState.isLocked) }
 
     LaunchedEffect(request.key) { viewModel.load(request) }
-    LaunchedEffect(viewModel) {
-        viewModel.effects.collect {
-            when (it) {
-                PaymentRequestSheetEffect.Close -> onClose()
-            }
-        }
-    }
+    LaunchedEffect(uiState.isFinished) { if (uiState.isFinished) onClose() }
 
     PaymentAuthorizationHost(
         useBiometrics = uiState.authorization,
@@ -88,19 +82,6 @@ fun PaymentRequestSheet(
             onEnableUsdt = viewModel::enableUsdt,
             onDecline = viewModel::decline,
             modifier = Modifier.fillMaxSize()
-        )
-    }
-
-    uiState.confirmation?.let {
-        AppAlertDialog(
-            title = stringResource(R.string.wallet__payment_request_confirm_title),
-            text = stringResource(PaymentRequestDisplay.confirmationRes(it.reason)),
-            confirmText = stringResource(R.string.wallet__payment_request_pay),
-            dismissText = stringResource(R.string.common__cancel),
-            onConfirm = viewModel::confirmPay,
-            onDismiss = viewModel::dismissConfirmation,
-            confirmTestTag = "PaymentRequestConfirmYes",
-            modifier = Modifier.testTag("PaymentRequestConfirmDialog")
         )
     }
 }
@@ -142,12 +123,19 @@ private fun Content(
                 accentColor = accent,
             )
             request.expiresAtMs?.let { expiresAtMs ->
-                SendCell(caption = stringResource(R.string.wallet__payment_request_expires)) {
+                SendCell(caption = stringResource(R.string.wallet__payment_request_expires_at)) {
                     BodySSB(
                         text = uiDateText((expiresAtMs / 1000).toULong(), UiDateStyle.DATE_TIME),
                         modifier = Modifier.testTag("PaymentRequestExpiry")
                     )
                 }
+            }
+            if (request.held != null) {
+                BodyM(
+                    text = stringResource(R.string.wallet__payment_request_held_after_restore),
+                    color = Colors.White64,
+                    modifier = Modifier.testTag("PaymentRequestHeldAfterRestore")
+                )
             }
             if (request.isUsdt) {
                 UsdtFee(uiState.usdtFeeCap)

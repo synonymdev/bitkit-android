@@ -45,6 +45,7 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
@@ -89,8 +90,10 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         clock = clock,
         coreService = { mock<CoreService>() },
         settingsStore = settingsStore,
+        contactResolver = { mock() },
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
+        nodeServiceFgState = NodeServiceFgState(),
     )
 
     @Before

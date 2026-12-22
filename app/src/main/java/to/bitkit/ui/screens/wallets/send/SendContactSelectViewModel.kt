@@ -44,35 +44,20 @@ class SendContactSelectViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            paykitWalletService.signerTakeoverNeeded.collect { isNeeded ->
-                _uiState.update { it.copy(showSignerTakeover = isNeeded && !it.isUnavailable) }
-            }
-        }
-        viewModelScope.launch {
             // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
             pubkyRepo.awaitInitialization()
             val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update {
-                it.copy(
-                    isUnavailable = isRing,
-                    isIdentityChecked = true,
-                    showSignerTakeover = it.showSignerTakeover && !isRing,
-                )
-            }
+            _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
             if (isRing) return@launch
             pubkyRepo.loadContacts()
         }
     }
-
-    /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
-    fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 }
 
 @Stable
 data class SendContactSelectUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isLoading: Boolean = false,
-    val showSignerTakeover: Boolean = false,
     /** A Pubky Ring identity's contacts stay unavailable here, as on the contacts list. */
     val isUnavailable: Boolean = false,
     /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */

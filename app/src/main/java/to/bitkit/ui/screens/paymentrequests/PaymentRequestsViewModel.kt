@@ -64,6 +64,12 @@ class PaymentRequestsViewModel @Inject constructor(
             requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
         }
         viewModelScope.launch {
+            // A load started now would wait for the payment to end, so its request changes here.
+            requests.paying.collect { paying ->
+                _uiState.update { it.copy(incoming = it.incoming.withPaying(paying).toImmutableList()) }
+            }
+        }
+        viewModelScope.launch {
             // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
             pubkyRepo.awaitInitialization()
             // Checked again on every sign-in change and after each teardown, as Home's bell is.
@@ -84,7 +90,7 @@ class PaymentRequestsViewModel @Inject constructor(
             val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
                 it.copy(
-                    incoming = incoming.toImmutableList(),
+                    incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
                     checkedHashes = checked.toImmutableSet(),
                 )
@@ -103,16 +109,18 @@ class PaymentRequestsViewModel @Inject constructor(
         _uiState.update { it.copy(hasLoaded = true) }
     }
 
-    fun decline(request: PaykitIncomingRequest) = act(request.key) { requests.decline(request.id) }
+    // Paid from the tap on: neither paid again nor dismissed.
+    private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
+        if (it.isPayable && it.key in paying) it.copy(status = PaykitIncomingRequest.Status.BEING_PAID) else it
+    }
 
-    fun cancel(request: PaykitSentRequest) = act(request.id) { requests.cancelSentRequest(request.id) }
-
-    private fun act(key: String, action: suspend () -> Unit) {
+    fun decline(request: PaykitIncomingRequest) {
+        val key = request.key
         if (key in _uiState.value.busyKeys) return
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
         viewModelScope.launch {
-            runSuspendCatching { action() }.onFailure {
-                Logger.error("Failed to update a payment request", it, context = TAG)
+            runSuspendCatching { requests.decline(request.id) }.onFailure {
+                Logger.error("Failed to decline a payment request", it, context = TAG)
                 ToastEventBus.send(it)
             }
             load()
@@ -126,7 +134,7 @@ data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
     val hasLoaded: Boolean = false,
-    /** Requests with a decline or cancel in flight, by incoming key or sent ID. */
+    /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),

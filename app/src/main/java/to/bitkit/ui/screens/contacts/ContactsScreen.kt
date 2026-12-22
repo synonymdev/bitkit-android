@@ -40,7 +40,6 @@ import to.bitkit.ui.components.SearchInput
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -81,16 +80,6 @@ fun ContactsScreen(
         onImportFromPubky = viewModel::importFromPubky,
         openAddContactSheet = openAddContactSheet,
     )
-
-    if (uiState.showSignerTakeover) {
-        AppAlertDialog(
-            title = stringResource(R.string.contacts__signer_takeover_title),
-            text = stringResource(R.string.contacts__signer_takeover_text),
-            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
-            onConfirm = { viewModel.answerSignerTakeover(true) },
-            onDismiss = { viewModel.answerSignerTakeover(false) },
-        )
-    }
 }
 
 @Composable

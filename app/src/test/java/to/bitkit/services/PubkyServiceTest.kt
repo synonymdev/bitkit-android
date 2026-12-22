@@ -5,9 +5,12 @@ import com.synonym.bitkitcore.PubkyClientConfig
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
+import org.mockito.invocation.Invocation
 import org.mockito.invocation.InvocationOnMock
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
@@ -19,16 +22,21 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class PubkyServiceTest : BaseUnitTest() {
     companion object {
@@ -83,6 +91,39 @@ class PubkyServiceTest : BaseUnitTest() {
 
         assertEquals(listOf("defaultPubkyClientConfig", "pubkyConfigureClient"), configured)
         assertEquals(listOf("normalizePubkyPublicKey", "fetchPubkyFileBounded"), coreCalls)
+    }
+
+    @Test
+    fun `a sign-up is tried again with the same code while the connection fails`() = test {
+        val registered = grantSession("session-secret", "/pub/pubky.app/:rw")
+        val codes = signUpCodes(
+            { throw PubkyException.Transport("PKARR failure") },
+            { throw PubkyException.Transport("PKARR failure") },
+            { registered },
+        ) { assertEquals(registered, sut.registerIdentity("secret", "homeserver", "code")) }
+
+        assertEquals(listOf("code", "code", "code"), codes)
+    }
+
+    @Test
+    fun `a sign-up gives up after the third failed connection`() = test {
+        val offline: () -> PubkyGrantSession = { throw PubkyException.Transport("PKARR failure") }
+
+        val codes = signUpCodes(offline, offline, offline) {
+            val error = assertFailsWith<AppError> { sut.registerIdentity("secret", "homeserver", "code") }
+            assertTrue(error.isPubkyConnectionFailure())
+        }
+
+        assertEquals(3, codes.size)
+    }
+
+    @Test
+    fun `a sign-up the homeserver refuses is not tried again`() = test {
+        val codes = signUpCodes({ throw PubkyException.Identity("Identity record is invalid") }) {
+            assertFailsWith<AppError> { sut.registerIdentity("secret", "homeserver", "code") }
+        }
+
+        assertEquals(listOf("code"), codes)
     }
 
     @Test
@@ -170,6 +211,27 @@ class PubkyServiceTest : BaseUnitTest() {
         assertEquals(3, listings)
         // The repeated page is not listed again, so its endpoint is deleted once.
         assertEquals(listOf("/pub/paykit/v0/onchain"), deleted)
+    }
+
+    @Test
+    fun `a sign-out whose caller stops waiting ends there and keeps the session`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
+        // Ends by itself, so a sign-out that outlives its caller fails the test instead of hanging it.
+        val slow: suspend () -> Unit = { delay(2.seconds) }
+
+        // On the real queue, whose own job ignores that the caller gave up.
+        val result = ServiceQueue.PUBKY.background {
+            @Suppress("UNCHECKED_CAST")
+            mockCoreFunctions {
+                if (it.method.name != REVOKE) return@mockCoreFunctions null
+                slow.startCoroutineUninterceptedOrReturn((it as Invocation).rawArguments.last() as Continuation<Unit>)
+            }.use { withTimeoutOrNull(100.milliseconds) { sut.signOut() } }
+        }
+
+        assertNull(result)
+        // Nothing of the abandoned call runs later, when another identity may be signed in.
+        assertEquals("session-secret", sut.sessionSecret(PUBLIC_KEY))
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_SESSION.name)
     }
 
     @Test
@@ -384,6 +446,33 @@ class PubkyServiceTest : BaseUnitTest() {
                 }
             },
         )
+
+    /** Runs [block] with bitkit-core giving [answers] to its sign-ups in turn, and returns the code each one used. */
+    private suspend fun signUpCodes(
+        vararg answers: () -> PubkyGrantSession,
+        block: suspend () -> Unit,
+    ): List<String> {
+        val codes = mutableListOf<String>()
+        // Opened and closed on the queue it holds on, while [block] waits on the test's own clock.
+        val core = ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                when (it.method.name.substringBefore('-')) {
+                    "pubkyGrantSignUp" -> {
+                        codes += it.arguments[2] as String
+                        answers[codes.lastIndex]()
+                    }
+                    "pubkyAppProfileSessionCapabilities" -> "/pub/pubky.app/:rw"
+                    else -> null
+                }
+            }
+        }
+        try {
+            block()
+        } finally {
+            ServiceQueue.PUBKY.background { core.close() }
+        }
+        return codes
+    }
 
     private suspend fun signInWith(capabilities: String) {
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
