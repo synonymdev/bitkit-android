@@ -21,6 +21,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.Logger
@@ -39,6 +40,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val swapHoldHash: (attemptId: String) -> String? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
+    private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -68,6 +70,7 @@ class PaykitAppOutcomeEffects internal constructor(
         usdtContacts: PaykitUsdtContacts,
         rails: Lazy<PaykitLivePaymentRails>,
         requests: Lazy<PaykitWalletRequests>,
+        pendingPaymentRepo: PendingPaymentRepo,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
@@ -106,6 +109,7 @@ class PaykitAppOutcomeEffects internal constructor(
         swapHoldHash = { rails.get().swapHoldHash(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
+        isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
     )
 
     override suspend fun apply(
@@ -120,12 +124,12 @@ class PaykitAppOutcomeEffects internal constructor(
                 checks.clear(attemptId)
                 link(payment, attempt)
                 addNote(payment, attempt)
-                if (!isShown) notify(Notice.PAID, null)
+                if (!isShown && !isToldByApp(attemptId, true)) notify(Notice.PAID, null)
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                if (!isShown) notify(Notice.FAILED, attempt)
+                if (!isShown && !isToldByApp(attemptId, false)) notify(Notice.FAILED, attempt)
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {

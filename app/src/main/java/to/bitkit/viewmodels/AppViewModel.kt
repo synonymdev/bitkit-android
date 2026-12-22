@@ -939,6 +939,7 @@ class AppViewModel @Inject constructor(
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
+        observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
         observeSendEvents()
         viewModelScope.launch {
@@ -1484,9 +1485,24 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
+            val isTold = closeActiveSendForFailedPayment(paymentHash, event.reason) ||
+                pendingPaymentRepo.isEndTold(paymentHash, isPaid = false)
+            if (isTold) return
         }
         notifyPaymentFailed(event.reason)
+    }
+
+    /** Tells the end of a followed payment that Paykit reports first, as the payment's own event would. */
+    private fun observePaymentsEndedByPaykit() {
+        viewModelScope.launch {
+            pendingPaymentRepo.endedByPaykit.collect {
+                if (!shouldNotifyPendingResolution(it.paymentHash)) return@collect
+                when (it) {
+                    is PendingPaymentResolution.Success -> notifyPendingPaymentSucceeded()
+                    is PendingPaymentResolution.Failure -> notifyPendingPaymentFailed()
+                }
+            }
+        }
     }
 
     private fun shouldNotifyPendingResolution(paymentHash: String): Boolean {
@@ -1549,7 +1565,7 @@ class AppViewModel @Inject constructor(
         ).wasQuickPay
         refreshPaymentActivity(paymentHash)
         if (!pendingPaymentRepo.isPending(paymentHash)) {
-            notifyPaymentSentOnLightning(event)
+            if (!pendingPaymentRepo.isEndTold(paymentHash, isPaid = true)) notifyPaymentSentOnLightning(event)
             return
         }
         val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, isQuickPay, event.feePaidMsat)
@@ -3185,7 +3201,7 @@ class AppViewModel @Inject constructor(
         if (rank != PaykitOutcomeRank.PAID) {
             // Only a Lightning payment, a swap's hold payment included, reports its end to the pending screen.
             val isObserved = !isOnchain && paymentId.isNotEmpty()
-            if (isObserved) pendingPaymentRepo.track(paymentId)
+            if (isObserved) pendingPaymentRepo.track(paymentId, attempt?.attemptId)
             setSendEffect(
                 SendEffect.NavigateToPending(
                     paymentHash = paymentId,
