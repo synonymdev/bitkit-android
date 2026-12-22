@@ -733,26 +733,52 @@ class PaykitLivePaymentRails @Inject constructor(
             .groupBy { (_, status) -> status.height }
             .toSortedMap()
         val service = lightningService.get()
-        val paidBy = mutableListOf<String>()
-        var received = 0uL
+        val earlier = mutableListOf<OnchainPart>()
         var hasUnread = false
         for (block in confirmed.values) {
-            val confirmedAtMs = block.first().second.timestamp.toLong() * MS_PER_SECOND
-            for ((txid, _) in block) {
+            val parts = block.mapNotNull { (txid, _) ->
                 val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
                 if (outputs == null) hasUnread = true
                 val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
                     .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
-                if (paid == 0uL) continue
-                // One that covers the amount paid it alone, whatever else its block or an earlier one brought.
-                if (paid >= sats) return PaykitOnchainReceived(confirmedAtMs, listOf(txid))
-                paidBy += txid
-                received = received.safe() + paid.safe()
+                OnchainPart(txid, paid).takeIf { paid > 0uL }
+            }.sortedWith(OnchainPart.smallestFirst)
+            if (total(earlier + parts) >= sats) {
+                val confirmedAtMs = block.first().second.timestamp.toLong() * MS_PER_SECOND
+                return PaykitOnchainReceived(confirmedAtMs, needed(sats, earlier, parts).map { it.txid })
             }
-            if (received >= sats) return PaykitOnchainReceived(confirmedAtMs, paidBy)
+            earlier += parts
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
+    }
+
+    /** What one transaction paid to a request's address. */
+    private data class OnchainPart(val txid: String, val sats: ULong) {
+        companion object {
+            val smallestFirst = compareBy<OnchainPart>({ it.sats }, { it.txid })
+            val largestFirst = compareByDescending<OnchainPart> { it.sats }.thenBy { it.txid }
+        }
+    }
+
+    private fun total(parts: List<OnchainPart>): ULong =
+        parts.fold(0uL) { total, part -> total.safe() + part.sats.safe() }
+
+    /**
+     * The payments that covered [sats], the same ones each time and none it doesn't need. Of [last], the block that
+     * reached it, that is the smallest one that covers what the [earlier] blocks left open, else its largest ones.
+     */
+    private fun needed(sats: ULong, earlier: List<OnchainPart>, last: List<OnchainPart>): List<OnchainPart> {
+        val missing = sats.safe() - total(earlier).safe()
+        val reached = last.firstOrNull { it.sats >= missing }?.let { listOf(it) }
+            ?: last.sortedWith(OnchainPart.largestFirst).let { parts ->
+                parts.filterIndexed { index, _ -> total(parts.take(index)) < missing }
+            }
+        var surplus = total(earlier + reached).safe() - sats.safe()
+        val unneeded = earlier.sortedWith(OnchainPart.smallestFirst).filter { part ->
+            (part.sats <= surplus).also { if (it) surplus -= part.sats }
+        }
+        return earlier - unneeded.toSet() + reached
     }
 
     override fun invoiceMsats(bolt11: String): ULong? =
