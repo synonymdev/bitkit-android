@@ -126,6 +126,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `an error is described by its kind, never by its message`() {
         assertEquals("unexpected", PaykitWalletService.describe(IllegalStateException("secret aa")))
         assertEquals("homeserver timeout", PaykitWalletService.describe(HomeserverException.Timeout()))
+        assertEquals("signer_restore_used", PaykitWalletService.describe(PaykitSignerRestoreUsed()))
     }
 
     @Test
@@ -392,6 +393,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = listOf(
             WalletException.NotSigner() to true,
             WalletException.SignerRestoreRequired() to true,
+            PaykitSignerRestoreUsed() to false,
             WalletException.EnrollmentUnavailable() to false,
             WalletException.EnrollmentConflict() to false,
             WalletException.Closed() to false,
