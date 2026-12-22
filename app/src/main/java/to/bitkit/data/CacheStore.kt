@@ -547,6 +547,9 @@ data class AppCacheData(
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
 
+    /** The contact paid by a Paykit payment, a payment hash or txid, whose activity was not recorded yet. */
+    fun paidContact(paymentId: String): String? = paykitPaymentContacts[paymentId.lowercase()]
+
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
