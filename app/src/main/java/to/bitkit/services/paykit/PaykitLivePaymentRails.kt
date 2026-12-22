@@ -382,14 +382,20 @@ class PaykitLivePaymentRails @Inject constructor(
         }
 
     override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
-        val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {
+        val payments = lightningRepo.get().listPaymentsOrNull()
+        val node = payments?.firstOrNull {
             it.direction == PaymentDirection.INBOUND && it.status == PaymentStatus.SUCCEEDED &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         }
         if (node != null) {
             return node.latestUpdateTimestamp.toLong().times(MS_PER_SECOND).takeIf { (node.amountMsat ?: 0uL) >= msats }
         }
-        val spark = sparkRepo.get().receivedLightning()[paymentHash.lowercase()] ?: return null
+        val sparkPayments = sparkRepo.get().receivedLightning()
+        val spark = sparkPayments?.get(paymentHash.lowercase())
+        if (spark == null) {
+            if (payments == null || sparkPayments == null) throw PaykitRailUnavailable()
+            return null
+        }
         if (spark.sats < PaykitBitcoin.satsRoundedUp(msats)) return null
         return spark.timestampSeconds.toLong() * MS_PER_SECOND
     }
@@ -404,13 +410,16 @@ class PaykitLivePaymentRails @Inject constructor(
             .sortedBy { (_, status) -> status.height }
         val service = lightningService.get()
         var received = 0uL
+        var hasUnread = false
         for ((txid, status) in confirmed) {
-            val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs.orEmpty()
-            val paid = outputs.filter { it.scriptpubkey.equals(script, ignoreCase = true) }
+            val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
+            if (outputs == null) hasUnread = true
+            val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
                 .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
             received = received.safe() + paid.safe()
             if (paid > 0uL && received >= sats) return status.timestamp.toLong() * MS_PER_SECOND
         }
+        if (hasUnread) throw PaykitRailUnavailable()
         return null
     }
 
@@ -421,5 +430,5 @@ class PaykitLivePaymentRails @Inject constructor(
 /** The send may have gone out; its outcome comes from a later look-up. */
 class PaykitRailInDoubt : AppError("Paykit send may have gone out")
 
-/** A rail could not list its payments, so the look-up can't tell. */
-class PaykitRailUnavailable : AppError("Paykit rail can't list its payments")
+/** A rail could not read its payments, so the look-up can't tell. */
+class PaykitRailUnavailable : AppError("Paykit rail can't read its payments")

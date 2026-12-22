@@ -297,6 +297,38 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a lightning receive not found is missing only while both rails can list theirs`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val sut = rails(repo, spark)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.receivedLightning()).thenReturn(emptyMap())
+        assertNull(sut.receivedLightning(HASH, 1_000uL))
+
+        whenever(spark.receivedLightning()).thenReturn(null)
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedLightning(HASH, 1_000uL) }
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        whenever(spark.receivedLightning()).thenReturn(emptyMap())
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedLightning(HASH, 1_000uL) }
+
+        whenever(spark.receivedLightning()).thenReturn(mapOf(HASH to SparkReceivedLightning(1uL, 9uL)))
+        assertEquals(9_000L, sut.receivedLightning(HASH, 1_000uL))
+    }
+
+    @Test
+    fun `an on-chain receive the wallet can't read leaves too small a sum open, not missing`() = runTest {
+        val repo = mock<LightningRepo>()
+        val read = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+        val unread = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(read, unread))
+        val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 400L))))
+
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 400uL))
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedOnchain(SCRIPT, 401uL) }
+    }
+
+    @Test
     fun `a savings send with no txid noted stays pending without reading the wallet`() = runTest {
         val repo = mock<LightningRepo>()
         val sut = rails(repo, store = sendsStore(SAVINGS_SEND))

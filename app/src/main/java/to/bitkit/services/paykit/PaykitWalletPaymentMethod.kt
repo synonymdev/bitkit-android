@@ -99,13 +99,13 @@ interface PaykitPaymentRails {
 
     /**
      * When this wallet received [paymentHash] over Lightning for at least [msats], in epoch milliseconds; null while
-     * not settled here or for less.
+     * not settled here or for less. Throws when a rail that may have received it can't tell.
      */
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
     /**
      * When the confirmed payments to the output [script] first added up to [sats], in epoch milliseconds, what was
-     * spent since included; null while they don't.
+     * spent since included; null while they don't. Throws when the wallet can't tell.
      */
     suspend fun receivedOnchain(script: String, sats: ULong): Long?
 }
@@ -392,9 +392,9 @@ class PaykitWalletPaymentMethod(
 
     // region Paying
 
-    // Paykit can stop waiting at any moment, on a thread of its own. That never cuts a payment short: it runs to its end
-    // in [scope], saves how it ended, and [payment] tells. Started at once, so its attempt is saved before Paykit can
-    // ask for it.
+    // Paykit can stop waiting at any moment, on a thread of its own. That never cuts a payment short: it runs to its
+    // end in [scope], saves how it ended, and [payment] tells. Started at once, so its attempt is saved before Paykit
+    // can ask for it.
     override suspend fun pay(payment: MethodPayment): MethodOutcome =
         scope.async(start = CoroutineStart.UNDISPATCHED) { payToTheEnd(payment) }.await()
 
@@ -725,9 +725,12 @@ class PaykitWalletPaymentMethod(
         return received { rails.receivedOnchain(script, sats) }
     }
 
-    // A payment not found yet may still arrive or confirm, so it is no refusal: Paykit asks again.
-    private suspend fun received(read: suspend () -> Long?): Long = runSuspendCatching { read() }.getOrNull()
-        ?: throw MethodException.Unknown("not received yet")
+    // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after
+    // either.
+    private suspend fun <T> received(read: suspend () -> T): T = runSuspendCatching { read() }.getOrElse {
+        Logger.warn("Failed to read received payments", it, context = TAG)
+        throw MethodException.Unknown("received payments unavailable")
+    }
 
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null

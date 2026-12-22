@@ -600,7 +600,7 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `verify can't say yet for a preimage of a payment that received less than the proof's amount`() = runTest {
+    fun `verify confirms nothing for a preimage of a payment that received less than the proof's amount`() = runTest {
         val proof = PaykitBitcoin.Proof.Lightning(PREIMAGE)
         val hash = proof.settlementId.toHex()
         rails.hash = hash
@@ -611,7 +611,10 @@ class PaykitWalletPaymentMethodTest {
         }
 
         assertEquals(9uL, sut.verify(lnurlProof(1uL)))
-        assertFailsWith<MethodException.Unknown> { sut.verify(lnurlProof(1_000uL)) }
+        assertNull(sut.verify(lnurlProof(1_000uL)))
+
+        rails.receivedError = PaykitRailUnavailable()
+        assertFailsWith<MethodException.Unknown> { sut.verify(lnurlProof(1uL)) }
     }
 
     @Test
@@ -686,9 +689,9 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `verify can't say yet while the request's address received too little or the wallet can't tell`() = runTest {
+    fun `verify confirms nothing while the address got too little, and fails when the wallet can't tell`() = runTest {
         rails.receivedOnchain[SCRIPT] = 999uL to 3L
-        assertFailsWith<MethodException.Unknown> { sut.verify(onchainProof(ADDRESS)) }
+        assertNull(sut.verify(onchainProof(ADDRESS)))
 
         rails.receivedError = PaykitRailUnavailable()
         assertFailsWith<MethodException.Unknown> { sut.verify(onchainProof(ADDRESS)) }
@@ -1217,8 +1220,10 @@ class PaykitWalletPaymentMethodTest {
         override suspend fun onchainSend(attemptId: String) =
             onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.Pending
 
-        override suspend fun receivedLightning(paymentHash: String, msats: ULong) =
-            received[paymentHash]?.takeIf { receivedMsats >= msats }
+        override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
+            receivedError?.let { throw it }
+            return received[paymentHash]?.takeIf { receivedMsats >= msats }
+        }
 
         override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
             receivedError?.let { throw it }
