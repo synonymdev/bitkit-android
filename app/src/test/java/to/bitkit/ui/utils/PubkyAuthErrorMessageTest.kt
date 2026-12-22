@@ -16,6 +16,7 @@ import to.bitkit.repositories.AppLabelTakenError
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
+import to.bitkit.services.paykit.PaykitRingLinkError
 import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -51,6 +52,7 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
             AppLabelTakenError() to R.string.pubky_auth__service_label_taken,
             PaykitRingShopTimedOutError() to R.string.profile__auth_approval_service_sign_in_again,
+            PaykitRingLinkError() to R.string.profile__auth_approval_service_sign_in_again,
             RingUnavailableError() to R.string.authorized_apps__try_again,
             RingSignInError() to R.string.authorized_apps__try_again,
             WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,

@@ -105,7 +105,7 @@ class PaykitRingShopApproval(
 
     /**
      * Keeps the request [link] for [pubky] and what the seller shares. Asked again with the same link, Ring gets the
-     * same request, and its time goes on.
+     * same request, and its time goes on. A link Ring can't be given is refused with nothing kept.
      */
     suspend fun begin(
         link: String,
@@ -116,11 +116,14 @@ class PaykitRingShopApproval(
     ) = mutex.withLock {
         val open = load()?.takeIf { it.link == link && it.isFor(pubky) }?.let { requireInTime(it) }
         if (open?.isApproved == true) return@withLock
+        val nonce = open?.nonce ?: UUID.randomUUID().toString()
+        // Refused here already, because Ring may open for Bitkit's own approval before it gets this link.
+        paykitRingLink(link, pubky, nonce)
         save(
             PaykitRingShopState(
                 link = link,
                 pubky = pubky,
-                nonce = open?.nonce ?: UUID.randomUUID().toString(),
+                nonce = nonce,
                 expiresAtMs = open?.expiresAtMs ?: (clock.nowMs() + LIFETIME.inWholeMilliseconds),
                 accountName = accountName,
                 accountId = accountId,

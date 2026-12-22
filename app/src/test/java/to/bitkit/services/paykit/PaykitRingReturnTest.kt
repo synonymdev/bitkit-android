@@ -53,6 +53,25 @@ class PaykitRingReturnTest {
     }
 
     @Test
+    fun `a link that says itself where Ring returns to never opens Ring`() {
+        for (name in listOf("x-source", "x-success", "x-cancel", "x-error", "X-Success", "X-ERROR", "%78-cancel")) {
+            val link = "$APPROVAL_LINK&$name=https%3A%2F%2Fshop.test"
+
+            assertFailsWith<PaykitRingLinkError>(name) { paykitRingLink(link, IDENTITY, NONCE) }
+        }
+        paykitRingLink("$APPROVAL_LINK&x-bitkit-claim=x-success&callback=https%3A%2F%2Fshop.test", IDENTITY, NONCE)
+    }
+
+    @Test
+    fun `a link that would hide what Bitkit adds behind a fragment never opens Ring`() {
+        for (fragment in listOf("#", "#shop")) {
+            assertFailsWith<PaykitRingLinkError>(fragment) {
+                paykitRingLink("$APPROVAL_LINK$fragment", IDENTITY, NONCE)
+            }
+        }
+    }
+
+    @Test
     fun `a link for something that is no pubky is never made`() {
         assertFailsWith<IllegalArgumentException> { paykitRingLink(APPROVAL_LINK, "pubky", NONCE) }
     }

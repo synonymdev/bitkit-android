@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
 import to.bitkit.utils.encodeToUrl
 import java.net.URI
 import java.net.URLDecoder
@@ -12,6 +13,9 @@ private const val SUCCESS_PATH = "/success"
 private const val CANCEL_PATH = "/cancel"
 private const val ERROR_PATH = "/error"
 private const val NONCE = "nonce"
+
+/** What tells Ring who asks and where to return to. Ring goes by the first of each name. */
+private val RETURN_PARAMETERS = setOf("x-source", "x-success", "x-cancel", "x-error")
 
 /**
  * What a link Pubky Ring returns with means for the sign-in that waits. It only ends or shortens the wait: whether Ring
@@ -76,12 +80,14 @@ enum class PaykitRingReturn {
 /**
  * The link that opens Ring for [approvalLink]: only [identity] may approve it, and Ring returns with [nonce]. All three
  * return links are always there: without the one for errors, Ring reports a refusal as a cancel. Ring refuses a link
- * that names its signer twice, so one that names [identity] already is left at that.
+ * that names its signer twice, so one that names [identity] already is left at that. Throws [PaykitRingLinkError] for
+ * a link after which Ring wouldn't return to Bitkit.
  */
 fun paykitRingLink(approvalLink: String, identity: String, nonce: String): String {
     val signer = requireNotNull(PubkyPublicKeyFormat.canonicalized(identity)) { "Invalid Pubky public key" }
     val expectedSigner = PubkyAuthRequest.parseExpectedSigner(approvalLink).getOrThrow()
     require(PubkyAuthRequest.isExpectedSigner(expectedSigner, signer)) { "The link names another signer" }
+    if (!canReturnToBitkit(approvalLink)) throw PaykitRingLinkError()
     val returnLink = { path: String -> "$RETURN_SCHEME://$RETURN_HOST$path?$NONCE=$nonce".encodeToUrl() }
     return approvalLink +
         (if (expectedSigner == null) "&spk=${signer.removePrefix("pubky")}" else "") +
@@ -90,3 +96,14 @@ fun paykitRingLink(approvalLink: String, identity: String, nonce: String): Strin
         "&x-cancel=${returnLink(CANCEL_PATH)}" +
         "&x-error=${returnLink(ERROR_PATH)}"
 }
+
+// Behind a fragment, Ring would read nothing of what Bitkit adds.
+private fun canReturnToBitkit(link: String): Boolean {
+    val uri = URI(link)
+    return uri.rawFragment == null && uri.rawQuery.orEmpty().split('&').none {
+        URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8.name()).lowercase() in RETURN_PARAMETERS
+    }
+}
+
+/** The link keeps Ring from returning to Bitkit, which would never learn how it ended. */
+class PaykitRingLinkError : AppError("The link keeps Ring from returning")

@@ -49,6 +49,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitRingLinkError
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -279,6 +280,20 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a link after which ring wouldn't return to bitkit is refused before ring opens at all`() = test {
+        for (link in listOf("$LINK&x-success=https%3A%2F%2Fshop.test", "$LINK#shop")) {
+            whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID)).thenReturn(Result.failure(WalletException.NotSigner()))
+
+            val request = request(PubkyAuthClaim.WatchOnlyAccount, link)
+            assertIs<PaykitRingLinkError>(sut(request, ShopChoice(ACCOUNT_NAME)).exceptionOrNull(), link)
+        }
+
+        verifyNoInteractions(ringSignInRepo, sharedPubkyClient, accountRepo, pubkyService)
+        assertTrue(saved.isEmpty())
+        assertFalse(sut.isAskingRing.value)
+    }
+
+    @Test
     fun `a USDT address other than the reviewed one never opens ring`() = test {
         val choice = ShopChoice(ACCOUNT_NAME, usdtAddress = "0x" + "11".repeat(20))
 
@@ -395,8 +410,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         }
     }
 
-    private fun request(claim: PubkyAuthClaim?) = PubkyAuthRequest(
-        rawUrl = LINK,
+    private fun request(claim: PubkyAuthClaim?, link: String = LINK) = PubkyAuthRequest(
+        rawUrl = link,
         clientId = CLIENT_ID,
         relay = "",
         capabilities = "",
