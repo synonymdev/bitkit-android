@@ -834,9 +834,11 @@ class PubkyRepo @Inject constructor(
     private suspend fun initializeSession(notifyFailure: Boolean = true): Boolean {
         _isRestoringSession.update { true }
         try {
+            // The user chose to end it in Ring, so the key Ring shares doesn't sign it in again.
+            val isRemoved = isRemovedByRing()
             val savedSession = runSuspendCatching { keychain.loadString(Keychain.Key.PAYKIT_SESSION.name) }
             val importedSession = runSuspendCatching {
-                ensureServiceInitialized(savedSession.getOrNull())
+                ensureServiceInitialized(savedSession.getOrNull().takeUnless { isRemoved })
             }.onFailure {
                 Logger.error("Failed to initialize Pubky", it, context = TAG)
                 deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPubkyTemporarilyUnavailable() }
@@ -847,6 +849,7 @@ class PubkyRepo @Inject constructor(
 
             if (notifyFailure) _sessionRestorationFailed.update { false }
             val result = runSuspendCatching {
+                if (isRemoved) return@runSuspendCatching InitResult.RestorationFailed
                 val savedSessionSecret = savedSession.getOrThrow()
                 val storedSecretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
 
@@ -875,7 +878,10 @@ class PubkyRepo @Inject constructor(
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
                     )
-                    if (notifyFailure) _sessionRestorationFailed.update { result == InitResult.RestorationFailed }
+                    // The user was told of a removal when Bitkit found it.
+                    if (notifyFailure) {
+                        _sessionRestorationFailed.update { result == InitResult.RestorationFailed && !isRemoved }
+                    }
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
@@ -883,6 +889,29 @@ class PubkyRepo @Inject constructor(
             return result is InitResult.Restored
         } finally {
             _isRestoringSession.update { false }
+        }
+    }
+
+    private fun isRemovedByRing(): Boolean = runCatching { paykitWalletService.isRemovedByRing() }
+        .onFailure { Logger.warn("Failed to check whether Pubky Ring removed Bitkit", it, context = TAG) }
+        .getOrDefault(false)
+
+    /**
+     * Pubky Ring removed Bitkit from [pubky]: its profile is disconnected as after a session that can't be restored,
+     * and the user is told so. The identity stays saved, so its public profile still shows. Its session ends too, so
+     * nothing here acts for it any more.
+     */
+    suspend fun disconnectRemovedIdentity(pubky: String): Result<Unit> = withContext(ioDispatcher) {
+        identityChange {
+            withInitializedLock<Unit> {
+                if (!PubkyPublicKeyFormat.matches(_publicKey.value, pubky)) return@withInitializedLock
+                clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
+                _sessionRestorationFailed.update { true }
+                withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
+                    runSuspendCatching { pubkyService.revokeSession() }
+                        .onFailure { Logger.warn("Failed to revoke a removed session", it, context = TAG) }
+                }
+            }
         }
     }
 

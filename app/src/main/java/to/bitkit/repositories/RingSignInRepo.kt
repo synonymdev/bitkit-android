@@ -72,7 +72,8 @@ class RingSignInRepo @Inject constructor(
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
-                if (!ringSignIn.isOpenFor(pubky)) {
+                // Once Ring removed Bitkit, only its new approval signs in, never the key it shares.
+                if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.isRemovedByRing(pubky)) {
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
                     if (!leaveToRing()) return@runSuspendCatching hasProfile
@@ -84,7 +85,8 @@ class RingSignInRepo @Inject constructor(
 
     /**
      * Opens the wallet of the signed-in Ring identity again, on the user's tap. When Ring manages the identity, it is
-     * asked as in [signIn], and the identity stays signed in meanwhile.
+     * asked as in [signIn], and the identity stays signed in meanwhile. One that Ring removed Bitkit from signs in
+     * again once Ring approved.
      */
     suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -92,7 +94,8 @@ class RingSignInRepo @Inject constructor(
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
-                if ((isOpen || isManagedByRing()) && askRing(pubky)) paykitWalletService.launchStart()
+                val isRingAsked = isOpen || paykitWalletService.isRemovedByRing(pubky) || isManagedByRing()
+                if (isRingAsked && askRing(pubky)) openApproved()
             }
         }
     }
@@ -135,7 +138,7 @@ class RingSignInRepo @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) return
         // Another identity signed in meanwhile replaced it. The same one asked Ring in a retry.
         if (!PubkyPublicKeyFormat.matches(paykitWalletService.ringPubky(), pubky)) return ringSignIn.cancel()
-        if (awaitApproval()) paykitWalletService.launchStart()
+        if (awaitApproval()) openApproved()
     }
 
     // Whole once started, so a caller that stops never leaves an identity signed in that Ring still has to approve.
@@ -166,6 +169,12 @@ class RingSignInRepo @Inject constructor(
         is PaykitRingSignInResult.Approved -> true
         PaykitRingSignInResult.Cancelled -> false
         PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()
+    }
+
+    // An identity Ring had removed Bitkit from was disconnected until now.
+    private suspend fun openApproved() {
+        if (pubkyRepo.currentSignIn() == null) pubkyRepo.restoreSessionIfNeeded()
+        paykitWalletService.launchStart()
     }
 
     private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean {

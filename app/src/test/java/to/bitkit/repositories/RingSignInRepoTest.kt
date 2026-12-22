@@ -78,6 +78,44 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity ring removed bitkit from signs in only with ring's new approval, node or not`() = test {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+
+        val result = async { sut.signIn(PUBKY) }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).start()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, result.await().getOrThrow())
+        verify(pubkyRepo, times(1)).adoptRingIdentity(eq(PUBKY), any())
+        verify(paykitWalletService).launchStart()
+    }
+
+    @Test
+    fun `a retry signs an identity ring removed bitkit from in again once ring approved`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.isRemovedByRing(PUBKY)).thenReturn(true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+
+        val result = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        verify(pubkyRepo, never()).restoreSessionIfNeeded()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertTrue(result.await().isSuccess)
+        inOrder(pubkyRepo, paykitWalletService) {
+            verify(pubkyRepo).restoreSessionIfNeeded()
+            verify(paykitWalletService).launchStart()
+        }
+    }
+
+    @Test
     fun `a wallet that can't open now or in time keeps the identity signed in`() = test {
         whenever(paykitWalletService.start()).doSuspendableAnswer { awaitCancellation() }
         assertEquals(true, sut.signIn(PUBKY).getOrThrow())

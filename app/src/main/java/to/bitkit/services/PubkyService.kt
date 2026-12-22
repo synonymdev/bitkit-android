@@ -184,6 +184,13 @@ class PubkyService @Inject constructor(
         clearSessionAccess()
     }
 
+    /** Ends the session at the homeserver and here. What is saved stays, so the identity can sign in again. */
+    suspend fun revokeSession(): Unit = cancellableCall {
+        val ended = session ?: return@cancellableCall
+        session = null
+        pubkyRevokeGrantSession(ended.sessionSecret, clientId)
+    }
+
     /**
      * Deletes the payment endpoints Paykit v0.1 published for [expectedIdentity]. Contacts still on that version would
      * keep paying them, and no Bitkit since reads or removes them.

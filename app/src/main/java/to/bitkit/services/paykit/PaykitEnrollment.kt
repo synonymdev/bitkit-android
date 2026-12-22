@@ -25,7 +25,8 @@ import java.security.SecureRandom
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
  * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
- * Pubky Ring granted the app it approved, null for one approved with the identity's key.
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key. [removedAppId] is
+ * the App ID whose approval Ring took back: that app never opens again, and Ring has to approve a new one.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -36,6 +37,7 @@ class PaykitEnrollmentState(
     val scopes: String? = null,
     val identity: String? = null,
     val ringSession: String? = null,
+    val removedAppId: String? = null,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -59,6 +61,19 @@ class PaykitEnrollmentState(
 
     fun withRingSession(sessionSecret: String) =
         PaykitEnrollmentState(reference, clientKey, authSecret, appId, scopes, identity, sessionSecret)
+
+    fun removed() = PaykitEnrollmentState(
+        reference = reference,
+        clientKey = clientKey,
+        authSecret = authSecret,
+        appId = appId,
+        scopes = scopes,
+        identity = identity,
+        ringSession = ringSession,
+        removedAppId = appId,
+    )
+
+    val isRemoved: Boolean get() = appId != null && removedAppId == appId
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 
