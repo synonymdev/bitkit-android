@@ -86,6 +86,7 @@ import to.bitkit.data.CachedUsdtBalance
 import to.bitkit.data.HwWalletData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
+import to.bitkit.data.PaykitGivenAddress
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
@@ -299,9 +300,10 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClientLdk.setup() }.thenReturn(Result.success(Unit))
         whenever { transferDao.getAll() }.thenReturn(emptyList())
         whenever(usdtRepo.state).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
 
         whenever(privatePaykitAddressReservationRepo.preparePublicAddressRestore()).thenReturn(false)
-        whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any()) }
+        whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any(), any()) }
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitAddressReservationRepo.quarantinedPublicAddressesSnapshot() }.thenReturn(emptySet())
         whenever { privatePaykitAddressReservationRepo.restoredCeilings() }.thenReturn(emptyMap())
@@ -6452,6 +6454,55 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the wallet backup holds which contact got which address and a restore hands them back`() = test {
+        val given = mapOf("contact" to listOf(PaykitGivenAddress("nativeSegwit", 41, "bcrt1q41")))
+        whenever(privatePaykitAddressReservationRepo.givenAddressesSnapshot()).thenReturn(given)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val backup = json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString())
+        assertEquals(given, backup.paykitGivenAddresses)
+
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name))
+            .thenReturn(Result.success(VssItem(BackupCategory.WALLET.name, data.firstValue, 1)))
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        verifyBlocking(privatePaykitAddressReservationRepo) { restoreBackup(null, emptySet(), given) }
+    }
+
+    @Test
+    fun `an address is backed up before it goes out`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+
+        sut.backUpWalletBeforeSending()
+
+        assertEquals(0, currentTime)
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
+    }
+
+    @Test
+    fun `an address goes out without the backup server and its backup stays due`() = test {
+        val uploads: List<suspend () -> Result<VssItem>> = listOf(
+            { Result.failure(VssException.NetworkException("offline")) },
+            { awaitCancellation() },
+        )
+        for (upload in uploads) {
+            val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+            stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+            whenever(vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any())).doSuspendableAnswer { upload() }
+            val repo = createSut()
+            val started = currentTime
+
+            repo.backUpWalletBeforeSending()
+
+            assertTrue(currentTime - started <= 3_000)
+            assertTrue(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+            repo.reset()
+        }
+    }
+
+    @Test
     fun `wallet backup waits while a request payment's guard has no matching Paykit v0 1 proof`() = test {
         val bytes = requireNotNull(javaClass.getResourceAsStream("/active-onchain-attempt-golden.json")).readBytes()
         val state = requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
@@ -6513,7 +6564,7 @@ class BackupRepoTest : BaseUnitTest() {
             wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
         )
         ordered.verify(transferDao).upsert(any<List<TransferEntity>>())
-        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any(), any())
         ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(funding.txid))
 
         whenever(onchainSendAttemptStore.current()).thenReturn(funding.copy(evidence = OnchainSendEvidence.Unknown))
@@ -6550,7 +6601,7 @@ class BackupRepoTest : BaseUnitTest() {
         val ordered = inOrder(onchainSendAttemptStore, privatePaykitAddressReservationRepo, lightningRepo)
         ordered.verify(onchainSendAttemptStore)
             .restoreActive(wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0))
-        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any(), any())
         ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(ordinary.txid))
 
         whenever(onchainSendAttemptStore.current()).thenReturn(ordinary.copy(evidence = OnchainSendEvidence.Unknown))
@@ -6582,7 +6633,7 @@ class BackupRepoTest : BaseUnitTest() {
 
         val ordered = inOrder(onchainSendAttemptStore, privatePaykitAddressReservationRepo, lightningRepo)
         ordered.verify(onchainSendAttemptStore).restoreActive(downloaded)
-        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any(), any())
         ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(merged.txid))
     }
 
@@ -6726,7 +6777,7 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `full restore should fail when private Paykit reservations fail to restore`() = test {
         stubWalletBackup()
-        whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any()) }
+        whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any(), any()) }
             .thenReturn(Result.failure(BackupRepoTestError("restore failed")))
 
         val result = sut.performFullRestoreFromLatestBackup()
@@ -6745,7 +6796,7 @@ class BackupRepoTest : BaseUnitTest() {
 
         verify(keychain).delete(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)
         verify(paykitLegacyBackupStore, never()).save(any())
-        verify(privatePaykitAddressReservationRepo, never()).restoreBackup(anyOrNull(), any())
+        verify(privatePaykitAddressReservationRepo, never()).restoreBackup(anyOrNull(), any(), any())
         verify(vssBackupClient, never()).getObject(BackupCategory.METADATA.name)
         verify(vssBackupClient, never()).getObject(BackupCategory.SETTINGS.name)
         verify(keychain, never()).upsertString(eq(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name), any())

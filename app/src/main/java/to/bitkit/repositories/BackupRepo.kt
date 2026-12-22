@@ -1177,6 +1177,16 @@ class BackupRepo @Inject constructor(
             .onFailure { markBackupRequired(BackupCategory.WALLET, expectedGeneration) }
     }
 
+    /**
+     * Uploads the wallet backup before an address just recorded as a contact's goes out to them, so a restore still
+     * knows whose it is. Waits a short time: while the backup server can't be reached the address goes out all the
+     * same, and the backup stays due.
+     */
+    suspend fun backUpWalletBeforeSending() {
+        val upload = scope.launch { triggerBackup(BackupCategory.WALLET) }
+        withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.join() }
+    }
+
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
         performExplicitBackup(BackupCategory.USDT_RECOVERY, snapshot)
 
@@ -1991,6 +2001,7 @@ class BackupRepo @Inject constructor(
             privatePaykitHighestReservedReceiveIndexByAddressType = privateReservations,
             publicPaykitLegacyAddresses = reservationRepo
                 .quarantinedPublicAddressesSnapshot().toList().takeIf { it.isNotEmpty() },
+            paykitGivenAddresses = reservationRepo.givenAddressesSnapshot(),
             paykitSdkBackupState = legacy.paykitSdkBackupState,
             watchOnlyAccounts = watchOnlyAccountSnapshot.accounts,
             watchOnlyAccountAllocationState = watchOnlyAccountSnapshot.allocationState,
@@ -2343,6 +2354,7 @@ class BackupRepo @Inject constructor(
         addressReservationRepo.restoreBackup(
             parsed.privatePaykitHighestReservedReceiveIndexByAddressType,
             parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
+            parsed.paykitGivenAddresses.orEmpty(),
         ).getOrThrow()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed))
@@ -2552,6 +2564,11 @@ class BackupRepo @Inject constructor(
          * never holds Receive up.
          */
         private val RESERVATION_IMPORT_WAIT = 5.seconds
+
+        /**
+         * How long an address for a contact waits for the backup that records it, so an offline VSS never holds it up.
+         */
+        private val BACKUP_BEFORE_SENDING_WAIT = 3.seconds
 
         /**
          * The remote key of exit data Spark can never import, shared with bitkit-ios. A later, different copy goes

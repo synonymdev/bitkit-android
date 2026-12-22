@@ -8,7 +8,9 @@ import com.synonym.bitkitcore.BtOrderState2
 import com.synonym.bitkitcore.CJitStateEnum
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
+import to.bitkit.data.PaykitGivenAddress
 import to.bitkit.data.SettingsData
 import to.bitkit.di.json
 import kotlin.test.assertEquals
@@ -29,6 +31,47 @@ class BackupJsonTest {
         assertEquals(listOf("QA1164"), backup.tagMetadata[0].tags)
         assertEquals(PubkySessionBackupKind.LocalSeed, backup.pubkySession?.kind)
         assertEquals("Contact Wallet", backup.pubkyContactProfileOverrides?.values?.single()?.name)
+    }
+
+    /** The same text is a test of bitkit-ios, so each app reads what the other wrote. */
+    @Test
+    fun `the addresses contacts got read the same in both apps`() {
+        val key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val text = """
+        {"version":1,"createdAt":1,"transfers":[],"paykitGivenAddresses":{"$key":[
+          {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41","use":"list"},
+          {"addressType":"taproot","receiveIndex":3,"address":null,"use":"list"},
+          {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42","use":"request"},
+          {"addressType":"nativeSegwit","receiveIndex":7}
+        ]}}
+        """
+
+        val backup = json.decodeFromString<WalletBackupV1>(text)
+
+        assertEquals(
+            mapOf(
+                key to listOf(
+                    PaykitGivenAddress("nativeSegwit", 41, "bcrt1q41", "list"),
+                    PaykitGivenAddress("taproot", 3, null, "list"),
+                    PaykitGivenAddress("nativeSegwit", 42, "bcrt1q42", "request"),
+                    PaykitGivenAddress("nativeSegwit", 7, null, "list"),
+                ),
+            ),
+            backup.paykitGivenAddresses,
+        )
+        assertEquals(
+            json.parseToJsonElement(
+                """
+                {"$key":[
+                  {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41","use":"list"},
+                  {"addressType":"taproot","receiveIndex":3,"address":null,"use":"list"},
+                  {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42","use":"request"},
+                  {"addressType":"nativeSegwit","receiveIndex":7,"address":null,"use":"list"}
+                ]}
+                """,
+            ),
+            json.parseToJsonElement(json.encodeToString(backup)).jsonObject["paykitGivenAddresses"],
+        )
     }
 
     @Test

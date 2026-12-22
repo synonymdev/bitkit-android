@@ -954,9 +954,11 @@ class WalletRepo @Inject constructor(
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
     }
 
-    /** An address for one payment request to [contact], which Receive never shows. */
+    /** An address for one payment request to [contact], which Receive never shows, backed up before it goes out. */
     suspend fun newRequestAddress(contact: String): Result<String> =
-        privatePaykitAddressReservationRepo.newRequestAddress(contact)
+        privatePaykitAddressReservationRepo.newRequestAddress(contact).onSuccess {
+            backupRepo.backUpWalletBeforeSending()
+        }
 
     suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = updateReceiveState(trackPending = false) {
         runSuspendCatching {

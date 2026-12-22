@@ -988,7 +988,8 @@ class WalletRepoTest : BaseUnitTest() {
                 PrivatePaykitReservationData(
                     reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
                     publicAssignments = mapOf(
-                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1, publicAddress),
+                        // Kept without its text, so only the running node can tell it from the saved address.
+                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1),
                     ),
                 ),
             ),
@@ -2639,6 +2640,17 @@ class WalletRepoTest : BaseUnitTest() {
             verifyBlocking(backupRepo) { awaitReservationImport() }
             verifyBlocking(privatePaykitAddressReservationRepo) { nextReusableReceiveAddress() }
         }
+    }
+
+    @Test
+    fun `a request address is backed up before it goes out`() = test {
+        whenever(privatePaykitAddressReservationRepo.newRequestAddress("payer"))
+            .thenReturn(Result.failure(AppError("disk unavailable")), Result.success(ADDRESS))
+
+        assertTrue(sut.newRequestAddress("payer").isFailure)
+        verifyBlocking(backupRepo, never()) { backUpWalletBeforeSending() }
+        assertEquals(ADDRESS, sut.newRequestAddress("payer").getOrThrow())
+        verifyBlocking(backupRepo) { backUpWalletBeforeSending() }
     }
 
     @Test

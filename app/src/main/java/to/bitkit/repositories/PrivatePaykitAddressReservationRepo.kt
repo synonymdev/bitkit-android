@@ -151,9 +151,16 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         locked { it.quarantinedPublicAddresses }
     }
 
+    suspend fun givenAddressesSnapshot(): Map<String, List<PaykitGivenAddress>>? = withContext(ioDispatcher) {
+        requireReadableLedger()
+        locked { it.contactAssignmentHistory }.takeIf { it.isNotEmpty() }
+    }
+
+    /** Raises the reserved index ceilings and adds the given addresses to those recorded here, forgetting neither. */
     suspend fun restoreBackup(
         highestReservedReceiveIndexByAddressType: Map<String, Int>?,
         quarantinedPublicAddresses: Set<String> = emptySet(),
+        givenAddresses: Map<String, List<PaykitGivenAddress>> = emptyMap(),
     ): Result<Unit> =
         withContext(ioDispatcher) {
             allocationMutex.withLock {
@@ -161,14 +168,17 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
                     locked { current ->
-                        val restored = highestReservedReceiveIndexByAddressType
-                            ?.filterValues { it >= 0 }
-                            .orEmpty()
-                        val previous = reservationCeilings(current)
-                        val ceilings = (restored.keys + previous.keys).associateWith {
-                            maxOf(restored[it] ?: -1, previous[it] ?: -1)
-                        }
+                        val history = current.contactAssignmentHistory.joinedWith(givenAddresses)
+                        val ceilings = listOf(
+                            highestReservedReceiveIndexByAddressType.orEmpty(),
+                            reservationCeilings(current),
+                            history.highestIndexes(),
+                        ).flatMap { it.entries }
+                            .groupBy({ it.key }, { it.value })
+                            .mapValues { (_, indexes) -> indexes.max() }
+                            .filterValues { it >= 0 }
                         val next = PrivatePaykitReservationData(
+                            contactAssignmentHistory = history,
                             restoredReservedReceiveIndexCeilingsByAddressType = ceilings,
                             quarantinedPublicAddresses = current.quarantinedPublicAddresses +
                                 quarantinedPublicAddresses,
@@ -585,6 +595,21 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         contactAssignmentHistory.values.flatten() + publicAssignments.values.map {
             PaykitGivenAddress(it.addressType, it.receiveIndex, it.address.takeIf(String::isNotBlank))
         }
+
+    private fun Map<String, List<PaykitGivenAddress>>.joinedWith(
+        other: Map<String, List<PaykitGivenAddress>>,
+    ): Map<String, List<PaykitGivenAddress>> =
+        (entries + other.entries)
+            // A key this version can't read still holds its addresses, which are never free again.
+            .groupBy({ normalizedPublicKeyOrNull(it.key) ?: it.key }, { it.value })
+            .mapValues { (_, given) ->
+                given.flatten().groupBy { it.copy(address = null) }.map { (entry, copies) ->
+                    entry.copy(address = copies.firstNotNullOfOrNull { it.address })
+                }
+            }
+
+    private fun Map<String, List<PaykitGivenAddress>>.highestIndexes(): Map<String, Int> =
+        values.flatten().groupBy({ it.addressType }, { it.receiveIndex }).mapValues { (_, indexes) -> indexes.max() }
 
     private suspend fun ensureLedger(): PrivatePaykitReservationData {
         ledger?.let { return it }

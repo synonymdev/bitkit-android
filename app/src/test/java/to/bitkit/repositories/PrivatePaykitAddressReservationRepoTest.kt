@@ -27,8 +27,10 @@ import to.bitkit.data.PrivatePaykitStoredAssignmentData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.di.json
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.WalletBackupV1
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
@@ -106,6 +108,11 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         cacheStore = cacheStore,
         keychain = keychain,
     )
+
+    private suspend fun PrivatePaykitAddressReservationRepo.restoreFrom(backup: WalletBackupV1) = restoreBackup(
+        backup.privatePaykitHighestReservedReceiveIndexByAddressType,
+        givenAddresses = backup.paykitGivenAddresses.orEmpty(),
+    ).getOrThrow()
 
     private suspend fun stubDerivation() {
         var revealed = -1
@@ -458,22 +465,92 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreBackup preserves private index ceilings and clears assignments`() = test {
+    fun `a 3_2 backup raises only the highest index and forgets no given address`() = test {
+        val given = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)))
         reservationData.value = PrivatePaykitReservationData(
             reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-            contactAssignmentHistory = mapOf(
-                CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)),
-            ),
+            contactAssignmentHistory = given,
+        )
+        val backup = json.decodeFromString<WalletBackupV1>(
+            """{"version":1,"createdAt":1,"transfers":[],
+            "privatePaykitHighestReservedReceiveIndexByAddressType":{"nativeSegwit":2}}""",
         )
 
-        sut.restoreBackup(mapOf("nativeSegwit" to 2)).getOrThrow()
+        sut.restoreFrom(backup)
 
         assertEquals(
             PrivatePaykitReservationData(
+                contactAssignmentHistory = given,
                 restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 2),
             ),
             reservationData.value,
         )
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+    }
+
+    @Test
+    fun `a restored record joins the one on this device`() = test {
+        fun given(index: Int, use: String = PaykitGivenAddress.USE_LIST) =
+            PaykitGivenAddress("nativeSegwit", index, "bcrt1q$index", use)
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(0, 1)),
+            contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(given(0).copy(address = null), given(1))),
+        )
+        val request = given(1, PaykitGivenAddress.USE_REQUEST)
+
+        sut.restoreBackup(
+            highestReservedReceiveIndexByAddressType = null,
+            givenAddresses = mapOf(
+                CONTACT_KEY.removePrefix("pubky") to listOf(given(0), given(2), request),
+                "unreadable" to listOf(given(9)),
+            ),
+        ).getOrThrow()
+
+        assertEquals(
+            mapOf(CONTACT_KEY to listOf(given(0), given(1), given(2), request), "unreadable" to listOf(given(9))),
+            sut.givenAddressesSnapshot(),
+        )
+        assertEquals(mapOf("nativeSegwit" to 9), sut.backupSnapshot().getOrThrow())
+    }
+
+    @Test
+    fun `a restore on a new phone keeps who got which address and gives none of them again`() = test {
+        stubDerivation()
+        val list = sut.newListAddress(CONTACT_KEY).getOrThrow()
+        val request = sut.newRequestAddress(OTHER_CONTACT_KEY).getOrThrow()
+        val backup = json.decodeFromString<WalletBackupV1>(
+            json.encodeToString(
+                WalletBackupV1(
+                    createdAt = 1,
+                    transfers = emptyList(),
+                    privatePaykitHighestReservedReceiveIndexByAddressType = sut.backupSnapshot().getOrThrow(),
+                    paykitGivenAddresses = sut.givenAddressesSnapshot(),
+                ),
+            ),
+        )
+        reservationData.value = PrivatePaykitReservationData()
+        stubDerivation()
+        sut = createSut()
+
+        sut.restoreFrom(backup)
+
+        assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(list)))
+        assertEquals(OTHER_CONTACT_KEY, sut.contact(forAddresses = listOf(request)))
+        assertEquals("bcrt1q2", sut.newRequestAddress(CONTACT_KEY).getOrThrow())
+        assertEquals("bcrt1q3", sut.nextReusableReceiveAddress().getOrThrow())
+    }
+
+    @Test
+    fun `an address far past the gap limit is revealed after a restore`() = test {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        sut.restoreBackup(
+            highestReservedReceiveIndexByAddressType = null,
+            givenAddresses = mapOf(CONTACT_KEY to listOf(3, 57).map { PaykitGivenAddress("nativeSegwit", it) }),
+        ).getOrThrow()
+
+        sut.reconcileReservedIndexesWithLdk().getOrThrow()
+
+        verify(lightningRepo).revealReceiveAddresses(57, AddressType.P2WPKH)
     }
 
     @Test
