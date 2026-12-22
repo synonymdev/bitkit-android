@@ -1114,15 +1114,33 @@ class PaykitWalletPaymentMethodTest {
         rails.hash = hash
         rails.received[hash] = 9L
         rails.receivedMsats = 1_000uL
-        val lnurlProof = { sats: ULong ->
-            methodProof(PaykitBitcoin.LIGHTNING_LNURL, null, PaykitBitcoin.amount(sats), "a", proof.json)
+        val invoiceProof = { sats: ULong ->
+            methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, PaykitBitcoin.amount(sats), "a", proof.json)
         }
 
-        assertEquals(9uL, sut.verify(lnurlProof(1uL)))
-        assertNull(sut.verify(lnurlProof(1_000uL)))
+        assertEquals(9uL, sut.verify(invoiceProof(1uL)))
+        assertNull(sut.verify(invoiceProof(1_000uL)))
 
         rails.receivedError = PaykitRailUnavailable()
-        assertFailsWith<MethodException.Unknown> { sut.verify(lnurlProof(1uL)) }
+        assertFailsWith<MethodException.Unknown> { sut.verify(invoiceProof(1uL)) }
+    }
+
+    @Test
+    fun `verify confirms no lightning payment without its invoice, and none to an lnurl`() = runTest {
+        rails.received[HASH] = 9L
+        fun proof(endpoint: String, payload: String?) = methodProof(
+            endpoint,
+            payload,
+            PaykitBitcoin.amount(1uL),
+            "a",
+            PaykitBitcoin.Proof.Lightning(PREIMAGE).json,
+        )
+
+        assertEquals(9uL, sut.verify(proof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertNull(sut.verify(proof(PaykitBitcoin.LIGHTNING_BOLT11, null)))
+        for (payload in listOf(null, "lnurl1payee", INVOICE)) {
+            assertNull(sut.verify(proof(PaykitBitcoin.LIGHTNING_LNURL, payload)), "$payload")
+        }
     }
 
     @Test
@@ -1420,6 +1438,26 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `usdt takes no payment of zero, whatever asset it is in`() {
+        val sut = method(FakeUsdt(spendable = 1_000_000uL))
+        val candidates = listOf(EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS))
+        rails.plan = null
+        for (preview in listOf(PaykitPreview(), null)) {
+            rails.preview = preview
+            for (amount in listOf(PaykitUsdtProfile.amount(0uL), Amount("usd", "0"), Amount("eur", "0.00"))) {
+                val selected = sut.selectEndpoints(candidates, amount)
+                assertTrue(selected.payable.isEmpty(), "$amount")
+                assertTrue(selected.failures.isEmpty(), "$amount")
+            }
+        }
+
+        rails.preview = PaykitPreview()
+        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "0.01")).payable)
+        // What a contact is asked about before the user enters an amount.
+        assertEquals(listOf(0u), sut.selectEndpoints(candidates, PaykitUsdtProfile.amount(1uL)).payable)
+    }
+
+    @Test
     fun `a usdt payment sends the quote once and is paid with its proof once confirmed`() = runTest {
         val usdt = FakeUsdt()
         val sut = method(usdt)
@@ -1614,6 +1652,22 @@ class PaykitWalletPaymentMethodTest {
         }
 
     @Test
+    fun `verify confirms no usdt payment of zero`() = runTest {
+        val usdt = FakeUsdt()
+        val sut = method(usdt)
+        val nothing = PaykitUsdtProfile.amount(0uL)
+
+        for (paidFor in PaidFor.entries) {
+            for (sent in listOf(0uL, 1_000_000uL)) {
+                usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_OWN, sent, 9L)
+                val proof =
+                    methodProof(PaykitUsdtProfile.IDENTIFIER, USDT_OWN, nothing, "a", usdt.proof.json, paidFor)
+                assertNull(sut.verify(proof), "$paidFor $sent")
+            }
+        }
+    }
+
+    @Test
     fun `only usdt says who paid, and that is who signed the proof`() = runTest {
         val sut = method(FakeUsdt())
         val stating = PaykitWalletPaymentMethod.endpoints(isUsdtEnabled = true).filter { it.statesPayer }
@@ -1679,7 +1733,7 @@ class PaykitWalletPaymentMethodTest {
         val sut = method(usdt, onVerified = { attemptId, payments -> verified += attemptId to payments })
         val amount = PaykitBitcoin.amount(1_000uL)
         val preimage = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
-        val lightning = methodProof(PaykitBitcoin.LIGHTNING_LNURL, null, amount, "lightning", preimage)
+        val lightning = methodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "lightning", preimage)
         fun usdtProof(units: ULong) =
             methodProof(PaykitUsdtProfile.IDENTIFIER, null, PaykitUsdtProfile.amount(units), "usdt", usdt.proof.json)
 

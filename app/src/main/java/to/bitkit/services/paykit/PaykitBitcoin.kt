@@ -118,19 +118,14 @@ object PaykitBitcoin {
             private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
             private val PREIMAGE = Regex("^[0-9A-Fa-f]{64}$")
             private val SCRIPT = Regex("^(?:[0-9a-f]{2})+$")
-            private val TXID = Regex("^[0-9a-f]{64}$")
 
             fun parse(json: ByteArray): Proof? = runCatching {
                 val fields = Json.parseToJsonElement(json.decodeToString()).jsonObject
                 val string = { name: String -> fields[name]?.jsonPrimitive?.takeIf { it.isString }?.content }
                 when (string("type")) {
                     LIGHTNING_TYPE -> string("data")?.takeIf(PREIMAGE::matches)?.let(::Lightning)
-                    ONCHAIN_TYPE -> {
-                        val txid = fields["txid"]?.let { string("txid").orEmpty() }
-                        string("script")?.takeIf { SCRIPT.matches(it) && (txid == null || TXID.matches(txid)) }
-                            ?.let { Onchain(it, txid) }
-                    }
-
+                    // Its txid is a hint that no check reads, so an odd one refuses no proof.
+                    ONCHAIN_TYPE -> string("script")?.takeIf(SCRIPT::matches)?.let { Onchain(it) }
                     else -> null
                 }
             }.getOrNull()
@@ -154,7 +149,7 @@ object PaykitBitcoin {
 
         /**
          * The payments to the address of [script]. Each address goes to one payer for one payment, so the script names
-         * the settlement whatever transaction paid it. [txid] is a hint that may be out of date; no check reads it.
+         * the settlement whatever transaction paid it. [txid] is a hint that may be out of date; it is never read.
          */
         data class Onchain(val script: String, val txid: String? = null) : Proof {
             override val json: ByteArray

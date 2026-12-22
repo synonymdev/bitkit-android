@@ -470,10 +470,15 @@ class PaykitWalletPaymentMethod(
                 lightningRefusal(candidate.identifier, candidate.payload, amount) == null
 
             PaykitMethodAttempt.Rail.ONCHAIN -> isAddress(candidate.identifier, candidate.payload)
-            PaykitMethodAttempt.Rail.USDT -> usdt != null && PaykitUsdtProfile.address(candidate.payload) != null
+            PaykitMethodAttempt.Rail.USDT ->
+                usdt != null && !isZero(amount) && PaykitUsdtProfile.address(candidate.payload) != null
+
             null -> false
         }
     }
+
+    // No transfer shows that nothing was paid, so the payee's app credits no payment of zero.
+    private fun isZero(amount: Amount?): Boolean = amount?.value?.toBigDecimalOrNull()?.signum() == 0
 
     // Why an invoice can't be paid, as far as the wallet knows without asking anyone. What depends on the amount counts
     // only once that is in bitcoin: Paykit prices any other and then asks [transfer]. In a preview it counts once the
@@ -918,11 +923,12 @@ class PaykitWalletPaymentMethod(
     }
 
     private suspend fun receivedLightning(proof: MethodProof, parsed: PaykitBitcoin.Proof.Lightning): Long? {
+        // Bitkit offers no LNURL. Without the invoice it offered, any payment of this wallet may be a stranger's.
+        val invoice = proof.payload?.takeIf { proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 } ?: return null
         // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
         val hash = parsed.settlementId.toHex()
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
-        val invoice = proof.payload?.takeIf { proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 }
-        if (invoice != null && rails.paymentHash(invoice)?.lowercase() != hash) return null
+        if (rails.paymentHash(invoice)?.lowercase() != hash) return null
         return received { rails.receivedLightning(hash, msats) }?.also { onVerified(proof.attemptId, listOf(hash)) }
     }
 
@@ -959,9 +965,10 @@ class PaykitWalletPaymentMethod(
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
         runCatching { onUsdtReceived(proof.attemptId, proof.payer, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
-        // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as
-        // the amount paid, so the transfer must be exactly that.
-        val isPaid = if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
+        // No transfer shows that zero was paid. A request may be paid more than it asks for. Without one the payer
+        // states the amount, which Paykit records as the amount paid, so the transfer must be exactly that.
+        val isPaid = units > 0uL &&
+            if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
         onVerified(proof.attemptId, listOf(received.transfer))
         return receivedAtMs.toULong()
