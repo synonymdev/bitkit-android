@@ -1249,6 +1249,7 @@
     <string name="wallet__payment_request_status_unavailable">غير متاح</string>
     <string name="wallet__payment_request_still_pending">لا تزال دفعة سابقة لهذا الطلب قيد الانتظار. قد يؤدي الدفع مرة أخرى إلى دفعه مرتين.</string>
     <string name="wallet__payment_request_transfer">ستدفع محفظتك مبلغًا أو أصلًا مختلفًا عما يطلبه هذا الطلب. هل تريد الدفع على أي حال؟</string>
+    <string name="wallet__payment_request_unavailable">لم يعد طلب الدفع متاحًا.</string>
     <string name="wallet__payment_request_waiting">في انتظار الدفع</string>
     <string name="wallet__payment_requests">طلبات الدفع</string>
     <string name="wallet__payment_requests_earlier">سابقًا</string>

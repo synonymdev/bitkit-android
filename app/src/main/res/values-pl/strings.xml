@@ -1163,6 +1163,7 @@
     <string name="wallet__payment_request_status_unavailable">Niedostępne</string>
     <string name="wallet__payment_request_still_pending">Wcześniejsza płatność tego żądania wciąż oczekuje. Ponowna płatność może opłacić je dwa razy.</string>
     <string name="wallet__payment_request_transfer">Twój portfel zapłaciłby inną kwotę lub inne aktywo, niż żąda to żądanie. Mimo to zapłacić?</string>
+    <string name="wallet__payment_request_unavailable">Żądanie płatności nie jest już dostępne.</string>
     <string name="wallet__payment_request_waiting">Oczekiwanie na płatność</string>
     <string name="wallet__payment_requests">Żądania płatności</string>
     <string name="wallet__payment_requests_earlier">Wcześniej</string>

@@ -1162,6 +1162,7 @@
     <string name="wallet__payment_request_status_unavailable">Nicht verfügbar</string>
     <string name="wallet__payment_request_still_pending">Eine frühere Zahlung dieser Anfrage ist noch ausstehend. Erneutes Bezahlen könnte sie doppelt bezahlen.</string>
     <string name="wallet__payment_request_transfer">Deine Wallet würde einen anderen Betrag oder ein anderes Asset zahlen, als diese Anfrage verlangt. Trotzdem bezahlen?</string>
+    <string name="wallet__payment_request_unavailable">Die Zahlungsanforderung ist nicht mehr verfügbar.</string>
     <string name="wallet__payment_request_waiting">Warte auf Zahlung</string>
     <string name="wallet__payment_requests">Zahlungsanforderungen</string>
     <string name="wallet__payment_requests_earlier">Früher</string>

@@ -38,7 +38,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
 
 class PaykitWalletPaymentMethodTest {
     companion object {
@@ -332,6 +334,51 @@ class PaykitWalletPaymentMethodTest {
         assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
         assertEquals(2, rails.lightningSends)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
+    }
+
+    @Test
+    fun `a request that ends while its payment is prepared is not paid from any balance`() = runTest {
+        val usdt = FakeUsdt(spendable = 2_000_000uL)
+        val signed = signedTransaction(SCRIPT to 1_000uL)
+        val lightning = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        val payments = listOf(
+            lightning to payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl"),
+            lightning to payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "invoice"),
+            savingsPlan() to payment(onchain, ADDRESS, attemptId = "savings"),
+            signedPlan(signed) to payment(onchain, ADDRESS, attemptId = "hardware"),
+            usdtPlan(feeCap = 100uL) to usdtPayment("usdt"),
+        )
+        val sut = method(usdt)
+
+        for ((plan, payment) in payments) {
+            val request = PaykitReviewedRequest("request", expiresAtMs = null)
+            rails.plan = plan.copy(request = request)
+            rails.beforeCheck = {
+                assertEquals(listOf(request), journal.running.requests())
+                request.close()
+            }
+            usdt.beforeCheck = rails.beforeCheck
+
+            assertEquals(MethodOutcome.Failed, sut.pay(payment), payment.attemptId)
+            assertEquals(MethodOutcome.Failed, sut.payment(payment.attemptId), payment.attemptId)
+            val failure = journal().attempt(payment.attemptId)?.failure
+            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, failure, payment.attemptId)
+        }
+        assertEquals(0, rails.lightningSends + rails.onchainSends + rails.signedSends.size + usdt.sent.size)
+        assertTrue(journal.running.requests().isEmpty())
+    }
+
+    @Test
+    fun `a request can be paid until its last millisecond`() = runTest {
+        var now = Instant.fromEpochMilliseconds(1_000L)
+        val request = PaykitReviewedRequest("request", 1_000L, object : Clock { override fun now() = now })
+        rails.plan = savingsPlan().copy(request = request)
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(onchain, ADDRESS, attemptId = "in time")))
+
+        now = Instant.fromEpochMilliseconds(1_001L)
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, OTHER_ADDRESS, attemptId = "too late")))
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, journal().attempt("too late")?.failure)
+        assertEquals(1, rails.onchainSends)
     }
 
     @Test
@@ -1235,6 +1282,7 @@ class PaykitWalletPaymentMethodTest {
         val quotes = mutableMapOf<String, PaykitUsdtQuote>()
         var transfer: PaykitUsdtTransfer? = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.PENDING, 0L)
         var onSend: suspend () -> Unit = {}
+        var beforeCheck: () -> Unit = {}
         var onTransfer: suspend () -> Unit = {}
         val proof = PaykitUsdtProfile.Proof("42161", USDT_HASH, "1", "0xsig")
         var quotedUnits: ULong? = null
@@ -1254,7 +1302,9 @@ class PaykitWalletPaymentMethodTest {
 
         override suspend fun quoted(quoteId: String) = quotes[quoteId]
 
-        override suspend fun send(quoteId: String) {
+        override suspend fun send(quoteId: String, beforeSubmit: () -> Unit) {
+            beforeCheck()
+            beforeSubmit()
             onSend()
             sent += quoteId
         }
@@ -1302,6 +1352,7 @@ class PaykitWalletPaymentMethodTest {
         val received = mutableMapOf<String, Long>()
         var receivedMsats = ULong.MAX_VALUE
         var onInvoice: suspend () -> Unit = {}
+        var beforeCheck: () -> Unit = {}
         var onOnchainSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
@@ -1328,6 +1379,7 @@ class PaykitWalletPaymentMethodTest {
             beforeSubmit: () -> Unit,
         ) {
             if (isRefusedBeforeSubmit) throw requireNotNull(payError)
+            beforeCheck()
             beforeSubmit()
             onPay()
             lightningSends++
@@ -1346,8 +1398,11 @@ class PaykitWalletPaymentMethodTest {
             attemptId: String,
             note: String,
             savings: PaykitSavingsChoice,
+            beforeSubmit: () -> Unit,
             onTxid: suspend (String) -> Unit,
         ): String {
+            beforeCheck()
+            beforeSubmit()
             onOnchainSend()
             onchainSends++
             onchainSpending = viaSpending to maxFeeSats
@@ -1364,7 +1419,10 @@ class PaykitWalletPaymentMethodTest {
             sats: ULong,
             transaction: PaykitSignedTransaction,
             attemptId: String,
+            beforeSubmit: () -> Unit,
         ): String {
+            beforeCheck()
+            beforeSubmit()
             signedSends += transaction
             signedError?.let { throw it }
             return transaction.txid

@@ -1269,6 +1269,7 @@
     <string name="wallet__payment_request_status_unavailable">Nedostupné</string>
     <string name="wallet__payment_request_still_pending">Dřívější platba tohoto požadavku ještě čeká. Opětovná platba by ho mohla zaplatit dvakrát.</string>
     <string name="wallet__payment_request_transfer">Vaše peněženka by zaplatila jinou částku nebo aktivum, než požadavek žádá. Přesto zaplatit?</string>
+    <string name="wallet__payment_request_unavailable">Žádost o platbu již není k dispozici.</string>
     <string name="wallet__payment_request_waiting">Čeká se na platbu</string>
     <string name="wallet__payment_requests">Žádosti o platbu</string>
     <string name="wallet__payment_requests_earlier">Dříve</string>

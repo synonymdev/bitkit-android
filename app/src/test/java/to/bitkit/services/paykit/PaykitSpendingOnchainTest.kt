@@ -34,6 +34,7 @@ import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.SparkWithdrawalOutcome
 import to.bitkit.services.SparkError
+import to.bitkit.utils.ServiceError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -60,6 +61,9 @@ class PaykitSpendingOnchainTest {
 
         /** The position of `beforeSubmit` among `PaykitHoldPayer.payHold`'s arguments. */
         private const val BEFORE_SUBMIT = 2
+
+        /** The position of `recheckBeforeSend` among `SparkRepo.withdraw`'s arguments. */
+        private const val RECHECK_BEFORE_SEND = 6
     }
 
     @get:Rule
@@ -90,8 +94,8 @@ class PaykitSpendingOnchainTest {
         PaykitJsonFile(file, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() },
     )
 
-    private suspend fun send(maxFeeSats: ULong? = null) =
-        sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE) { onTxid += it }
+    private suspend fun send(maxFeeSats: ULong? = null, beforeSubmit: () -> Unit = {}) =
+        sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE, beforeSubmit) { onTxid += it }
 
     @Test
     fun `a savings send is saved before it goes out and keeps the txid it broadcast`() = runTest {
@@ -175,6 +179,39 @@ class PaykitSpendingOnchainTest {
         }
         verify(swaps).watchHold(SWAP_ID, HOLD_HASH)
         assertEquals(PaykitRailOnchainSend.Route.SWAP, sends().send(ATTEMPT)?.route)
+    }
+
+    @Test
+    fun `a payment refused right before it leaves spending sends nothing and commits no swap`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        whenever(
+            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+        ).doSuspendableAnswer {
+            assertFalse(it.getArgument<suspend () -> Boolean>(RECHECK_BEFORE_SEND)())
+            Result.failure(ServiceError.PaymentStoppedAtSubmission())
+        }
+        stubSwap()
+
+        assertSame(refusal, assertFailsWith<PaykitRailNotSent> { send { throw refusal } })
+
+        verify(swaps, never()).commit(any())
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a payment refused once its swap was committed pays no hold invoice`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        var checks = 0
+        stubSwap()
+
+        val error = assertFailsWith<PaykitRailNotSent> { send { if (++checks == 2) throw refusal } }
+
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
+        verify(swaps).commit("quote")
+        verify(swaps).dropFailedSwap(SWAP_ID)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
     }
 
     @Test

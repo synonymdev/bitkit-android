@@ -133,8 +133,11 @@ interface PaykitUsdtRail {
     /** The quote the wallet gave under [quoteId] since the app started, or null for one it doesn't know. */
     suspend fun quoted(quoteId: String): PaykitUsdtQuote?
 
-    /** Sends the quoted transfer, whose ID is the quote's. Throws [PaykitRailNotSent] only when nothing went out. */
-    suspend fun send(quoteId: String)
+    /**
+     * Sends the quoted transfer, whose ID is the quote's. [beforeSubmit] runs right before it leaves; when it throws,
+     * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
+     */
+    suspend fun send(quoteId: String, beforeSubmit: () -> Unit)
 
     /** The transfer stored under [id], after checking its execution; null when the wallet never stored it. */
     suspend fun transfer(id: String): PaykitUsdtTransfer?

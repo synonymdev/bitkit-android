@@ -158,20 +158,31 @@ class PaykitRunningPays {
     // Counted per call: a repeated `pay` never ends the mark of one still sending.
     private val counts = mutableMapOf<String, Int>()
     private val lastEvent = mutableMapOf<String, Long>()
+    private val requests = mutableMapOf<String, PaykitReviewedRequest>()
     private var events = 0L
 
     @Synchronized
-    fun start(attemptId: String) {
+    fun start(attemptId: String, request: PaykitReviewedRequest? = null) {
         counts[attemptId] = (counts[attemptId] ?: 0) + 1
         lastEvent[attemptId] = ++events
+        request?.let { requests[attemptId] = it }
     }
 
     @Synchronized
     fun end(attemptId: String) {
         val count = (counts[attemptId] ?: 0) - 1
-        if (count > 0) counts[attemptId] = count else counts.remove(attemptId)
+        if (count > 0) {
+            counts[attemptId] = count
+        } else {
+            counts.remove(attemptId)
+            requests.remove(attemptId)
+        }
         lastEvent[attemptId] = ++events
     }
+
+    /** The requests and billing periods being paid now. */
+    @Synchronized
+    fun requests(): List<PaykitReviewedRequest> = requests.values.toList()
 
     /** The count of starts and ends so far, to pass to [isMoving]. */
     @Synchronized

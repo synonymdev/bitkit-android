@@ -1265,6 +1265,7 @@
     <string name="wallet__payment_request_status_unavailable">No disponible</string>
     <string name="wallet__payment_request_still_pending">Un pagament anterior d\'aquesta sol·licitud encara està pendent. Pagar de nou podria pagar-la dues vegades.</string>
     <string name="wallet__payment_request_transfer">El teu moneder pagaria un import o un actiu diferent del que demana aquesta sol·licitud. Vols pagar igualment?</string>
+    <string name="wallet__payment_request_unavailable">La sol·licitud de pagament ja no està disponible.</string>
     <string name="wallet__payment_request_waiting">Esperant el pagament</string>
     <string name="wallet__payment_requests">Sol·licituds de pagament</string>
     <string name="wallet__payment_requests_earlier">Anteriors</string>

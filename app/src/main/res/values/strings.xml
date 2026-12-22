@@ -1616,6 +1616,7 @@
     <string name="wallet__payment_request_status_unavailable">Unavailable</string>
     <string name="wallet__payment_request_still_pending">An earlier payment of this request is still pending. Paying again could pay it twice.</string>
     <string name="wallet__payment_request_transfer">Your wallet would pay a different amount or asset than this request asks for. Pay anyway?</string>
+    <string name="wallet__payment_request_unavailable">The payment request is no longer available.</string>
     <string name="wallet__payment_request_waiting">Waiting for payment</string>
     <string name="wallet__payment_requests">Payment Requests</string>
     <string name="wallet__payment_requests_earlier">Earlier</string>

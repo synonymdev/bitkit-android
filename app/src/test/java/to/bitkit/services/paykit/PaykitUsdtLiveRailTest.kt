@@ -5,9 +5,12 @@ import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
 import to.bitkit.repositories.UsdtRepo
@@ -16,6 +19,7 @@ import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
     companion object {
@@ -26,6 +30,15 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
     private val wallet = mock<UsdtWallet>()
     private val service = mock<UsdtService>()
     private val sut by lazy { PaykitUsdtLiveRail(UsdtRepo(service, mock<CacheStore>(), testDispatcher)) }
+
+    @Test
+    fun `a transfer refused right before it leaves is never sent and fails with that refusal`() = test {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+
+        assertSame(refusal, assertFailsWith<PaykitRailNotSent> { sut.send("quote") { throw refusal } })
+
+        verify(service, never()).send(any<String>(), anyOrNull())
+    }
 
     @Test
     fun `a proof counts for the transfer it names`() = test {

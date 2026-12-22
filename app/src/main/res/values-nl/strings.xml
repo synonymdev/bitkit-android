@@ -1266,6 +1266,7 @@
     <string name="wallet__payment_request_status_unavailable">Niet beschikbaar</string>
     <string name="wallet__payment_request_still_pending">Een eerdere betaling van dit verzoek is nog in behandeling. Opnieuw betalen kan het twee keer betalen.</string>
     <string name="wallet__payment_request_transfer">Je wallet zou een ander bedrag of asset betalen dan dit verzoek vraagt. Toch betalen?</string>
+    <string name="wallet__payment_request_unavailable">Het betaalverzoek is niet meer beschikbaar.</string>
     <string name="wallet__payment_request_waiting">Wachten op betaling</string>
     <string name="wallet__payment_requests">Betaalverzoeken</string>
     <string name="wallet__payment_requests_earlier">Eerder</string>

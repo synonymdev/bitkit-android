@@ -1282,6 +1282,7 @@
     <string name="wallet__payment_request_status_unavailable">Недоступен</string>
     <string name="wallet__payment_request_still_pending">Предыдущий платёж по этому запросу ещё в обработке. Повторная оплата может оплатить его дважды.</string>
     <string name="wallet__payment_request_transfer">Ваш кошелёк оплатил бы другую сумму или другой актив, чем указано в запросе. Всё равно оплатить?</string>
+    <string name="wallet__payment_request_unavailable">Запрос на оплату больше недоступен.</string>
     <string name="wallet__payment_request_waiting">Ожидание платежа</string>
     <string name="wallet__payment_requests">Запросы на Оплату</string>
     <string name="wallet__payment_requests_earlier">Ранее</string>

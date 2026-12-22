@@ -51,8 +51,9 @@ class PaykitUsdtLiveRail @Inject constructor(
         expiresAtSeconds = expiresAt.toLong(),
     )
 
-    override suspend fun send(quoteId: String) {
-        usdtRepo.sendQuoted(quoteId).getOrElse { error ->
+    override suspend fun send(quoteId: String, beforeSubmit: () -> Unit) {
+        usdtRepo.sendQuoted(quoteId, beforeSend = beforeSubmit).getOrElse { error ->
+            if (error is PaykitRailNotSent) throw error
             // Core stores a transfer before it submits it, so none stored means nothing went out.
             val stored = runSuspendCatching { transfer(quoteId) }.getOrElse { throw error }
             if (stored == null) {

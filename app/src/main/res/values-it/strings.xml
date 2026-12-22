@@ -1265,6 +1265,7 @@
     <string name="wallet__payment_request_status_unavailable">Non disponibile</string>
     <string name="wallet__payment_request_still_pending">Un pagamento precedente di questa richiesta è ancora in sospeso. Pagare di nuovo potrebbe pagarla due volte.</string>
     <string name="wallet__payment_request_transfer">Il tuo wallet pagherebbe un importo o un asset diverso da quello richiesto. Pagare comunque?</string>
+    <string name="wallet__payment_request_unavailable">La richiesta di pagamento non è più disponibile.</string>
     <string name="wallet__payment_request_waiting">In attesa del pagamento</string>
     <string name="wallet__payment_requests">Richieste di Pagamento</string>
     <string name="wallet__payment_requests_earlier">Precedenti</string>

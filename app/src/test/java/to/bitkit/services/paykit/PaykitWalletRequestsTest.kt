@@ -1,9 +1,12 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -85,6 +88,7 @@ class PaykitWalletRequestsTest {
         }
         val report = receiveReport()
         whenever { wallet.receive() }.thenReturn(report)
+        whenever { wallet.requests() }.thenReturn(emptyList())
         sut = createSut()
     }
 
@@ -158,11 +162,85 @@ class PaykitWalletRequestsTest {
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), plan)
 
-        assertEquals(plan, staged)
+        assertEquals(plan, staged?.copy(request = null))
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }
+
+    @Test
+    fun `a payment ends with the expiry of the request it is for`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val expired = incoming(id, OneTimeRequestStatus.OPEN, expiresAtMs = 1uL)
+        whenever(wallet.requests()).thenReturn(listOf(expired))
+        var staged: PaykitReviewedRequest? = null
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            staged = stage.current?.request
+            throw WalletException.OutcomeUnknown(failure("unknown"))
+        }
+
+        sut.pay(id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+
+        assertEquals(PaykitIncomingRequest.key(id), staged?.key)
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, staged?.refusal)
+    }
+
+    @Test
+    fun `declining a request ends its payment under way before Paykit takes the decline`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val request = PaykitReviewedRequest(PaykitIncomingRequest.key(id), null)
+        val other = PaykitReviewedRequest("other", null)
+        sut.journal.running.start("attempt", request)
+        sut.journal.running.start("other", other)
+        var refusal: PaykitPaymentFailure? = null
+        whenever(wallet.cancelRequest(any(), anyOrNull())).doSuspendableAnswer {
+            refusal = request.refusal
+            "record"
+        }
+
+        sut.decline(id)
+
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
+        assertNull(other.refusal)
+    }
+
+    @Test
+    fun `a request cancelled, paid elsewhere or whose payee is blocked ends its payment under way`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.allowList()).thenReturn(AllowList(emptyList(), emptyList(), emptyList(), emptyList()))
+        val id = RequestId(PAYER_BYTES, HASH)
+        fun start() = PaykitReviewedRequest(PaykitIncomingRequest.key(id), null)
+            .also { sut.journal.running.start("attempt", it) }
+
+        val open = start()
+        val beingPaid = incoming(id, OneTimeRequestStatus.BEING_PAID_HERE)
+        whenever(wallet.requests()).thenReturn(listOf(beingPaid))
+        sut.afterReceive(wallet)
+        assertNull(open.refusal)
+
+        for (status in listOf(OneTimeRequestStatus.CANCELLED, OneTimeRequestStatus.PAID)) {
+            val ended = start()
+            val request = incoming(id, status)
+            whenever(wallet.requests()).thenReturn(listOf(request))
+            sut.afterReceive(wallet)
+            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, ended.refusal)
+        }
+
+        val blocked = start()
+        whenever(wallet.requests()).thenReturn(listOf(beingPaid))
+        whenever(wallet.allowList())
+            .thenReturn(AllowList(emptyList(), listOf(PAYER_BYTES), emptyList(), emptyList()))
+        sut.afterReceive(wallet)
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
+    }
+
+    private fun incoming(id: RequestId, status: OneTimeRequestStatus, expiresAtMs: ULong? = null) =
+        mock<OneTimeRequest> {
+            on { this.id } doReturn id
+            on { this.status } doReturn status
+            on { proposalExpiresAtMs } doReturn expiresAtMs
+        }
 
     @Test
     fun `a request is never paid with a send of everything`() = runTest {
@@ -217,7 +295,7 @@ class PaykitWalletRequestsTest {
         asksMethod.complete(Unit)
         sheet.join()
 
-        assertEquals(plan, staged)
+        assertEquals(plan, staged?.copy(request = null))
         assertNull(stage.current)
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }

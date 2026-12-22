@@ -1253,6 +1253,7 @@
     <string name="wallet__payment_request_status_unavailable">Μη διαθέσιμο</string>
     <string name="wallet__payment_request_still_pending">Μια προηγούμενη πληρωμή αυτού του αιτήματος εκκρεμεί ακόμη. Νέα πληρωμή μπορεί να το πληρώσει δύο φορές.</string>
     <string name="wallet__payment_request_transfer">Το πορτοφόλι σας θα πλήρωνε διαφορετικό ποσό ή περιουσιακό στοιχείο από αυτό που ζητά το αίτημα. Πληρωμή παρ\' όλα αυτά;</string>
+    <string name="wallet__payment_request_unavailable">Το αίτημα πληρωμής δεν είναι πλέον διαθέσιμο.</string>
     <string name="wallet__payment_request_waiting">Αναμονή πληρωμής</string>
     <string name="wallet__payment_requests">Αιτήματα πληρωμής</string>
     <string name="wallet__payment_requests_earlier">Νωρίτερα</string>

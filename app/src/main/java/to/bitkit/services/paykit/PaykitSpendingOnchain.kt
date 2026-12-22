@@ -124,7 +124,8 @@ class PaykitSpendingOnchain(
 
     /**
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
-     * shows. Throws [PaykitRailNotSent] only when nothing went out.
+     * shows. [beforeSubmit] runs right before money leaves; when it throws, nothing is sent and this throws the same.
+     * Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun send(
@@ -133,34 +134,49 @@ class PaykitSpendingOnchain(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
         val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
         if (sparkRepo.state.value.canSend(sats)) {
-            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, onTxid) }
+            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, beforeSubmit, onTxid) }
                 .onSuccess { return it }
                 // Only a withdrawal Spark never sent falls back to a swap, so the payee is never paid twice.
                 .onFailure { if (it !is PaykitRailNotSent || !swaps.isEnabled) throw it }
         }
-        return sendThroughSwap(address, sats, maxFeeSats, attemptId, note, onTxid)
+        // Asked here too, so no provider commits a swap for a payment that can't be made any more.
+        beforeSubmit()
+        return sendThroughSwap(address, sats, maxFeeSats, attemptId, note, beforeSubmit, onTxid)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun sendThroughSpark(
         address: String,
         sats: ULong,
         maxDebitSats: ULong?,
         attemptId: String,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
         persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids))
-        val sent = sparkRepo.withdraw(address, sats, contact = null, maxDebitSats = maxDebitSats).getOrElse {
+        var refusal: Throwable? = null
+        val sent = sparkRepo.withdraw(
+            address = address,
+            amountSats = sats,
+            contact = null,
+            maxDebitSats = maxDebitSats,
+            recheckBeforeSend = {
+                refusal = runCatching(beforeSubmit).exceptionOrNull()
+                refusal == null
+            },
+        ).getOrElse {
             if (isWithdrawalUnsent(it)) {
                 noteNotSent(attemptId)
-                throw PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
+                throw refusal ?: PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
             }
             when (val outcome = sparkRepo.withdrawalOutcome(address, sats, earlierTxids)) {
                 is SparkWithdrawalOutcome.Sent -> outcome.txid
@@ -187,6 +203,7 @@ class PaykitSpendingOnchain(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         val identifier = PaykitBitcoin.onchainIdentifier(address)
@@ -219,6 +236,7 @@ class PaykitSpendingOnchain(
         val maxRoutingFeeSats = maxFeeSats?.let { it.safe() - swapFeeSats.safe() }
         runSuspendCatching {
             holds.payHold(payment.invoice, maxRoutingFeeSats) {
+                beforeSubmit()
                 persist(attemptId, record.copy(swapId = payment.swapId, holdHash = holdHash))
             }
         }.onFailure {

@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -78,6 +79,12 @@ class PaykitWalletRequests internal constructor(
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
+
+        private val ENDED = setOf(
+            OneTimeRequestStatus.CANCELLED,
+            OneTimeRequestStatus.REJECTED,
+            OneTimeRequestStatus.PAID,
+        )
 
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status = when (status) {
             PayeeStatus.REQUESTED -> if (current == PaykitSentRequest.Status.CANCELLED) {
@@ -192,7 +199,11 @@ class PaykitWalletRequests internal constructor(
             unconfirmedIdentityConfirmed = false,
             confirmedRefusals = confirmed,
         )
-        val result = unlessUnknown { plans.during(plan) { wallet.payRequest(id, options) } }
+        val key = PaykitIncomingRequest.key(id)
+        val expiresAtMs = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+            ?.proposalExpiresAtMs?.toLong()
+        val reviewed = plan.copy(request = PaykitReviewedRequest(key, expiresAtMs, clock))
+        val result = unlessUnknown { plans.during(reviewed) { wallet.payRequest(id, options) } }
             ?: return PaykitPayResult.Pending
         return decide(result, wallet)
     }
@@ -291,8 +302,26 @@ class PaykitWalletRequests internal constructor(
 
     suspend fun decline(id: RequestId) = withContext(ioDispatcher) {
         val wallet = openWallet()
+        // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
+        val key = PaykitIncomingRequest.key(id)
+        closeRequests { it == key }
         PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
         notifyChanged()
+    }
+
+    private fun beingPaid(): List<PaykitReviewedRequest> =
+        listOfNotNull(plans.current?.request) + journal.running.requests()
+
+    private fun closeRequests(isEnded: (key: String) -> Boolean) =
+        beingPaid().filter { isEnded(it.key) }.forEach { it.close() }
+
+    // Paykit waits only so long for a payment, so what it learns afterwards can still stop one that is being prepared.
+    private suspend fun closeEndedRequests(wallet: NativeWallet) {
+        if (beingPaid().isEmpty()) return
+        val ended = wallet.requests().filter { it.status in ENDED }.map { PaykitIncomingRequest.key(it.id) }.toSet()
+        closeRequests { it in ended }
+        val blocked = wallet.allowList().deny.map { it.toHex() }
+        closeRequests { key -> blocked.any(key::startsWith) }
     }
 
     // endregion
@@ -425,6 +454,9 @@ class PaykitWalletRequests internal constructor(
      * incoming requests or change their status.
      */
     suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
+        runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
+            Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",

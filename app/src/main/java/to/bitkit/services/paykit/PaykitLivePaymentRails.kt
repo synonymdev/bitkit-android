@@ -259,10 +259,11 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
             checks++
-            if (checks == LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
+            if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
             refusal == null
         }
-        refusal?.let { throw it }
+        // Spark asks again before it repeats a try, whose end only the rails can tell then.
+        if (checks <= LAST_CHECK) refusal?.let { throw it }
         val error = result.exceptionOrNull()
         if (checks < LAST_CHECK) {
             // The answer is that of an earlier send of the invoice, or says why this one never left.
@@ -280,7 +281,7 @@ class PaykitLivePaymentRails @Inject constructor(
         val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
         if (isUnsent(known, isFreshInvoice) && repo.canListSparkPayments()) {
             Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-            throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
+            throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(refusal ?: error))
         }
         throw error
     }
@@ -341,9 +342,10 @@ class PaykitLivePaymentRails @Inject constructor(
         attemptId: String,
         note: String,
         savings: PaykitSavingsChoice,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
-        if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
+        if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, beforeSubmit, onTxid)
         // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
         // restart finds the send; only a refusal marks it never sent.
         spending.beginSavingsSend(attemptId, address, sats)
@@ -358,6 +360,7 @@ class PaykitLivePaymentRails @Inject constructor(
             tags = savings.tags,
             // A prepared fee above the reviewed one sends nothing.
             approvedMiningFeeSats = maxFeeSats,
+            recheckBeforeSubmission = { beforeSubmit() },
             onPrepared = { txid -> spending.notePrepared(attemptId, txid) },
             onBroadcast = { txid ->
                 broadcast = txid
@@ -407,11 +410,13 @@ class PaykitLivePaymentRails @Inject constructor(
         sats: ULong,
         transaction: PaykitSignedTransaction,
         attemptId: String,
+        beforeSubmit: () -> Unit,
     ): String {
         if (!transaction.pays(address, sats)) throw PaykitRailNotSent("signed transaction pays something else")
         val mayBeOut = spending.beginSignedSend(attemptId, address, sats, transaction.txid)
         var isHandedOver = false
         trezorRepo.get().broadcastRawTxAtBoundary(transaction.bytes, paymentDeadlineAt = null) {
+            beforeSubmit()
             spending.notePrepared(attemptId, transaction.txid)
             isHandedOver = true
         }.onFailure {
@@ -419,7 +424,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 it.isHardwareBroadcastNotSubmitted()
             if (mayBeOut || !isUnsent) throw PaykitRailInDoubt()
             spending.noteNotSent(attemptId)
-            throw PaykitRailNotSent("signed transaction not broadcast")
+            throw PaykitRailNotSent("signed transaction not broadcast", PaykitPaymentFailure.of(it))
         }
         spending.noteSent(attemptId, transaction.txid)
         return transaction.txid

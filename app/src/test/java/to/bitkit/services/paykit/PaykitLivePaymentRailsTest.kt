@@ -28,6 +28,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
+import org.mockito.kotlin.KInvocationOnMock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
@@ -50,6 +51,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -598,6 +600,43 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a savings send refused right before it leaves keeps no transaction and says why`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        val repo = mock<LightningRepo>()
+        stubPreparedSend(repo) {
+            val stopped = assertFailsWith<PaykitRailNotSent> {
+                it.getArgument<suspend () -> Unit>(ON_PREPARED - 1)()
+            }
+            Result.failure(OnchainSendNotDispatchedError(stopped))
+        }
+        val sut = rails(repo, store = sendsStore())
+
+        val error = assertFailsWith<PaykitRailNotSent> {
+            sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", beforeSubmit = { throw refusal }) {}
+        }
+
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction refused right before it goes out isn't broadcast`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        val trezor = mock<TrezorRepo>()
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            Result.failure(assertFailsWith<PaykitRailNotSent> { it.getArgument<suspend () -> Unit>(2)() })
+        }
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+
+        val error = assertFailsWith<PaykitRailNotSent> {
+            sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) { throw refusal }
+        }
+
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
     fun `a savings send that stops once out is found by the txid saved before it went out`() = runTest {
         val repo = mock<LightningRepo>()
         val broadcast = CompletableDeferred<Unit>()
@@ -734,6 +773,24 @@ class PaykitLivePaymentRailsTest {
             it.getArgument<suspend () -> Unit>(2)()
             result
         }
+    }
+
+    private suspend fun stubPreparedSend(
+        repo: LightningRepo,
+        answer: suspend (KInvocationOnMock) -> Result<OnchainSendOutcome>,
+    ) {
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+            ),
+        ).doSuspendableAnswer(answer)
     }
 
     private suspend fun stubSendOnChain(

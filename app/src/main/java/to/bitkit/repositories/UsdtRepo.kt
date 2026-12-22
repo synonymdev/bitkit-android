@@ -371,8 +371,12 @@ class UsdtRepo @Inject constructor(
         }.onFailure { publishHistory() }.getOrThrow()
     }
 
-    /** Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). */
-    suspend fun sendQuoted(quoteId: String) = paymentOperation {
+    /**
+     * Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). [beforeSend] runs once
+     * the wallet's earlier work is done, right before the transfer is sent; nothing is sent when it throws.
+     */
+    suspend fun sendQuoted(quoteId: String, beforeSend: () -> Unit = {}) = paymentOperation {
+        beforeSend()
         runSuspendCatching {
             this.send(quoteId).also { transfer ->
                 _state.update {
