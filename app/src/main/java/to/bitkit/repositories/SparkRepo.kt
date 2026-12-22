@@ -2600,6 +2600,12 @@ class SparkRepo @Inject constructor(
     }
 
     /**
+     * Whether Spark's list can lack payments this wallet made before it was restored, for good: Spark also reports a
+     * sync whose payment history failed, and tells the app nothing that sets the two apart.
+     */
+    suspend fun mayLackPayments(): Boolean = sparkService.isSupported && holdsRestoredInvoices()
+
+    /**
      * The rule both rails apply after a restore, as Spark's list can lack a send it made before it: [bolt11], when
      * created before the restore and not yet expired, or when its times are unknown, is refused with
      * [SparkError.RestoredInvoiceUnverified] unless [isUnsentPerOperators].

@@ -438,6 +438,8 @@ class SparkRepoTest : BaseUnitTest() {
             sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
         }
         assertNull(store.data.first().sparkHistoryUnseededSince, "spark's own list still seeds the kept hashes")
+        assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
+        assertTrue(sut.mayLackPayments(), "nor does it show what a pre-restore withdrawal paid")
         assertFailsWith<SparkError.RestoredInvoiceUnverified> {
             sut.earlierLightningSend("lnbc1280n1send", "hash", createdAt, invoiceExpiresAt = now.epochSeconds + 600)
         }
@@ -478,6 +480,7 @@ class SparkRepoTest : BaseUnitTest() {
     fun `an updated install that was never restored is never held while spark is unsynced`() = test {
         whenever(sparkService.isConnected).thenReturn(false)
         val sut = createSut()
+        assertFalse(sut.mayLackPayments())
 
         assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash", invoiceCreatedAt = 1L))
         assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))

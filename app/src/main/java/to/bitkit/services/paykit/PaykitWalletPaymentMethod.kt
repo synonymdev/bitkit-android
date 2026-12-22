@@ -108,7 +108,8 @@ interface PaykitPaymentRails {
 
     /**
      * Whether the wallet's own history, from before a restore too, shows a payment to [address] from savings, spending
-     * or a hardware wallet. Throws when that history can't be read.
+     * or a hardware wallet. Where that history can lack one, any payment to [address] counts. Throws when that can't be
+     * read.
      */
     suspend fun hasPaid(address: String): Boolean
 
