@@ -788,7 +788,7 @@ class PaykitWalletRequests internal constructor(
         wallet: NativeWallet,
     ): PaykitSentRequest {
         if (error is WalletException.Closed) throw error
-        val isRefused = error is WalletException && !mayHaveGoneOut(error)
+        val isRefused = error is WalletException && !mayHaveGoneOut(error, hasBegun = false)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
             val records = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
