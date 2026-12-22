@@ -9,7 +9,6 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
-import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -371,32 +370,6 @@ object PaykitPaymentReference {
         note.ifEmpty { GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase() }
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
-}
-
-/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
-object PaykitRecordReadOwed {
-    const val ATTEMPTS = 3
-    private const val CODE = "record_read_owed"
-
-    suspend fun <T> retrying(receive: suspend () -> Unit, call: suspend () -> T): T {
-        var attempt = 1
-        while (true) {
-            try {
-                return call()
-            } catch (error: WalletException) {
-                if (attempt >= ATTEMPTS || !isRecordReadOwed(error)) throw error
-                attempt++
-                receive()
-            }
-        }
-    }
-
-    fun isRecordReadOwed(error: Throwable): Boolean = when (error) {
-        is WalletException.RetryLater -> error.failure.code() == CODE
-        is WalletException.NeedsUser -> error.failure.code() == CODE
-        is WalletException.NotSent -> error.failure.code() == CODE
-        else -> false
-    }
 }
 
 /**
