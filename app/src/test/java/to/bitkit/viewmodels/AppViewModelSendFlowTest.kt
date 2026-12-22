@@ -13882,7 +13882,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.openingContact.value)
     }
 
-    private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: () -> Unit) {
+    @Test
+    fun `a link opened while a changed request is read again keeps its own payment`() = test {
+        val bolt11 = "lnbcrt1slowchange"
+        stubLightningScan("lnbcrt1before", 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(incomingRequest(), lightningDestination("lnbcrt1before"))
+        whenever { paykitRequests.destinations(any()) }.thenReturn(listOf(lightningDestination(bolt11)))
+        whenever { payReviewedRequest() }
+            .thenReturn(PaykitPayment(PaykitPayResult.Refused("destination_changed"), null))
+
+        assertLinkOutlivesPreparation(bolt11) { confirmCurrentPayment() }
+    }
+
+    @Test
+    fun `a link opened while a request waits for the USDT balance keeps its own payment`() = test {
+        val link = stubOnchainAmountScan(amountSats = 10_000u)
+        val refreshed = CompletableDeferred<Unit>()
+        usdtEnabled.value = false
+        whenever(usdtPreferences.setEnabled(true)).doSuspendableAnswer {
+            usdtEnabled.value = true
+            Result.success(Unit)
+        }
+        whenever(usdtRepo.shouldRefresh(any())).thenReturn(true)
+        whenever { usdtRepo.refresh(any(), any()) }.doSuspendableAnswer {
+            refreshed.await()
+            Result.success(Unit)
+        }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(PaykitUsdtProfile.amount(2_500_000u)), usdtDestination(2_500_000u))
+        sut.confirmUsdtEnable()
+        advanceUntilIdle()
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, link.toUri()))
+        advanceUntilIdle()
+        refreshed.complete(Unit)
+        advanceUntilIdle()
+
+        assertLinkOwnsSend()
+    }
+
+    private suspend fun TestScope.assertLinkOutlivesPreparation(bolt11: String, prepare: suspend () -> Unit) {
         val link = stubOnchainAmountScan(amountSats = 10_000u)
         val decoded = CompletableDeferred<Unit>()
         whenever { coreService.decode(bolt11) }.doSuspendableAnswer {
@@ -13900,6 +13941,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         decoded.complete(Unit)
         advanceUntilIdle()
 
+        assertLinkOwnsSend()
+    }
+
+    private fun assertLinkOwnsSend() {
         val state = sut.sendUiState.value
         assertEquals(
             listOf(REGTEST_ADDRESS, 10_000uL, SendMethod.ONCHAIN, null),
