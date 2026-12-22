@@ -3151,6 +3151,7 @@ class PubkyRepo @Inject constructor(
                         }
                         signOutRemotely()
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
+                    endRingSignIn()
                     if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.
                     val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
@@ -3163,6 +3164,12 @@ class PubkyRepo @Inject constructor(
             }
         }
 
+    // Left open or approved, it would sign the identity in again at a later start.
+    private suspend fun endRingSignIn() {
+        runSuspendCatching { paykitWalletService.ringSignIn.cancel() }
+            .onFailure { Logger.warn("Failed to end the Ring sign-in", it, context = TAG) }
+    }
+
     private suspend fun signOutRemotely() {
         runSuspendCatching { pubkyService.signOut() }
             .onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
@@ -3174,6 +3181,7 @@ class PubkyRepo @Inject constructor(
                 if (_publicKey.value != null) return@withInitializedLock false
                 tearingDown {
                     pubkyService.clearSessionAccess()
+                    endRingSignIn()
                     clearLocalState()
                 }
                 true
