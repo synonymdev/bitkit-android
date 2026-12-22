@@ -183,6 +183,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
@@ -3922,9 +3923,15 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            showHardwareOnchainOnlyValidationError()
+            return@withContext
+        }
+
         val scanResult = runSuspendCatching {
             val request = input.removeLightningSchemes()
-            check(!isRefusedScan(request)) { "Refused address-less request" }
+            check(!isRefusedScan(request)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(request)
         }
 
@@ -6227,8 +6234,14 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // Decoding would contact an LNURL service that a hardware wallet cannot pay.
+        if (activeHardwareWalletId != null && isAddresslessWithoutInvoice(input)) {
+            rejectHardwarePaymentTarget()
+            return@withContext
+        }
+
         val scan = runSuspendCatching {
-            check(!isRefusedScan(input)) { "Refused address-less request" }
+            check(!isRefusedScan(input)) { "Refused request the decoder reads through its LNURL fallback" }
             coreService.decode(input)
         }
             .onFailure {
@@ -11340,7 +11353,7 @@ class AppViewModel @Inject constructor(
         if (intent.action !in DEEPLINK_ACTIONS) return
         intent.data?.let { uri ->
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
-            // A tapped tag goes through the same rewrite and refusal as a scanner read.
+            // A tapped tag goes through the same refusal as a scanner read.
             val value = if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
                 nfcPaymentRequest(uri.toString()) ?: return showNfcReadError()
             } else {

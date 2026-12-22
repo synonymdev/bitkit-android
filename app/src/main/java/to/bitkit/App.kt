@@ -29,6 +29,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
+import to.bitkit.services.RustlsInit
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionClockOffsetSync
@@ -78,8 +79,10 @@ internal open class App : Application(), Configuration.Provider {
     override fun onCreate() {
         // Runs before super.onCreate(), where Hilt starts building services that open TLS connections
         Crypto.installSecurityProvider()
-        super.onCreate()
+        // First, so a log written while loading native code reaches the log file.
         Env.initAppStoragePath(filesDir.absolutePath)
+        RustlsInit.ensureInitialized(this)
+        super.onCreate()
         installUncaughtExceptionLogger()
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
