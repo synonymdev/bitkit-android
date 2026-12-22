@@ -216,14 +216,14 @@ internal object Env {
         get() {
             val fixture = BlocktankTestEndpoint.resolve(isDebug && isE2eTest, BuildConfig.E2E_BLOCKTANK_API_URL)
             return fixture ?: when (network) {
-                Network.BITCOIN -> "https://api1.blocktank.to/api"
+                Network.BITCOIN -> "https://rates.bitkit.to/api"
                 else -> "https://rates.staging.bitkit.to/api"
             }
         }
 
     val btcRatesServer
         get() = when (network) {
-            Network.BITCOIN -> "https://api1.blocktank.to/api/fx/rates/btc"
+            Network.BITCOIN -> "https://rates.bitkit.to/api/fx/rates/btc"
             else -> "https://rates.staging.bitkit.to/api/fx/rates/btc"
         }
 
