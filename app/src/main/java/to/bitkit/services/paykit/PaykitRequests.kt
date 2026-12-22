@@ -10,8 +10,10 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
 
@@ -198,13 +200,18 @@ class PaykitPaymentPlans {
     var current: PaykitPaymentPlan? = null
         private set
 
-    /** Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. */
+    /**
+     * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
+     * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
+     */
     suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T = mutex.withLock {
-        current = plan
-        try {
-            body()
-        } finally {
-            current = null
+        withContext(NonCancellable) {
+            current = plan
+            try {
+                body()
+            } finally {
+                current = null
+            }
         }
     }
 }

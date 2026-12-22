@@ -17,6 +17,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -204,9 +205,13 @@ class PaykitWalletRequests internal constructor(
         openContactPay().payeePublicEndpoints(payee, unconfirmedIdentityConfirmed = false)
     }
 
-    private suspend fun decide(result: PaymentResult, wallet: NativeWallet): PaykitPayResult {
+    // Paykit decided, so its answer is recorded even when the caller, such as a closed sheet, no longer waits for it.
+    private suspend fun decide(
+        result: PaymentResult,
+        wallet: NativeWallet,
+    ): PaykitPayResult = withContext(NonCancellable) {
         notifyChanged()
-        return when (val decision = result.decision) {
+        when (val decision = result.decision) {
             is PaymentDecision.Outcome -> {
                 // The pay went through: a failure to record it never fails it, and the feed hands the outcome over
                 // again, as it is not acknowledged.

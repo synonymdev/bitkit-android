@@ -164,6 +164,29 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a sheet closed while Paykit pays takes neither the user's choice nor the outcome with it`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        val asksMethod = CompletableDeferred<Unit>()
+        var staged: PaykitPaymentPlan? = null
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            asksMethod.await()
+            staged = stage.current
+            PaymentResult(PaymentDecision.Outcome(outcome), emptyList())
+        }
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val sheet = launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+
+        sheet.cancel()
+        asksMethod.complete(Unit)
+        sheet.join()
+
+        assertEquals(plan, staged)
+        assertNull(stage.current)
+        verify(wallet).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
     fun `a pay that went through is its outcome even when recording it fails`() = runTest {
         val outcome = PaymentOutcome.Paid("attempt", "message")
         whenever(wallet.payRequest(any(), any()))
