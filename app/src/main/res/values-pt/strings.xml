@@ -575,6 +575,9 @@
     <string name="profile__auth_error_other_pubky">Este pedido destina-se a %1$s, não ao pubky desta carteira.</string>
     <string name="profile__create_nav_title">Criar Perfil</string>
     <string name="profile__nav_title">Perfil</string>
+    <string name="profile__pay_contacts_description">Use a Bitkit com os seus contactos para enviar pagamentos diretamente, a qualquer hora, em qualquer lugar.</string>
+    <string name="profile__pay_contacts_headline">Deixe os seus\ncontactos\n&lt;accent&gt;pagar-lhe&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Pagar a contactos</string>
     <string name="profile__retry_load">Tente novamente</string>
     <string name="profile__suggestions">Sugestões</string>
     <string name="other__update_text">Atualize a Bitkit para obter novos recursos e correções de bugs!</string>

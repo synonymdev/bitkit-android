@@ -624,6 +624,9 @@
     <string name="profile__auth_error_other_pubky">هذا الطلب موجّه إلى %1$s، وليس إلى pubky هذه المحفظة.</string>
     <string name="profile__create_nav_title">إنشاء ملف شخصي</string>
     <string name="profile__nav_title">الملف الشخصي</string>
+    <string name="profile__pay_contacts_description">استخدم Bitkit مع جهات اتصالك لإرسال المدفوعات مباشرةً، في أي وقت وفي أي مكان.</string>
+    <string name="profile__pay_contacts_headline">دع\nجهات اتصالك\n&lt;accent&gt;تدفع لك&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">الدفع لجهات الاتصال</string>
     <string name="profile__retry_load">حاول مرة أخرى</string>
     <string name="profile__suggestions">اقتراحات</string>
     <string name="security__backup_button">نسخ احتياطي</string>
