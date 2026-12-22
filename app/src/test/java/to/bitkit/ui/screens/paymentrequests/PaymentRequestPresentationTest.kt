@@ -47,8 +47,7 @@ class PaymentRequestPresentationTest {
     @Test
     fun `unpaid request amounts are not signed as money movement`() {
         val received = PaykitIncomingRequest.Status.entries - PaykitIncomingRequest.Status.PAID
-        val sent = PaykitSentRequest.Status.entries -
-            setOf(PaykitSentRequest.Status.PAID, PaykitSentRequest.Status.PROOF_RECEIVED)
+        val sent = PaykitSentRequest.Status.entries - PaykitSentRequest.Status.PAID
 
         received.forEach { assertEquals("", PaymentRequestItem.from(incoming(it)).amountPrefix, "$it") }
         sent.forEach { assertEquals("", PaymentRequestItem.from(sent(it), ms(NOW)).amountPrefix, "$it") }
@@ -58,7 +57,32 @@ class PaymentRequestPresentationTest {
     fun `paid request amounts preserve their movement direction`() {
         assertEquals("-", PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAID)).amountPrefix)
         assertEquals("+", PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID), ms(NOW)).amountPrefix)
-        assertEquals("+", PaymentRequestItem.from(sent(PaykitSentRequest.Status.PROOF_RECEIVED), ms(NOW)).amountPrefix)
+    }
+
+    @Test
+    fun `a reported payment that isn't credited shows what arrived, but not as paid`() {
+        val request = sent(PaykitSentRequest.Status.PROOF_RECEIVED).copy(
+            usdCents = 1_000uL,
+            usdtUnits = 10_000_000uL,
+            expiresAtMs = ms(NOW),
+        )
+        fun item(units: ULong, receivedAt: String) = PaymentRequestItem.from(
+            request.copy(usdtReceived = PaykitUsdtReceived("0xab:1", units, ms(receivedAt))),
+            ms(NOW),
+        )
+
+        val partial = item(4_000_000uL, NOW)
+        val late = item(10_000_000uL, "2027-01-16T08:00:01Z")
+
+        assertEquals(R.string.wallet__payment_request_underpaid, partial.amountStatusRes)
+        assertEquals(4_000_000uL, partial.receivedUsdtUnits)
+        assertEquals(R.string.wallet__payment_request_after_expiry, late.amountStatusRes)
+        assertEquals(10_000_000uL, late.receivedUsdtUnits)
+        listOf(partial, late, PaymentRequestItem.from(request, ms(NOW))).forEach {
+            assertFalse(it.isPaid)
+            assertTrue(it.isUnconfirmed)
+            assertEquals("", it.amountPrefix)
+        }
     }
 
     @Test

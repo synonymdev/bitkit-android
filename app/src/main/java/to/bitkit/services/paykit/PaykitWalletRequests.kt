@@ -56,6 +56,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -192,6 +193,9 @@ class PaykitWalletRequests internal constructor(
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
+
+    /** What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept. */
+    private val verifiedPayments = ConcurrentHashMap<String, List<String>>()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -763,11 +767,16 @@ class PaykitWalletRequests internal constructor(
         return payer
     }
 
-    // The payment is credited and its receipt sent already, so a file that can't be written loses only the line.
+    /** Keeps what the payment Paykit is about to credit for [attemptId] is known by, for the receipt it sends. */
+    fun onPaymentVerified(attemptId: String, payments: List<String>) {
+        verifiedPayments[attemptId] = payments
+    }
+
+    // For that payment alone: another one to the same address was not credited. The payment is credited and its receipt
+    // sent already, so a file that can't be written loses only the line.
     private fun keepReceipt(msgId: String, record: PayeeRequest) {
-        val order = synchronized(ordersLock) { orders.load() }.firstOrNull { it.record == record.record.toHex() }
-            ?: return
-        runCatching { receipts.add(msgId, orderPayments.keys(order)) }.onFailure {
+        val payments = record.attemptId?.let(verifiedPayments::remove) ?: return
+        runCatching { receipts.add(msgId, payments) }.onFailure {
             Logger.warn("Failed to keep a Paykit receipt", it, context = TAG)
         }
     }

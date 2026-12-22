@@ -1210,18 +1210,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the receipt Paykit sends for a credited payment is kept for that payment and followed`() = runTest {
-        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+    fun `the receipt Paykit sends is kept for the payment it credited alone, and followed`() = runTest {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, address = "bcrt1q", requestHash = HASH.toHex())
+        orders.save(listOf(order))
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity())
-            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)), listOf(payee(PayeeStatus.RECEIPTED)))
-        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
-        whenever(orderPayments.keys(any())).thenReturn(listOf("hash"))
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a1", listOf("txid"))
+            "receipt"
+        }
         whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
 
         sut.afterReceive(wallet)
 
-        assertEquals(mapOf("hash" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
     }
 
     @Test
@@ -1230,11 +1235,13 @@ class PaykitWalletRequestsTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(
             listOf(payee(PayeeStatus.CANCELLED)),
-            listOf(payee(PayeeStatus.PROOF_RECEIVED)),
-            listOf(payee(PayeeStatus.RECEIPTED)),
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
         )
-        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
-        whenever(orderPayments.keys(any())).thenReturn(listOf("hash"))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a1", listOf("hash"))
+            "receipt"
+        }
         whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
 
         sut.afterReceive(wallet)

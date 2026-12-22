@@ -96,6 +96,7 @@ class PaykitWalletPaymentMethodTest {
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
         onUsdtReceived: (String, PaykitUsdtReceived) -> Unit = { _, _ -> },
+        onVerified: (String, List<String>) -> Unit = { _, _ -> },
         isUsdtEnabled: () -> Boolean = { true },
     ) = PaykitWalletPaymentMethod(
         rails = rails,
@@ -106,6 +107,7 @@ class PaykitWalletPaymentMethodTest {
         lightningPoll = 10.milliseconds,
         isUsdtEnabled = { isUsdtEnabled() },
         onUsdtReceived = onUsdtReceived,
+        onVerified = onVerified,
     )
 
     private fun payment(
@@ -1045,7 +1047,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify accepts the script of the request's address once it received the amount`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
 
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS.uppercase())))
@@ -1058,7 +1060,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify confirms nothing while the address got too little, and fails when the wallet can't tell`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 999uL to 3L
+        rails.receivedOnchain[SCRIPT] = 999uL to PaykitOnchainReceived(3L, listOf(TXID))
         assertNull(sut.verify(onchainProof(ADDRESS)))
 
         rails.receivedError = PaykitRailUnavailable()
@@ -1067,7 +1069,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify refuses a proof with another address`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
 
         assertNull(sut.verify(onchainProof(OTHER_ADDRESS)))
         assertNull(sut.verify(onchainProof(ADDRESS, proof = PaykitBitcoin.Proof.Lightning(PREIMAGE))))
@@ -1075,7 +1077,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `a payment to the public address proves nothing for a request that named no address`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
 
         assertNull(sut.verify(onchainProof(payload = null)))
     }
@@ -1483,6 +1485,33 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `verify tells what the payment it confirms is known by, and nothing while it confirms none`() = runTest {
+        val usdt = FakeUsdt()
+        val verified = mutableListOf<Pair<String, List<String>>>()
+        val sut = method(usdt, onVerified = { attemptId, payments -> verified += attemptId to payments })
+        val amount = PaykitBitcoin.amount(1_000uL)
+        val preimage = PaykitBitcoin.Proof.Lightning(PREIMAGE).json
+        val lightning = MethodProof(PaykitBitcoin.LIGHTNING_LNURL, null, amount, "lightning", preimage)
+        fun usdtProof(units: ULong) =
+            MethodProof(PaykitUsdtProfile.IDENTIFIER, null, PaykitUsdtProfile.amount(units), "usdt", usdt.proof.json)
+
+        assertNull(sut.verify(lightning))
+        assertNull(sut.verify(onchainProof(ADDRESS)))
+        assertNull(sut.verify(usdtProof(1_000_001uL)))
+        assertTrue(verified.isEmpty())
+
+        rails.received[HASH] = 3L
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        assertEquals(3uL, sut.verify(lightning))
+        assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
+        assertEquals(9_000uL, sut.verify(usdtProof(1_000_000uL)))
+        assertEquals(
+            listOf("lightning" to listOf(HASH), "a" to listOf(TXID), "usdt" to listOf("0xab:17")),
+            verified,
+        )
+    }
+
+    @Test
     fun `a report of a received usdt transfer that fails changes no answer`() = runTest {
         val usdt = FakeUsdt()
         val sut = method(usdt, onUsdtReceived = { _, _ -> error("full disk") })
@@ -1626,7 +1655,7 @@ class PaykitWalletPaymentMethodTest {
         var onOnchainSend: suspend () -> Unit = {}
 
         // By script, the sats received so far and when.
-        val receivedOnchain = mutableMapOf<String, Pair<ULong, Long>>()
+        val receivedOnchain = mutableMapOf<String, Pair<ULong, PaykitOnchainReceived>>()
         var receivedError: Throwable? = null
         val paidAddresses = mutableSetOf<String>()
         var historyError: Throwable? = null
@@ -1734,7 +1763,7 @@ class PaykitWalletPaymentMethodTest {
             return received[paymentHash]?.takeIf { receivedMsats >= msats }
         }
 
-        override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
+        override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
             onRead()
             receivedError?.let { throw it }
             return receivedOnchain[script]?.takeIf { it.first >= sats }?.second

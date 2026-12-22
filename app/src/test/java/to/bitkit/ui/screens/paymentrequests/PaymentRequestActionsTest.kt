@@ -1,0 +1,117 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import to.bitkit.models.PubkyProfile
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+@RunWith(RobolectricTestRunner::class)
+class PaymentRequestActionsTest {
+    private companion object {
+        const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val CONTACT = PubkyProfile.placeholder(PUBLIC_KEY)
+        val REQUEST = PaymentRequestItem.from(
+            PaykitIncomingRequest(
+                id = RequestId(ByteArray(32), ByteArray(32)),
+                payee = PUBLIC_KEY,
+                amount = Amount("btc", "0.000025"),
+                note = "Dinner",
+                expiresAtMs = null,
+                status = PaykitIncomingRequest.Status.PAYABLE,
+                manualOnly = false,
+            )
+        )
+    }
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `a card's buttons share one line at the default text size`() {
+        setContent(fontScale = 1f) { PaymentRequestCard(request = REQUEST, contact = CONTACT) }
+
+        assertSideBySide()
+    }
+
+    @Test
+    fun `a card's buttons stack rather than break at double the text size`() {
+        setContent(fontScale = 2f) { PaymentRequestCard(request = REQUEST, contact = CONTACT) }
+
+        assertStacked()
+    }
+
+    @Test
+    fun `the details' buttons share one line at the default text size`() {
+        setContent(fontScale = 1f) { Details() }
+
+        assertSideBySide()
+    }
+
+    @Test
+    fun `the details' buttons stack rather than break at double the text size`() {
+        setContent(fontScale = 2f) { Details() }
+
+        assertStacked()
+    }
+
+    @Composable
+    private fun Details() = IncomingPaymentRequestDetailsContent(
+        request = REQUEST,
+        contact = CONTACT,
+        onBack = {},
+        onPay = { _, _ -> },
+        onDismiss = {},
+    )
+
+    private fun setContent(fontScale: Float, content: @Composable () -> Unit) = composeRule.setContent {
+        CompositionLocalProvider(
+            LocalDensity provides Density(LocalDensity.current.density, fontScale),
+            LocalInspectionMode provides true,
+        ) {
+            AppThemeSurface { content() }
+        }
+    }
+
+    private fun assertSideBySide() {
+        assertEquals(1, lineCount("Dismiss"))
+        assertEquals(bounds("Dismiss").top, bounds("Pay").top)
+    }
+
+    private fun assertStacked() {
+        assertEquals(1, lineCount("Dismiss"))
+        assertEquals(1, lineCount("Pay"))
+        assertTrue(bounds("Pay").top >= bounds("Dismiss").bottom)
+    }
+
+    private fun bounds(text: String) = composeRule.onNodeWithText(text, useUnmergedTree = true)
+        .getUnclippedBoundsInRoot()
+
+    private fun lineCount(text: String): Int {
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(text, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().lineCount
+    }
+}

@@ -26,6 +26,7 @@ import to.bitkit.services.PubkyFileNotFoundError
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -35,9 +36,14 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         private const val ANNA = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         private const val BEN = "8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo"
         private const val CARL = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo"
-        private const val CONNECTED = """{"v":1,"apps":[{"app_id":"bitkit","cert":"00"}]}"""
-        private const val NOT_CONNECTED = """{"v":1,"apps":[]}"""
+        private val CONNECTED = signed("""{"v":1,"apps":[{"app_id":"bitkit","cert":"00"}]}""")
+        private val NOT_CONNECTED = signed("""{"v":1,"apps":[]}""")
         private val NONE = PaykitPaymentRequestTargets(emptyList(), PaykitPaymentRequestTargetsStatus.Loaded)
+
+        private fun signed(body: String): String {
+            val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(body.encodeToByteArray())
+            return """{"body":"$encoded","sig":"00"}"""
+        }
     }
 
     private val publicKey = MutableStateFlow<String?>("pubky$ANNA")
@@ -94,11 +100,13 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     @Test
     fun `offers a contact whose apps can't be read`() = test {
         save(ANNA, BEN)
-        apps(BEN, "not json")
         whenever(pubkyService.fetchFile(eq("pubky://$ANNA/pub/pubky-dispatch/v1/identity.json"), any()))
             .doSuspendableAnswer { throw AppError("offline") }
 
-        assertEquals(targets(ANNA, BEN), settled(createSut()).targets)
+        listOf("not json", signed("not json"), signed("""{"v":1}"""), """{"apps":[]}""").forEach {
+            apps(BEN, it)
+            assertEquals(targets(ANNA, BEN), settled(createSut()).targets, it)
+        }
     }
 
     @Test

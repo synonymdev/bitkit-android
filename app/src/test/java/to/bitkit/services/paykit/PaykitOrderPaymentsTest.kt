@@ -12,12 +12,14 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.time.Duration.Companion.hours
 
 class PaykitOrderPaymentsTest {
     companion object {
         private const val INVOICE = "lnbcrt1invoice"
         private const val HASH = "0909"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        private val ONCHAIN = PaykitOnchainReceived(confirmedAtMs = 7L, txids = listOf("txid"))
         private val RECEIVED = PaykitUsdtReceived("0xab:1", 5_000_000uL, 9L)
     }
 
@@ -35,19 +37,11 @@ class PaykitOrderPaymentsTest {
             sut.find(listOf(order)),
         )
 
-        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
         assertEquals(
             mapOf("savings" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, 7L)),
             PaykitOrderPayments({ rails }, { version }).find(listOf(order.copy(id = "savings", invoice = null))),
         )
-    }
-
-    @Test
-    fun `a request's payment is known by its invoice's hash, its address and its usdt transfer`() {
-        assertEquals(listOf(HASH, ADDRESS), sut.keys(order))
-        assertEquals(listOf(ADDRESS), sut.keys(order.copy(invoice = null)))
-        val usdt = order.copy(invoice = null, address = null, usdtReceived = RECEIVED)
-        assertEquals(listOf(RECEIVED.transfer), sut.keys(usdt))
     }
 
     @Test
@@ -57,7 +51,7 @@ class PaykitOrderPaymentsTest {
         verify(rails, times(1)).receivedOnchain(script, 1_000uL)
 
         version = 2L
-        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
 
         assertEquals(setOf("id"), sut.find(listOf(order)).keys)
     }
@@ -75,7 +69,7 @@ class PaykitOrderPaymentsTest {
         whenever(rails.receivedLightning(any(), any())).doSuspendableAnswer { throw PaykitRailUnavailable() }
         assertEquals(emptyMap(), sut.find(listOf(order)))
 
-        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
 
         assertEquals(
             mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, 7L)),
@@ -87,7 +81,7 @@ class PaykitOrderPaymentsTest {
     fun `a request its proof paid is searched for once more, unless usdt paid it`() = runTest {
         val paid = order.copy(status = PaykitSentRequest.Status.PAID)
         assertEquals(emptyMap(), sut.find(listOf(order)))
-        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
 
         assertEquals(emptyMap(), sut.find(listOf(paid.copy(usdtReceived = RECEIVED))))
         assertEquals(setOf("id"), sut.find(listOf(paid)).keys)
@@ -95,12 +89,36 @@ class PaykitOrderPaymentsTest {
 
     @Test
     fun `too little usdt keeps no bitcoin payment from being found`() = runTest {
-        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(ONCHAIN)
 
         val underpaid = order.copy(status = PaykitSentRequest.Status.PROOF_RECEIVED, usdtReceived = RECEIVED)
 
         assertEquals(setOf("id"), sut.find(listOf(underpaid)).keys)
     }
+
+    @Test
+    fun `a dollar request takes no payment that settled or confirmed after its deadline`() =
+        runTest {
+            val deadlineMs = 24.hours.inWholeMilliseconds
+            val dollars = order.copy(usdCents = 500uL, expiresAtMs = 0L)
+            suspend fun find(of: PaykitSentRequest) = PaykitOrderPayments({ rails }, { 1L }).find(listOf(of))
+
+            whenever(rails.receivedLightning(any(), any())).thenReturn(deadlineMs + 1)
+            assertEquals(emptyMap(), find(dollars))
+            assertEquals(setOf("id"), find(dollars.copy(usdCents = null)).keys)
+            whenever(rails.receivedLightning(any(), any())).thenReturn(deadlineMs)
+            assertEquals(setOf("id"), find(dollars).keys)
+
+            val savings = dollars.copy(invoice = null)
+            whenever(rails.receivedOnchain(any(), any())).thenReturn(ONCHAIN.copy(confirmedAtMs = deadlineMs + 1))
+            assertEquals(emptyMap(), find(savings))
+            assertEquals(setOf("id"), find(savings.copy(usdCents = null)).keys)
+            whenever(rails.receivedOnchain(any(), any())).thenReturn(ONCHAIN.copy(confirmedAtMs = deadlineMs))
+            assertEquals(
+                mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, deadlineMs)),
+                find(savings),
+            )
+        }
 
     @Test
     fun `a request that takes no bitcoin asks no bitcoin rail`() = runTest {

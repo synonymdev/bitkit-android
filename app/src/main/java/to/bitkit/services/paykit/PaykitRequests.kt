@@ -232,6 +232,8 @@ data class PaykitSentRequest(
     val paymentDeadlineMs: Long?
         get() = expiresAtMs?.takeIf { usdCents != null }?.let { it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds }
 
+    fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
+
     /** Whether its proof, and no bitcoin, paid it. */
     val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
 
@@ -243,7 +245,7 @@ data class PaykitSentRequest(
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
-                paymentDeadlineMs?.let { received.receivedAtMs > it } == true -> UsdtResult.AFTER_EXPIRY
+                isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
                 else -> UsdtResult.VERIFIED
             }
         }

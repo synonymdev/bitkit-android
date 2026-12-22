@@ -99,7 +99,7 @@ fun ActivityRow(
     }
     val receiptPayment = when (item) {
         is Activity.Lightning -> item.v1.id
-        is Activity.Onchain -> item.v1.address
+        is Activity.Onchain -> item.v1.txId
     }.lowercase()
     val receiptStatus = receiptStatuses[receiptPayment].takeIf { txType == PaymentType.RECEIVED }
     var isCpfpChild by remember { mutableStateOf(false) }

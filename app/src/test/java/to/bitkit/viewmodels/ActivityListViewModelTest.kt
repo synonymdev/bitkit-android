@@ -112,10 +112,8 @@ class ActivityListViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a received sheet finds its receipt by payment hash, address or usdt transfer`() = test {
+    fun `a received sheet finds its receipt by payment hash, transaction or usdt transfer`() = test {
         val sut = createViewModel()
-        val onchain = mock<OnchainActivity> { on { address } doReturn "BCRT1Q" }
-        whenever(activityRepo.getOnchainActivityByTxId("txid")).thenReturn(onchain)
         val lightning = NewTransactionSheetDetails(
             type = NewTransactionSheetType.LIGHTNING,
             direction = NewTransactionSheetDirection.RECEIVED,
@@ -124,9 +122,8 @@ class ActivityListViewModelTest : BaseUnitTest() {
 
         assertEquals("hash", sut.receiptPayment(lightning))
         assertEquals("0xab:1", sut.receiptPayment(lightning.copy(usdtTransferId = "0xAB:1")))
-        val savings = lightning.copy(type = NewTransactionSheetType.ONCHAIN, paymentHashOrTxId = "txid")
-        assertEquals("bcrt1q", sut.receiptPayment(savings))
-        assertNull(sut.receiptPayment(savings.copy(paymentHashOrTxId = "unknown")))
+        val savings = lightning.copy(type = NewTransactionSheetType.ONCHAIN, paymentHashOrTxId = "TXID")
+        assertEquals("txid", sut.receiptPayment(savings))
         assertNull(sut.receiptPayment(lightning.copy(direction = NewTransactionSheetDirection.SENT)))
     }
 
