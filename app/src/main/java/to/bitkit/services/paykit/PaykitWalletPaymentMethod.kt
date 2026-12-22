@@ -54,8 +54,11 @@ interface PaykitPaymentRails {
     /** The invoice an LNURL-pay endpoint gives for [amountMsats], after checking the amount fits its limits. */
     suspend fun invoice(lnurl: String, amountMsats: ULong): String
 
-    /** Submits the invoice. Throws [PaykitRailNotSent] only when nothing went out. */
-    suspend fun payLightning(bolt11: String, amountMsats: ULong)
+    /**
+     * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null.
+     * Throws [PaykitRailNotSent] only when nothing went out.
+     */
+    suspend fun payLightning(bolt11: String, amountMsats: ULong, maxRoutingFeeMsats: ULong?)
 
     /** The latest outbound attempt of [paymentHash] on any Lightning rail, null when none is known. */
     suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
@@ -166,6 +169,8 @@ data class PaykitPaymentPlan(
     val spendingFeeCapSats: ULong? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
+    /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
+    val lightningFeeCapMsats: ULong? = null,
     /** The USDT amount in atomic units. */
     val usdtUnits: ULong? = null,
     /** The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee. */
@@ -402,8 +407,7 @@ class PaykitWalletPaymentMethod(
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
         val msats = PaykitBitcoin.msats(payment.amount) ?: throw MethodException.NotSubmitted("unsupported endpoint")
-        // The reviewed choice holds only for the amount and the rails it covers. The attempt keeps it.
-        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }
+        val plan = planFor(rail, payment)
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
             endpoint = payment.endpoint,
@@ -415,6 +419,7 @@ class PaykitWalletPaymentMethod(
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
+            lightningFeeCapMsats = plan?.lightningFeeCapMsats,
             coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
             sendMax = plan?.sendMax == true,
             tags = plan?.tags.orEmpty(),
@@ -432,6 +437,17 @@ class PaykitWalletPaymentMethod(
                 else -> payOnchain(attempt, msats, PaykitPaymentReference.note(payment.paymentReference.orEmpty()))
             }
         }
+    }
+
+    // The choice staged for this payment, which the attempt keeps. Without one for its rail and amount nothing is paid:
+    // the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
+    private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
+        rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }?.let { return it }
+        val isBegun = runCatching { journal.attempt(payment.attemptId) != null }.getOrElse {
+            throw MethodException.Unknown("journal unavailable")
+        }
+        if (!isBegun) throw MethodException.NotSubmitted(UNREVIEWED)
+        return null
     }
 
     private suspend fun payOnce(
@@ -473,7 +489,7 @@ class PaykitWalletPaymentMethod(
         val paymentHash = rails.paymentHash(bolt11) ?: return markFailed(attempt, "invalid invoice")
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(bolt11 = bolt11, paymentHash = paymentHash) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
-        runSuspendCatching { rails.payLightning(bolt11, msats) }.onFailure {
+        runSuspendCatching { rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
             throw MethodException.Unknown("lightning send unanswered")
         }
@@ -528,7 +544,7 @@ class PaykitWalletPaymentMethod(
     private suspend fun payUsdt(payment: MethodPayment): MethodOutcome {
         val usdt = usdt ?: throw MethodException.NotSubmitted("unsupported endpoint")
         val units = PaykitUsdtProfile.units(payment.amount) ?: throw MethodException.NotSubmitted("unsupported amount")
-        val plan = rails.stagedPlan()
+        val plan = planFor(PaykitMethodAttempt.Rail.USDT, payment)
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
             endpoint = payment.endpoint,
@@ -536,24 +552,22 @@ class PaykitWalletPaymentMethod(
             amountValue = payment.amount.value,
             rail = PaykitMethodAttempt.Rail.USDT,
             createdAtMs = clock.nowMs(),
-            usdtFeeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT },
+            usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
         )
-        return payOnce(fresh) { sendUsdt(usdt, it, units, plan) }
+        return payOnce(fresh) { sendUsdt(usdt, it, units) }
     }
 
     private suspend fun sendUsdt(
         usdt: PaykitUsdtRail,
         attempt: PaykitMethodAttempt,
         units: ULong,
-        plan: PaykitPaymentPlan?,
     ): MethodOutcome {
         // The rail is registered by the build; a fresh attempt also needs the user's setting on. A retry of an attempt
         // already journaled never comes here: it answers from the lookup.
         if (!runSuspendCatching { isUsdtEnabled() }.getOrDefault(false)) return markFailed(attempt, "usdt off")
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
-        val feeCap = attempt.usdtFeeCap?.takeIf { plan?.usdtUnits == units }
-            ?: return markFailed(attempt, UNREVIEWED)
+        val feeCap = attempt.usdtFeeCap ?: return markFailed(attempt, UNREVIEWED)
         val address = PaykitUsdtProfile.address(attempt.payload) ?: return markFailed(attempt, "invalid address")
         val quoteId = attempt.usdtQuoteId
         val quote = runSuspendCatching {

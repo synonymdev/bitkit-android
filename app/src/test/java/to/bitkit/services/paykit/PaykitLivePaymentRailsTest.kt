@@ -172,6 +172,16 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a lightning send passes on the most it may pay in routing fees`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).thenReturn(Result.success(HASH))
+
+        rails(repo).submit(HASH, "bolt11", sats = null, reason = "refused", maxRoutingFeeMsat = 10_000uL)
+
+        verifyBlocking(repo) { payInvoice(eq("bolt11"), anyOrNull(), anyOrNull(), eq(10_000uL), any()) }
+    }
+
+    @Test
     fun `a spark failure is not final while the node can't list its payments`() = runTest {
         val repo = mock<LightningRepo>()
         whenever(repo.listPaymentsOrNull()).thenReturn(null)

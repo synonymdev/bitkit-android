@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.Amount
@@ -175,7 +176,7 @@ class PaykitLivePaymentRails @Inject constructor(
         return invoice.bolt11
     }
 
-    override suspend fun payLightning(bolt11: String, amountMsats: ULong) {
+    override suspend fun payLightning(bolt11: String, amountMsats: ULong, maxRoutingFeeMsats: ULong?) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
             invoiceMsats != null && invoiceMsats != amountMsats -> throw PaykitRailNotSent("invoice amount differs")
@@ -183,7 +184,13 @@ class PaykitLivePaymentRails @Inject constructor(
             amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
             else -> amountMsats / MSATS_PER_SAT
         }
-        submit(bolt11, sats, reason = "lightning send refused")
+        submit(
+            paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice"),
+            bolt11 = bolt11,
+            sats = sats,
+            reason = "lightning send refused",
+            maxRoutingFeeMsat = maxRoutingFeeMsats,
+        )
     }
 
     override fun lightningSpendableSats(): ULong = spendableSats().lightning
@@ -192,6 +199,7 @@ class PaykitLivePaymentRails @Inject constructor(
         cacheStore.addPaykitSwapHold(paymentHash, hold)
 
     override suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?) = submit(
+        paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice"),
         bolt11 = bolt11,
         sats = null,
         reason = "swap hold invoice refused",
@@ -199,14 +207,15 @@ class PaykitLivePaymentRails @Inject constructor(
         maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
     )
 
-    private suspend fun submit(
+    @VisibleForTesting
+    internal suspend fun submit(
+        paymentHash: String,
         bolt11: String,
         sats: ULong?,
         reason: String,
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
     ) {
-        val hash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         val repo = lightningRepo.get()
         val result = if (maxRoutingFeeMsat == null) {
             repo.payInvoice(bolt11, sats)
@@ -215,7 +224,7 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         result.onFailure { error ->
             // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
-            val known = runSuspendCatching { lightningPayment(hash) }.getOrElse { throw error }
+            val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
             if (isUnsent(known, isFreshInvoice) && lightningRepo.get().canListSparkPayments()) {
                 Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
                 throw PaykitRailNotSent(reason)

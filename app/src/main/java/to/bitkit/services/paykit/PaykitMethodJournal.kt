@@ -34,6 +34,8 @@ data class PaykitMethodAttempt(
     val spendingFeeCapSats: ULong? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
+    /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
+    val lightningFeeCapMsats: ULong? = null,
     /** The coins the user picked for a payment from savings; null when the wallet picks them. */
     val coins: List<OnchainSendInput>? = null,
     /** A payment of everything in savings. */
