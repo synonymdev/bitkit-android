@@ -13759,7 +13759,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(4L, sut.sendUiState.value.lightningFeeSats)
         assertTrue(sut.sendUiState.value.isAmountInputValid)
         assertTrue(sut.sendUiState.value.isPaymentRequest)
+        assertFalse(sut.sendUiState.value.isMerchantPaymentRequest)
         assertFalse(sut.sendUiState.value.isAmountEditable)
+    }
+
+    @Test
+    fun `the review of a shop's request says that a merchant asks`() = test {
+        val bolt11 = "lnbcrt1paymentrequest"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        whenever(lightningRepo.estimateRoutingFees(bolt11)).thenReturn(Result.success(4uL))
+
+        openRequest(incomingRequest().copy(isMerchantRequest = true), lightningDestination(bolt11))
+
+        assertTrue(sut.sendUiState.value.isPaymentRequest)
+        assertTrue(sut.sendUiState.value.isMerchantPaymentRequest)
     }
 
     @Test

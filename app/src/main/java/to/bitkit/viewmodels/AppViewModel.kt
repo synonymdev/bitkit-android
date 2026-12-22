@@ -6959,6 +6959,7 @@ class AppViewModel @Inject constructor(
                 isFundingSourceLoading = it.isFundingSourceLoading,
                 selectedTags = selectedTags,
                 isPaymentRequest = request != null,
+                isMerchantPaymentRequest = request?.isMerchantRequest == true,
                 paymentRequestNote = request?.note?.takeIf { note -> note.isNotEmpty() },
                 isRequestHeldAfterRestore = request?.status == PaykitIncomingRequest.Status.HELD,
                 contactPaymentProfile = payment?.let { to -> contactProfile(to.publicKey) },
