@@ -674,16 +674,16 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a contact that takes no request from this identity is said so and leaves no order`() = runTest {
-        whenever(wallet.sendRequest(any(), any()))
-            .thenThrow(WalletException.NotSent(failure("dispatch_not_admitted")))
+        val notAdmitted = WalletException.NotSent(failure("dispatch_not_admitted"))
+        whenever(wallet.sendRequest(any(), any())).thenThrow(notAdmitted)
         assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
             sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
         }
         assertTrue(orders.load().isEmpty())
 
         reset(wallet)
-        whenever(wallet.sendRequest(any(), any()))
-            .thenThrow(WalletException.NeedsUser(failure("counterparty_blocked")))
+        val blocked = WalletException.NeedsUser(failure("counterparty_blocked"))
+        whenever(wallet.sendRequest(any(), any())).thenThrow(blocked)
         assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
             sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
         }

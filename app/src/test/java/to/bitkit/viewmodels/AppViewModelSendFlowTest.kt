@@ -12003,6 +12003,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 approvedMiningFeeSats = anyOrNull(),
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             ),
         ).thenReturn(Result.success(OnchainSendOutcome.Accepted("ab".repeat(32))))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -12145,6 +12146,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 },
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
+                onPrepared = any(),
             ),
         ).thenReturn(Result.failure(AppError("Stopped before sending")))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
