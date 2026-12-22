@@ -954,12 +954,10 @@ class WalletRepo @Inject constructor(
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
     }
 
-    /** An address for one payment request to [contact], which Receive never shows, backed up before it goes out. */
+    /** An address for one payment request to [contact], which Receive never shows. The next backup brings it along. */
     suspend fun newRequestAddress(contact: String): Result<String> {
         backupRepo.awaitReservationImport()
-        return privatePaykitAddressReservationRepo.newContactAddress(contact).onSuccess {
-            backupRepo.backUpWalletBeforeSending()
-        }
+        return privatePaykitAddressReservationRepo.newContactAddress(contact)
     }
 
     /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */
