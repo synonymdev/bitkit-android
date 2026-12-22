@@ -1994,6 +1994,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request refused until the wallet recovers never went out`() = runTest {
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        for (code in listOf("recovery_required", "own_recovery_required", "dispatch_recovery_required")) {
+            val error = WalletException.Recovery(failure(code))
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }
+
+            assertEquals(error, assertFailsWith<WalletException.Recovery>(code) { sendCoffee() })
+            assertTrue(orders.load().isEmpty(), code)
+        }
+        verify(wallet, never()).receive()
+
+        // Paykit stopped for another reason, maybe before it could write that the request went out.
+        val stopped = WalletException.Recovery(failure("alarm"))
+        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw stopped }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+    }
+
+    @Test
     fun `a request whose send ended unclear stays sending while a record can't be opened`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
         whenever(wallet.payeeActivityLeftOut()).thenReturn(1uL)
