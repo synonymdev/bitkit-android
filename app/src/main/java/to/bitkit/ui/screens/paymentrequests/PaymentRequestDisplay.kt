@@ -44,7 +44,7 @@ internal object PaymentRequestDisplay {
         PaykitIncomingRequest.Status.HANDLED_ELSEWHERE,
         -> R.string.wallet__payment_request_pending
 
-        PaykitIncomingRequest.Status.MAY_BE_PAID -> R.string.wallet__payment_request_status_pending_ask_new
+        PaykitIncomingRequest.Status.MAY_BE_PAID -> R.string.wallet__payment_request_needs_check
         PaykitIncomingRequest.Status.PAID -> R.string.wallet__payment_request_status_paid
         PaykitIncomingRequest.Status.DECLINED -> R.string.wallet__payment_request_status_rejected
         PaykitIncomingRequest.Status.CANCELLED -> R.string.wallet__payment_request_status_canceled

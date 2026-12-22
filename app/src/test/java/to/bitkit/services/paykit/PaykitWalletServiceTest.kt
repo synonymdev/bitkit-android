@@ -306,6 +306,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(usdtContacts, never()).reload()
         verify(receipts, never()).reload()
         verify(requests, times(2)).onReset()
+        verify(requests, never()).forgetPayments()
         assertNull(sut.nativeWallet)
     }
 
@@ -338,6 +339,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verify(store).delete()
+        verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
     }
 
@@ -369,7 +371,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the signer is restored once for each time the user opens the app`() = test {
+    fun `the signer is restored once each time it is allowed`() = test {
         // A process started in the background, as by a push.
         assertFalse(sut.mayRestoreSigner { true })
 

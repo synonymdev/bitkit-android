@@ -1290,7 +1290,6 @@
     <string name="wallet__payment_request_status_canceled">Ακυρώθηκε</string>
     <string name="wallet__payment_request_status_expired">Έληξε</string>
     <string name="wallet__payment_request_status_paid">Πληρώθηκε</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Εκκρεμεί. Ζητήστε νέο αίτημα.</string>
     <string name="wallet__payment_request_status_proof_submitted">Η απόδειξη υποβλήθηκε</string>
     <string name="wallet__payment_request_status_rejected">Απορρίφθηκε</string>
     <string name="wallet__payment_request_status_unavailable">Μη διαθέσιμο</string>

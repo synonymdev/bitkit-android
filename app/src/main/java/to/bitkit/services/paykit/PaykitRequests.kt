@@ -259,19 +259,19 @@ class PaykitPaymentPlans {
     var current: PaykitPaymentPlan? = null
         private set
 
-    /** The attempt that pays [current], once the payment method began one. */
+    /** The attempt that pays [current], null before the payment method began one. */
     @Volatile
     var attemptId: String? = null
-        private set
-
-    /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
-    @Volatile
-    var isPreviewing: Boolean = false
         private set
 
     fun began(attemptId: String) {
         this.attemptId = attemptId
     }
+
+    /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
+    @Volatile
+    var isPreviewing: Boolean = false
+        private set
 
     /** Runs [body], which previews a payment, while no other payment or preview runs. */
     suspend fun <T> previewing(body: suspend () -> T): T = mutex.withLock {
@@ -297,6 +297,7 @@ class PaykitPaymentPlans {
                 body()
             } finally {
                 current = null
+                attemptId = null
             }
         }
     }
@@ -360,11 +361,12 @@ enum class PaykitOutcomeRank {
 
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
-            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.PaidOutcomeUnwritten,
-            is PaymentOutcome.RecordHeld,
-            -> PAID
+            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld -> PAID
 
-            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
+            // An unwritten outcome is reported again once a later resume wrote it.
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent, is PaymentOutcome.PaidOutcomeUnwritten,
+            -> NEEDS_CHECK
+
             is PaymentOutcome.Failed -> FAILED
             is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }

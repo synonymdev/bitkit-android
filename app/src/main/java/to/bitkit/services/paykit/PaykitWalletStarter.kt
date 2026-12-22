@@ -44,13 +44,14 @@ class PaykitWalletStarter @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val foregrounds = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val started = AtomicBoolean()
+    private val launched = AtomicBoolean()
 
     fun start() = start(scope)
 
-    /** The user opened the app: a wallet that failed to open tries again. */
+    /** The user opened the app: a wallet that failed to open tries again. Only the launch may restore the signer. */
     fun onForeground() {
         scope.launch {
-            walletService.get().allowSignerRestore()
+            if (launched.compareAndSet(false, true)) walletService.get().allowSignerRestore()
             foregrounds.emit(Unit)
         }
     }

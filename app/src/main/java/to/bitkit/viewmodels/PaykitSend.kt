@@ -153,7 +153,7 @@ internal enum class PaykitRefusal(
     WAITING(R.string.slashtags__error_pay_waiting_msg, "PaymentRequestWaitingForDetailsToast"),
     EXPIRED(R.string.wallet__payment_request_expired, "PaymentRequestExpiredToast"),
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
-    UNDER_WAY(R.string.wallet__payment_request_status_pending_ask_new, "PaymentRequestPendingToast"),
+    UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
 
     /** The payee changed where or what it is paid since the review, which shows it now. */

@@ -1601,7 +1601,6 @@
     <string name="wallet__payment_request_pending">pending</string>
     <string name="wallet__payment_request_queued_description">Your payment request is queued and will send automatically</string>
     <string name="wallet__payment_request_requested_amount">Requested amount</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Pending. Ask for a new request.</string>
     <string name="wallet__payment_request_time">Time</string>
     <string name="wallet__payment_request_underpaid">Received · Underpaid</string>
     <string name="wallet__payment_requests_not_now">Not Now</string>

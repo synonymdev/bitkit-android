@@ -159,17 +159,17 @@ class ProfileRemovalStoreTest {
         val first = ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = firstScope) { file })
         val attempt = UUID.randomUUID().toString()
         try {
-            first.withAccess(attempt) { first.begin(attempt) }
+            first.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { first.begin(attempt) }
         } finally {
             requireNotNull(firstScope.coroutineContext[Job]).cancelAndJoin()
         }
         val second =
             ProfileRemovalStore(DataStoreFactory.create(ProfileRemovalSerializer, scope = backgroundScope) { file })
         assertEquals(attempt, second.pendingAttempt())
-        assertFailsWith<ProfileRemovalPending> { second.requireNoPending() }
+        assertFailsWith<ProfileRemovalPending> { second.requireWalletAvailable() }
         assertFailsWith<IllegalStateException> { second.complete(attempt) }
         assertFailsWith<IllegalStateException> { second.withAccess(UUID.randomUUID().toString()) {} }
-        second.withAccess(attempt) { second.complete(attempt) }
+        second.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { second.complete(attempt) }
         assertNull(second.pendingAttempt())
     }
 
@@ -213,7 +213,6 @@ class ProfileRemovalStoreTest {
             assertNotNull(first.pendingAttempt()).also {
                 assertEquals(WalletResetRecovery.Unreadable(it), first.walletResetRecovery.first())
                 assertFailsWith<ProfileRemovalPending> { first.requireWalletAvailable() }
-                assertFailsWith<ProfileRemovalPending> { first.requireNoPending() }
                 assertFailsWith<IllegalStateException> { first.complete(it) }
             }
         } finally {

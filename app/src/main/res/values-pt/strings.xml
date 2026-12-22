@@ -1064,7 +1064,6 @@
     <string name="wallet__payment_request_status_canceled">Cancelado</string>
     <string name="wallet__payment_request_status_expired">Expirado</string>
     <string name="wallet__payment_request_status_paid">Pago</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Pendente. Peça um novo pedido.</string>
     <string name="wallet__payment_request_status_proof_submitted">Comprovativo enviado</string>
     <string name="wallet__payment_request_status_rejected">Rejeitado</string>
     <string name="wallet__payment_request_status_unavailable">Indisponível</string>
