@@ -446,14 +446,14 @@ class PaykitWalletRequests internal constructor(
         else -> false
     }
 
-    private suspend fun unlessUnknown(pay: suspend () -> PaymentResult): PaymentResult? = try {
-        pay()
-    } catch (error: WalletException) {
-        if (!mayHaveGoneOut(error)) throw error
-        Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
-        notifyChanged()
-        null
-    }
+    // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
+    private suspend fun unlessUnknown(pay: suspend () -> PaymentResult): PaymentResult? =
+        runSuspendCatching { pay() }.getOrElse { error ->
+            if (error is WalletException && !mayHaveGoneOut(error)) throw error
+            Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
+            notifyChanged()
+            null
+        }
 
     private fun refusedResult(error: WalletException): PaykitPayResult {
         if (mayHaveGoneOut(error)) {

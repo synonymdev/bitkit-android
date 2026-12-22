@@ -331,7 +331,7 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(pays, pays), seen)
         assertTrue(sut.paying.value.isEmpty())
 
-        whenever(payer.payRequest(any(), any())).thenThrow(IllegalStateException())
+        whenever(payer.payRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("not_sent")) }
         assertFails { sut.pay(id, plan) }
         assertTrue(sut.paying.value.isEmpty())
     }
@@ -750,12 +750,16 @@ class PaykitWalletRequestsTest {
     fun `an open restore question Paykit throws keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = true)
 
-    private fun assertRequestStaysBeingPaid(error: WalletException, isThrown: Boolean) = runTest {
+    @Test
+    fun `an error Paykit doesn't know keeps the request from being paid again`() =
+        assertRequestStaysBeingPaid(IllegalStateException("the call ended early"), isThrown = true)
+
+    private fun assertRequestStaysBeingPaid(error: Exception, isThrown: Boolean) = runTest {
         val open = request(9, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(listOf(open))
         whenever(payer.payRequest(any(), any())).thenAnswer {
             if (isThrown) throw error
-            PaymentResult(PaymentDecision.Error(error), emptyList())
+            PaymentResult(PaymentDecision.Error(error as WalletException), emptyList())
         }
 
         val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
