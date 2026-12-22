@@ -1648,6 +1648,35 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a receipt that couldn't be written is kept on a later pass`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a1", listOf("txid"))
+            "receipt"
+        }
+        whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
+        // Nothing can be written to a directory.
+        val blocked = File(folder.root, "receipts.json.tmp").apply { mkdirs() }
+
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        assertEquals(emptyMap(), receipts.statuses.first())
+
+        blocked.delete()
+        sut.afterReceive(wallet)
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+
+        sut.afterReceive(wallet)
+        // One once kept isn't asked for again.
+        verify(wallet, times(2)).confirmPayment(RECORD, null)
+    }
+
+    @Test
     fun `a proof for a request that reads cancelled is credited, gets its receipt and shows paid`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())

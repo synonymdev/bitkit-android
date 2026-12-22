@@ -1025,7 +1025,7 @@ class PaykitWalletRequests internal constructor(
                     PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record.record, null) }
                 }.onSuccess {
                     isStale = true
-                    if (it != null) keepReceipt(it, record)
+                    if (it != null) keepReceipt(it, record, wallet)
                 }.onFailure {
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
@@ -1038,6 +1038,7 @@ class PaykitWalletRequests internal constructor(
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
         if (isChanged) notifyChanged()
+        keepMissedReceipts(records, wallet)
         closePaidOutside(wallet, current)
     }
 
@@ -1091,13 +1092,40 @@ class PaykitWalletRequests internal constructor(
         verifiedPayments[attemptId] = payments
     }
 
-    // For that payment alone: another one to the same address was not credited. The payment is credited and its receipt
-    // sent already, so a file that can't be written loses only the line.
-    private fun keepReceipt(msgId: String, record: PayeeRequest) {
+    // For that payment alone: another one to the same address was not credited.
+    private fun keepReceipt(msgId: String, record: PayeeRequest, wallet: NativeWallet) {
         val payments = record.attemptId?.let(verifiedPayments::remove) ?: return
-        runCatching { receipts.add(msgId, payments) }.onFailure {
+        runCatching {
+            receipts.add(msgId, payments)
+            mutateOrders(wallet) { orders ->
+                orders.map { if (it.requestHash == record.requestHash?.toHex()) it.copy(receiptMsgId = msgId) else it }
+            }
+        }.onFailure {
             Logger.warn("Failed to keep a Paykit receipt", it, context = TAG)
         }
+    }
+
+    // The payment is credited and its receipt sent already when it is kept, so one that couldn't be is asked for again:
+    // Paykit then checks the payment once more and names the receipt it sent.
+    private suspend fun keepMissedReceipts(records: List<PayeeRequest>, wallet: NativeWallet) {
+        val missing = synchronized(ordersLock) { orders.load() }
+            .filter { it.receiptMsgId == null }
+            .mapNotNullTo(mutableSetOf()) { it.requestHash }
+        records.filter { it.status == PayeeStatus.RECEIPTED && !it.recurring && it.requestHash?.toHex() in missing }
+            .forEach { record ->
+                runSuspendCatching {
+                    PaykitRecordReadOwed.retrying(receive = { readFeed(wallet, followsOrders = false) }) {
+                        wallet.confirmPayment(record.record, null)
+                    }
+                }.onSuccess {
+                    if (it != null) keepReceipt(it, record, wallet)
+                }.onFailure {
+                    Logger.warn(
+                        "Failed to read a Paykit receipt again: '${PaykitWalletService.describe(it)}'",
+                        context = TAG,
+                    )
+                }
+            }
     }
 
     // A request's own address or invoice says who paid what, so its payment counts also when no proof of it comes.

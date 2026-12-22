@@ -753,6 +753,19 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    // Drops an earlier sign-in's record too, so the next sign-in as this identity runs the removal again.
+    private suspend fun oweLegacyPaymentEndpointsRemoval(publicKey: String) {
+        runSuspendCatching {
+            pubkyStore.update { data ->
+                val removed = data.legacyPaykitEndpointsRemoved
+                data.copy(
+                    legacyPaykitEndpointsRemoved =
+                    removed.filterNot { PubkyPublicKeyFormat.matches(it, publicKey) }.toSet(),
+                )
+            }
+        }.onFailure { Logger.warn("Failed to record an owed Paykit v0.1 endpoint removal", it, context = TAG) }
+    }
+
     // The flag first: a rollback clears the sign-in before it lowers the flag, so a lowered flag means a cleared
     // sign-in is already visible.
     private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
@@ -3125,11 +3138,19 @@ class PubkyRepo @Inject constructor(
             val publicKey = _publicKey.value
             runSuspendCatching {
                 tearingDown {
+                    var isRemovalOwed = publicKey != null
                     withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
                         // Before the session it writes through is revoked. A slow stop finishes by itself.
                         stopPaykitWallet()
-                        signOutRemotely(publicKey)
+                        // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a
+                        // rolled back adoption or creation never does, as the identity may still be live on another
+                        // device.
+                        if (publicKey != null) {
+                            isRemovalOwed = !deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
+                        }
+                        signOutRemotely()
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
+                    if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.
                     val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
                     if (forgotten.isFailure && !deleteIdentityKeys()) {
@@ -3141,14 +3162,7 @@ class PubkyRepo @Inject constructor(
             }
         }
 
-    private suspend fun signOutRemotely(publicKey: String?) {
-        // A sign-out the user asked for removes the Paykit v0.1 endpoints while the session can; a rolled back adoption
-        // or creation never does, as the identity may still be live on another device. A failed removal stays
-        // unrecorded, so the next sign-in as this identity retries it.
-        publicKey?.let { key ->
-            runSuspendCatching { pubkyService.removeLegacyPaymentEndpoints(key) }
-                .onFailure { Logger.warn("Failed to remove Paykit v0.1 payment endpoints", it, context = TAG) }
-        }
+    private suspend fun signOutRemotely() {
         runSuspendCatching { pubkyService.signOut() }
             .onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
     }
