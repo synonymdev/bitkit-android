@@ -1012,7 +1012,9 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Reimpostare i widget?</string>
     <string name="settings__widgets__section_display">Visualizzazione</string>
     <string name="settings__widgets__section_reset">Ripristina impostazioni predefinite</string>
+    <string name="slashtags__error_pay_empty_msg">Il contatto a cui stai cercando di inviare non ha attivato i pagamenti.</string>
     <string name="slashtags__error_pay_not_opened_msg">Nessun endpoint di pagamento compatibile disponibile.</string>
+    <string name="slashtags__error_pay_waiting_msg">In attesa che il contatto aggiorni i suoi dati di pagamento. Riprova a breve.</string>
     <string name="slashtags__error_pay_title">Impossibile pagare questo contatto</string>
     <string name="usdt__address">Indirizzo destinatario</string>
     <string name="usdt__amount">Importo</string>
@@ -1314,6 +1316,7 @@
     <string name="wallet__payment_request_unavailable">La richiesta di pagamento non è più disponibile.</string>
     <string name="wallet__payment_request_underpaid">Ricevuto · Insufficiente</string>
     <string name="wallet__payment_request_waiting">In attesa del pagamento</string>
+    <string name="wallet__payment_request_waiting_for_details">In attesa dei dati di pagamento privati aggiornati. Bitkit riproverà automaticamente.</string>
     <string name="wallet__payment_requests">Richieste di Pagamento</string>
     <string name="wallet__payment_requests_earlier">Precedenti</string>
     <string name="wallet__payment_requests_empty_description">Non hai ancora effettuato pagamenti a fornitori e non hai richieste di pagamento.</string>
@@ -1391,6 +1394,9 @@
     <string name="wallet__send_invoice_expiration">Scadenza invoice</string>
     <string name="wallet__send_max_spending__description">L\'importo massimo spendibile e\' leggermente inferiore a causa di un saldo di riserva richiesto.</string>
     <string name="wallet__send_max_spending__title">Saldo di Riserva</string>
+    <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
+    <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>
     <string name="wallet__send_pending__abandon">Annulla il pagamento scaduto</string>
     <string name="wallet__send_pending__abandon_checking">Verifica della rete in corso. Può richiedere fino a 30 secondi.</string>
     <string name="wallet__send_pending__abandon_done">Pagamento annullato. Le monete sono di nuovo nel tuo wallet.</string>
@@ -1811,6 +1817,7 @@
     <string name="wallet__payment_request">Richiesta di pagamento</string>
     <string name="wallet__payment_request_expired">La richiesta di pagamento è scaduta.</string>
     <string name="wallet__payment_request_for">Per</string>
+    <string name="wallet__payment_request_mismatch">I dati di pagamento non corrispondono alla richiesta. Pagamento annullato.</string>
     <string name="wallet__payment_request_not_specified">Non specificato</string>
     <string name="wallet__payment_request_paste">Incolla</string>
     <string name="wallet__payment_request_rate_unavailable">I tassi di pagamento non sono disponibili o sono scaduti. Riprova quando sei online.</string>

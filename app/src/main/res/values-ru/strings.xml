@@ -1029,7 +1029,9 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Сбросить виджеты?</string>
     <string name="settings__widgets__section_display">Отображение</string>
     <string name="settings__widgets__section_reset">Сбросить к настройкам по умолчанию</string>
+    <string name="slashtags__error_pay_empty_msg">Контакт, которому вы пытаетесь отправить платёж, не включил платежи.</string>
     <string name="slashtags__error_pay_not_opened_msg">Нет доступного совместимого платёжного адреса.</string>
+    <string name="slashtags__error_pay_waiting_msg">Ожидаем, пока контакт обновит свои платёжные данные. Пожалуйста, попробуйте чуть позже.</string>
     <string name="slashtags__error_pay_title">Невозможно Заплатить Контакту</string>
     <string name="usdt__address">Адрес получателя</string>
     <string name="usdt__amount">Сумма</string>
@@ -1331,6 +1333,7 @@
     <string name="wallet__payment_request_unavailable">Запрос на оплату больше недоступен.</string>
     <string name="wallet__payment_request_underpaid">Получено · Недоплата</string>
     <string name="wallet__payment_request_waiting">Ожидание платежа</string>
+    <string name="wallet__payment_request_waiting_for_details">Ожидание обновлённых приватных платёжных данных. Bitkit повторит попытку автоматически.</string>
     <string name="wallet__payment_requests">Запросы на Оплату</string>
     <string name="wallet__payment_requests_earlier">Ранее</string>
     <string name="wallet__payment_requests_empty_description">Вы ещё не совершали платежей поставщикам, и у вас пока нет запросов на оплату.</string>
@@ -1409,6 +1412,9 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
+    <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
     <string name="wallet__send_pending__abandon">Отменить просроченный платёж</string>
     <string name="wallet__send_pending__abandon_checking">Проверка сети. Это может занять до 30 секунд.</string>
     <string name="wallet__send_pending__abandon_done">Платёж отменён. Монеты вернулись в ваш кошелёк.</string>
@@ -1825,6 +1831,7 @@
     <string name="wallet__payment_request">Запрос на оплату</string>
     <string name="wallet__payment_request_expired">Срок действия запроса на оплату истёк.</string>
     <string name="wallet__payment_request_for">За что</string>
+    <string name="wallet__payment_request_mismatch">Платёжные данные не совпали с запросом. Платёж отменён.</string>
     <string name="wallet__payment_request_not_specified">Не указано</string>
     <string name="wallet__payment_request_paste">Вставить</string>
     <string name="wallet__payment_request_rate_unavailable">Курсы для оплаты недоступны или устарели. Попробуйте ещё раз, когда будете онлайн.</string>

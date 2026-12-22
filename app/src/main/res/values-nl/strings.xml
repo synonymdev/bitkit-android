@@ -1013,8 +1013,10 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Widgets resetten?</string>
     <string name="settings__widgets__section_display">Weergave</string>
     <string name="settings__widgets__section_reset">Standaardinstellingen herstellen</string>
+    <string name="slashtags__error_pay_empty_msg">Het contact waaraan u probeert te betalen, heeft geen betalingen ingeschakeld.</string>
     <string name="slashtags__error_pay_not_opened_msg">Er is geen compatibel betaaleindpunt beschikbaar.</string>
     <string name="slashtags__error_pay_title">Contact kan niet worden betaald</string>
+    <string name="slashtags__error_pay_waiting_msg">Wachten tot het contact de betaalgegevens bijwerkt. Probeer het zo opnieuw.</string>
     <string name="usdt__address">Adres ontvanger</string>
     <string name="usdt__amount">Bedrag</string>
     <string name="usdt__bridge_attention">Bridge vereist aandacht</string>
@@ -1315,6 +1317,7 @@
     <string name="wallet__payment_request_unavailable">Het betaalverzoek is niet meer beschikbaar.</string>
     <string name="wallet__payment_request_underpaid">Ontvangen · Onderbetaald</string>
     <string name="wallet__payment_request_waiting">Wachten op betaling</string>
+    <string name="wallet__payment_request_waiting_for_details">Wachten op bijgewerkte privébetaalgegevens. Bitkit probeert het automatisch opnieuw.</string>
     <string name="wallet__payment_requests">Betaalverzoeken</string>
     <string name="wallet__payment_requests_earlier">Eerder</string>
     <string name="wallet__payment_requests_empty_description">U hebt nog geen betalingen aan aanbieders gedaan en hebt nog geen betaalverzoeken.</string>
@@ -1391,6 +1394,9 @@
     <string name="wallet__send_invoice_expiration">Factuutvervaldatum</string>
     <string name="wallet__send_max_spending__description">Het maximaal te besteden bedrag is iets lager vanwege een vereist reservesaldo.</string>
     <string name="wallet__send_max_spending__title">Reservesaldo</string>
+    <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
+    <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
     <string name="wallet__send_pending__abandon">Verlopen betaling annuleren</string>
     <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.</string>
     <string name="wallet__send_pending__abandon_done">Betaling geannuleerd. De munten staan weer in je wallet.</string>
@@ -1809,6 +1815,7 @@
     <string name="wallet__payment_request_contact">Contact</string>
     <string name="wallet__payment_request_expired">Het betaalverzoek is verlopen.</string>
     <string name="wallet__payment_request_for">Voor</string>
+    <string name="wallet__payment_request_mismatch">De betaalgegevens kwamen niet overeen met het verzoek. Betaling geannuleerd.</string>
     <string name="wallet__payment_request_not_specified">Niet opgegeven</string>
     <string name="wallet__payment_request_paste">Plakken</string>
     <string name="wallet__payment_request_rate_unavailable">Wisselkoersen zijn niet beschikbaar of verlopen. Probeer het opnieuw wanneer u online bent.</string>

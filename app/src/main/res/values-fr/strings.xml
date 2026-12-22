@@ -1016,7 +1016,9 @@
     <string name="settings__rgs__button_connect">Connecter</string>
     <string name="settings__rgs__update_success_title">Mise à jour du serveur Rapid-Gossip-Sync</string>
     <string name="settings__rgs__update_success_description">Il se peut que vous deviez redémarrer l\'application une ou deux fois pour que cette modification prenne effet.</string>
+    <string name="slashtags__error_pay_empty_msg">Le contact à qui vous essayez d\'envoyer n\'a pas activé les paiements.</string>
     <string name="slashtags__error_pay_not_opened_msg">Aucun point de paiement compatible n\'est disponible.</string>
+    <string name="slashtags__error_pay_waiting_msg">En attente de la mise à jour des informations de paiement du contact. Veuillez réessayer sous peu.</string>
     <string name="slashtags__error_pay_title">Incapable de payer le contact</string>
     <string name="usdt__address">Adresse du destinataire</string>
     <string name="usdt__amount">Montant</string>
@@ -1211,6 +1213,7 @@
     <string name="wallet__payment_request_unavailable">La demande de paiement n\'est plus disponible.</string>
     <string name="wallet__payment_request_underpaid">Reçu · Insuffisant</string>
     <string name="wallet__payment_request_waiting">En attente du paiement</string>
+    <string name="wallet__payment_request_waiting_for_details">En attente des informations de paiement privées mises à jour. Bitkit réessaiera automatiquement.</string>
     <string name="wallet__payment_requests">Demandes de paiement</string>
     <string name="wallet__payment_requests_earlier">Plus tôt</string>
     <string name="wallet__payment_requests_empty_description">Vous n\'avez encore effectué aucun paiement à des fournisseurs et n\'avez aucune demande de paiement.</string>
@@ -1236,6 +1239,9 @@
     <string name="wallet__send">Envoyer</string>
     <string name="wallet__receive">Recevoir</string>
     <string name="wallet__send_bitcoin">Envoyer des bitcoins</string>
+    <string name="wallet__send_paykit_no_route__description">Ce contact n\'a aucun moyen de paiement que Bitkit peut utiliser pour le moment.</string>
+    <string name="wallet__send_paykit_no_route__title">Impossible de payer ce contact</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Un retrait précédent de votre solde dépenses est encore en cours de règlement. Réessayez une fois terminé.</string>
     <string name="wallet__send_contact_empty">Vous n\'avez pas encore de contacts.</string>
     <string name="wallet__send_pending__abandon">Annuler le paiement expiré</string>
     <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à 30 secondes.</string>
@@ -1811,6 +1817,7 @@
     <string name="wallet__payment_request_contact">Contact</string>
     <string name="wallet__payment_request_expired">La demande de paiement a expiré.</string>
     <string name="wallet__payment_request_for">Pour</string>
+    <string name="wallet__payment_request_mismatch">Les détails du paiement ne correspondent pas à la demande. Paiement annulé.</string>
     <string name="wallet__payment_request_not_specified">Non précisé</string>
     <string name="wallet__payment_request_paste">Coller</string>
     <string name="wallet__payment_request_rate_unavailable">Les taux de paiement sont indisponibles ou ont expiré. Réessayez une fois en ligne.</string>

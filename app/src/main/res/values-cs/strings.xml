@@ -1016,7 +1016,9 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Resetovat widgety?</string>
     <string name="settings__widgets__section_display">Zobrazení</string>
     <string name="settings__widgets__section_reset">Obnovit výchozí</string>
+    <string name="slashtags__error_pay_empty_msg">Kontakt, kterému se snažíte odeslat platbu, nemá platby povolené.</string>
     <string name="slashtags__error_pay_not_opened_msg">Není k dispozici žádný kompatibilní platební endpoint.</string>
+    <string name="slashtags__error_pay_waiting_msg">Čeká se, až kontakt aktualizuje své platební údaje. Zkuste to prosím za chvíli znovu.</string>
     <string name="slashtags__error_pay_title">Není možné zaplatit kontaktu</string>
     <string name="usdt__address">Adresa příjemce</string>
     <string name="usdt__amount">Částka</string>
@@ -1318,6 +1320,7 @@
     <string name="wallet__payment_request_unavailable">Žádost o platbu již není k dispozici.</string>
     <string name="wallet__payment_request_underpaid">Přijato · Nedoplatek</string>
     <string name="wallet__payment_request_waiting">Čeká se na platbu</string>
+    <string name="wallet__payment_request_waiting_for_details">Čeká se na aktualizované soukromé platební údaje. Bitkit to zkusí znovu automaticky.</string>
     <string name="wallet__payment_requests">Žádosti o platbu</string>
     <string name="wallet__payment_requests_earlier">Dříve</string>
     <string name="wallet__payment_requests_empty_description">Zatím jste neprovedli žádné platby poskytovatelům a nemáte žádné žádosti o platbu.</string>
@@ -1396,6 +1399,9 @@
     <string name="wallet__send_invoice_expiration">Expirace faktury</string>
     <string name="wallet__send_max_spending__description">Maximální částka, kterou lze utratit, je o něco nižší kvůli požadovanému zůstatku rezervy.</string>
     <string name="wallet__send_max_spending__title">Zůstatek rezervy</string>
+    <string name="wallet__send_paykit_no_route__description">Tento kontakt nemá žádnou platební metodu, kterou by Bitkit mohl nyní použít.</string>
+    <string name="wallet__send_paykit_no_route__title">Tomuto kontaktu nelze zaplatit</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Dřívější výběr z vašeho zůstatku pro výdaje se stále vypořádává. Zkuste to znovu, až se dokončí.</string>
     <string name="wallet__send_pending__abandon">Zrušit platbu po vypršení platnosti</string>
     <string name="wallet__send_pending__abandon_checking">Probíhá kontrola sítě. Může to trvat až 30 sekund.</string>
     <string name="wallet__send_pending__abandon_done">Platba byla zrušena. Mince z této platby jsou zpět ve vaší peněžence.</string>
@@ -1813,6 +1819,7 @@
     <string name="wallet__payment_request">Žádost o platbu</string>
     <string name="wallet__payment_request_expired">Platnost žádosti o platbu vypršela.</string>
     <string name="wallet__payment_request_for">Za</string>
+    <string name="wallet__payment_request_mismatch">Platební údaje neodpovídaly žádosti. Platba byla zrušena.</string>
     <string name="wallet__payment_request_not_specified">Neuvedeno</string>
     <string name="wallet__payment_request_paste">Vložit</string>
     <string name="wallet__payment_request_rate_unavailable">Platební kurzy nejsou k dispozici nebo vypršely. Zkuste to znovu, až budete online.</string>

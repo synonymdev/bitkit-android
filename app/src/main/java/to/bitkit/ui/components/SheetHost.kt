@@ -60,6 +60,12 @@ sealed interface Sheet {
     data class Send(
         val route: SendRoute = SendRoute.Recipient,
         val hardwareWalletId: String? = null,
+
+        /** The contact's request it pays. */
+        val request: PaykitIncomingRequest? = null,
+
+        /** Whether it still waits for where and how [request] is paid. */
+        val isPreparing: Boolean = false,
     ) : Sheet
     data class Receive(
         val route: ReceiveRoute = ReceiveRoute.QR,

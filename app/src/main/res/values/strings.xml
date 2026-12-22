@@ -1330,8 +1330,10 @@
     <string name="settings__widgets__section_display">Display</string>
     <string name="settings__widgets__section_reset">Reset To Defaults</string>
     <string name="settings__widgets__showWidgets">Show Widgets</string>
+    <string name="slashtags__error_pay_empty_msg">The contact you\'re trying to send to hasn\'t enabled payments.</string>
     <string name="slashtags__error_pay_not_opened_msg">No compatible payment endpoint is available.</string>
     <string name="slashtags__error_pay_title">Unable To Pay Contact</string>
+    <string name="slashtags__error_pay_waiting_msg">Waiting for the contact to update their payment details. Please try again shortly.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
     <string name="subscriptions__payment_due_title">Subscription Payment Due</string>
     <string name="subscriptions__review_and_subscribe">Review &amp; Subscribe</string>
@@ -1633,6 +1635,7 @@
     <string name="wallet__payment_request_expiry_week">1 week</string>
     <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
     <string name="wallet__payment_request_for">For</string>
+    <string name="wallet__payment_request_mismatch">The payment details did not match the request. Payment cancelled.</string>
     <string name="wallet__payment_request_held_after_restore">This may have been canceled since your backup.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
@@ -1664,6 +1667,7 @@
     <string name="wallet__payment_request_status_unavailable">Unavailable</string>
     <string name="wallet__payment_request_unavailable">The payment request is no longer available.</string>
     <string name="wallet__payment_request_waiting">Waiting for payment</string>
+    <string name="wallet__payment_request_waiting_for_details">Waiting for updated private payment details. Bitkit will retry automatically.</string>
     <string name="wallet__payment_requests">Payment Requests</string>
     <string name="wallet__payment_requests_earlier">Earlier</string>
     <string name="wallet__payment_requests_empty_description">You have not made any payments to providers and don’t have any payment requests yet.</string>
@@ -1740,6 +1744,9 @@
     <string name="wallet__send_invoice_expiration">Invoice expiration</string>
     <string name="wallet__send_max_spending__description">The maximum spendable amount is a bit lower due to a required reserve balance.</string>
     <string name="wallet__send_max_spending__title">Reserve Balance</string>
+    <string name="wallet__send_paykit_no_route__description">This contact has no payment method Bitkit can use right now.</string>
+    <string name="wallet__send_paykit_no_route__title">Can\'t pay this contact</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">An earlier withdrawal from your spending balance is still settling. Try again once it completes.</string>
     <string name="wallet__send_pending__abandon">Cancel expired payment</string>
     <string name="wallet__send_pending__abandon_checking">Checking the network. This can take up to 30 seconds.</string>
     <string name="wallet__send_pending__abandon_done">Payment cancelled. Its coins are back in your wallet.</string>

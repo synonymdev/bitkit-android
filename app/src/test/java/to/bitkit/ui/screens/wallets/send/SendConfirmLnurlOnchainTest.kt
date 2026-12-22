@@ -9,16 +9,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.synonym.bitkitcore.LnurlPayData
-import com.synonym.bitkitcore.PaykitEndpoint
-import com.synonym.bitkitcore.ServiceRouteLeg
-import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
-import to.bitkit.ext.paykitSats
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.LnurlParams
@@ -53,24 +49,19 @@ class SendConfirmLnurlOnchainTest {
 
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     @Test
-    fun `a spark leg to a contact with an lnurl confirms to the leg's onchain address`() {
-        val endpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = ADDRESS)
-        val leg = ServiceRouteLeg(
-            service = "spark",
-            endpoint = endpoint,
-            delivered = paykitSats(2_000uL),
-            debit = paykitSats(2_300uL),
-            atomicity = "trusted",
-            validUntilUnix = 0uL,
-        )
+    fun `a withdrawal from spending to a contact with an lnurl confirms to its onchain address`() {
         render(
             SendUiState(
                 amount = 2_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.LIGHTNING,
-                lnurl = LnurlParams.LnurlPay(LNURL),
                 lightningFeeSats = 300,
-                paykitRoute = PaykitRouteUi(persistentListOf(endpoint), offersSparkLeg = true, serviceLeg = leg),
+                address = ADDRESS,
+                paykitRoute = PaykitRouteUi(
+                    lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
+                    onchainSats = 2_000u,
+                    spendingOnchain = PaykitRouteUi.SpendingOnchain(feeSats = 300u),
+                ),
             ),
         )
 
@@ -80,24 +71,19 @@ class SendConfirmLnurlOnchainTest {
 
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     @Test
-    fun `a spark leg to a contact with an lnurl shows tags and no lnurl comment`() {
-        val endpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = ADDRESS)
-        val leg = ServiceRouteLeg(
-            service = "spark",
-            endpoint = endpoint,
-            delivered = paykitSats(2_000uL),
-            debit = paykitSats(2_300uL),
-            atomicity = "trusted",
-            validUntilUnix = 0uL,
-        )
+    fun `a withdrawal from spending to a contact with an lnurl shows tags and no lnurl comment`() {
         render(
             SendUiState(
                 amount = 2_000u,
                 isAmountInputValid = true,
                 payMethod = SendMethod.LIGHTNING,
-                lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
                 lightningFeeSats = 300,
-                paykitRoute = PaykitRouteUi(persistentListOf(endpoint), offersSparkLeg = true, serviceLeg = leg),
+                address = ADDRESS,
+                paykitRoute = PaykitRouteUi(
+                    lnurl = LnurlParams.LnurlPay(LNURL.copy(commentAllowed = 100u)),
+                    onchainSats = 2_000u,
+                    spendingOnchain = PaykitRouteUi.SpendingOnchain(feeSats = 300u),
+                ),
             ),
         )
 

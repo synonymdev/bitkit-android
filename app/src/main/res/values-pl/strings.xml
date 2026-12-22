@@ -1017,7 +1017,9 @@
     <string name="settings__rgs__button_connect">Połącz</string>
     <string name="settings__rgs__update_success_title">Rapid-Gossip-Sync zaktualizowany</string>
     <string name="settings__rgs__update_success_description">Zmiana może wymagać ponownego uruchomienia aplikacji raz lub dwa razy.</string>
+    <string name="slashtags__error_pay_empty_msg">Kontakt, do którego chcesz wysłać, nie aktywował płatności.</string>
     <string name="slashtags__error_pay_not_opened_msg">Brak dostępnego zgodnego punktu płatności.</string>
+    <string name="slashtags__error_pay_waiting_msg">Oczekiwanie, aż kontakt zaktualizuje swoje dane płatności. Spróbuj ponownie za chwilę.</string>
     <string name="slashtags__error_pay_title">Brak możliwości zapłaty Kontaktowi</string>
     <string name="usdt__address">Adres odbiorcy</string>
     <string name="usdt__amount">Kwota</string>
@@ -1212,6 +1214,7 @@
     <string name="wallet__payment_request_unavailable">Żądanie płatności nie jest już dostępne.</string>
     <string name="wallet__payment_request_underpaid">Otrzymano · Niedopłata</string>
     <string name="wallet__payment_request_waiting">Oczekiwanie na płatność</string>
+    <string name="wallet__payment_request_waiting_for_details">Oczekiwanie na zaktualizowane prywatne dane płatności. Bitkit ponowi próbę automatycznie.</string>
     <string name="wallet__payment_requests">Żądania płatności</string>
     <string name="wallet__payment_requests_earlier">Wcześniej</string>
     <string name="wallet__payment_requests_empty_description">Nie dokonano jeszcze żadnych płatności na rzecz dostawców i nie masz jeszcze żadnych żądań płatności.</string>
@@ -1238,6 +1241,9 @@
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>
     <string name="wallet__send_bitcoin">Wyślij Bitcoin</string>
+    <string name="wallet__send_paykit_no_route__description">Ten kontakt nie ma teraz metody płatności, której Bitkit może użyć.</string>
+    <string name="wallet__send_paykit_no_route__title">Nie można zapłacić temu kontaktowi</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Wcześniejsza wypłata z Twojego salda wydatków wciąż się rozlicza. Spróbuj ponownie po jej zakończeniu.</string>
     <string name="wallet__send_contact_empty">Nie masz jeszcze żadnych kontaktów.</string>
     <string name="wallet__send_pending__abandon">Anuluj wygasłą płatność</string>
     <string name="wallet__send_pending__abandon_checking">Trwa sprawdzanie sieci. Może to potrwać do 30 sekund.</string>
@@ -1812,6 +1818,7 @@
     <string name="wallet__payment_request">Żądanie płatności</string>
     <string name="wallet__payment_request_expired">Żądanie płatności wygasło.</string>
     <string name="wallet__payment_request_for">Za</string>
+    <string name="wallet__payment_request_mismatch">Dane płatności nie odpowiadają żądaniu. Płatność anulowana.</string>
     <string name="wallet__payment_request_not_specified">Nie określono</string>
     <string name="wallet__payment_request_paste">Wklej</string>
     <string name="wallet__payment_request_rate_unavailable">Kursy płatności są niedostępne lub nieaktualne. Spróbuj ponownie, gdy będziesz online.</string>

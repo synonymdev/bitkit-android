@@ -227,6 +227,7 @@ import to.bitkit.ui.shared.util.rememberViewModelStoreOwner
 import to.bitkit.ui.sheets.BTCPayConnectionSheet
 import to.bitkit.ui.sheets.BackupRoute
 import to.bitkit.ui.sheets.BackupSheet
+import to.bitkit.ui.sheets.CancelContactPaymentOnLeave
 import to.bitkit.ui.sheets.ChangePinSheet
 import to.bitkit.ui.sheets.ConnectionClosedSheet
 import to.bitkit.ui.sheets.DisablePinSheet
@@ -580,7 +581,7 @@ fun ContentView(
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
         // A sheet that counts as seen once visible: the USDT intro, and a payment request, never shown again after.
         val isSeenWhenUncovered = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT ||
-            currentSheet is Sheet.PaymentRequest
+            currentSheet is Sheet.PaymentRequest || (currentSheet as? Sheet.Send)?.request != null
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
@@ -650,6 +651,7 @@ fun ContentView(
                                     walletViewModel = walletViewModel,
                                     startDestination = sheet.route,
                                     hardwareWalletId = sheet.hardwareWalletId,
+                                    preparingRequest = sheet.request.takeIf { sheet.isPreparing },
                                     hwSendViewModel = hwSendViewModel,
                                     canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitEnabled),
                                     onConfirmLockChange = { isSendConfirmLocked = it },
@@ -695,7 +697,7 @@ fun ContentView(
                                 appViewModel.hideSheet()
                                 navController.navigateTo(Routes.PaymentRequests)
                             },
-                            onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                            onPay = { appViewModel.openPaymentRequest(it) },
                             onDetails = {
                                 appViewModel.hideSheet()
                                 navController.navigateTo(Routes.PaymentRequestDetails(it))
@@ -1585,7 +1587,7 @@ private fun NavGraphBuilder.paymentRequests(
             val scope = rememberCoroutineScope()
             PaymentRequestsScreen(
                 onBack = { navController.popBackStack() },
-                onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                onPay = { appViewModel.openPaymentRequest(it) },
                 onRequestPayment = {
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
                 },
@@ -1609,7 +1611,7 @@ private fun NavGraphBuilder.paymentRequests(
             IncomingPaymentRequestDetailsScreen(
                 key = backStackEntry.toRoute<Routes.PaymentRequestDetails>().key,
                 onBack = { navController.popBackStack() },
-                onPay = { request, _ -> appViewModel.showSheet(Sheet.PaymentRequest(request)) },
+                onPay = { request, tags -> appViewModel.openPaymentRequest(request, tags) },
             )
         }
     }
@@ -1670,8 +1672,11 @@ private fun NavGraphBuilder.contacts(
         ContactsRouteGuard(settingsViewModel, navController) {
             val route = backStackEntry.toRoute<Routes.ContactDetail>()
             val viewModel: ContactDetailViewModel = hiltViewModel()
+            val openingContact by appViewModel.openingContact.collectAsStateWithLifecycle()
+            CancelContactPaymentOnLeave(appViewModel)
             ContactDetailScreen(
                 viewModel = viewModel,
+                isOpeningPayment = openingContact != null,
                 onBackClick = { navController.popBackStack() },
                 onActivityClick = { navController.navigateTo(Routes.ContactActivity(it)) },
                 showDeleteAction = route.showDeleteAction,
@@ -1682,7 +1687,7 @@ private fun NavGraphBuilder.contacts(
                 onRequestPayment = {
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestAmount(it)))
                 },
-                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
+                onPay = { appViewModel.openContactPayment(it) },
             )
         }
     }
@@ -1703,11 +1708,14 @@ private fun NavGraphBuilder.contacts(
     deepLinkableComposable<Routes.AddContact> {
         ContactsRouteGuard(settingsViewModel, navController) {
             val viewModel: AddContactViewModel = hiltViewModel()
+            val openingContact by appViewModel.openingContact.collectAsStateWithLifecycle()
+            CancelContactPaymentOnLeave(appViewModel)
             AddContactScreen(
                 viewModel = viewModel,
+                isOpeningPayment = openingContact != null,
                 onBackClick = { navController.popBackStack() },
                 onContactSaved = { publicKey -> navController.navigateToSavedContact(publicKey) },
-                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
+                onPay = { appViewModel.openContactPayment(it) },
             )
         }
     }

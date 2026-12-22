@@ -1,8 +1,6 @@
 package to.bitkit.ui.screens.paymentrequests
 
-import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
-import com.synonym.paykit.RequestId
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import to.bitkit.R
@@ -12,7 +10,6 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -105,24 +102,5 @@ class PaymentRequestEndpointsTest {
             R.string.wallet__payment_request_status_pending_ask_new,
             PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.MAY_BE_PAID),
         )
-    }
-
-    @Test
-    fun `the presenter skips requests already shown and ones that may be paid`() {
-        fun request(byte: Byte, status: PaykitIncomingRequest.Status) = PaykitIncomingRequest(
-            id = RequestId(ByteArray(32), ByteArray(32) { byte }),
-            payee = "pubky",
-            amount = Amount("btc", "0.0001"),
-            note = "",
-            expiresAtMs = null,
-            status = status,
-            manualOnly = false,
-        )
-        val shown = request(1, PaykitIncomingRequest.Status.PAYABLE)
-        val mayBePaid = request(2, PaykitIncomingRequest.Status.MAY_BE_PAID)
-        val next = request(3, PaykitIncomingRequest.Status.PAYABLE)
-
-        assertEquals(next, PaymentRequestPresenter.next(listOf(shown, mayBePaid, next), setOf(shown.key)))
-        assertNull(PaymentRequestPresenter.next(listOf(shown, mayBePaid), setOf(shown.key)))
     }
 }

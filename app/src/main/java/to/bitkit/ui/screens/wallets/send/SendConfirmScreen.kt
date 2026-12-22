@@ -39,9 +39,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,18 +64,23 @@ import to.bitkit.ext.commentAllowed
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.formatInvoiceExpiryRelative
 import to.bitkit.models.FeeRate
+import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.AddTagButton
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BiometricsView
+import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.GradientCircularProgressIndicator
+import to.bitkit.ui.components.PaykitAmountDisplay
 import to.bitkit.ui.components.PaymentRequestInvoiceNote
 import to.bitkit.ui.components.PaymentRequestSummary
 import to.bitkit.ui.components.PaymentReviewIllustration
@@ -88,6 +95,7 @@ import to.bitkit.ui.components.TextInput
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.rememberMoneyText
 import to.bitkit.ui.scaffold.AppAlertDialog
+import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -157,8 +165,8 @@ fun SendConfirmScreen(
     val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
     val pinForPayments by settings.isPinForPaymentsEnabled.collectAsStateWithLifecycle()
     val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
-    val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
     val isBiometrySupported = rememberBiometricAuthSupported()
+    val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
 
     // Handle result from PinCheckScreen
     LaunchedEffect(savedStateHandle) {
@@ -305,6 +313,8 @@ internal fun SendConfirmContent(
     isLoading: Boolean,
     showBiometrics: Boolean,
     modifier: Modifier = Modifier,
+    preparingRequest: PaykitIncomingRequest? = null,
+    preparingContact: PubkyProfile? = null,
     canGoBack: Boolean = true,
     isLocked: Boolean = false,
     initialShowDetails: Boolean = false,
@@ -321,18 +331,19 @@ internal fun SendConfirmContent(
     onBiometricsSuccess: () -> Unit = {},
     onBiometricsFailure: () -> Unit = {},
 ) {
+    val isPreparing = preparingRequest != null
     val isAutomaticPaymentLoading = uiState.shouldAutomaticallyPay &&
         (uiState.initialSubscriptionPaymentAutoStartPending || isLoading)
     Box(
         modifier = modifier.testTag(
-            if (uiState.isPaymentRequest) "PaymentRequestConfirm" else "SendConfirm",
+            if (isPreparing || uiState.isPaymentRequest) "PaymentRequestConfirm" else "SendConfirm",
         )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (uiState.isPaymentRequest) {
+                    if (isPreparing || uiState.isPaymentRequest) {
                         Modifier.background(Colors.Gray7)
                     } else {
                         Modifier.gradientBackground()
@@ -344,26 +355,29 @@ internal fun SendConfirmContent(
 
             SendContactTopBar(
                 titleText = when {
+                    isPreparing -> stringResource(R.string.wallet__payment_request)
                     uiState.isInitialSubscriptionPayment -> stringResource(R.string.subscriptions__review_and_subscribe)
                     uiState.isSubscriptionPayment -> stringResource(R.string.subscriptions__subscription)
                     uiState.isPaymentRequest -> stringResource(R.string.wallet__payment_request)
                     isLnurlPay -> stringResource(R.string.wallet__lnurl_p_title)
                     else -> stringResource(R.string.wallet__send_review)
                 },
-                contact = uiState.contactPaymentProfile,
+                contact = if (isPreparing) preparingContact else uiState.contactPaymentProfile,
                 onBack = onBack.takeIf { canGoBack && !isLocked },
             )
 
             Spacer(Modifier.height(16.dp))
 
-            if (isAutomaticPaymentLoading) {
+            if (!isPreparing && isAutomaticPaymentLoading) {
                 FillHeight()
                 GradientCircularProgressIndicator(modifier = Modifier.size(32.dp).align(Alignment.CenterHorizontally))
                 FillHeight()
-            } else if (isNodeRunning) {
+            } else if (isPreparing || isNodeRunning) {
                 ContentRunning(
                     uiState = uiState,
                     isLoading = isLoading,
+                    preparingRequest = preparingRequest,
+                    preparingContact = preparingContact,
                     initialShowDetails = initialShowDetails,
                     isAwaitingSavingsSync = isAwaitingSavingsSync,
                     // The payment's inputs stay as swiped while the swipe runs
@@ -384,16 +398,16 @@ internal fun SendConfirmContent(
             }
         }
 
-        AutoPayOverlay(isVisible = isAutomaticPaymentLoading, content = autoPayContent)
+        AutoPayOverlay(isVisible = !isPreparing && isAutomaticPaymentLoading, content = autoPayContent)
 
-        if (showBiometrics) {
+        if (showBiometrics && !isPreparing) {
             BiometricsView(
                 onSuccess = onBiometricsSuccess,
                 onFailure = onBiometricsFailure,
             )
         }
 
-        uiState.showSanityWarningDialog?.let { dialog ->
+        uiState.showSanityWarningDialog?.takeUnless { isPreparing }?.let { dialog ->
             AppAlertDialog(
                 title = stringResource(dialog.title),
                 text = stringResource(dialog.message),
@@ -421,6 +435,8 @@ private fun ContentRunning(
     uiState: SendUiState,
     isLoading: Boolean,
     modifier: Modifier = Modifier,
+    preparingRequest: PaykitIncomingRequest? = null,
+    preparingContact: PubkyProfile? = null,
     initialShowDetails: Boolean = false,
     isAwaitingSavingsSync: Boolean = false,
     onEvent: (SendEvent) -> Unit = {},
@@ -431,10 +447,12 @@ private fun ContentRunning(
 ) {
     var showDetails by rememberSaveable(initialShowDetails) { mutableStateOf(initialShowDetails) }
     val swipeProgress = remember { mutableFloatStateOf(0f) }
-    val isLnurlPay = uiState.paysLnurl
+    val isPreparing = preparingRequest != null
+    val isLnurlPay = !isPreparing && uiState.paysLnurl
     val isHardwareFeeLoading = uiState.hardwareWalletId != null && uiState.onchainFeeUi.isLoading
 
     val accentColor = when {
+        preparingRequest != null -> preparingRequest.preparingAccentColor()
         uiState.payMethod == SendMethod.LIGHTNING -> Colors.Purple
         else -> Colors.Brand
     }
@@ -444,19 +462,31 @@ private fun ContentRunning(
             .padding(horizontal = 16.dp)
             .fillMaxSize()
     ) {
-        BalanceHeaderView(
-            sats = uiState.amount.toLong(),
-            useSwipeToHide = false,
-            onClick = {
-                if (uiState.isAmountEditable) onEvent(SendEvent.BackToAmount)
-            },
-            testTag = "ReviewAmount",
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ReviewAmount")
-        )
+        if (preparingRequest != null) {
+            Caption13Up(
+                text = stringResource(R.string.wallet__payment_request_requested_amount),
+                color = Colors.White64
+            )
+            VerticalSpacer(8.dp)
+        }
+        val preparingAmount = preparingRequest?.amount?.toPaykitAmount()
+        if (preparingAmount != null && preparingAmount.asset != PaykitAsset.BTC) {
+            PaykitAmountDisplay(preparingAmount)
+        } else {
+            BalanceHeaderView(
+                sats = (preparingAmount?.atomic ?: uiState.amount).toLong(),
+                useSwipeToHide = false,
+                onClick = {
+                    if (!isPreparing && uiState.isAmountEditable) onEvent(SendEvent.BackToAmount)
+                },
+                testTag = "ReviewAmount",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ReviewAmount")
+            )
+        }
 
-        if (uiState.isPaymentRequest && uiState.canSwitchConfirmFundingSource && !showDetails) {
+        if (!isPreparing && uiState.isPaymentRequest && uiState.canSwitchConfirmFundingSource && !showDetails) {
             VerticalSpacer(16.dp)
             SendFundingSourceButton(
                 uiState = uiState,
@@ -479,11 +509,11 @@ private fun ContentRunning(
                     .verticalScroll(rememberScrollState())
                     .heightIn(min = maxHeight)
             ) {
-                VerticalSpacer(if (uiState.isPaymentRequest) 24.dp else 44.dp)
+                VerticalSpacer(if (isPreparing || uiState.isPaymentRequest) 24.dp else 44.dp)
 
                 if (isLnurlPay && !uiState.isPaymentRequest) {
                     LnurlPayDetails(uiState = uiState, isLoading = isLoading, onEvent = onEvent)
-                } else if (showDetails) {
+                } else if (showDetails && !isPreparing) {
                     when (uiState.payMethod) {
                         SendMethod.ONCHAIN -> {
                             OnChainDetails(
@@ -514,24 +544,32 @@ private fun ContentRunning(
                         }
                     }
                 } else {
-                    if (uiState.isPaymentRequest) {
+                    if (isPreparing || uiState.isPaymentRequest) {
                         PaymentRequestSummary(
-                            profile = uiState.contactPaymentProfile,
-                            note = uiState.confirmationRequestNote,
+                            profile = if (isPreparing) preparingContact else uiState.contactPaymentProfile,
+                            note = if (isPreparing) preparingRequest.note else uiState.confirmationRequestNote,
                             accentColor = accentColor,
                         )
+                        if (uiState.isRequestHeldAfterRestore) {
+                            VerticalSpacer(16.dp)
+                            BodyM(
+                                text = stringResource(R.string.wallet__payment_request_held_after_restore),
+                                color = Colors.White64,
+                                modifier = Modifier.testTag("PaymentRequestHeldAfterRestore")
+                            )
+                        }
                         VerticalSpacer(16.dp)
                     }
                     PaymentReviewIllustration(
                         swipeProgress = { swipeProgress.floatValue },
-                        isPaymentRequest = uiState.isPaymentRequest,
+                        isPaymentRequest = isPreparing || uiState.isPaymentRequest,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        if (!isLnurlPay || uiState.isPaymentRequest) {
+        if ((!isLnurlPay || uiState.isPaymentRequest) && !isPreparing) {
             PrimaryButton(
                 text = stringResource(
                     if (showDetails) R.string.common__hide_details else R.string.common__show_details
@@ -568,7 +606,7 @@ private fun ContentRunning(
 
         SwipeToConfirm(
             text = stringResource(
-                if (uiState.isInitialSubscriptionPayment) {
+                if (!isPreparing && uiState.isInitialSubscriptionPayment) {
                     R.string.subscriptions__swipe_to_subscribe_and_pay
                 } else {
                     R.string.wallet__send_swipe
@@ -577,12 +615,17 @@ private fun ContentRunning(
             color = accentColor,
             // an onchain refresh can lower a max amount, so the amount is not final until it settles
             // Its fee waits for the first Savings sync, so there is nothing to approve yet
-            enabled = !isAwaitingSavingsSync && uiState.canSwipeToPay(),
-            loading = isLoading,
-            confirmed = isLoading,
+            enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
+            loading = isPreparing || isLoading,
+            confirmed = !isPreparing && isLoading,
             progress = swipeProgress,
             onConfirm = onSwipeToConfirm,
             onRelease = onSwipeRelease,
+            modifier = if (isPreparing) {
+                Modifier.semantics { disabled() }.testTag("PaymentRequestPreparing")
+            } else {
+                Modifier
+            }
         )
         VerticalSpacer(16.dp)
     }
@@ -796,11 +839,12 @@ private fun LightningDetails(
     val isLnurlPay = uiState.paysLnurl
     val expirySeconds = uiState.decodedInvoice?.expirySeconds
     val description = uiState.decodedInvoice?.description
-    val destination = uiState.routedPaykitRoute?.serviceLeg?.endpoint?.value
-        ?: when (val lnurl = uiState.lnurl) {
-            is LnurlParams.LnurlPay -> lnurl.data.uri
-            else -> uiState.decodedInvoice?.bolt11.orEmpty()
-        }
+    val lnurl = (uiState.lnurl as? LnurlParams.LnurlPay) ?: uiState.paykitRoute?.lnurl
+    val destination = when {
+        uiState.spendingOnchain != null -> uiState.address
+        lnurl != null -> lnurl.data.uri
+        else -> uiState.decodedInvoice?.bolt11.orEmpty()
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -925,11 +969,9 @@ private fun LightningDetails(
             }
         }
 
-        val swapRoute = uiState.paykitSwapRoute
-        val swapQuote = swapRoute?.quote
-        if (swapQuote != null) {
-            val provider = swapRoute.providerName?.takeIf { it.isNotBlank() }
-                ?: swapQuote.providerPubky.ellipsisMiddle(PROVIDER_KEY_LENGTH)
+        uiState.spendingOnchain?.swapProvider?.let { swapProvider ->
+            val isKey = PubkyPublicKeyFormat.normalized(swapProvider) != null
+            val provider = if (isKey) swapProvider.ellipsisMiddle(PROVIDER_KEY_LENGTH) else swapProvider
             SendCell(caption = stringResource(R.string.wallet__send_swap_route)) {
                 BodySSB(
                     text = stringResource(R.string.wallet__send_swap_route_provider, provider),
@@ -982,10 +1024,8 @@ private fun ContactRecipient(
     }
 }
 
-/** An on-chain pick, a Spark leg or a swap route keeps the contact's LNURL in state without paying it. */
 private val SendUiState.paysLnurl: Boolean
-    get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING &&
-        routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
+    get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
 
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }
@@ -1063,6 +1103,8 @@ private fun sendUiState() = SendUiState(
         description = "Some invoice description",
     ),
 )
+
+private fun PaykitIncomingRequest.preparingAccentColor(): Color = if (isUsdt) Colors.Usdt else Colors.White64
 
 @Preview(showSystemUi = true, group = "onchain")
 @Composable

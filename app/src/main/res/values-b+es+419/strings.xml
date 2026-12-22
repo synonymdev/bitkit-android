@@ -1017,7 +1017,9 @@
     <string name="settings__widgets__reset_widgets_dialog_title">¿Restablecer widgets?</string>
     <string name="settings__widgets__section_display">Pantalla</string>
     <string name="settings__widgets__section_reset">Restablecer valores predeterminados</string>
+    <string name="slashtags__error_pay_empty_msg">El contacto al que intenta enviar no ha habilitado los pagos.</string>
     <string name="slashtags__error_pay_not_opened_msg">No hay ningún endpoint de pago compatible disponible.</string>
+    <string name="slashtags__error_pay_waiting_msg">Esperando a que el contacto actualice sus datos de pago. Vuelva a intentarlo en breve.</string>
     <string name="slashtags__error_pay_title">Incapaz de pagar a Contacto</string>
     <string name="usdt__address">Dirección de destino</string>
     <string name="usdt__amount">Monto</string>
@@ -1319,6 +1321,7 @@
     <string name="wallet__payment_request_unavailable">La solicitud de pago ya no está disponible.</string>
     <string name="wallet__payment_request_underpaid">Recibido · Pago insuficiente</string>
     <string name="wallet__payment_request_waiting">Esperando el pago</string>
+    <string name="wallet__payment_request_waiting_for_details">Esperando datos de pago privados actualizados. Bitkit lo reintentará automáticamente.</string>
     <string name="wallet__payment_requests">Solicitudes de pago</string>
     <string name="wallet__payment_requests_earlier">Anteriores</string>
     <string name="wallet__payment_requests_empty_description">Aún no ha hecho ningún pago a proveedores ni tiene solicitudes de pago.</string>
@@ -1396,6 +1399,9 @@
     <string name="wallet__send_invoice_expiration">Expiración de la factura</string>
     <string name="wallet__send_max_spending__description">La cantidad máxima que se puede gastar es un poco más baja debido al saldo de reserva exigido.</string>
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
+    <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
+    <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo para gastos aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
     <string name="wallet__send_pending__abandon">Cancelar pago vencido</string>
     <string name="wallet__send_pending__abandon_checking">Revisando la red. Esto puede tardar hasta 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas volvieron a tu billetera.</string>
@@ -1811,6 +1817,7 @@
     <string name="wallet__payment_request">Solicitud de pago</string>
     <string name="wallet__payment_request_expired">La solicitud de pago venció.</string>
     <string name="wallet__payment_request_for">Concepto</string>
+    <string name="wallet__payment_request_mismatch">Los datos del pago no coincidieron con la solicitud. Pago cancelado.</string>
     <string name="wallet__payment_request_not_specified">No especificado</string>
     <string name="wallet__payment_request_paste">Pegar</string>
     <string name="wallet__payment_request_rate_unavailable">Las tasas de cambio no están disponibles o vencieron. Vuelva a intentarlo cuando tenga conexión.</string>

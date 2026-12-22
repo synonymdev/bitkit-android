@@ -82,6 +82,7 @@ fun ContactDetailScreen(
     onEditContact: (String) -> Unit = {},
     onRequestPayment: (String) -> Unit = {},
     onPay: (String) -> Unit = {},
+    isOpeningPayment: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -96,7 +97,7 @@ fun ContactDetailScreen(
     }
 
     Content(
-        uiState = uiState,
+        uiState = uiState.copy(isPayLoading = uiState.isPayLoading || isOpeningPayment),
         onBackClick = onBackClick,
         onClickEdit = { uiState.profile?.publicKey?.let(onEditContact) },
         showDeleteAction = showDeleteAction,

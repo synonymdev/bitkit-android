@@ -1001,8 +1001,10 @@
     <string name="settings__widgets__reset_widgets_dialog_title">إعادة تعيين الأدوات؟</string>
     <string name="settings__widgets__section_display">العرض</string>
     <string name="settings__widgets__section_reset">إعادة التعيين إلى الافتراضي</string>
+    <string name="slashtags__error_pay_empty_msg">جهة الاتصال التي تحاول الإرسال إليها لم تفعّل المدفوعات.</string>
     <string name="slashtags__error_pay_not_opened_msg">لا تتوفر نقطة دفع متوافقة.</string>
     <string name="slashtags__error_pay_title">تعذر الدفع لجهة الاتصال</string>
+    <string name="slashtags__error_pay_waiting_msg">في انتظار تحديث جهة الاتصال لتفاصيل الدفع الخاصة بها. يرجى المحاولة مرة أخرى قريبًا.</string>
     <string name="usdt__address">عنوان المستلم</string>
     <string name="usdt__amount">المبلغ</string>
     <string name="usdt__bridge_attention">الجسر بحاجة إلى متابعة</string>
@@ -1298,6 +1300,7 @@
     <string name="wallet__payment_request_unavailable">لم يعد طلب الدفع متاحًا.</string>
     <string name="wallet__payment_request_underpaid">مستلم · دفع ناقص</string>
     <string name="wallet__payment_request_waiting">في انتظار الدفع</string>
+    <string name="wallet__payment_request_waiting_for_details">في انتظار تحديث تفاصيل الدفع الخاصة. سيعيد Bitkit المحاولة تلقائيًا.</string>
     <string name="wallet__payment_requests">طلبات الدفع</string>
     <string name="wallet__payment_requests_earlier">سابقًا</string>
     <string name="wallet__payment_requests_empty_description">لم تُجرِ أي مدفوعات لمزودين وليس لديك أي طلبات دفع بعد.</string>
@@ -1378,6 +1381,9 @@
     <string name="wallet__send_invoice_expiration">انتهاء صلاحية الفاتورة</string>
     <string name="wallet__send_max_spending__description">الحد الأقصى القابل للإنفاق أقل قليلاً بسبب الرصيد الاحتياطي المطلوب.</string>
     <string name="wallet__send_max_spending__title">الرصيد الاحتياطي</string>
+    <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>
+    <string name="wallet__send_paykit_no_route__title">لا يمكن الدفع لجهة الاتصال هذه</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">لا يزال سحب سابق من رصيد الإنفاق قيد التسوية. حاول مرة أخرى بعد اكتماله.</string>
     <string name="wallet__send_pending__abandon">إلغاء الدفعة منتهية الصلاحية</string>
     <string name="wallet__send_pending__abandon_checking">جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى 30 ثانية.</string>
     <string name="wallet__send_pending__abandon_done">أُلغيت الدفعة. عادت عملاتها إلى محفظتك.</string>
@@ -1811,6 +1817,7 @@
     <string name="wallet__payment_request">طلب دفع</string>
     <string name="wallet__payment_request_expired">انتهت صلاحية طلب الدفع.</string>
     <string name="wallet__payment_request_for">مقابل</string>
+    <string name="wallet__payment_request_mismatch">لم تطابق تفاصيل الدفع الطلب. تم إلغاء الدفع.</string>
     <string name="wallet__payment_request_not_specified">غير محدد</string>
     <string name="wallet__payment_request_paste">لصق</string>
     <string name="wallet__payment_request_rate_unavailable">أسعار الدفع غير متاحة أو منتهية الصلاحية. حاول مرة أخرى عند الاتصال بالإنترنت.</string>

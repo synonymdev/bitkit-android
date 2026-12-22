@@ -1001,8 +1001,10 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Επαναφορά widgets;</string>
     <string name="settings__widgets__section_display">Εμφάνιση</string>
     <string name="settings__widgets__section_reset">Επαναφορά προεπιλογών</string>
+    <string name="slashtags__error_pay_empty_msg">Η επαφή στην οποία προσπαθείς να στείλεις δεν έχει ενεργοποιήσει πληρωμές.</string>
     <string name="slashtags__error_pay_not_opened_msg">Δεν υπάρχει διαθέσιμο συμβατό endpoint πληρωμής.</string>
     <string name="slashtags__error_pay_title">Αδυναμία πληρωμής επαφής</string>
+    <string name="slashtags__error_pay_waiting_msg">Αναμονή για ενημέρωση των στοιχείων πληρωμής της επαφής. Δοκίμασε ξανά σε λίγο.</string>
     <string name="usdt__address">Διεύθυνση παραλήπτη</string>
     <string name="usdt__amount">Ποσό</string>
     <string name="usdt__bridge_attention">Η γέφυρα χρειάζεται προσοχή</string>
@@ -1302,6 +1304,7 @@
     <string name="wallet__payment_request_unavailable">Το αίτημα πληρωμής δεν είναι πλέον διαθέσιμο.</string>
     <string name="wallet__payment_request_underpaid">Ελήφθη · Ελλιπής πληρωμή</string>
     <string name="wallet__payment_request_waiting">Αναμονή πληρωμής</string>
+    <string name="wallet__payment_request_waiting_for_details">Αναμονή για ενημερωμένα ιδιωτικά στοιχεία πληρωμής. Το Bitkit θα δοκιμάσει ξανά αυτόματα.</string>
     <string name="wallet__payment_requests">Αιτήματα πληρωμής</string>
     <string name="wallet__payment_requests_earlier">Νωρίτερα</string>
     <string name="wallet__payment_requests_empty_description">Δεν έχεις κάνει ακόμα πληρωμές σε παρόχους και δεν έχεις αιτήματα πληρωμής.</string>
@@ -1378,6 +1381,9 @@
     <string name="wallet__send_invoice_expiration">Λήξη τιμολογίου</string>
     <string name="wallet__send_max_spending__description">Το μέγιστο δαπανήσιμο ποσό είναι λίγο χαμηλότερο λόγω απαιτούμενου αποθεματικού υπολοίπου.</string>
     <string name="wallet__send_max_spending__title">Αποθεματικό υπόλοιπο</string>
+    <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
+    <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
+    <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>
     <string name="wallet__send_pending__abandon">Ακύρωση πληρωμής που έληξε</string>
     <string name="wallet__send_pending__abandon_checking">Γίνεται έλεγχος του δικτύου. Μπορεί να διαρκέσει έως 30 δευτερόλεπτα.</string>
     <string name="wallet__send_pending__abandon_done">Η πληρωμή ακυρώθηκε. Τα νομίσματά της είναι ξανά στο πορτοφόλι σας.</string>
@@ -1804,6 +1810,7 @@
     <string name="wallet__payment_request">Αίτημα πληρωμής</string>
     <string name="wallet__payment_request_expired">Το αίτημα πληρωμής έληξε.</string>
     <string name="wallet__payment_request_for">Για</string>
+    <string name="wallet__payment_request_mismatch">Τα στοιχεία πληρωμής δεν αντιστοιχούσαν στο αίτημα. Η πληρωμή ακυρώθηκε.</string>
     <string name="wallet__payment_request_not_specified">Δεν καθορίστηκε</string>
     <string name="wallet__payment_request_paste">Επικόλληση</string>
     <string name="wallet__payment_request_rate_unavailable">Οι ισοτιμίες πληρωμής δεν είναι διαθέσιμες ή έχουν λήξει. Δοκίμασε ξανά όταν είσαι online.</string>
