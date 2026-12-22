@@ -2173,6 +2173,17 @@ class PubkyRepo @Inject constructor(
         }.getOrDefault(false)
     }
 
+    /** Whom to tell that the update ended their subscriptions and allowances; null when nobody is left to tell. */
+    val legacyEndedPlans: StateFlow<PaykitLegacyImport.EndedPlans?> get() = paykitLegacyImport.endedPlans
+
+    /** Calls [show] once for [plans], and saves that the user was told. */
+    suspend fun tellLegacyEndedPlans(plans: PaykitLegacyImport.EndedPlans, show: () -> Unit) {
+        runSuspendCatching { paykitLegacyImport.tellEndedPlans(plans, show) }.onFailure {
+            val reason = PaykitWalletService.describe(it)
+            Logger.warn("Failed to save that the user was told of ended plans: '$reason'", context = TAG)
+        }
+    }
+
     /** The payments of Bitkit 3.2 by their IDs, for the requests' history. */
     suspend fun legacyPayments(): Map<String, LegacyPaykitPayment> {
         val signIn = currentSignIn() ?: return emptyMap()

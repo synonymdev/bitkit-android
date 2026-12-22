@@ -176,6 +176,19 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `a notice shown on either phone stays shown`() {
+        val told = PaykitWalletBackup().withLegacyNoticeShown(identity)
+        val finished = PaykitWalletBackup().withLegacyImportDone(identity)
+
+        assertEquals("""{"legacyImport":{"$identityHex":{"notice":true}}}""", Json.encodeToString(told))
+        assertTrue(told.isLegacyNoticeShown(identity))
+        assertFalse(told.isLegacyNoticeShown(other))
+        assertFalse(finished.isLegacyNoticeShown(identity))
+        assertTrue((finished + told).isLegacyNoticeShown(identity))
+        assertTrue((told + finished).isLegacyNoticeShown(identity))
+    }
+
+    @Test
     fun `only a backup without parts is empty`() {
         assertTrue(PaykitWalletBackup().isEmpty)
         assertFalse(PaykitWalletBackup().withSignerId(identity, byteArrayOf(1)).isEmpty)

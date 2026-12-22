@@ -34,6 +34,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
         private const val ROWS = "rows"
+        private const val NOTICE = "notice"
         private const val DONE = "done"
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
@@ -99,6 +100,13 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         val all = JsonObject((saved[ROWS] as? JsonObject).orEmpty() + rows)
         if (all.isEmpty()) saved else saved + (ROWS to all)
     }
+
+    /** Whether the user was told that the update ended the subscriptions and allowances of [identity]. */
+    fun isLegacyNoticeShown(identity: ByteArray): Boolean =
+        (legacyImport(identity)[NOTICE] as? JsonPrimitive)?.booleanOrNull == true
+
+    fun withLegacyNoticeShown(identity: ByteArray) =
+        withLegacyImport(identity) { it + (NOTICE to JsonPrimitive(true)) }
 
     fun withLegacyImportDone(identity: ByteArray) = withLegacyImport(identity) { it + (DONE to JsonPrimitive(true)) }
 

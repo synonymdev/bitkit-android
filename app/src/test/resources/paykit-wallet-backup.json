@@ -86,6 +86,30 @@
         "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady": "Alice",
         "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo": ""
       },
+      "rows": {
+        "ccccdddd-1111-4222-8333-000000000001": {
+          "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+          "value": "12.34",
+          "asset": "usd",
+          "at": 1782133200000,
+          "kind": "paid"
+        },
+        "ccccdddd-1111-4222-8333-000000000002": {
+          "contact": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo",
+          "value": "0.00015",
+          "asset": "btc",
+          "at": 1782203400250,
+          "kind": "pending"
+        },
+        "ddddaabb-1111-4222-8333-000000000003": {
+          "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+          "value": "5",
+          "asset": "usdt",
+          "at": 1782324309000,
+          "kind": "received"
+        }
+      },
+      "notice": true,
       "done": true
     },
     "0505050505050505050505050505050505050505050505050505050505050505": {

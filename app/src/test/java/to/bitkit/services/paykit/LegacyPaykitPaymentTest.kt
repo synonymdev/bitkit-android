@@ -4,7 +4,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Test
 import to.bitkit.models.PubkyPublicKeyFormat
+import java.time.Instant
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class LegacyPaykitPaymentTest {
     private companion object {
@@ -96,6 +99,21 @@ class LegacyPaykitPaymentTest {
         )
 
         assertEquals(mapOf("same" to "1", "twice" to "3"), old.payments().mapValues { it.value.value })
+    }
+
+    @Test
+    fun `a subscription counts as running until a whole period went by unpaid`() {
+        val lastMoment = Instant.parse("2026-07-30T23:59:59Z")
+        val over = Instant.parse("2026-07-31T00:00:00Z")
+        val paid = state(listOf(legacyAttempt("a", ALICE, "r", JUNE)))
+        val received = state(receipts = arrayOf(legacyReceipt("a", ALICE, "r", JUNE, preparedLocally = true)))
+
+        listOf(paid, received).forEach {
+            assertTrue(it.hadSubscription(lastMoment))
+            assertFalse(it.hadSubscription(over))
+        }
+        assertFalse(state(listOf(legacyAttempt("a", ALICE, "r", JUNE, outcome = FAILED))).hadSubscription(lastMoment))
+        assertFalse(state(listOf(legacyAttempt("a", ALICE))).hadSubscription(lastMoment), "A one-time request")
     }
 }
 

@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.models.PubkyPublicKeyFormat
 import java.time.DateTimeException
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -51,6 +52,20 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
     }
     // Of two with one ID the first stays.
     return (attempts.map { (attempt, payment) -> attempt.attemptId to payment } + received).asReversed().toMap()
+}
+
+/**
+ * Whether a subscription, one the identity paid or its own, still ran at [now]. The old state doesn't tell, so one
+ * counts until a whole period went by without a payment.
+ */
+internal fun LegacyPaykitBackup.hadSubscription(now: Instant): Boolean {
+    val periods = paymentAttempts.filter { it.outcome != LegacyPaykitPaymentOutcome.FAILED }
+        .map { it.periodStartsAt to it.periodEndsAt } + receipts.map { it.periodStartsAt to it.periodEndsAt }
+    return periods.any { (start, end) ->
+        val startsAt = start?.let(::instant)
+        val endsAt = end?.let(::instant)
+        startsAt != null && endsAt != null && endsAt + Duration.between(startsAt, endsAt) > now
+    }
 }
 
 /** What one payment was for: a request, or one period of a subscription. */

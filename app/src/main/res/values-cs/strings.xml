@@ -1801,11 +1801,13 @@
     <string name="settings__quickpay__settings__daily_label">Denní limit QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Plaťte až ${limit} denně bez zadání PIN. Poté potvrďte každou platbu.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu. Dřívější otevřené žádosti o platbu už nelze zaplatit.</string>
     <string name="subscriptions__payment_due_description">Otevřete Bitkit a zkontrolujte platbu</string>
     <string name="subscriptions__payment_due_title">Splatná platba předplatného</string>
     <string name="subscriptions__review_and_subscribe">Zkontrolovat a předplatit</string>
     <string name="subscriptions__subscription">Předplatné</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Přejeďte pro předplacení a platbu</string>
+    <string name="subscriptions__title">Předplatná</string>
     <string name="wallet__activity_details_unavailable">Podrobnosti transakce nejsou k dispozici.</string>
     <string name="wallet__lnurl_pay__error_max__description">Částka přesahuje maximum této faktury.</string>
     <string name="wallet__lnurl_pay__error_max__title">Příliš vysoká částka</string>

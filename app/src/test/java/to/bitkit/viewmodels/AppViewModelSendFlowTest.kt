@@ -165,6 +165,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentRepo
@@ -301,6 +302,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val formatMoneyValue = mock<FormatMoneyValue>()
     private val clipboardManager = mock<ClipboardManager>()
     private val toastManager = mock<ToastQueueManager>()
+    private val legacyEndedPlans = MutableStateFlow<PaykitLegacyImport.EndedPlans?>(null)
     private val toastState = MutableStateFlow<Toast?>(null)
     private val pinVerifier = mock<PinVerifier>()
     private val wipeCoordinator = mock<WipeCoordinator>()
@@ -745,6 +747,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(pubkyRepo.contactsLoadVersion).thenReturn(pubkyContactsLoadVersion)
         whenever { pubkyRepo.importLegacyContacts() }.thenReturn(true)
+        whenever(pubkyRepo.legacyEndedPlans).thenReturn(legacyEndedPlans)
         whenever { pubkyRepo.importShopContacts() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.republishIdentityIfNeeded() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.hasIdentity() }.thenAnswer { pubkyPublicKey.value != null }
@@ -12848,6 +12851,51 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             connectivityState.value = ConnectivityState.CONNECTED
             advanceTimeBy(10.minutes)
             verifyBlocking(pubkyRepo, times(3)) { importLegacyContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
+    }
+
+    @Test
+    fun `ended plans are told only to their identity, with the app open and unlocked`() = test {
+        val title = "Subscriptions"
+        whenever(context.getString(R.string.subscriptions__title)).thenReturn(title)
+        whenever(context.getString(R.string.subscriptions__ended_by_update)).thenReturn("Ended")
+        whenever { pubkyRepo.tellLegacyEndedPlans(any(), any()) }.thenAnswer {
+            legacyEndedPlans.value = null
+            it.getArgument<() -> Unit>(1)()
+        }
+        val toast = Toast(
+            type = Toast.ToastType.INFO,
+            title = title,
+            description = "Ended",
+            autoHide = false,
+            testTag = "SubscriptionsEndedToast",
+            interruptible = false,
+        )
+        val plans = PaykitLegacyImport.EndedPlans(testPublicKey, isAllElseIn = true)
+        sut.setIsAuthenticated(false)
+        pubkyPublicKey.value = testPublicKey
+        try {
+            sut.startPubkyMaintenance()
+            legacyEndedPlans.value = plans
+            runCurrent()
+            verify(toastManager, never()).enqueue(toast)
+
+            sut.stopPubkyMaintenance()
+            sut.setIsAuthenticated(true)
+            runCurrent()
+            verify(toastManager, never()).enqueue(toast)
+
+            pubkyPublicKey.value = "pubky" + "y".repeat(52)
+            sut.startPubkyMaintenance()
+            runCurrent()
+            verify(toastManager, never()).enqueue(toast)
+
+            pubkyPublicKey.value = testPublicKey
+            runCurrent()
+            verify(toastManager).enqueue(toast)
+            verifyBlocking(pubkyRepo) { tellLegacyEndedPlans(eq(plans), any()) }
         } finally {
             sut.stopPubkyMaintenance()
         }

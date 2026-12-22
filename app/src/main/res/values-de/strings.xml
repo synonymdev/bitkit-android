@@ -1796,11 +1796,13 @@
     <string name="settings__quickpay__settings__daily_label">Tägliches QuickPay-Limit</string>
     <string name="settings__quickpay__settings__daily_text">Zahle bis zu ${limit} pro Tag, ohne deine PIN einzugeben. Danach bestätigst du jede Zahlung.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.</string>
     <string name="subscriptions__payment_due_description">Öffne Bitkit, um die Zahlung zu prüfen</string>
     <string name="subscriptions__payment_due_title">Abonnementzahlung fällig</string>
     <string name="subscriptions__review_and_subscribe">Prüfen &amp; abonnieren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Wischen zum Abonnieren &amp; Bezahlen</string>
+    <string name="subscriptions__title">Abonnements</string>
     <string name="wallet__activity_details_unavailable">Transaktionsdetails nicht verfügbar.</string>
     <string name="wallet__lnurl_pay__error_max__description">Der Betrag überschreitet das Maximum dieser Rechnung.</string>
     <string name="wallet__lnurl_pay__error_max__title">Betrag zu hoch</string>

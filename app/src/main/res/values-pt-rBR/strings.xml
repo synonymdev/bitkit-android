@@ -1799,11 +1799,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite diário do QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Pague até US$ {limit} por dia sem digitar seu PIN. Depois disso, confirme cada pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para revisar o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de Assinatura Pendente</string>
     <string name="subscriptions__review_and_subscribe">Revisar e Assinar</string>
     <string name="subscriptions__subscription">Assinatura</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para Assinar e Pagar</string>
+    <string name="subscriptions__title">Assinaturas</string>
     <string name="wallet__activity_details_unavailable">Detalhes da transação indisponíveis.</string>
     <string name="wallet__lnurl_pay__error_max__description">O valor excede o máximo deste invoice.</string>
     <string name="wallet__lnurl_pay__error_max__title">Valor Muito Alto</string>

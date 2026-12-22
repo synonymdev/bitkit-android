@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -7943,6 +7944,7 @@ class AppViewModel @Inject constructor(
         if (pubkyMaintenanceJob?.isActive == true) return
         pubkyMaintenanceJob = viewModelScope.launch {
             launch { refreshPubkyContactsWhileOnline() }
+            launch { tellEndedPlansOnceUnlocked() }
             isOnline.collectLatest { connectivity ->
                 if (connectivity != ConnectivityState.CONNECTED) return@collectLatest
                 coroutineScope {
@@ -7956,6 +7958,26 @@ class AppViewModel @Inject constructor(
                         pubkyRepo.republishIdentityIfNeeded()
                     }
                 }
+            }
+        }
+    }
+
+    // Stays until closed, and later toasts wait behind it: it is shown once.
+    private suspend fun tellEndedPlansOnceUnlocked() {
+        combine(pubkyRepo.legacyEndedPlans, pubkyRepo.publicKey, isAuthenticated) { plans, publicKey, isUnlocked ->
+            plans?.takeIf { isUnlocked && PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        }.filterNotNull().collect { plans ->
+            pubkyRepo.tellLegacyEndedPlans(plans) {
+                toast(
+                    Toast(
+                        type = Toast.ToastType.INFO,
+                        title = context.getString(R.string.subscriptions__title),
+                        description = context.getString(R.string.subscriptions__ended_by_update),
+                        autoHide = false,
+                        testTag = "SubscriptionsEndedToast",
+                        interruptible = false,
+                    )
+                )
             }
         }
     }
