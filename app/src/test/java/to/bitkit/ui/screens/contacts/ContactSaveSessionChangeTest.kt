@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -97,6 +98,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         }
         whenever(settingsStore.data).thenReturn(settings)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(flowOf(null))
         whenever { settingsStore.update(any()) }.thenAnswer {
             settings.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settings.value)
             Unit

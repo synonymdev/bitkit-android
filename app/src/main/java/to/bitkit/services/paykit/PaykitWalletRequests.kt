@@ -970,7 +970,7 @@ class PaykitWalletRequests internal constructor(
 
     // A read made here goes through the feed as the service's does, so what it brings is handled and reaches the lists.
     // One that a payment, a send or the pass over the orders waits for leaves the orders to the next pass.
-    private suspend fun readFeed(wallet: NativeWallet, followsOrders: Boolean = true): PaykitFeedReadEnd {
+    internal suspend fun readFeed(wallet: NativeWallet, followsOrders: Boolean = true): PaykitFeedReadEnd {
         val report = wallet.receive()
         val end = onRead(wallet, report)
         val hasEvents = report.events.isNotEmpty()

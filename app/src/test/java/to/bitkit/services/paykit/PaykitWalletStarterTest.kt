@@ -123,11 +123,27 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService) { shutdown() }
+        // A node stop leaves the public endpoints up.
+        verifyBlocking(paykitWalletService, never()) { close() }
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
         verifyBlocking(paykitWalletService, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `a sign-in that ends while the node runs closes the wallet with its public endpoints`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        pubkySignIn.value = null
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService) { close() }
+        verifyBlocking(paykitWalletService, never()) { shutdown() }
     }
 
     @Test

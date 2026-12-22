@@ -7,6 +7,7 @@ import androidx.datastore.dataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -70,6 +71,9 @@ class SettingsStore @Inject constructor(
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
+
+    /** The identity whose pubky.app profile this wallet deleted while it stayed signed in: it publishes nothing. */
+    val deletedPubkyProfile: Flow<String?> = localStore.data.map { it[DELETED_PUBKY_PROFILE_KEY] }
 
     @Volatile
     var restoredMonitoredTypesFromBackup: Boolean = false
@@ -140,6 +144,12 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
     }
 
+    suspend fun setDeletedPubkyProfile(publicKey: String?) {
+        localStore.edit {
+            if (publicKey == null) it.remove(DELETED_PUBKY_PROFILE_KEY) else it[DELETED_PUBKY_PROFILE_KEY] = publicKey
+        }
+    }
+
     suspend fun addLastUsedTag(newTag: String) {
         store.updateData { currentSettings ->
             val combinedTags = (listOf(newTag) + currentSettings.lastUsedTags).distinct()
@@ -177,6 +187,7 @@ class SettingsStore @Inject constructor(
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
+        private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")
     }
 }
 
