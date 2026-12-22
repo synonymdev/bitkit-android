@@ -15,7 +15,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
 /**
  * Paykit v0.2's `WalletHomeserver` on the app's one Pubky grant session, read at each call and never restored here.
  * The signed-in identity's files go through that session; other identities' `/pub/` files are read publicly by their
- * `pubky://` address.
+ * `pubky://` address, and so are its own once the homeserver refuses the session: Paykit learns from them that this
+ * app was removed.
  *
  * Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
  *
@@ -76,6 +77,10 @@ class PaykitHomeserver(
         fun isMissingFile(error: Throwable): Boolean =
             error is PubkyException.WriteFailed && "responded with an error: 404 " in error.reason
 
+        /** bitkit-core answers `Identity` for a refused call and `AuthFailed` once restoring the session is refused. */
+        private fun isRefusedSession(error: Throwable): Boolean =
+            error is PubkyException.Identity || error is PubkyException.AuthFailed
+
         private fun PubkyException.InvalidInput.isOverReadLimit() = " exceeds " in reason && reason.endsWith(" bytes")
 
         private fun publicKey(identity: ByteArray): String =
@@ -85,11 +90,9 @@ class PaykitHomeserver(
     override suspend fun get(identity: ByteArray, path: String): ByteArray? = runPaykitCall(scope) {
         val publicKey = publicKey(identity)
         runSuspendCatching {
-            sessionSecret(publicKey)?.let { return@runSuspendCatching pubkySessionGet(it, path, MAX_READ_BYTES) }
-            if (!path.startsWith("/pub/")) throw HomeserverException.Refused()
-            val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
-                ?: throw HomeserverException.Refused()
-            fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES)
+            val secret = sessionSecret(publicKey) ?: return@runSuspendCatching getPublic(publicKey, path)
+            runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES) }
+                .getOrElse { if (isRefusedSession(it)) getPublic(publicKey, path) else throw it }
         }.getOrElse { throw readError(it) }
     }
 
@@ -103,6 +106,13 @@ class PaykitHomeserver(
         runSuspendCatching { pubkySessionDelete(secret, path) }.getOrElse {
             if (!isMissingFile(it)) throw writeError(it)
         }
+    }
+
+    private suspend fun getPublic(publicKey: String, path: String): ByteArray? {
+        if (!path.startsWith("/pub/")) throw HomeserverException.Refused()
+        val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
+            ?: throw HomeserverException.Refused()
+        return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES)
     }
 
     private fun ownSessionSecret(identity: ByteArray): String =
