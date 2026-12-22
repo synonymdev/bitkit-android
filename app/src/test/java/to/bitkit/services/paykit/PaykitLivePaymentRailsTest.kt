@@ -12,6 +12,7 @@ import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -99,6 +100,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 class PaykitLivePaymentRailsTest {
@@ -880,6 +882,28 @@ class PaykitLivePaymentRailsTest {
 
         whenever(spark.mayLackPayments()).thenReturn(false)
         assertFalse(sut.hasPaid(ADDRESS))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an electrum server that never answers ends the lookup before paykit stops waiting`() = runTest {
+        val repo = mock<LightningRepo> { onBlocking { listPaymentsOrNull() } doReturn emptyList() }
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        val service = mock<LightningService> { on { this.status } doReturn status }
+        val spark = mock<SparkRepo> {
+            onBlocking { hasWithdrawnTo(ADDRESS) } doReturn false
+            onBlocking { mayLackPayments() } doReturn true
+        }
+        val history = mock<ActivityService> { onBlocking { hasSentOnchainTo(ADDRESS) } doReturn false }
+        val onchain = mock<OnchainService> {
+            onBlocking { isUsed(eq(ADDRESS), any(), anyOrNull()) } doSuspendableAnswer { awaitCancellation() }
+        }
+
+        assertFailsWith<PaykitRailUnavailable> {
+            rails(repo, spark, service, onchain = onchain, history = history).hasPaid(ADDRESS)
+        }
+
+        assertEquals(10.seconds.inWholeMilliseconds, testScheduler.currentTime)
     }
 
     @Test

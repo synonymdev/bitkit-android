@@ -312,6 +312,21 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a dismissal is kept before paykit takes it, as the wallet can close right after`() = runTest {
+        val dismissed = request(1, OneTimeRequestStatus.CANCELLED)
+        whenever(wallet.requests()).thenReturn(listOf(dismissed))
+        var atTheDecline: List<PaykitIncomingRequest.Status>? = null
+        whenever(wallet.cancelRequest(any(), anyOrNull())).doSuspendableAnswer {
+            atTheDecline = createSut().incomingRequests().map { request -> request.status }
+            "message"
+        }
+
+        sut.decline(dismissed.id)
+
+        assertEquals(listOf(PaykitIncomingRequest.Status.DECLINED), atTheDecline)
+    }
+
+    @Test
     fun `a request cancelled, paid elsewhere or whose payee is blocked ends its payment under way`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
@@ -764,6 +779,26 @@ class PaykitWalletRequestsTest {
         val rails = createSut().incomingRequests().map { it.paidWith }
 
         assertEquals(listOf(PaykitMethodAttempt.Rail.LIGHTNING, PaykitMethodAttempt.Rail.ONCHAIN), rails)
+    }
+
+    @Test
+    fun `a journal that can't be read leaves the way the endpoint names`() = runTest {
+        val paid = request(1, OneTimeRequestStatus.PAID)
+        whenever(wallet.requests()).thenReturn(listOf(paid))
+        val id = paid.id
+        val payment = mock<PaymentEntry> {
+            on { attemptId } doReturn "attempt"
+            on { payee } doReturn id.payee
+            on { requestHash } doReturn id.requestHash
+            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
+            on { paidByMethod } doReturn true
+        }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        File(folder.root, "journal.json").writeText("not a journal")
+
+        val listed = createSut().incomingRequests().single()
+
+        assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, listed.paidWith)
     }
 
     private fun onchainAttempt(attemptId: String, viaSpending: Boolean) = PaykitMethodAttempt(

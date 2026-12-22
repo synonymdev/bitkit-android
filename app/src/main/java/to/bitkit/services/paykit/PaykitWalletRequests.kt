@@ -287,7 +287,10 @@ class PaykitWalletRequests internal constructor(
 
     // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
     private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
-        val fromSpending = journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet()
+        // Without the attempts the endpoint still tells the way of every other payment.
+        val fromSpending = runCatching { journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet() }
+            .onFailure { Logger.warn("Failed to read the payments from spending", it, context = TAG) }
+            .getOrDefault(emptySet())
         return payments.filter { it.paidByMethod }.mapNotNull { payment ->
             val requestHash = payment.requestHash ?: return@mapNotNull null
             val rail = PaykitMethodAttempt.Rail.LIGHTNING.takeIf { payment.attemptId in fromSpending }
@@ -578,14 +581,20 @@ class PaykitWalletRequests internal constructor(
         // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
         val key = PaykitIncomingRequest.key(id)
         closeRequests { it == key }
-        PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
-        keepDismissed(key)
+        // Before Paykit takes the decline, as the app or the wallet can close right after.
+        updateDismissed { it + key }
+        runSuspendCatching {
+            PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
+        }.onFailure {
+            if (it !is WalletException || !mayHaveGoneOut(it)) updateDismissed { known -> known - key }
+            throw it
+        }
         notifyChanged()
     }
 
-    // The request is dismissed already, so a file that can't be written loses only how it reads.
-    private fun keepDismissed(key: String) = runCatching {
-        synchronized(dismissedLock) { dismissed.save(dismissed.load() + key) }
+    // Only how a canceled request reads depends on it, so a file that can't be written fails nothing.
+    private fun updateDismissed(change: (Set<String>) -> Set<String>) = runCatching {
+        synchronized(dismissedLock) { dismissed.save(change(dismissed.load())) }
     }.onFailure { Logger.warn("Failed to keep that a request was dismissed", it, context = TAG) }
 
     private fun beingPaid(): List<PaykitReviewedRequest> =
