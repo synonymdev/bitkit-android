@@ -134,7 +134,9 @@ data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
 
 /** The payments to an address that together reached an amount. */
 data class PaykitOnchainReceived(
-    /** When the one that reached it confirmed, in epoch milliseconds. */
+    /** When the wallet first saw the one that reached it, in epoch milliseconds. */
+    val seenAtMs: Long,
+    /** When the last of them confirmed, in epoch milliseconds. */
     val confirmedAtMs: Long,
     val txids: List<String>,
 )
@@ -857,7 +859,8 @@ class PaykitWalletPaymentMethod(
         if (parsed.script != script) return null
         val received = received { rails.receivedOnchain(script, sats) } ?: return null
         onVerified(proof.attemptId, received.txids)
-        return received.confirmedAtMs
+        // Paykit holds this time against the deadline, and a payment sent in time may confirm after it.
+        return received.seenAtMs
     }
 
     // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after

@@ -3,6 +3,8 @@ package to.bitkit.services.paykit
 import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.BroadcastException
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -46,6 +48,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.create
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
@@ -341,6 +344,26 @@ class PaykitLivePaymentRailsTest {
 
         assertEquals(listOf(TXID), sut.receivedOnchain(SCRIPT, 1_000uL)?.txids)
         assertEquals(listOf(TXID, REPLACEMENT), sut.receivedOnchain(SCRIPT, 1_001uL)?.txids)
+    }
+
+    @Test
+    fun `an on-chain payment is dated by when the wallet first saw it, and no later than its block`() = runTest {
+        val repo = mock<LightningRepo>()
+        val slow = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND)
+        val quick = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(quick, slow))
+        val history = mock<ActivityService>()
+        whenever(history.getOnchainActivityByTxId(eq(TXID), anyOrNull())).thenReturn(activity(TXID, 3uL))
+        whenever(history.getOnchainActivityByTxId(eq(REPLACEMENT), anyOrNull()))
+            .thenReturn(activity(REPLACEMENT, 8uL))
+        val paid = listOf(output(SCRIPT, 1_000L))
+        val sut = rails(repo, service = transactions(TXID to paid, REPLACEMENT to paid), history = history)
+
+        assertEquals(PaykitOnchainReceived(3_000L, 9_000L, listOf(TXID)), sut.receivedOnchain(SCRIPT, 1_000uL))
+        assertEquals(
+            PaykitOnchainReceived(7_000L, 9_000L, listOf(TXID, REPLACEMENT)),
+            sut.receivedOnchain(SCRIPT, 2_000uL),
+        )
     }
 
     @Test
@@ -786,6 +809,17 @@ class PaykitLivePaymentRailsTest {
 
     private fun confirmed(height: UInt, timestamp: ULong) =
         ConfirmationStatus.Confirmed("00".repeat(32), height, timestamp)
+
+    private fun activity(txid: String, timestamp: ULong) = OnchainActivity.create(
+        walletId = "wallet",
+        id = txid,
+        txType = PaymentType.RECEIVED,
+        txId = txid,
+        value = 1_000uL,
+        fee = 0uL,
+        address = ADDRESS,
+        timestamp = timestamp,
+    )
 
     private fun transactions(vararg outputs: Pair<String, List<TxOutput>>) = mock<LightningService> {
         outputs.forEach { (txid, paid) ->

@@ -239,11 +239,13 @@ data class PaykitSentRequest(
         get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
 
     /**
-     * By when a payment must have arrived. A request in bitcoin has no such time: Paykit credits no payment after it,
-     * and an on-chain one is dated by its block.
+     * By when a payment must have arrived, an on-chain one by when it was first seen. A request in bitcoin has no such
+     * time: no payment after it is credited.
      */
     val paymentDeadlineMs: Long?
         get() = expiresAtMs?.takeIf { usdCents != null }?.let { it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds }
+
+    fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
     /** Whether its proof, and no bitcoin, paid it. */
     val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
@@ -256,7 +258,7 @@ data class PaykitSentRequest(
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
-                paymentDeadlineMs?.let { received.receivedAtMs > it } == true -> UsdtResult.AFTER_EXPIRY
+                isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
                 else -> UsdtResult.VERIFIED
             }
         }

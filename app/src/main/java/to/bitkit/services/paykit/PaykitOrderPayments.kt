@@ -53,11 +53,14 @@ class PaykitOrderPayments(
         if (order.sats == 0uL) return null
         val hash = order.invoice?.let { rails().paymentHash(it) } ?: return null
         return rails().receivedLightning(hash, order.sats.safe() * MSATS_PER_SAT.safe())
+            ?.takeUnless { order.isPastDeadline(it) }
     }
 
     private suspend fun receivedOnchain(order: PaykitSentRequest): Long? {
         if (order.sats == 0uL) return null
         val script = order.address?.let { PaykitBitcoin.script(it) } ?: return null
-        return rails().receivedOnchain(script, order.sats)?.confirmedAtMs
+        return rails().receivedOnchain(script, order.sats)
+            ?.takeUnless { order.isPastDeadline(it.seenAtMs) }
+            ?.confirmedAtMs
     }
 }

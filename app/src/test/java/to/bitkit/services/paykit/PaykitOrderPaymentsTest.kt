@@ -12,13 +12,14 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.time.Duration.Companion.hours
 
 class PaykitOrderPaymentsTest {
     companion object {
         private const val INVOICE = "lnbcrt1invoice"
         private const val HASH = "0909"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
-        private val ONCHAIN = PaykitOnchainReceived(confirmedAtMs = 7L, txids = listOf("txid"))
+        private val ONCHAIN = PaykitOnchainReceived(seenAtMs = 6L, confirmedAtMs = 7L, txids = listOf("txid"))
         private val RECEIVED = PaykitUsdtReceived("0xab:1", 5_000_000uL, 9L)
     }
 
@@ -94,6 +95,33 @@ class PaykitOrderPaymentsTest {
 
         assertEquals(setOf("id"), sut.find(listOf(underpaid)).keys)
     }
+
+    @Test
+    fun `a dollar request takes no payment first seen after its deadline, and one in time whenever it confirms`() =
+        runTest {
+            val deadlineMs = 24.hours.inWholeMilliseconds
+            val dollars = order.copy(usdCents = 500uL, expiresAtMs = 0L)
+            suspend fun find(of: PaykitSentRequest) = PaykitOrderPayments({ rails }, { 1L }).find(listOf(of))
+
+            whenever(rails.receivedLightning(any(), any())).thenReturn(deadlineMs + 1)
+            assertEquals(emptyMap(), find(dollars))
+            assertEquals(setOf("id"), find(dollars.copy(usdCents = null)).keys)
+            whenever(rails.receivedLightning(any(), any())).thenReturn(deadlineMs)
+            assertEquals(setOf("id"), find(dollars).keys)
+
+            val savings = dollars.copy(invoice = null)
+            val confirmedAtMs = deadlineMs + 9
+            whenever(rails.receivedOnchain(any(), any()))
+                .thenReturn(ONCHAIN.copy(seenAtMs = deadlineMs + 1, confirmedAtMs = confirmedAtMs))
+            assertEquals(emptyMap(), find(savings))
+            assertEquals(setOf("id"), find(savings.copy(usdCents = null)).keys)
+            whenever(rails.receivedOnchain(any(), any()))
+                .thenReturn(ONCHAIN.copy(seenAtMs = deadlineMs, confirmedAtMs = confirmedAtMs))
+            assertEquals(
+                mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, confirmedAtMs)),
+                find(savings),
+            )
+        }
 
     @Test
     fun `a request that takes no bitcoin asks no bitcoin rail`() = runTest {

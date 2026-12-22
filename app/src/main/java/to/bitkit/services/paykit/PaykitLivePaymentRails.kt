@@ -509,24 +509,38 @@ class PaykitLivePaymentRails @Inject constructor(
             .mapNotNull { it.kind as? PaymentKind.Onchain }
             .mapNotNull { kind -> (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid to it } }
             .distinctBy { (txid, _) -> txid }
-            .sortedBy { (_, status) -> status.height }
         val service = lightningService.get()
-        val paidBy = mutableListOf<String>()
-        var received = 0uL
         var hasUnread = false
-        for ((txid, status) in confirmed) {
+        val receives = confirmed.mapNotNull { (txid, status) ->
             val outputs = service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs
             if (outputs == null) hasUnread = true
             val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
                 .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
-            if (paid == 0uL) continue
-            paidBy += txid
-            received = received.safe() + paid.safe()
-            if (received >= sats) return PaykitOnchainReceived(status.timestamp.toLong() * MS_PER_SECOND, paidBy)
+            if (paid == 0uL) return@mapNotNull null
+            OnchainReceive(txid, paid, seenAt = firstSeenAt(txid, status), confirmedAt = status.timestamp)
+        }.sortedWith(compareBy({ it.seenAt }, { it.confirmedAt }))
+        var received = 0uL
+        receives.forEachIndexed { index, receive ->
+            received = received.safe() + receive.sats.safe()
+            if (received < sats) return@forEachIndexed
+            val paidBy = receives.take(index + 1)
+            return PaykitOnchainReceived(
+                seenAtMs = receive.seenAt.toLong() * MS_PER_SECOND,
+                confirmedAtMs = paidBy.maxOf { it.confirmedAt }.toLong() * MS_PER_SECOND,
+                txids = paidBy.map { it.txid },
+            )
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
     }
+
+    // Its activity keeps when the wallet first saw it. One the wallet saw only after its block has the block's time.
+    private suspend fun firstSeenAt(txid: String, status: ConfirmationStatus.Confirmed): ULong {
+        val seenAt = coreService.get().activity.getOnchainActivityByTxId(txid)?.timestamp ?: return status.timestamp
+        return minOf(seenAt, status.timestamp)
+    }
+
+    private data class OnchainReceive(val txid: String, val sats: ULong, val seenAt: ULong, val confirmedAt: ULong)
 
     override fun invoiceMsats(bolt11: String): ULong? =
         runCatching { Bolt11Invoice.fromStr(bolt11).amountMilliSatoshis() }.getOrNull()

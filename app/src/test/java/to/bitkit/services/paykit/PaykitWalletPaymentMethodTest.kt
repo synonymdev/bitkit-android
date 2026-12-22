@@ -967,7 +967,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify accepts the script of the request's address once it received the amount`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, 5L, listOf(TXID))
 
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS.uppercase())))
@@ -980,7 +980,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify confirms nothing while the address got too little, and fails when the wallet can't tell`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 999uL to PaykitOnchainReceived(3L, listOf(TXID))
+        rails.receivedOnchain[SCRIPT] = 999uL to PaykitOnchainReceived(3L, 5L, listOf(TXID))
         assertNull(sut.verify(onchainProof(ADDRESS)))
 
         rails.receivedError = PaykitRailUnavailable()
@@ -989,7 +989,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `verify refuses a proof with another address`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, 5L, listOf(TXID))
 
         assertNull(sut.verify(onchainProof(OTHER_ADDRESS)))
         assertNull(sut.verify(onchainProof(ADDRESS, proof = PaykitBitcoin.Proof.Lightning(PREIMAGE))))
@@ -997,7 +997,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `a payment to the public address proves nothing for a request that named no address`() = runTest {
-        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, 5L, listOf(TXID))
 
         assertNull(sut.verify(onchainProof(payload = null)))
     }
@@ -1421,7 +1421,7 @@ class PaykitWalletPaymentMethodTest {
         assertTrue(verified.isEmpty())
 
         rails.received[HASH] = 3L
-        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, 5L, listOf(TXID))
         assertEquals(3uL, sut.verify(lightning))
         assertEquals(3uL, sut.verify(onchainProof(ADDRESS)))
         assertEquals(9_000uL, sut.verify(usdtProof(1_000_000uL)))
