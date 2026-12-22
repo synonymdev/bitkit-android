@@ -1,5 +1,5 @@
 [versions]
-agp = "9.3.0"
+agp = "9.5.3"
 camera = "1.7.0"
 coil = "3.7.0"
 detekt = "1.23.8"
