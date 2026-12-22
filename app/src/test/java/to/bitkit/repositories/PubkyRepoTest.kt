@@ -1633,6 +1633,18 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile removal an earlier build never finished holds back neither restore nor disconnect`() = test {
+        val attempt = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(attempt, ProfileRemovalScope.PROFILE) { profileRemovalStore.begin(attempt) }
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
     fun `forgetUnrestoredIdentity needs no homeserver`() = test {
         whenever(pubkyService.signOut()).doSuspendableAnswer { awaitCancellation() }
         whenever { pubkyService.removeLegacyPaymentEndpoints(any()) }.doSuspendableAnswer { awaitCancellation() }

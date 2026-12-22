@@ -329,7 +329,7 @@ class PubkyRepo @Inject constructor(
 
     // A wallet reset that did not finish leaves credentials, which must not sign in again before it completes.
     private suspend fun requireNoPendingWipe() {
-        runSuspendCatching { profileRemovalStore.requireNoPending() }.onFailure {
+        runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.onFailure {
             _isRestoringSession.update { false }
             _sessionRestorationFailed.update { false }
             throw it as? ProfileRemovalPending ?: ProfileRemovalPending(it)
@@ -391,7 +391,7 @@ class PubkyRepo @Inject constructor(
 
     suspend fun republishIdentityIfNeeded(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            profileRemovalStore.requireNoPending()
+            profileRemovalStore.requireWalletAvailable()
             pubkyService.republishIdentityIfNeeded(publicKey.value)
         }
     }
