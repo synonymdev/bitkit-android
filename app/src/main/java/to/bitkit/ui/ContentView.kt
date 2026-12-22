@@ -1688,6 +1688,7 @@ private fun NavGraphBuilder.contacts(
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestAmount(it)))
                 },
                 onPay = { appViewModel.openContactPayment(it) },
+                onCancelPay = { appViewModel.cancelContactPaymentOpening() },
             )
         }
     }

@@ -110,6 +110,29 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving the screen while its request check runs opens nothing later`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        for (canRequest in listOf(true, false)) {
+            val check = CompletableDeferred<Boolean>()
+            whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { check.await() }
+            val sut = createSut()
+            advanceUntilIdle()
+
+            sut.effects.test {
+                sut.onClickPay()
+                runCurrent()
+                sut.dismissRequestOrPaySheet()
+                assertFalse(sut.uiState.value.isPayLoading)
+                check.complete(canRequest)
+                advanceUntilIdle()
+
+                assertFalse(sut.uiState.value.showRequestOrPaySheet)
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
     fun `pay tap offers both when the check takes too long`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         whenever(requestTargetsRepo.canRequest(TEST_PUBLIC_KEY)).doSuspendableAnswer { awaitCancellation() }
