@@ -920,6 +920,21 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an address gets a fraction of a sat as the whole sats its review showed, and no other amount`() = runTest {
+        val price = Amount(PaykitBitcoin.ASSET, "0.00000999001")
+        rails.plan = savingsPlan()
+
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(onchain, ADDRESS).copy(amount = price)))
+        assertEquals(1_000uL, rails.onchainSent?.second)
+
+        rails.plan = savingsPlan().copy(amountSats = 999uL)
+        assertFailsWith<MethodException.NotSubmitted> {
+            sut.pay(payment(onchain, ADDRESS, attemptId = "rounded down").copy(amount = price))
+        }
+        assertEquals(1, rails.onchainSends)
+    }
+
+    @Test
     fun `a generated payment reference reaches the on-chain send as no note`() = runTest {
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
 

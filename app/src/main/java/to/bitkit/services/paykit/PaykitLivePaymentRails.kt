@@ -307,8 +307,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 throw PaykitRailNotSent("invoice amount differs", PaykitPaymentFailure.INVOICE_MISMATCH)
 
             invoiceMsats != null -> null
-            amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
-            else -> amountMsats / MSATS_PER_SAT
+            // The rails take whole sats here, so a fraction is rounded up, as the review showed it.
+            else -> PaykitBitcoin.satsRoundedUp(amountMsats)
         }
         val paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         labelled(paymentHash, tags) { setLabels ->

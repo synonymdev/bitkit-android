@@ -682,6 +682,23 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an invoice without an amount is paid a fraction of a sat as the whole sats its review showed`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubPayInvoice(repo)
+        val sut = spy(rails(repo))
+        doReturn(HASH).whenever(sut).paymentHash("bolt11")
+        doReturn(null).whenever(sut).invoiceMsats("bolt11")
+
+        for ((msats, sats) in listOf(20_000uL to 20uL, 20_001uL to 21uL)) {
+            sut.payLightning("bolt11", msats, null, emptyList()) {}
+
+            verifyBlocking(repo) {
+                payInvoiceRecheckedAtSubmission(eq("bolt11"), eq(sats), anyOrNull(), anyOrNull(), any())
+            }
+        }
+    }
+
+    @Test
     fun `a payment and a swap's hold are checked again before spark repeats a try`() = runTest {
         val repo = mock<LightningRepo>()
         whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
