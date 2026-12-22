@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -106,6 +107,23 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
         whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer { CompletableDeferred<ByteArray>().await() }
 
         assertEquals(targets(ANNA), settled(createSut()).targets)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `gives the checks of a list five seconds together, and offers the contacts not checked by then`() = test {
+        val silent = "abcdefghijkm".map { ANNA.dropLast(1) + it }
+        save(BEN, *silent.toTypedArray())
+        whenever(pubkyService.fetchFile(any(), any())).doSuspendableAnswer {
+            if (BEN !in it.getArgument<String>(0)) CompletableDeferred<ByteArray>().await()
+            NOT_CONNECTED.encodeToByteArray()
+        }
+
+        val result = settled(createSut())
+
+        assertEquals(targets(*silent.toTypedArray()), result.targets)
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, result.status)
+        assertEquals(5_000L, testScheduler.currentTime)
     }
 
     @Test

@@ -2,14 +2,12 @@ package to.bitkit.repositories
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -52,6 +50,9 @@ class PaykitRequestTargetsRepo internal constructor(
 
         /** How long one contact's document may take before the contact is offered unchecked. */
         private val CHECK_TIMEOUT = 10.seconds
+
+        /** How long all the checks of a list may take together before the rest are offered unchecked. */
+        private val LIST_CHECK_TIMEOUT = 5.seconds
 
         /** How many contacts are checked at a time. */
         private const val CHECK_CONCURRENCY = 8
@@ -130,10 +131,15 @@ class PaykitRequestTargetsRepo internal constructor(
         }
     }
 
-    private suspend fun checked(publicKeys: List<String>): List<String> = coroutineScope {
-        val permits = Semaphore(CHECK_CONCURRENCY)
-        publicKeys.map { key -> async { key.takeIf { permits.withPermit { canReceive(key) } } } }.awaitAll()
-            .filterNotNull()
+    private suspend fun checked(publicKeys: List<String>): List<String> {
+        val unreachable = ConcurrentHashMap.newKeySet<String>()
+        withTimeoutOrNull(LIST_CHECK_TIMEOUT) {
+            val permits = Semaphore(CHECK_CONCURRENCY)
+            publicKeys.forEach { key ->
+                launch { permits.withPermit { if (!canReceive(key)) unreachable.add(key) } }
+            }
+        }
+        return publicKeys.filterNot { it in unreachable }
     }
 
     private suspend fun canReceive(publicKey: String): Boolean {
