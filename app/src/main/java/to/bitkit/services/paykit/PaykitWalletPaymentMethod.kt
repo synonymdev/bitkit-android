@@ -131,6 +131,13 @@ data class PaykitPaymentPlan(
         )
     }
 
+    /** Whether the user reviewed the plan for paying [amount]: a payment of any other amount needs a new review. */
+    fun isFor(amount: Amount?): Boolean {
+        amount ?: return false
+        if (rail == PaykitMethodAttempt.Rail.USDT) return PaykitUsdtProfile.units(amount) == usdtUnits
+        return PaykitBitcoin.satsRoundedUp(amount) == amountSats
+    }
+
     /** Whether the plan pays an endpoint on [rail]. */
     fun covers(rail: PaykitMethodAttempt.Rail): Boolean = this.rail == rail ||
         this.rail == PaykitMethodAttempt.Rail.LIGHTNING && viaSpending && rail == PaykitMethodAttempt.Rail.ONCHAIN &&
@@ -153,6 +160,7 @@ class PaykitWalletPaymentMethod(
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
+        private const val UNREVIEWED = "needs the user"
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
 
@@ -163,6 +171,9 @@ class PaykitWalletPaymentMethod(
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
          * device only.
+         *
+         * Keep these values: with them Paykit never repeats a `pay` after a restart and only asks [payment], so the
+         * user's choice can stay in memory until `pay` writes it into the attempt.
          */
         val declaration = MethodDeclaration(
             idempotent = true,
@@ -212,13 +223,15 @@ class PaykitWalletPaymentMethod(
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
         val sats = amount?.let(PaykitBitcoin::satsRoundedUp)
         val balances = rails.spendableSats()
-        val plan = rails.stagedPlan()
+        val plan = rails.stagedPlan()?.takeIf { it.isFor(amount) }
         val payable = mutableListOf<Pair<UInt, Int>>()
         val failures = mutableListOf<EndpointFailure>()
         for (candidate in candidates) {
-            val failure = when (val rail = rail(candidate.identifier)) {
-                null -> "unsupported endpoint"
-                PaykitMethodAttempt.Rail.USDT -> usdtFailure(candidate, amount, plan)
+            val rail = rail(candidate.identifier)
+            val failure = when {
+                rail == null -> "unsupported endpoint"
+                plan == null -> UNREVIEWED
+                rail == PaykitMethodAttempt.Rail.USDT -> usdtFailure(candidate, amount, plan)
                 else -> bitcoinFailure(rail, sats, plan, balances)
             }
             if (failure == null) {
@@ -233,24 +246,24 @@ class PaykitWalletPaymentMethod(
     private fun bitcoinFailure(
         rail: PaykitMethodAttempt.Rail,
         sats: ULong?,
-        plan: PaykitPaymentPlan?,
+        plan: PaykitPaymentPlan,
         balances: PaykitSpendable,
     ): String? {
         if (sats == null) return "unsupported endpoint"
-        if (plan != null && !plan.covers(rail)) return "not the rail chosen"
-        val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan?.viaSpending == true
-        val fee = plan?.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
+        if (!plan.covers(rail)) return "not the rail chosen"
+        val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan.viaSpending
+        val fee = plan.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
         val needed = sats.safe() + fee.safe()
         val available = if (isSpending) balances.lightning else balances.onchain
         return if (needed < ULong.MAX_VALUE && available >= needed) null else "balance too low"
     }
 
-    private fun usdtFailure(candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?): String? {
+    private fun usdtFailure(candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan): String? {
         val units = amount?.let(PaykitUsdtProfile::units)
         if (usdt == null || units == null || PaykitUsdtProfile.address(candidate.payload) == null) {
             return "unsupported endpoint"
         }
-        val feeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT }
+        val feeCap = plan.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT }
             ?: return "not the rail chosen"
         val needed = units.safe() + feeCap.safe()
         val balance = usdt.spendableUnits()
@@ -275,8 +288,8 @@ class PaykitWalletPaymentMethod(
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
         val msats = PaykitBitcoin.msats(payment.amount) ?: throw MethodException.NotSubmitted("unsupported endpoint")
-        // The reviewed choice holds only for the rails it covers.
-        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) }
+        // The reviewed choice holds only for the amount and the rails it covers. The attempt keeps it.
+        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
             endpoint = payment.endpoint,
@@ -290,8 +303,10 @@ class PaykitWalletPaymentMethod(
             savingsFeeCapSats = plan?.savingsFeeCapSats,
         )
         return payOnce(fresh) { attempt ->
-            when (rail) {
-                PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
+            when {
+                // Never paid from a balance the user didn't choose.
+                plan == null -> markFailed(attempt, UNREVIEWED)
+                rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
                 else -> payOnchain(attempt, msats, PaykitPaymentReference.note(payment.paymentReference.orEmpty()))
             }
         }
@@ -375,7 +390,7 @@ class PaykitWalletPaymentMethod(
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         val isReviewed = attempt.satsPerVbyte != null || attempt.viaSpending && attempt.spendingFeeCapSats != null
-        if (!isReviewed) return markFailed(attempt, "needs the user")
+        if (!isReviewed) return markFailed(attempt, UNREVIEWED)
         val txid = runSuspendCatching {
             rails.sendOnchain(
                 address = attempt.payload,
@@ -423,7 +438,7 @@ class PaykitWalletPaymentMethod(
         if (!runSuspendCatching { isUsdtEnabled() }.getOrDefault(false)) return markFailed(attempt, "usdt off")
         // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
         val feeCap = attempt.usdtFeeCap?.takeIf { plan?.usdtUnits == units }
-            ?: return markFailed(attempt, "needs the user")
+            ?: return markFailed(attempt, UNREVIEWED)
         val address = PaykitUsdtProfile.address(attempt.payload) ?: return markFailed(attempt, "invalid address")
         val quote = runSuspendCatching { usdt.quote(address, units) }.getOrElse {
             return markFailed(attempt, "quote unavailable")

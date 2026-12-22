@@ -103,7 +103,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `selection offers only the rail the plan chose and the balance covers`() {
         rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 10_000uL)
-        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_000uL)
         val candidates = listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11), candidate(1u, onchain))
 
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
@@ -116,11 +116,47 @@ class PaykitWalletPaymentMethodTest {
     fun `selection fails unknown endpoints and amounts it can't read`() {
         rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
 
-        val unknown = sut.selectEndpoints(listOf(candidate(0u, "btc-lightning-bolt12")), PaykitBitcoin.amount(1uL))
+        val unknown = sut.selectEndpoints(listOf(candidate(0u, "btc-lightning-bolt12")), PaykitBitcoin.amount(1_000uL))
         val foreign = sut.selectEndpoints(listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)), Amount("usdt", "1"))
 
         assertTrue(unknown.payable.isEmpty())
         assertTrue(foreign.payable.isEmpty())
+    }
+
+    @Test
+    fun `a payment without the user's choice, or for another amount, is neither selected nor sent`() = runTest {
+        rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        val candidates = listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11), candidate(1u, onchain))
+        val plans = listOf(null, PaykitPaymentPlan.spending(sats = 999uL, onchainFeeCapSats = 300uL))
+
+        plans.forEachIndexed { index, plan ->
+            rails.plan = plan
+
+            assertTrue(sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable.isEmpty())
+            val lightning = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "lightning$index")
+            assertEquals(MethodOutcome.Failed, sut.pay(lightning))
+            assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "onchain$index")))
+        }
+        assertEquals(0, rails.lightningSends)
+        assertEquals(0, rails.onchainSends)
+    }
+
+    @Test
+    fun `after a restart an attempt keeps the choice it began with and a fresh one is refused`() = runTest {
+        rails.onchainTxidBeforeError = false
+        rails.onchainError = PaykitRailInDoubt()
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
+
+        rails.plan = null
+        journal = journal()
+        val restarted = method()
+
+        val kept = checkNotNull(journal.attempt("attempt"))
+        assertEquals(true to 300uL, kept.viaSpending to kept.spendingFeeCapSats)
+        assertEquals(MethodOutcome.Pending, restarted.pay(payment(onchain, ADDRESS)))
+        assertEquals(MethodOutcome.Failed, restarted.pay(payment(onchain, ADDRESS, attemptId = "fresh")))
+        assertEquals(1, rails.onchainSends)
     }
 
     @Test
@@ -158,6 +194,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `lnurl pays the invoice it gives for the exact amount`() = runTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
+        rails.plan = PaykitPaymentPlan.spending(sats = 2uL, onchainFeeCapSats = null)
 
         sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay", sats = 2uL))
 
@@ -320,6 +357,8 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `an on-chain payment without a reviewed fee rate is never sent`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL)
+
         assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS)))
         assertEquals(0, rails.onchainSends)
     }
@@ -347,7 +386,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `an on-chain send cut short after its txid is pending, then paid once the wallet sees it`() = runTest {
-        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u)
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
         rails.onchainError = IllegalStateException("crash")
 
         assertEquals(MethodOutcome.Pending, sut.pay(payment(onchain, ADDRESS)))
@@ -359,7 +398,12 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `a spending send in doubt is paid once the rail's record finds its txid after a restart`() = runTest {
-        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u, viaSpending = true)
+        rails.plan = PaykitPaymentPlan(
+            PaykitMethodAttempt.Rail.ONCHAIN,
+            amountSats = 1_000uL,
+            satsPerVbyte = 7u,
+            viaSpending = true,
+        )
         rails.onchainTxidBeforeError = false
         rails.onchainError = PaykitRailInDoubt()
 
@@ -376,7 +420,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `an on-chain attempt the rail never recorded fails once pay is over`() = runTest {
-        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u)
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
         rails.onchainTxidBeforeError = false
         rails.onchainError = PaykitRailInDoubt()
         var whilePaying: MethodOutcome? = null
@@ -762,7 +806,7 @@ class PaykitWalletPaymentMethodTest {
 
     private class FakeRails : PaykitPaymentRails {
         var spendable = PaykitSpendable(0uL, 0uL)
-        var plan: PaykitPaymentPlan? = null
+        var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
         var hash: String? = HASH
         var lightning: PaykitRailPayment? = null
         var invoiceError: Throwable? = null
