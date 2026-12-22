@@ -28,6 +28,7 @@
     <action>Verify Pubky Ring opens with the same request</action>
     <action>Run `adb shell am force-stop to.bitkit.dev`, then approve Bitkit in Pubky Ring</action>
     <action>Verify Bitkit opens and, within a minute, the header shows the profile name of the managed pubky, without choosing it again</action>
+    <action>Open Contacts from the menu (testTag "HeaderMenu", then "DrawerContacts") and verify the list loads without Try Again (testTag "ContactsRetry")</action>
     <action>Run `adb shell am force-stop to.bitkit.dev`, then `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity`, and verify the same profile is signed in and Pubky Ring does not open</action>
     <action>Unlink the pubky in Edit Profile (testTag "ProfileEditDelete"), then open the choice screen and tap the row for the free pubky (testTag "PubkyChoiceIdentity", told apart by the key caption of &lt;free-pubky&gt;)</action>
     <action>Verify Pubky Ring does not open and the choice screen gives way to the contact import overview (no testTag; titled "Import") when the identity follows other pubkys, else to Pay Contacts (testTag "PayContactsContinue")</action>

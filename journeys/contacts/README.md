@@ -11,8 +11,7 @@ shows Try Again (`ContactsRetry`), which starts the wallet again, or opens Ring 
 manages the pubky.
 
 Every journey here needs a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true; with it
-off, Contacts and its screens show Coming Soon. Use identities created in Bitkit, not Ring, except for
-the import journeys, which need a Ring identity.
+off, Contacts and its screens show Coming Soon. The import journeys need a Ring identity.
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.
