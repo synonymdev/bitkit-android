@@ -4684,7 +4684,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nfc tag launch rewrites a bip 321 request without an address`() = test {
+    fun `nfc tag launch hands a bip 321 request without an address to the decoder`() = test {
         val bolt11 = "lnbcrt1nfctap"
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
         sut.setIsAuthenticated(true)
@@ -4694,7 +4694,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         val decoded = argumentCaptor<String>()
         verify(coreService, atLeastOnce()).decode(decoded.capture())
-        assertTrue(decoded.allValues.none { it.startsWith("bitcoin:?") }, decoded.allValues.toString())
+        assertTrue(decoded.allValues.contains("bitcoin:?lightning=$bolt11"), decoded.allValues.toString())
     }
 
     @Test
@@ -9450,6 +9450,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
         }
         verify(toastManager, times(scans.size)).enqueue(check { assertEquals("On-chain only", it.title) })
+    }
+
+    @Test
+    fun `hardware send refuses an lnurl without an address before decoding it`() = test {
+        whenever(context.getString(R.string.hardware__send_onchain_only_title)).thenReturn("On-chain only")
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager, coreService)
+        val inputs = listOf(
+            "bitcoin:?lightning=lnurl1dp68gurn8ghj7",
+            "BITCOIN:?AMOUNT=0.00002&LIGHTNING=LNURL1DP68GURN8GHJ7",
+        )
+
+        inputs.forEach { input ->
+            sut.onScanResult(input)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.AddressChange(input))
+            advanceUntilIdle()
+
+            assertFalse(sut.sendUiState.value.isAddressInputValid)
+            assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        }
+
+        verify(coreService, never()).decode(any())
+        verify(toastManager, times(inputs.size * 2)).enqueue(check { assertEquals("On-chain only", it.title) })
     }
 
     @Test

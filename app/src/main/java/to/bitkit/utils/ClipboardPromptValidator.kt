@@ -16,7 +16,7 @@ object ClipboardPromptValidator {
         // The text the decoder reads, after every wrapper it strips in any case. Fetching remote metadata must wait
         // for the user's OK tap.
         val payload = decoderInput(input)
-        if (resolvesAddresslessLnurl(payload)) return true
+        if (resolvesAddresslessLnurl(payload)) return hasAcceptedFields(payload, decode)
         if (!payload.startsWith("bitcoin:", ignoreCase = true) &&
             (lnurlPattern.containsMatchIn(payload) || lightningAddressPattern.matches(payload))
         ) {
@@ -42,5 +42,24 @@ object ClipboardPromptValidator {
         return lightning?.startsWith("lnurl", ignoreCase = true) == true
     }
 
+    /**
+     * Whether bitkit-core accepts the other fields of [uri], a `bitcoin:` URI without an address that has an LNURL.
+     * [decode] gets it with [PLACEHOLDER_ADDRESS], which bitkit-core reads locally with the same field checks. It
+     * skips the `amount` there, so that is checked here.
+     */
+    private suspend fun hasAcceptedFields(uri: String, decode: suspend (String) -> Unit): Boolean {
+        val query = uri.substringAfter('?')
+        val amount = query.split('&').firstOrNull { it.substringBefore('=').equals("amount", ignoreCase = true) }
+            ?.substringAfter('=', missingDelimiterValue = "").orEmpty()
+        if (amount.isNotEmpty() && !POSITIVE_AMOUNT.matches(amount)) return false
+        return runSuspendCatching { decode("bitcoin:$PLACEHOLDER_ADDRESS?$query") }.isSuccess
+    }
+
     private val SEGWIT_KEYS = setOf("bc", "tb", "bcrt")
+
+    /** The example address of BIP 173. Nothing is paid to it: the decoded result is dropped. */
+    private const val PLACEHOLDER_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+
+    /** A decimal BTC amount above zero, in whole millisatoshis. Possessive, so a long run of zeros stays cheap. */
+    private val POSITIVE_AMOUNT = Regex("(?=.*[1-9])0*+[0-9]{0,8}+(\\.[0-9]{0,11}+0*+)?")
 }
