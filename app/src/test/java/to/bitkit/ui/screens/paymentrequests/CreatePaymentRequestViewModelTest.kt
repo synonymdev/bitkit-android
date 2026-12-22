@@ -171,6 +171,35 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `line breaks and other control characters in a note become spaces`() = test {
+        val sut = createSut()
+
+        sut.setNote("Dinner\r\nfor\ntwo\tat\u2028eight\u0007!")
+
+        assertEquals("Dinner for two at eight !", sut.uiState.value.note)
+    }
+
+    @Test
+    fun `a note cut at its longest length never splits an emoji`() = test {
+        val sut = createSut()
+        val max = PaymentRequestEndpoints.MAX_NOTE_LENGTH
+        // A single character pair, a skin tone, a joined family, a flag and a keycap.
+        val emojis = listOf("💜", "👍🏽", "👨‍👩‍👧", "🇨🇭", "1️⃣")
+
+        for (emoji in emojis) {
+            val start = "a".repeat(max - emoji.length)
+            sut.setNote(start + emoji + "tail")
+            assertEquals(start + emoji, sut.uiState.value.note, emoji)
+
+            for (cut in 1 until emoji.length) {
+                val text = "a".repeat(max - cut)
+                sut.setNote(text + emoji)
+                assertEquals(text, sut.uiState.value.note, "$emoji cut after $cut")
+            }
+        }
+    }
+
+    @Test
     fun `a contact that can't receive requests is named as the reason, and the request can be sent again`() = test {
         whenever(context.getString(R.string.wallet__payment_request_recipient_unavailable)).thenReturn("saved contact")
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))

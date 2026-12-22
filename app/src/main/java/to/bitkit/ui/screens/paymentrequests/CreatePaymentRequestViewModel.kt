@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.env.Defaults
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.sanitizeNote
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountError
@@ -112,7 +113,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     fun prefill(sats: ULong, note: String) = _uiState.update {
         CreatePaymentRequestUiState(
             amount = PaykitAmount(PaykitAsset.BTC, sats),
-            note = note.take(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
+            note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH),
             receivingMethods = it.receivingMethods,
             hasPrefilledAmount = true,
         )
@@ -136,7 +137,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     }
 
     fun setNote(note: String) = _uiState.update {
-        if (it.isSending) it else it.copy(note = note.take(PaymentRequestEndpoints.MAX_NOTE_LENGTH))
+        if (it.isSending) it else it.copy(note = note.sanitizeNote(PaymentRequestEndpoints.MAX_NOTE_LENGTH))
     }
 
     fun setExpiration(expiration: PaymentRequestExpiration) = _uiState.update {

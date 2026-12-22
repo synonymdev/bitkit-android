@@ -10,5 +10,7 @@
     <action>Tap Send Request (testTag "PaymentRequestSend") and verify the Sent screen (testTag "PaymentRequestSent") is shown</action>
     <action>On the payer, verify the Payment Request sheet appears with 1,000 sats and For (testTag "PaymentRequestFor") shows the cut note</action>
     <action>Close the sheet without paying</action>
+    <action>Copy a note of two lines, "Dinner" and "for two", to the requester's clipboard</action>
+    <action>On the requester, start another request to the payer contact, paste the note into the note field (testTag "PaymentRequestNote") and verify it reads "Dinner for two" on one line</action>
   </actions>
 </journey>
