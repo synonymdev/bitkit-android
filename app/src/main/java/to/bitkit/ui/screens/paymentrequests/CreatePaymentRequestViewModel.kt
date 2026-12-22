@@ -173,7 +173,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
                             if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
                         }
                     },
-                    address = { walletRepo.getOnchainAddress().ifEmpty { walletRepo.newAddress().getOrThrow() } },
+                    address = { walletRepo.newRequestAddress().getOrThrow() },
                 )
                 if (endpoints.isEmpty()) {
                     ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(R.string.common__error))

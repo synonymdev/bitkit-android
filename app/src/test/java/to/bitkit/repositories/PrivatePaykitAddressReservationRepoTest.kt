@@ -755,74 +755,46 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `endpointAddresses lists reserved and quarantined addresses, deriving each uncached index once`() = test {
-        reservationData.value = PrivatePaykitReservationData(
-            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1, 2, 3)),
-            contactAssignmentHistory = mapOf(
-                CONTACT_KEY to listOf(
-                    PrivatePaykitStoredAssignmentData(
-                        addressType = "nativeSegwit",
-                        receiveIndex = 3,
-                        address = "bcrt1qrotated",
-                    ),
-                ),
-            ),
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "nativeSegwit",
-                    receiveIndex = 1,
-                    address = "BCRT1QCACHED",
-                ),
-            ),
-            quarantinedPublicAddresses = setOf("BCRT1QQUARANTINED"),
-            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 505),
+    fun `each payment request gets an address of its own that Receive never shows, also after a restore`() = test {
+        cacheData.value = AppCacheData(onchainAddress = "bcrt1qreceive")
+        var revealed = -1
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenAnswer {
+            revealed++
+            val address = if (revealed == 0) "bcrt1qreceive" else "bcrt1q$revealed"
+            Result.success(AddressDerivationInfo(address, revealed))
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenAnswer {
+            revealed = maxOf(revealed, it.getArgument(0))
+            Result.success(Unit)
+        }
+
+        val first = sut.newRequestAddress().getOrThrow()
+        val second = sut.newRequestAddress().getOrThrow()
+
+        assertEquals(listOf("bcrt1q1", "bcrt1q2"), listOf(first, second))
+        assertEquals("bcrt1q3", sut.nextReusableReceiveAddress().getOrThrow())
+
+        val backup = sut.backupSnapshot().getOrThrow()
+        assertEquals(mapOf("nativeSegwit" to 2), backup)
+        reservationData.value = PrivatePaykitReservationData()
+        cacheData.value = AppCacheData()
+        revealed = -1
+        sut = PrivatePaykitAddressReservationRepo(
+            testDispatcher, reservationStore, settingsStore, coreService, lightningRepo, cacheStore, keychain,
         )
-        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 2))
-            .thenReturn(Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 2)))
+        sut.restoreBackup(backup).getOrThrow()
 
-        val addresses = sut.endpointAddresses()
-
-        assertEquals(setOf("bcrt1qcached", "bcrt1qrotated", PRIVATE_ADDRESS, "bcrt1qquarantined"), addresses)
-        verify(lightningRepo).addressInfoForType(any(), any())
+        assertEquals("bcrt1q3", sut.newRequestAddress().getOrThrow())
+        assertEquals("bcrt1q4", sut.nextReusableReceiveAddress().getOrThrow())
     }
 
     @Test
-    fun `endpointAddresses lists an unmonitored address type only by its known addresses`() = test {
-        reservationData.value = PrivatePaykitReservationData(
-            reservedReceiveIndexesByAddressType = mapOf("taproot" to setOf(1, 2)),
-            contactAssignments = mapOf(
-                CONTACT_KEY to PrivatePaykitStoredAssignmentData(
-                    addressType = "taproot",
-                    receiveIndex = 1,
-                    address = "bcrt1pknown",
-                ),
-            ),
-        )
+    fun `a payment request gets no address while its reservation can't be saved`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
+            .thenReturn(Result.success(AddressDerivationInfo("bcrt1qrequest", 1)))
+        whenever(reservationStore.update(any())).thenAnswer { error("disk unavailable") }
 
-        assertEquals(setOf("bcrt1pknown"), sut.endpointAddresses())
-        verify(lightningRepo, never()).addressInfoForType(any(), any())
-    }
-
-    @Test
-    fun `endpointAddresses quarantines a pending legacy public address first`() = test {
-        settingsData.value = SettingsData(legacyPublicAddressQuarantinePending = true)
-        cacheData.value = AppCacheData(onchainAddress = PRIVATE_ADDRESS)
-
-        assertEquals(setOf(PRIVATE_ADDRESS), sut.endpointAddresses())
-    }
-
-    @Test
-    fun `endpointAddresses fails while a public address restore is pending or an index can't be derived`() = test {
-        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name, "{")
-        assertFailsWith<Exception> { sut.endpointAddresses() }
-
-        keychain.delete(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name)
-        reservationData.value = PrivatePaykitReservationData(
-            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
-        )
-        whenever(lightningRepo.addressInfoForType(any(), any()))
-            .thenReturn(Result.failure(IllegalStateException("unavailable")))
-        assertFailsWith<IllegalStateException> { sut.endpointAddresses() }
+        assertTrue(sut.newRequestAddress().isFailure)
     }
 
     @Test

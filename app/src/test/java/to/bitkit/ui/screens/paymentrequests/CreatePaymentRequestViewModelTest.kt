@@ -18,6 +18,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
@@ -98,8 +99,31 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val endpoints = argumentCaptor<List<ListEndpoint>>()
         verify(requests).sendRequest(eq(PAYER), eq(25_000uL), eq("Dinner"), anyOrNull(), endpoints.capture())
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
-        verify(walletRepo, never()).newAddress()
+        verify(walletRepo, never()).newRequestAddress()
         assertEquals(sent, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `each request asks for savings at an address of its own, never the one Receive shows`() = test {
+        whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qreceive")
+        whenever(walletRepo.newRequestAddress())
+            .thenReturn(Result.success("bcrt1qfirst"), Result.success("bcrt1qsecond"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
+            PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
+        )
+
+        repeat(2) {
+            val sut = createSut()
+            sut.start(PAYER)
+            sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+            sut.toggleRail(PaymentRequestRail.Spending)
+            sut.send()
+            advanceUntilIdle()
+        }
+
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture())
+        assertEquals(listOf("bcrt1qfirst", "bcrt1qsecond"), endpoints.allValues.map { it.single().payload })
     }
 
     @Test
