@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AccountEvent
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
@@ -243,6 +244,13 @@ class PaykitWalletService @Inject constructor(
                 is HomeserverException.Unavailable -> "homeserver unavailable"
             }
 
+            is LegacyPaykitBackupException -> when (error) {
+                is LegacyPaykitBackupException.InvalidBackup -> "legacy_backup invalid"
+                is LegacyPaykitBackupException.UnsupportedVersion -> "legacy_backup unsupported_version"
+                is LegacyPaykitBackupException.IdentityMismatch -> "legacy_backup identity_mismatch"
+                is LegacyPaykitBackupException.StateUnavailable -> "legacy_backup unavailable"
+            }
+
             else -> "unexpected"
         }
 
@@ -469,13 +477,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** The identities this one keeps as contacts on its Dispatch allow list. */
-    suspend fun contacts(): List<String> = withContext(ioDispatcher) {
-        whileOpen {
-            val list = openWallet().allowList()
-            list.peers
-                .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
-                .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
-        }
+    suspend fun contacts(): List<String> = peers().contacts.toList()
+
+    /** The contacts, and everyone blocked, on the Dispatch allow list. */
+    suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
+        whileOpen { openWallet().allowList().toPeers() }
+    }
+
+    private fun AllowList.toPeers(): PaykitPeers {
+        val blocked = deny.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet()
+        val kept = peers.filter { it.kept }.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }.toSet()
+        return PaykitPeers(contacts = kept - blocked, blocked = blocked)
     }
 
     /**
@@ -504,6 +516,17 @@ class PaykitWalletService @Inject constructor(
                 requireStillOpen(wallet)
                 wallet.keepPeer(peer)
                 PubkyPublicKeyFormat.fromBytes(peer)
+            }
+        }
+    }
+
+    /** Blocks the [PaykitPeers.missingBlocks] of [publicKeys]. */
+    suspend fun importBlocks(publicKeys: List<String>, takenOver: Set<String>) = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            wallet.allowList().toPeers().missingBlocks(publicKeys, takenOver).map(::peer).forEach { peer ->
+                requireStillOpen(wallet)
+                wallet.block(peer)
             }
         }
     }
@@ -831,6 +854,13 @@ class PaykitWalletService @Inject constructor(
             FeedWake.READ_LATER, FeedWake.OTHER -> true
         }
     }
+}
+
+/** The identities on the allow list as `pubky` and z32: the [contacts], none of them blocked, and the [blocked]. */
+class PaykitPeers(val contacts: Set<String>, val blocked: Set<String>) {
+    /** Those of [publicKeys] an import has to block. A contact not [takenOver] by it stays: the user added that one. */
+    fun missingBlocks(publicKeys: List<String>, takenOver: Set<String>): Set<String> =
+        publicKeys.toSet() - blocked - (contacts - takenOver)
 }
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
