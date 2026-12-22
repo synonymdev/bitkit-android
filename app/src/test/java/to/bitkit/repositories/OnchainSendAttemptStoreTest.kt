@@ -38,6 +38,7 @@ import java.io.FileOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -510,10 +511,8 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
 
     @Test
     fun `an accepted request send leaves a proof 3 2 reads as paid and a released one leaves none`() = test {
-        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
-        val state = requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
-        val wire = requireNotNull(state.activeOnchainAttempt).copy(status = "accepted")
-        val accepted = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        val state = requestPaymentState()
+        val accepted = acceptedRequestSend(state)
         val txid = JsonPrimitive(accepted.txid)
         val started = state.pendingProofs.single().jsonObject + ("paymentIdentifier" to JsonNull)
         val another = JsonObject(started + ("identity" to JsonPrimitive("another payer")))
@@ -525,19 +524,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         // After an update the send can finish before the first upload captures what 3.2 kept.
         for ((isCaptured, send) in listOf(true to accepted, false to accepted, true to released, false to released)) {
             val saved = mutableMapOf<String, String>()
-            val keychain = mock<Keychain>()
-            whenever(keychain.loadString(any())).thenAnswer { saved[it.getArgument(0)] }
-            whenever(keychain.loadString(any(), any())).thenAnswer { saved[it.getArgument(0)] }
-            whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
-                saved[it.getArgument(0)] = it.getArgument(1)
-            }
-            whenever { keychain.upsertString(any(), any(), any()) }.doSuspendableAnswer {
-                saved[it.getArgument(0)] = it.getArgument(1)
-            }
-            whenever { keychain.delete(any(), any()) }.doSuspendableAnswer {
-                saved.remove(it.getArgument<String>(0))
-                Unit
-            }
+            val keychain = keychainWith(saved)
             val legacyStore = PaykitLegacyBackupStore(keychain, json)
             if (isCaptured) {
                 legacyStore.save(PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup(pendingProofs = proofs)))
@@ -567,6 +554,58 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
                 assertEquals(emptyList(), uploaded)
             }
         }
+    }
+
+    @Test
+    fun `kept proofs that cannot be decoded never hold up an accepted send but a failed read does`() = test {
+        val accepted = acceptedRequestSend(requestPaymentState())
+        for (recordKey in listOf(Keychain.Key.PAYKIT_LEGACY_BACKUP.name, pendingProofsKey)) {
+            val saved = mutableMapOf(recordKey to "unreadable")
+            val keychain = keychainWith(saved)
+            var isLocked = true
+            whenever(keychain.loadString(recordKey)).thenAnswer {
+                check(!isLocked) { "locked" }
+                saved[recordKey]
+            }
+            val legacyStore = PaykitLegacyBackupStore(keychain, json)
+            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), Clock.System, legacyStore)
+            store.restoreActive(accepted)
+
+            assertFailsWith<IllegalStateException> { store.markLocalFollowupComplete(accepted.attemptId, 0) }
+            assertNotNull(store.backupSnapshot(0), recordKey)
+
+            isLocked = false
+            store.markLocalFollowupComplete(accepted.attemptId, 0)
+            assertNull(store.backupSnapshot(0), recordKey)
+            assertEquals("unreadable", saved[recordKey])
+        }
+    }
+
+    private fun requestPaymentState(): PaykitPaymentStateBackup {
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
+        return requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
+    }
+
+    private fun acceptedRequestSend(state: PaykitPaymentStateBackup): OnchainSendAttempt {
+        val wire = requireNotNull(state.activeOnchainAttempt).copy(status = "accepted")
+        return wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+    }
+
+    private fun keychainWith(saved: MutableMap<String, String>): Keychain {
+        val keychain = mock<Keychain>()
+        whenever(keychain.loadString(any())).thenAnswer { saved[it.getArgument(0)] }
+        whenever(keychain.loadString(any(), any())).thenAnswer { saved[it.getArgument(0)] }
+        whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
+            saved[it.getArgument(0)] = it.getArgument(1)
+        }
+        whenever { keychain.upsertString(any(), any(), any()) }.doSuspendableAnswer {
+            saved[it.getArgument(0)] = it.getArgument(1)
+        }
+        whenever { keychain.delete(any(), any()) }.doSuspendableAnswer {
+            saved.remove(it.getArgument<String>(0))
+            Unit
+        }
+        return keychain
     }
 
     @Test

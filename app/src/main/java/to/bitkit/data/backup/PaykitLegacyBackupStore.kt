@@ -11,6 +11,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -41,17 +42,26 @@ class PaykitLegacyBackupStore @Inject constructor(
     suspend fun settleProof(accepted: OnchainSendAttempt) = exclusively {
         fun settled(proofs: List<JsonElement>) =
             ActiveOnchainAttemptBackup.legacyProofsSettledBy(accepted, proofs, json)
-        val captured = load()
-        if (captured != null) {
-            val state = captured.paymentState ?: return@exclusively
+        val stored = keychain.loadString(Keychain.Key.PAYKIT_LEGACY_BACKUP.name)
+        if (stored != null) {
+            val captured = decodeOrNull { json.decodeFromString<PaykitLegacyBackup>(stored) }
+            val state = captured?.paymentState ?: return@exclusively
             save(captured.copy(paymentState = state.copy(pendingProofs = settled(state.pendingProofs))))
             return@exclusively
         }
         val key = Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS.name
-        // A record that can't be read isn't captured either, so it never holds up the payment.
         val records = keychain.loadString(key)
-            ?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: return@exclusively
+            ?.let { decodeOrNull { json.parseToJsonElement(it).jsonObject } } ?: return@exclusively
         val proofs = records["proofs"] as? JsonArray ?: return@exclusively
         keychain.upsertString(key, JsonObject(records + ("proofs" to JsonArray(settled(proofs)))).toString())
+    }
+
+    // What can't be decoded can't be backed up either, so it never holds up the payment. The error would quote the value.
+    private fun <T> decodeOrNull(decode: () -> T): T? = runCatching { decode() }
+        .onFailure { Logger.warn("Failed to decode the kept Paykit v0.1 proofs", context = TAG) }
+        .getOrNull()
+
+    private companion object {
+        const val TAG = "PaykitLegacyBackupStore"
     }
 }
