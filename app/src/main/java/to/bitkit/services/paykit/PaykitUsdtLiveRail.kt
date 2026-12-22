@@ -55,7 +55,9 @@ class PaykitUsdtLiveRail @Inject constructor(
         usdtRepo.sendQuoted(quoteId).getOrElse { error ->
             // Core stores a transfer before it submits it, so none stored means nothing went out.
             val stored = runSuspendCatching { transfer(quoteId) }.getOrElse { throw error }
-            if (stored == null) throw PaykitRailNotSent(PaykitWalletService.describe(error))
+            if (stored == null) {
+                throw PaykitRailNotSent(PaykitWalletService.describe(error), PaykitPaymentFailure.of(error))
+            }
             throw error
         }
     }

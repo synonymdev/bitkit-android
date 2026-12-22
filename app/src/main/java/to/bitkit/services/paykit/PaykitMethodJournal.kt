@@ -20,6 +20,8 @@ data class PaykitMethodAttempt(
     val rail: Rail,
     val createdAtMs: Long,
     val state: State = State.SUBMITTING,
+    /** Why it ended unpaid, as the user is told; null when there is no more to say than that. */
+    val failure: PaykitPaymentFailure? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,

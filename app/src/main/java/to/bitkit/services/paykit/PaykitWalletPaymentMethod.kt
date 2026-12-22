@@ -115,7 +115,13 @@ interface PaykitPaymentRails {
 
 data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
 
-data class PaykitRailPayment(val status: Status, val preimage: String?, val timestampMs: Long?) {
+data class PaykitRailPayment(
+    val status: Status,
+    val preimage: String?,
+    val timestampMs: Long?,
+    /** Why it failed, when the rail said so. */
+    val failure: PaykitPaymentFailure? = null,
+) {
     enum class Status { PENDING, SUCCEEDED, FAILED }
 }
 
@@ -131,8 +137,8 @@ sealed interface PaykitRailOnchainStatus {
     data object NeverSent : PaykitRailOnchainStatus
 }
 
-/** Nothing went out, and nothing will for this call. */
-class PaykitRailNotSent(val reason: String) : AppError(reason)
+/** Nothing went out, and nothing will for this call. [reason] is for the log, [failure] what the user is told. */
+class PaykitRailNotSent(val reason: String, val failure: PaykitPaymentFailure? = null) : AppError(reason)
 
 /** What the user picked for a payment from savings beside its fee. */
 data class PaykitSavingsChoice(
@@ -481,7 +487,7 @@ class PaykitWalletPaymentMethod(
     private suspend fun payLightning(attempt: PaykitMethodAttempt, msats: ULong): MethodOutcome {
         val bolt11 = if (attempt.endpoint == PaykitBitcoin.LIGHTNING_LNURL) {
             runSuspendCatching { rails.invoice(attempt.payload, msats) }.getOrElse {
-                return markFailed(attempt, "invoice unavailable")
+                return markFailed(attempt, "invoice unavailable", PaykitPaymentFailure.of(it))
             }
         } else {
             attempt.payload
@@ -490,7 +496,7 @@ class PaykitWalletPaymentMethod(
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(bolt11 = bolt11, paymentHash = paymentHash) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         runSuspendCatching { rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) }.onFailure {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
+            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
             throw MethodException.Unknown("lightning send unanswered")
         }
         val deadline = TimeSource.Monotonic.markNow() + lightningWait
@@ -532,7 +538,7 @@ class PaykitWalletPaymentMethod(
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
+            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
             // Only a positive not-sent ends it unsent; a send that may be in flight is pending, found by the lookup.
             Logger.warn("On-chain send unanswered for a Paykit attempt", context = TAG)
             return MethodOutcome.Pending
@@ -572,16 +578,20 @@ class PaykitWalletPaymentMethod(
         val quoteId = attempt.usdtQuoteId
         val quote = runSuspendCatching {
             if (quoteId == null) usdt.quote(address, units) else usdt.quoted(quoteId)
-        }.getOrNull() ?: return markFailed(attempt, "quote unavailable")
-        if (quote.maximumFee > feeCap) return markFailed(attempt, "fee above the approved cap")
-        val nowSeconds = clock.nowMs() / MS_PER_SECOND
-        val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address &&
-            quote.expiresAtSeconds > nowSeconds
+        }.getOrElse { return markFailed(attempt, "quote unavailable", PaykitPaymentFailure.of(it)) }
+        // The app keeps the quote the user reviewed only until it expires.
+        if (quote == null || quote.expiresAtSeconds <= clock.nowMs() / MS_PER_SECOND) {
+            return markFailed(attempt, "quote expired", PaykitPaymentFailure.USDT_QUOTE_EXPIRED)
+        }
+        if (quote.maximumFee > feeCap) {
+            return markFailed(attempt, "fee above the approved cap", PaykitPaymentFailure.FEE_CHANGED)
+        }
+        val matches = quote.units == units && quote.isArbitrum && quote.recipient.lowercase() == address
         if (!matches) return markFailed(attempt, "quote does not match")
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
         runSuspendCatching { usdt.send(quote.id) }.onFailure {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
+            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
             throw MethodException.Unknown("usdt send unanswered")
         }
         return MethodOutcome.Pending
@@ -624,7 +634,7 @@ class PaykitWalletPaymentMethod(
         return when (payment.status) {
             PaykitRailPayment.Status.PENDING -> MethodOutcome.Pending
             // A failed attempt can be retried by the rail under the same hash, so only the rail's last word counts.
-            PaykitRailPayment.Status.FAILED -> endUnpaid(lookup, "lightning payment failed")
+            PaykitRailPayment.Status.FAILED -> endUnpaid(lookup, "lightning payment failed", payment.failure)
             PaykitRailPayment.Status.SUCCEEDED -> {
                 val preimage = payment.preimage ?: return MethodOutcome.Pending
                 saveAfterSend(attempt.attemptId) {
@@ -679,13 +689,13 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    private fun endUnpaid(lookup: Lookup, reason: String): MethodOutcome {
+    private fun endUnpaid(lookup: Lookup, reason: String, failure: PaykitPaymentFailure? = null): MethodOutcome {
         if (isPayMoving(lookup)) return MethodOutcome.Pending
         // Ended only once the journal holds it, so an unsaved end never reads as failed, and only from submitting in
         // the same update, so an attempt that ended meanwhile keeps how it ended.
         val saved = saveAfterSend(lookup.attempt.attemptId) {
             if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@saveAfterSend it
-            it.copy(state = PaykitMethodAttempt.State.FAILED)
+            it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure)
         } ?: return MethodOutcome.Pending
         return when (saved.state) {
             PaykitMethodAttempt.State.PAID -> paidOutcome(saved)
@@ -764,8 +774,12 @@ class PaykitWalletPaymentMethod(
 
     // endregion
 
-    private fun markFailed(attempt: PaykitMethodAttempt, reason: String): MethodOutcome {
-        save(attempt.attemptId) { it.copy(state = PaykitMethodAttempt.State.FAILED) }
+    private fun markFailed(
+        attempt: PaykitMethodAttempt,
+        reason: String,
+        failure: PaykitPaymentFailure? = null,
+    ): MethodOutcome {
+        save(attempt.attemptId) { it.copy(state = PaykitMethodAttempt.State.FAILED, failure = failure) }
         Logger.info("Failed Paykit method attempt before sending: '$reason'", context = TAG)
         return MethodOutcome.Failed
     }

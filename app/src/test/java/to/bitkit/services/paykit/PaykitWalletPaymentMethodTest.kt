@@ -335,6 +335,27 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a failed attempt keeps why it failed`() = runTest {
+        rails.payError = PaykitRailNotSent("refused", PaykitPaymentFailure.INVOICE_EXPIRED)
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "refused"))
+        rails.payError = null
+        rails.hash = "11".repeat(32)
+        rails.lightning = PaykitRailPayment(
+            status = PaykitRailPayment.Status.FAILED,
+            preimage = null,
+            timestampMs = null,
+            failure = PaykitPaymentFailure.ROUTE_NOT_FOUND,
+        )
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "failed"))
+        rails.plan = usdtPlan(feeCap = 100uL).copy(usdtQuoteId = "expired")
+        method(FakeUsdt()).pay(usdtPayment("usdt"))
+
+        assertEquals(PaykitPaymentFailure.INVOICE_EXPIRED, journal().attempt("refused")?.failure)
+        assertEquals(PaykitPaymentFailure.ROUTE_NOT_FOUND, journal().attempt("failed")?.failure)
+        assertEquals(PaykitPaymentFailure.USDT_QUOTE_EXPIRED, journal().attempt("usdt")?.failure)
+    }
+
+    @Test
     fun `an unanswered lightning send is unknown and stays open until it settles`() = runTest {
         rails.payError = IllegalStateException("timeout")
 

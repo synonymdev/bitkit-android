@@ -7,6 +7,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -14,9 +17,11 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.SpendableUtxo
@@ -194,6 +199,22 @@ class PaykitLivePaymentRailsTest {
 
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         assertEquals(PaykitRailPayment.Status.FAILED, sut.lightningPayment(HASH)?.status)
+    }
+
+    @Test
+    fun `a failed lightning payment carries the reason the node gave`() = runTest {
+        val repo = mock<LightningRepo>()
+        val events = MutableSharedFlow<Event>()
+        whenever(repo.payInvoice(any(), anyOrNull())).thenReturn(Result.success(HASH))
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(PaymentStatus.FAILED)))
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = rails(repo, events = events)
+
+        sut.submit(HASH, "bolt11", sats = null, reason = "refused")
+        assertNull(sut.lightningPayment(HASH)?.failure)
+        events.emit(Event.PaymentFailed(HASH, HASH, PaymentFailureReason.RETRIES_EXHAUSTED))
+
+        assertEquals(PaykitPaymentFailure.RETRIES_EXHAUSTED, sut.lightningPayment(HASH)?.failure)
     }
 
     @Test
@@ -605,8 +626,10 @@ class PaykitLivePaymentRailsTest {
         onchain: OnchainService = mock(),
         chain: SparkPayoutChain = mock(),
         activity: ActivityRepo = mock(),
-    ) =
-        PaykitLivePaymentRails(
+        events: Flow<Event> = emptyFlow(),
+    ): PaykitLivePaymentRails {
+        whenever(repo.nodeEvents).thenReturn(events)
+        return PaykitLivePaymentRails(
             lightningRepo = { repo },
             lightningService = { service },
             sparkRepo = { spark },
@@ -623,6 +646,7 @@ class PaykitLivePaymentRailsTest {
             activityRepo = { activity },
             bgDispatcher = Dispatchers.Unconfined,
         )
+    }
 
     private suspend fun broadcaster(result: Result<String>) = mock<TrezorRepo>().also { stubBroadcast(it, result) }
 

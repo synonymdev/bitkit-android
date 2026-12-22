@@ -159,7 +159,7 @@ class PaykitSpendingOnchain(
         val sent = sparkRepo.withdraw(address, sats, contact = null, maxDebitSats = maxDebitSats).getOrElse {
             if (isWithdrawalUnsent(it)) {
                 noteNotSent(attemptId)
-                throw PaykitRailNotSent("spark withdrawal refused")
+                throw PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
             }
             when (val outcome = sparkRepo.withdrawalOutcome(address, sats, earlierTxids)) {
                 is SparkWithdrawalOutcome.Sent -> outcome.txid
@@ -218,7 +218,7 @@ class PaykitSpendingOnchain(
             if (it !is PaykitRailNotSent) return@onFailure
             swaps.dropFailedSwap(payment.swapId)
             noteNotSent(attemptId)
-            throw PaykitRailNotSent("swap hold invoice refused")
+            throw PaykitRailNotSent("swap hold invoice refused", it.failure)
         }
         // The claim can take minutes, so the payment answers in doubt and a later look-up reads the claim's txid.
         swaps.claimInBackground(payment.swapId) { txid ->

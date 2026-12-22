@@ -6,12 +6,15 @@ import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.Amount
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -48,6 +51,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
@@ -133,6 +137,15 @@ class PaykitLivePaymentRails @Inject constructor(
     }
 
     private val scope = appScope(bgDispatcher, TAG)
+
+    // Why the node gave up on a payment, by payment hash: only its event says so, its payment list doesn't.
+    private val nodeFailures = ConcurrentHashMap<String, PaykitPaymentFailure>()
+    private val failureWatch = scope.launch(start = CoroutineStart.LAZY) {
+        lightningRepo.get().nodeEvents.filterIsInstance<Event.PaymentFailed>().collect {
+            val hash = it.paymentHash?.lowercase() ?: return@collect
+            nodeFailures[hash] = PaykitPaymentFailure.of(it.reason) ?: return@collect
+        }
+    }
 
     private val spending by lazy {
         PaykitSpendingOnchain(
@@ -226,6 +239,7 @@ class PaykitLivePaymentRails @Inject constructor(
         maxRoutingFeeMsat: ULong? = null,
     ) {
         val repo = lightningRepo.get()
+        failureWatch.start()
         val result = if (maxRoutingFeeMsat == null) {
             repo.payInvoice(bolt11, sats)
         } else {
@@ -236,7 +250,7 @@ class PaykitLivePaymentRails @Inject constructor(
             val known = runSuspendCatching { lightningPayment(paymentHash) }.getOrElse { throw error }
             if (isUnsent(known, isFreshInvoice) && lightningRepo.get().canListSparkPayments()) {
                 Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-                throw PaykitRailNotSent(reason)
+                throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
             }
             throw error
         }
@@ -268,6 +282,7 @@ class PaykitLivePaymentRails @Inject constructor(
                     },
                     preimage = (it.kind as PaymentKind.Bolt11).preimage,
                     timestampMs = it.latestUpdateTimestamp.toLong() * MS_PER_SECOND,
+                    failure = nodeFailures[paymentHash.lowercase()]?.takeIf { _ -> it.status == PaymentStatus.FAILED },
                 )
             }
         }
@@ -329,7 +344,7 @@ class PaykitLivePaymentRails @Inject constructor(
             if (it is OnchainSendBlockedError || broadcast == null) {
                 spending.noteNotSent(attemptId)
                 Logger.warn("Refused Paykit on-chain send before broadcast", it, context = TAG)
-                throw PaykitRailNotSent("on-chain send not sent")
+                throw PaykitRailNotSent("on-chain send not sent", PaykitPaymentFailure.of(it))
             }
             throw it
         }

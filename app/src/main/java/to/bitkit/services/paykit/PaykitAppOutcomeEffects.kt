@@ -38,7 +38,7 @@ import kotlin.time.Duration.Companion.seconds
 class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
-    private val notify: suspend (Notice) -> Unit,
+    private val notify: suspend (Notice, PaykitPaymentFailure?) -> Unit,
     private val swapHoldHash: (attemptId: String) -> String? = { null },
 ) : PaykitOutcomeEffects {
     companion object {
@@ -78,7 +78,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
-        notify = { notice ->
+        notify = { notice, failure ->
             val (type, description, testTag) = when (notice) {
                 Notice.PAID -> Triple(
                     Toast.ToastType.SUCCESS,
@@ -101,7 +101,7 @@ class PaykitAppOutcomeEffects internal constructor(
             ToastEventBus.send(
                 type = type,
                 title = context.getString(R.string.wallet__payment_request),
-                description = context.getString(description),
+                description = failure?.message(context) ?: context.getString(description),
                 testTag = testTag,
             )
         },
@@ -114,18 +114,18 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitOutcomeRank.PAID -> {
                 checks.clear(attemptId)
                 link(payment, attempt)
-                notify(Notice.PAID)
+                notify(Notice.PAID, null)
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                notify(Notice.FAILED)
+                notify(Notice.FAILED, attempt?.failure)
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
                 checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
-                notify(Notice.NEEDS_CHECK)
+                notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit

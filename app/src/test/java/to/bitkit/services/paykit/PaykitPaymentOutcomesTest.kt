@@ -213,8 +213,12 @@ class PaykitPaymentOutcomesTest {
                 emptyList()
             },
         )
-        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
-        val effects = PaykitAppOutcomeEffects(checks, linkContact = { _, _ -> }, notify = { notices += it })
+        val notices = mutableListOf<Pair<PaykitAppOutcomeEffects.Notice, PaykitPaymentFailure?>>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, failure -> notices += notice to failure },
+        )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
             endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
@@ -229,10 +233,14 @@ class PaykitPaymentOutcomesTest {
         assertEquals("a1", checks.all().single { it.isFor("ABCD") }.attemptId)
         assertEquals(listOf(checks.all()), checks.checks.take(1).toList())
 
-        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = null, attempt = attempt)
+        val failed = attempt.copy(failure = PaykitPaymentFailure.ROUTE_NOT_FOUND)
+        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = null, attempt = failed)
         assertTrue(checks.all().isEmpty())
         assertEquals(
-            listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK, PaykitAppOutcomeEffects.Notice.FAILED),
+            listOf(
+                PaykitAppOutcomeEffects.Notice.NEEDS_CHECK to null,
+                PaykitAppOutcomeEffects.Notice.FAILED to PaykitPaymentFailure.ROUTE_NOT_FOUND,
+            ),
             notices,
         )
     }
@@ -248,7 +256,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, activity -> linked += activity },
-            notify = {},
+            notify = { _, _ -> },
             swapHoldHash = { if (it == "a1") "holdhash" else null },
         )
         val attempt = PaykitMethodAttempt(

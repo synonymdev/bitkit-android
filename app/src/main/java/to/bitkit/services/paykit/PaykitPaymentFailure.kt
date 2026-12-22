@@ -1,0 +1,71 @@
+package to.bitkit.services.paykit
+
+import android.content.Context
+import androidx.annotation.StringRes
+import com.synonym.bitkitcore.UsdtException
+import kotlinx.serialization.Serializable
+import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.PaymentFailureReason
+import to.bitkit.R
+import to.bitkit.ext.toSendFailureDetails
+import to.bitkit.ext.toUserMessage
+import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.OnchainSendChangedError
+import to.bitkit.services.SparkError
+import to.bitkit.utils.asNodeException
+
+/** Why a payment ended unpaid, as the user is told. Kept with its attempt by name, so a name never changes. */
+@Serializable
+enum class PaykitPaymentFailure(
+    @StringRes private val description: Int? = null,
+    /** The node's own reason, which has its words already. */
+    private val nodeReason: PaymentFailureReason? = null,
+) {
+    INVOICE_EXPIRED(R.string.other__scan__error__expired),
+    RESTORED_INVOICE(R.string.wallet__payment_restored_invoice),
+    BALANCE_TOO_LOW(R.string.wallet__send_amount_exceeded__description),
+    FEE_CHANGED(R.string.wallet__send_fee_changed_not_sent),
+    USDT_BALANCE_TOO_LOW(R.string.usdt__error_balance),
+    USDT_QUOTE_EXPIRED(R.string.usdt__error_expired),
+    USDT_PENDING(R.string.usdt__error_pending),
+    RECIPIENT_REJECTED(nodeReason = PaymentFailureReason.RECIPIENT_REJECTED),
+    ABANDONED(nodeReason = PaymentFailureReason.USER_ABANDONED),
+    RETRIES_EXHAUSTED(nodeReason = PaymentFailureReason.RETRIES_EXHAUSTED),
+    ROUTE_NOT_FOUND(nodeReason = PaymentFailureReason.ROUTE_NOT_FOUND),
+    PAYMENT_EXPIRED(nodeReason = PaymentFailureReason.PAYMENT_EXPIRED),
+    UNKNOWN_REQUIRED_FEATURES(nodeReason = PaymentFailureReason.UNKNOWN_REQUIRED_FEATURES),
+    ;
+
+    companion object {
+        fun of(reason: PaymentFailureReason?): PaykitPaymentFailure? =
+            reason?.let { known -> entries.firstOrNull { it.nodeReason == known } }
+
+        /** What the user is told about a send [error] stopped, null when there is no more to say than that. */
+        fun of(error: Throwable): PaykitPaymentFailure? =
+            generateSequence(error) { it.cause }.firstNotNullOfOrNull(::named)
+
+        private fun named(error: Throwable): PaykitPaymentFailure? = when (error) {
+            is PaykitRailNotSent -> error.failure
+            is SparkError.InvoiceExpired -> INVOICE_EXPIRED
+            is SparkError.RestoredInvoiceUnverified -> RESTORED_INVOICE
+            is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
+            is SparkError.WithdrawalFeeChanged, is OnchainSendChangedError -> FEE_CHANGED
+            is UsdtException.InsufficientBalance -> USDT_BALANCE_TOO_LOW
+            is UsdtException.QuoteExpired -> USDT_QUOTE_EXPIRED
+            is UsdtException.PendingTransfer -> USDT_PENDING
+            else -> BALANCE_TOO_LOW.takeIf { error.asNodeException() is NodeException.InsufficientFunds }
+        }
+
+        /** What the payment error screen shows; without a [failure] only that the payment didn't go through. */
+        fun details(failure: PaykitPaymentFailure?, context: Context, paymentRequest: String?): SendFailureDetails =
+            failure?.nodeReason?.toSendFailureDetails(context, paymentRequest) ?: SendFailureDetails(
+                message = failure?.message(context) ?: context.getString(R.string.wallet__payment_request_failed),
+                failureType = failure?.name ?: "Unknown",
+                resetRoutingCachesOnRetry = false,
+                paymentRequest = paymentRequest,
+            )
+    }
+
+    fun message(context: Context): String =
+        description?.let { context.getString(it) } ?: nodeReason.toUserMessage(context)
+}
