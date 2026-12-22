@@ -33,6 +33,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 /** The wallet's rails as the Paykit payment method uses them. The non-suspend reads answer from local state only. */
@@ -107,7 +108,8 @@ interface PaykitPaymentRails {
 
     /**
      * Whether the wallet's own history, from before a restore too, shows a payment to [address] from savings, spending
-     * or a hardware wallet. Throws when that history can't be read.
+     * or a hardware wallet. Where that history can lack one, any payment to [address] counts. Throws when that can't be
+     * read.
      */
     suspend fun hasPaid(address: String): Boolean
 
@@ -181,6 +183,9 @@ class PaykitReviewedRequest(
     fun close() {
         isClosed = true
     }
+
+    /** The last moment it can be paid at, null when it doesn't expire. */
+    val expiresAt: Instant? get() = expiresAtMs?.let(Instant::fromEpochMilliseconds)
 
     /** Why it can't be paid any more, null while it can. It expires after the last millisecond it can be paid in. */
     val refusal: PaykitPaymentFailure?
@@ -689,8 +694,10 @@ class PaykitWalletPaymentMethod(
         if (!matches) return markFailed(attempt, "quote does not match")
         val saved = saveBeforeSend(attempt.attemptId) { it.copy(usdtTransferId = quote.id) }
         if (saved.state != PaykitMethodAttempt.State.SUBMITTING) return outcome(saved, running.events())
-        runSuspendCatching { usdt.send(quote.id) { ensurePayable(request) } }.onFailure {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
+        // Core prepares the transfer after the last check here, so it gets the end of the request and the quote too.
+        val deadline = listOfNotNull(Instant.fromEpochSeconds(quote.expiresAtSeconds), request?.expiresAt).min()
+        runSuspendCatching { usdt.send(quote.id, deadline) { ensurePayable(request) } }.onFailure {
+            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, request?.refusal ?: it.failure)
             throw MethodException.Unknown("usdt send unanswered")
         }
         return MethodOutcome.Pending

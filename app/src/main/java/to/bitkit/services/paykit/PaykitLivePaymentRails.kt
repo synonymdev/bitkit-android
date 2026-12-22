@@ -492,7 +492,8 @@ class PaykitLivePaymentRails @Inject constructor(
         if (service.status?.latestOnchainWalletSyncTimestamp == null) throw PaykitRailUnavailable()
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
         val script = PaykitBitcoin.script(address)
-        return payments.filter { it.direction == PaymentDirection.OUTBOUND && it.status != PaymentStatus.FAILED }
+        val isListed = payments
+            .filter { it.direction == PaymentDirection.OUTBOUND && it.status != PaymentStatus.FAILED }
             .mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid }
             .distinct()
             .any { txid ->
@@ -500,6 +501,13 @@ class PaykitLivePaymentRails @Inject constructor(
                 service.getTransactionDetails(txid, service.currentWalletIndex)?.outputs.orEmpty()
                     .any { it.scriptpubkey.equals(script, ignoreCase = true) }
             }
+        // A request's address is given out for it alone, so the chain knows of any payment these lists lack.
+        return isListed || sparkRepo.get().mayLackPayments() && isUsed(address)
+    }
+
+    private suspend fun isUsed(address: String): Boolean {
+        val electrumUrl = settingsStore.data.first().electrumServer
+        return coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
     }
 
     override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {

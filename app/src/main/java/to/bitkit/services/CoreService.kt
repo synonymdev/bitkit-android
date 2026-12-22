@@ -2649,6 +2649,17 @@ class OnchainService {
         }
     }
 
+    /** Whether a transaction in a block or the mempool ever involved [address], as [electrumUrl] lists them. */
+    suspend fun isUsed(address: String, electrumUrl: String, network: Network?): Boolean {
+        return ServiceQueue.CORE.background {
+            onchainGetAddressInfo(
+                address = address,
+                electrumUrl = electrumUrl,
+                network = network?.toCoreNetwork(),
+            ).transfers > 0u
+        }
+    }
+
     suspend fun broadcastRawTx(
         serializedTx: String,
         electrumUrl: String,

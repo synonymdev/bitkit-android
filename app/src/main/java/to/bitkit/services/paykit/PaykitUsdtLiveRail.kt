@@ -10,6 +10,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.UsdtRepo
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Instant
 
 /** [PaykitUsdtRail] over the app's USDT wallet. */
 @Singleton
@@ -51,8 +52,8 @@ class PaykitUsdtLiveRail @Inject constructor(
         expiresAtSeconds = expiresAt.toLong(),
     )
 
-    override suspend fun send(quoteId: String, beforeSubmit: () -> Unit) {
-        usdtRepo.sendQuoted(quoteId, beforeSend = beforeSubmit).getOrElse { error ->
+    override suspend fun send(quoteId: String, deadline: Instant, beforeSubmit: () -> Unit) {
+        usdtRepo.sendQuoted(quoteId, deadline, beforeSend = beforeSubmit).getOrElse { error ->
             if (error is PaykitRailNotSent) throw error
             // Core stores a transfer before it submits it, so none stored means nothing went out.
             val stored = runSuspendCatching { transfer(quoteId) }.getOrElse { throw error }

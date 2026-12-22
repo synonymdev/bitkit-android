@@ -353,6 +353,7 @@ class PaykitLivePaymentRailsTest {
         whenever(service.status).thenReturn(status)
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(spark.mayLackPayments()).thenReturn(false)
         whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
         val sut = rails(repo, spark, service, history = history)
         assertFalse(sut.hasPaid(ADDRESS))
@@ -388,6 +389,7 @@ class PaykitLivePaymentRailsTest {
         whenever(service.status).thenReturn(status)
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(null)
+        whenever(spark.mayLackPayments()).thenReturn(false)
         whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
         val sut = rails(repo, spark, service, history = history)
         assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
@@ -401,6 +403,35 @@ class PaykitLivePaymentRailsTest {
         syncedAt = 1uL
         whenever(repo.listPaymentsOrNull()).thenReturn(null)
         assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+    }
+
+    @Test
+    fun `a restored wallet whose spark lists nothing counts an address as paid once anyone paid it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val onchain = mock<OnchainService>()
+        val service = mock<LightningService>()
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        // Spark synced, which it reports also when it couldn't read what the wallet paid before the restore.
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(spark.mayLackPayments()).thenReturn(true)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, onchain = onchain, history = history)
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenThrow(IllegalStateException("offline"))
+        assertFailsWith<IllegalStateException> { sut.hasPaid(ADDRESS) }
+
+        whenever(spark.mayLackPayments()).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
     }
 
     @Test

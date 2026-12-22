@@ -900,7 +900,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val offline = WalletException.RetryLater(mock<WalletFailure>())
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
-        whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.resumePayments()).doSuspendableAnswer {
             lookups += testScheduler.currentTime / 1_000
             if (lookups.size == 2) throw offline
@@ -935,7 +934,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val paid = PaymentOutcome.Paid("first", "message")
         val offline = WalletException.RetryLater(mock<WalletFailure>())
-        var stage = PaymentStage.PAYING
+        var stage = PaymentStage.FINISHED
         val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
         val lookups = mutableListOf<Long>()
         val wallet = mock<NativeWallet>()
@@ -954,12 +953,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runWallet(wallet)
         advanceTimeBy(1.hours)
 
+        stage = PaymentStage.PAYING
         openAttempts.value = setOf("first")
         advanceTimeBy(1.hours)
 
         // As the wallet opened, five seconds after the payment, five after it ended and ten after the failed one.
         assertEquals(listOf(0L, 3_605, 3_610, 3_620), lookups)
         verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
+        service.shutdown()
+    }
+
+    @Test
+    fun `a failed payment paykit couldn't report at the start is looked up with none open`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val pending = PaymentOutcome.Pending("first")
+        val failed = PaymentOutcome.Failed("first", "no route")
+        var stage = PaymentStage.RAIL_FAILED
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val lookups = mutableListOf<Long>()
+        val wallet = mock<NativeWallet>()
+        // The records are listed only by the fourth read, seven seconds in, and no payment resumes before that.
+        stubReads(wallet, ArrayDeque(List(3) { report(recordsUnlisted = "listing") } + report()))
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            lookups += testScheduler.currentTime / 1_000
+            if (lookups.size == 1) listOf(pending) else listOf(failed).also { stage = PaymentStage.FINISHED }
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+
+        assertEquals(listOf(7L, 12), lookups)
+        verifyBlocking(requests) { handleOutcomes(listOf(failed), wallet) }
         service.shutdown()
     }
 
@@ -992,6 +1017,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private suspend fun stubReads(wallet: NativeWallet, read: suspend () -> WalletReceiveReport) {
         whenever(wallet.receive()).doSuspendableAnswer { read() }
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
     }
