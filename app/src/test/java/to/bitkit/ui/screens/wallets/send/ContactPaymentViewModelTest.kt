@@ -242,7 +242,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_271uL },
             anyOrNull(),
-            any(),
         )
     }
 
@@ -389,7 +388,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_071uL },
             anyOrNull(),
-            any(),
         )
     }
 
@@ -451,7 +449,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_071uL },
             anyOrNull(),
-            any(),
         )
     }
 

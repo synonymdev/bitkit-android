@@ -52,6 +52,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.AppError
 import javax.inject.Provider
 import kotlin.test.assertEquals
@@ -80,7 +81,14 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         )
     }
     private val sut by lazy {
-        ActivityService(coreService, cacheStore, lightningService, settingsStore, Provider { resolver })
+        ActivityService(
+            coreService = coreService,
+            cacheStore = cacheStore,
+            lightningService = lightningService,
+            settingsStore = settingsStore,
+            connectionRecovery = { connectionRecoveryFixture(settingsStore) },
+            privatePaykitContactResolver = { resolver },
+        )
     }
     private var rows = listOf<Activity>()
     private var details: TransactionDetails? = null
@@ -549,7 +557,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("wallet-address" to BUYER)
 
-        sut.syncLdkNodePaymentsToActivities(listOf(payment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
 
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
@@ -561,7 +569,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output("wallet-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
 
-        repeat(2) { sut.syncLdkNodePaymentsToActivities(listOf(payment())) }
+        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(payment()) }) }
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == BUYER })
@@ -580,7 +588,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("wallet-address" to BUYER)
 
-        repeat(2) { sut.syncLdkNodePaymentsToActivities(listOf(payment())) }
+        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(payment()) }) }
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Onchain).v1.contact == null })
@@ -597,7 +605,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         )
 
         repeat(2) {
-            sut.syncLdkNodePaymentsToActivities(listOf(incoming))
+            sut.syncLdkNodePaymentsToActivities({ listOf(incoming) })
             rows = listOf(updates.last())
         }
 
@@ -614,7 +622,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             .thenThrow(IllegalStateException("derivation unavailable"))
         sharedAddresses("wallet-address" to BUYER)
 
-        sut.syncLdkNodePaymentsToActivities(listOf(payment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
 
         val stored = (updates.single() as Activity.Onchain).v1
         assertEquals(15_000uL, stored.value)
@@ -633,7 +641,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     fun `payment sync records a lightning payment while the sent requests can't be read`() = coreTest {
         whenever(requests.receivedPaymentContacts()).thenThrow(IllegalStateException("unreadable"))
 
-        sut.syncLdkNodePaymentsToActivities(listOf(invoicePayment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
 
         val stored = (updates.single() as Activity.Lightning).v1
         assertEquals(15_000uL, stored.value)
@@ -644,14 +652,14 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     fun `payment sync names the payer of a request's invoice unless the user detached them`() = coreTest {
         whenever(contacts.contactsForPaymentHash("received")).thenReturn(setOf(BUYER))
 
-        sut.syncLdkNodePaymentsToActivities(listOf(invoicePayment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
         assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
 
         updates.clear()
         cacheData.value = cacheData.value.copy(
             detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "received")),
         )
-        sut.syncLdkNodePaymentsToActivities(listOf(invoicePayment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(invoicePayment()) })
         assertNull((updates.single() as Activity.Lightning).v1.contact)
     }
 
@@ -659,12 +667,12 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     fun `payment sync names nobody for a payment this wallet made or that failed`() = coreTest {
         whenever(contacts.contactsForPaymentHash("received")).thenReturn(setOf(BUYER))
 
-        sut.syncLdkNodePaymentsToActivities(
+        sut.syncLdkNodePaymentsToActivities({
             listOf(
                 invoicePayment().copy(direction = PaymentDirection.OUTBOUND),
                 invoicePayment().copy(status = PaymentStatus.FAILED),
             )
-        )
+        })
 
         assertEquals(2, updates.size)
         assertTrue(updates.all { (it as Activity.Lightning).v1.contact == null })
@@ -691,7 +699,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         sharedAddresses("wallet-address" to BUYER)
 
         assertFalse(sut.backfillPaykitContacts())
-        sut.syncLdkNodePaymentsToActivities(listOf(payment()))
+        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
 
         assertEquals(OTHER_BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
