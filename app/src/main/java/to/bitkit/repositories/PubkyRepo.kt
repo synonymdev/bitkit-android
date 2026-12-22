@@ -2881,8 +2881,9 @@ class PubkyRepo @Inject constructor(
 
     /**
      * The `pk:` identity a wake registration proves besides `ln:`, or null when it proves `ln:` alone: without a
-     * profile, or with a session whose key this device does not hold. Fails while a saved identity cannot be read yet,
-     * so the caller skips the registration rather than dropping `pk:` and the grants tied to it.
+     * profile, or with a session whose key Bitkit does not hold itself, as for a Ring identity. Fails while a saved
+     * identity cannot be read yet, so the caller skips the registration rather than dropping `pk:` and the grants tied
+     * to it.
      */
     suspend fun wakeIdentity(): Result<String?> = runSuspendCatching {
         withContext(ioDispatcher) {
@@ -2891,7 +2892,7 @@ class PubkyRepo @Inject constructor(
                 PubkyIdentityReadiness.Unavailable -> throw PubkyIdentityUnavailableError
                 PubkyIdentityReadiness.Ready -> {
                     val publicKey = _publicKey.value ?: throw PubkyIdentityUnavailableError
-                    publicKey.takeIf { hasWakeKeyFor(it) }?.let(::pubkyWakeIdentity)
+                    publicKey.takeIf { wakeSecretKeyFor(it) != null }?.let(::pubkyWakeIdentity)
                 }
             }
         }
@@ -2907,26 +2908,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Whether this device holds the key of [publicKey], decided without reading a Ring-adopted key from Ring. */
-    private suspend fun hasWakeKeyFor(publicKey: String): Boolean {
-        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
-        if (!localKey.isNullOrEmpty()) {
-            return pubkyService.publicKeyFromSecret(localKey).ensurePubkyPrefix() == publicKey
-        }
-        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-        return source == "${SharedPubkyContract.RING_SOURCE_PREFIX}${publicKey.removePrefix(PUBKY_PREFIX)}"
-    }
-
-    private suspend fun wakeSecretKeyFor(publicKey: String): String? {
-        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
-        if (!localKey.isNullOrEmpty()) {
-            return localKey.takeIf { pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
-        }
-        val bareKey = publicKey.removePrefix(PUBKY_PREFIX)
-        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-        if (source != "${SharedPubkyContract.RING_SOURCE_PREFIX}$bareKey") return null
-        return sharedPubkyClient.ringCredential(bareKey).getOrThrow()
-    }
+    // A wake registration is signed with Bitkit's own key only, never with one Pubky Ring shares.
+    private suspend fun wakeSecretKeyFor(publicKey: String): String? =
+        keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+            ?.takeIf { it.isNotEmpty() && pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
 
     // endregion
 

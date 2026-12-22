@@ -1998,19 +1998,14 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wakeIdentity decides a Ring-adopted identity without Ring, and signing reads its key just in time`() = test {
+    fun `a wake registration never proves a Ring identity, whose key is not bitkit's own`() = test {
         val bareKey = VALID_SELF_KEY.removePrefix("pubky")
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubAdoptedRingSource()
-        whenever(sharedPubkyClient.ringCredential(bareKey)).thenReturn(Result.success("ring_secret"))
-        whenever(pubkyService.signWakeRegistration("ring_secret", "message")).thenReturn("ring_signature")
 
-        assertEquals("pk:$bareKey", sut.wakeIdentity().getOrThrow())
+        assertNull(sut.wakeIdentity().getOrThrow())
+        assertTrue(sut.signWakeRegistration("pk:$bareKey", "message").isFailure)
         verify(sharedPubkyClient, never()).ringCredential(any())
-        assertEquals("ring_signature", sut.signWakeRegistration("pk:$bareKey", "message").getOrThrow())
-
-        whenever(sharedPubkyClient.ringCredential(bareKey)).thenReturn(Result.failure(TestAppError("Unavailable")))
-        assertTrue(sut.signWakeRegistration("pk:$bareKey", "message").isFailure, "A Ring read failure fails signing")
     }
 
     @Test
