@@ -884,7 +884,8 @@ class AppViewModel @Inject constructor(
         }
         viewModelScope.launch {
             isAuthenticated.collect { authenticated ->
-                if (authenticated) timedSheetManager.reevaluate()
+                // A contact's payment still opening must not open, or say why it can't, behind the lock.
+                if (authenticated) timedSheetManager.reevaluate() else cancelContactPaymentOpening()
             }
         }
         observePaymentRequests()
@@ -3008,9 +3009,10 @@ class AppViewModel @Inject constructor(
 
     /**
      * Picks how Spending pays the active payment: its Lightning endpoint when that works, else the on-chain one within
-     * a quoted fee. Shows why when neither works, and leaves the amount invalid so nothing can be swiped.
+     * a quoted fee. Shows why when neither works, unless not [toastsRefusal], and leaves the amount invalid so nothing
+     * can be swiped.
      */
-    private suspend fun routeSpendingPayment(): PaykitRouteOutcome {
+    private suspend fun routeSpendingPayment(toastsRefusal: Boolean = true): PaykitRouteOutcome {
         val payment = activeContactPayment ?: return PaykitRouteOutcome.READY
         val state = _sendUiState.value
         val route = state.pricedRoute() ?: return PaykitRouteOutcome.READY
@@ -3032,7 +3034,14 @@ class AppViewModel @Inject constructor(
         val sats = route.onchainSats
         val generation = sendStateGeneration
         _sendUiState.update { it.copy(isLoading = true) }
-        val quote = sats?.let { paykitRails.spendingOnchainQuote(state.address, it, payment.publicKey) }
+        val quote = sats?.let {
+            paykitRails.spendingOnchainQuote(
+                address = state.address,
+                sats = it,
+                contact = payment.publicKey,
+                isRequest = payment.request != null,
+            )
+        }
         // The quote of a payment closed, replaced or moved to another balance meanwhile never lands on the next one.
         if (generation != sendStateGeneration || activeContactPayment !== payment) return PaykitRouteOutcome.STALE
         if (_sendUiState.value.payMethod != state.payMethod || _sendUiState.value.amount != state.amount) {
@@ -3050,13 +3059,19 @@ class AppViewModel @Inject constructor(
                 lightningFeeSats = fee?.sats?.toLong(),
                 paykitRoute = route.copy(
                     spendingOnchain = fee?.let { quoted ->
-                        PaykitRouteUi.SpendingOnchain(feeSats = quoted.sats, swapProvider = quoted.swapProvider)
+                        PaykitRouteUi.SpendingOnchain(
+                            feeSats = quoted.sats,
+                            swapProvider = quoted.swapProvider,
+                            swapProviderName = pubkyRepo.contacts.value.firstOrNull { contact ->
+                                PubkyPublicKeyFormat.matches(contact.publicKey, quoted.swapProvider)
+                            }?.name,
+                        )
                     },
                 ),
             )
         }
         if (fee != null) return PaykitRouteOutcome.READY
-        toastSpendingRefusal(route, quote)
+        if (toastsRefusal) toastSpendingRefusal(route, quote)
         return PaykitRouteOutcome.REFUSED
     }
 
@@ -3335,6 +3350,11 @@ class AppViewModel @Inject constructor(
 
             else -> Unit
         }
+        if (attempt?.viaSpending == true && attempt.failure in SPENDING_CHANGES &&
+            reviewSpendingAgain(attempt.failure, session)
+        ) {
+            return
+        }
         setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
     }
 
@@ -3353,6 +3373,22 @@ class AppViewModel @Inject constructor(
             description = details.message,
             testTag = "PaymentRequestFailedToast",
         )
+    }
+
+    /** Shows how Spending pays the payment now, for a new swipe. False when there is no way left. */
+    private suspend fun reviewSpendingAgain(failure: PaykitPaymentFailure?, session: Long): Boolean {
+        val outcome = routeSpendingPayment(toastsRefusal = false)
+        if (session != sendSession) return true
+        if (outcome == PaykitRouteOutcome.REFUSED) return false
+        if (failure == PaykitPaymentFailure.FEE_CHANGED) {
+            dropFeeApproval()
+        } else {
+            _sendUiState.update { it.copy(confirmedWarnings = persistentListOf()) }
+            offerReviewAgain()
+            toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest = activeContactPayment?.request != null)
+        }
+        estimateLightningRoutingFeesIfNeeded()
+        return true
     }
 
     private fun PaykitPayResult.refusal(payment: ContactPaymentContext): PaykitRefusal? = when (this) {
@@ -8006,6 +8042,14 @@ class AppViewModel @Inject constructor(
         /** How often a request the user opened asks again for its payment details before it gives up. */
         private const val PAYMENT_DETAILS_QUICK_RETRIES = 14
         private val PAYMENT_DETAILS_QUICK_RETRY = 2.seconds
+
+        /** Why Spending may have to pay another way, or at another fee, than the user reviewed. */
+        private val SPENDING_CHANGES = setOf(
+            PaykitPaymentFailure.ROUTE_CHANGED,
+            PaykitPaymentFailure.FEE_CHANGED,
+            PaykitPaymentFailure.BALANCE_TOO_LOW,
+            PaykitPaymentFailure.WITHDRAWAL_SETTLING,
+        )
 
         /** Max characters kept in a scan log id before truncating. */
         private const val SCAN_LOG_ID_MAX_LENGTH = 24

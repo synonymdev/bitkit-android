@@ -42,6 +42,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -59,6 +60,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -80,6 +82,8 @@ class PaykitWalletRequests internal constructor(
     private val orders: PaykitJsonFile<List<PaykitSentRequest>>,
     val journal: PaykitMethodJournal,
     private val ledger: PaykitJsonFile<Map<String, PaykitOutcomeRank>>,
+    /** The keys of the requests dismissed here: Paykit reads one its payee canceled the same. */
+    private val dismissed: PaykitJsonFile<Set<String>>,
     private val plans: PaykitPaymentPlans,
     private val effects: () -> PaykitOutcomeEffects?,
     private val usdtAddress: suspend () -> String,
@@ -98,6 +102,7 @@ class PaykitWalletRequests internal constructor(
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
+        const val DISMISSED_REQUESTS_FILE = "dismissed-requests.json"
 
         /** How long the payer's proof may take once the money is here, before the request is closed without it. */
         private val PROOF_WAIT = 1.hours
@@ -132,8 +137,8 @@ class PaykitWalletRequests internal constructor(
                 }
 
                 PayeeStatus.ACCEPTED -> PaykitSentRequest.Status.ACCEPTED
-                PayeeStatus.REJECTED -> PaykitSentRequest.Status.DECLINED
-                PayeeStatus.CANCELLED -> PaykitSentRequest.Status.CANCELLED
+                // The payer dismisses with a cancel, and this wallet cancels only what was paid.
+                PayeeStatus.REJECTED, PayeeStatus.CANCELLED -> PaykitSentRequest.Status.DECLINED
                 PayeeStatus.PROOF_RECEIVED -> PaykitSentRequest.Status.PROOF_RECEIVED
                 PayeeStatus.RECEIPTED -> PaykitSentRequest.Status.PAID
                 PayeeStatus.OTHER -> current
@@ -182,6 +187,12 @@ class PaykitWalletRequests internal constructor(
             store = store,
             canWrite = { walletService.get().nativeWallet != null },
         ) { emptyMap() },
+        dismissed = PaykitJsonFile(
+            store.file(DISMISSED_REQUESTS_FILE),
+            SetSerializer(String.serializer()),
+            store = store,
+            canWrite = { walletService.get().nativeWallet != null },
+        ) { emptySet() },
         plans = stage.plans,
         effects = { effects.get() },
         usdtAddress = { usdtRail.get().ownAddress() },
@@ -199,6 +210,7 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = ExpiryReload()
     private val sentExpiry = ExpiryReload()
     private val ordersLock = Any()
+    private val dismissedLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
     private val sendsInFlight = mutableSetOf<String>()
@@ -209,6 +221,9 @@ class PaykitWalletRequests internal constructor(
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
+
+    /** What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept. */
+    private val verifiedPayments = ConcurrentHashMap<String, List<String>>()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -251,7 +266,19 @@ class PaykitWalletRequests internal constructor(
             }
         }
         incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
-        withPaymentRails(requests, wallet)
+        withPaymentRails(withDismissals(requests), wallet)
+    }
+
+    private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
+        if (requests.none { it.status == PaykitIncomingRequest.Status.CANCELLED }) return requests
+        val keys = runCatching { synchronized(dismissedLock) { dismissed.load() } }.getOrElse {
+            Logger.warn("Failed to read which requests were dismissed", it, context = TAG)
+            return requests
+        }
+        return requests.map {
+            val isDismissed = it.status == PaykitIncomingRequest.Status.CANCELLED && it.key in keys
+            if (isDismissed) it.copy(status = PaykitIncomingRequest.Status.DECLINED) else it
+        }
     }
 
     private suspend fun withPaymentRails(
@@ -260,20 +287,28 @@ class PaykitWalletRequests internal constructor(
     ): List<PaykitIncomingRequest> {
         if (requests.none { it.status == PaykitIncomingRequest.Status.PAID }) return requests
         // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
-        val payments = runSuspendCatching { wallet.payments() }.getOrElse {
+        val rails = runSuspendCatching { paymentRails(wallet.payments()) }.getOrElse {
             Logger.warn("Failed to read how requests were paid", it, context = TAG)
             return requests
         }
-        val endpoints = payments.filter { it.paidByMethod }.mapNotNull { payment ->
-            payment.requestHash?.let { PaykitIncomingRequest.key(RequestId(payment.payee, it)) to payment.endpoint }
-        }.toMap()
         return requests.map { request ->
             if (request.status != PaykitIncomingRequest.Status.PAID) return@map request
-            request.copy(paidWith = endpoints[request.key]?.let { PaykitWalletPaymentMethod.rail(it) })
+            request.copy(paidWith = rails[request.key])
         }
     }
 
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
+
+    // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
+    private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
+        val fromSpending = journal.attempts().filter { it.viaSpending }.map { it.attemptId }.toSet()
+        return payments.filter { it.paidByMethod }.mapNotNull { payment ->
+            val requestHash = payment.requestHash ?: return@mapNotNull null
+            val rail = PaykitMethodAttempt.Rail.LIGHTNING.takeIf { payment.attemptId in fromSpending }
+                ?: PaykitWalletPaymentMethod.rail(payment.endpoint)
+            PaykitIncomingRequest.key(RequestId(payment.payee, requestHash)) to rail
+        }.toMap()
+    }
 
     // Nothing arrives when a request expires, so the lists that show it are told at that moment.
     private inner class ExpiryReload {
@@ -564,8 +599,14 @@ class PaykitWalletRequests internal constructor(
         val key = PaykitIncomingRequest.key(id)
         closeRequests { it == key }
         PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { wallet.cancelRequest(id, null) }
+        keepDismissed(key)
         notifyChanged()
     }
+
+    // The request is dismissed already, so a file that can't be written loses only how it reads.
+    private fun keepDismissed(key: String) = runCatching {
+        synchronized(dismissedLock) { dismissed.save(dismissed.load() + key) }
+    }.onFailure { Logger.warn("Failed to keep that a request was dismissed", it, context = TAG) }
 
     private fun beingPaid(): List<PaykitReviewedRequest> =
         listOfNotNull(plans.current?.request) + journal.running.requests()
@@ -971,11 +1012,16 @@ class PaykitWalletRequests internal constructor(
         return payer
     }
 
-    // The payment is credited and its receipt sent already, so a file that can't be written loses only the line.
+    /** Keeps what the payment Paykit is about to credit for [attemptId] is known by, for the receipt it sends. */
+    fun onPaymentVerified(attemptId: String, payments: List<String>) {
+        verifiedPayments[attemptId] = payments
+    }
+
+    // For that payment alone: another one to the same address was not credited. The payment is credited and its receipt
+    // sent already, so a file that can't be written loses only the line.
     private fun keepReceipt(msgId: String, record: PayeeRequest) {
-        val order = synchronized(ordersLock) { orders.load() }.firstOrNull { it.record == record.record.toHex() }
-            ?: return
-        runCatching { receipts.add(msgId, orderPayments.keys(order)) }.onFailure {
+        val payments = record.attemptId?.let(verifiedPayments::remove) ?: return
+        runCatching { receipts.add(msgId, payments) }.onFailure {
             Logger.warn("Failed to keep a Paykit receipt", it, context = TAG)
         }
     }

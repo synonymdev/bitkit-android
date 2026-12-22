@@ -39,6 +39,9 @@ enum class PaykitPaymentFailure(
     BALANCE_TOO_LOW(R.string.wallet__send_amount_exceeded__description),
     FEE_CHANGED(R.string.wallet__send_fee_changed_not_sent),
 
+    /** Spending can't pay it the way the user reviewed any more, though maybe another way. */
+    ROUTE_CHANGED(R.string.wallet__contact_pay_refused),
+
     /** Savings sends one payment at a time, and the one before isn't settled. */
     EARLIER_SEND_OPEN(R.string.wallet__send_pending__blocked_new_send),
     WITHDRAWAL_SETTLING(R.string.wallet__send_paykit_withdrawal_settling__description),

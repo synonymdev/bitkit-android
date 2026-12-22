@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
+import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.LnurlParams
@@ -92,6 +93,37 @@ class SendConfirmLnurlOnchainTest {
         composeRule.onNodeWithTag("TagsAddSend").assertExists()
     }
 
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `a swap shows its provider's contact name`() {
+        renderSwap(providerName = "Swapper")
+
+        composeRule.onNodeWithTag("ReviewSwapRoute").assertTextEquals("Pubky Swaps · Swapper")
+    }
+
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `a swap of a provider without a name shows its shortened key`() {
+        renderSwap(providerName = " ")
+
+        composeRule.onNodeWithTag("ReviewSwapRoute")
+            .assertTextEquals("Pubky Swaps · ${PROVIDER.ellipsisMiddle(PROVIDER_LENGTH)}")
+    }
+
+    private fun renderSwap(providerName: String?) = render(
+        SendUiState(
+            amount = 2_000u,
+            isAmountInputValid = true,
+            payMethod = SendMethod.LIGHTNING,
+            lightningFeeSats = 300,
+            address = ADDRESS,
+            paykitRoute = PaykitRouteUi(
+                onchainSats = 2_000u,
+                spendingOnchain = PaykitRouteUi.SpendingOnchain(300u, PROVIDER, providerName),
+            ),
+        ),
+    )
+
     private fun render(uiState: SendUiState) {
         composeRule.setContent {
             CompositionLocalProvider(LocalInspectionMode provides true) {
@@ -111,6 +143,8 @@ class SendConfirmLnurlOnchainTest {
 
     private companion object {
         const val ADDRESS = "bcrt1qkgfgyxyqhvkdqh04sklnzxphmcds6vft6y7h0r"
+        const val PROVIDER = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        const val PROVIDER_LENGTH = 12
         val LNURL = LnurlPayData(
             uri = "lnurl1mixedcontact",
             callback = "https://example.com/pay",

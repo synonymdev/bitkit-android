@@ -135,6 +135,7 @@ import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.SamRockPaymentMethod
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.models.Toast
@@ -14107,7 +14108,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `an onchain request savings cannot cover goes to spending with the swipe on`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 5_000u, maxSendLightningSats = 50_000u)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(20_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(20_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
 
         openRequest(incomingRequest(PaykitBitcoin.amount(20_000u)), onchainDestination(20_000u))
@@ -14126,7 +14127,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.canSend(any())).thenReturn(false)
         whenever(lightningRepo.estimateRoutingFees(any())).thenReturn(Result.success(7uL))
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
 
         openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
@@ -14145,7 +14146,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         for ((quote, testTag) in cases) {
             clearInvocations(toastManager)
-            whenever { paykitRails.spendingOnchainQuote(any(), any(), any()) }.thenReturn(quote)
+            whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.thenReturn(quote)
             openRequest(incomingRequest(PaykitBitcoin.amount(9_000u)), onchainDestination(9_000u))
 
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
@@ -14161,7 +14162,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1nextrequest"
         stubLightningScan(bolt11, 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever { paykitRails.spendingOnchainQuote(any(), any(), any()) }.doSuspendableAnswer { quote.await() }
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.doSuspendableAnswer { quote.await() }
         openRequest(incomingRequest(PaykitBitcoin.amount(9_000u)), onchainDestination(9_000u))
         sut.hideSheet()
         advanceUntilIdle()
@@ -14178,7 +14179,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a source switch on confirmation reroutes a contact payment`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 10_000u)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = "Provider"))
         openRequest(incomingRequest(), onchainDestination(2_000u))
         assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
@@ -14198,7 +14199,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `spending on-chain fees count in the payment warnings`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(1_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(1_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(1_000u, swapProvider = null))
         openRequest(incomingRequest(PaykitBitcoin.amount(1_000u)), onchainDestination(1_000u))
 
@@ -14919,7 +14920,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a contact's address is weighed against spark's balance, not the lightning limit`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 997_506u)
         whenever(lightningRepo.canWithdrawWithSpark(999_000u)).thenReturn(true)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(999_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(999_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(500u, swapProvider = null))
         openContact(private = { listOf(onchainDestination(1u)) })
         sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
@@ -15114,6 +15115,82 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a contact paid without a request may be quoted a swap`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+
+        openRequest(incomingRequest(), onchainDestination(2_000u))
+        verifyBlocking(paykitRails) { spendingOnchainQuote(any(), any(), eq(testPublicKey), isRequest = eq(true)) }
+        sut.hideSheet()
+        advanceUntilIdle()
+        clearInvocations(paykitRails)
+
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = "provider"))
+        verifyBlocking(paykitRails) { spendingOnchainQuote(any(), any(), eq(testPublicKey), isRequest = eq(false)) }
+    }
+
+    @Test
+    fun `the review names the provider of a swap when it is a contact`() = test {
+        val provider = PubkyProfile.placeholder(testPublicKey).copy(name = "Swapper")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(persistentListOf(provider)))
+
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = testPublicKey.removePrefix("pubky")))
+
+        assertEquals("Swapper", sut.sendUiState.value.spendingOnchain?.swapProviderName)
+    }
+
+    @Test
+    fun `a contact whose reviewed way changed is reviewed again and paid only after a new swipe`() = test {
+        val changes = listOf(
+            PaykitSpendingQuote.Fee(300u, swapProvider = "provider") to PaykitPaymentFailure.ROUTE_CHANGED,
+            PaykitSpendingQuote.Fee(351u, swapProvider = null) to PaykitPaymentFailure.ROUTE_CHANGED,
+            PaykitSpendingQuote.Fee(351u, swapProvider = "other") to PaykitPaymentFailure.BALANCE_TOO_LOW,
+            PaykitSpendingQuote.Fee(352u, swapProvider = "other") to PaykitPaymentFailure.FEE_CHANGED,
+        )
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        for ((quote, failure) in changes) {
+            clearInvocations(toastManager)
+            stubContactFailed(failure)
+            whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.thenReturn(quote)
+
+            sut.sendEffect.test {
+                confirmCurrentPayment()
+                assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+            }
+
+            val reviewed = PaykitRouteUi.SpendingOnchain(quote.sats, quote.swapProvider)
+            assertEquals(reviewed, sut.sendUiState.value.spendingOnchain)
+            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            verify(toastManager).enqueue(any())
+        }
+
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        clearInvocations(paykitRequests)
+        confirmCurrentPayment()
+
+        val plans = argumentCaptor<PaykitPaymentPlan>()
+        verifyBlocking(paykitRequests) { payContact(any(), plans.capture(), any<PaykitDestination>(), any()) }
+        assertEquals("other" to 352uL, plans.lastValue.swapProvider to plans.lastValue.spendingFeeCapSats)
+    }
+
+    @Test
+    fun `a contact spending can't pay any way any more is told why`() = test {
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        stubContactFailed(PaykitPaymentFailure.WITHDRAWAL_SETTLING)
+        whenever(context.getString(R.string.wallet__send_paykit_withdrawal_settling__description))
+            .thenReturn("Settling")
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.WithdrawalSettling)
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals("Settling", assertIs<SendEffect.NavigateToError>(expectMostRecentItem()).failure.message)
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a contact's payment that failed keeps the entered amount and the tags for a retry`() = test {
         val onchain = onchainDestination(1u)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -15143,7 +15220,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         openContact(private = { listOf(limitedLnurlDestination(), onchainDestination(1u)) })
         whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
-        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any()) }
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
         sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
         advanceUntilIdle()
@@ -15304,6 +15381,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
     }
 
+    @Test
+    fun `an app locked while a contact's payment opens shows neither the payment nor why it can't open`() = test {
+        for (opened in listOf(Result.success(listOf(onchainDestination(1u))), Result.failure(Exception("refused")))) {
+            val details = CompletableDeferred<List<PaykitDestination>>()
+            whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+                .doSuspendableAnswer { details.await() }
+            sut.setIsAuthenticated(true)
+            sut.openContactPayment(testPublicKey)
+            runCurrent()
+
+            sut.setIsAuthenticated(false)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            opened.fold(details::complete, details::completeExceptionally)
+            advanceUntilIdle()
+
+            assertNull(sut.openingContact.value)
+            assertNull(sut.currentSheet.value)
+            verify(toastManager, never()).enqueue(any())
+        }
+    }
+
     /** An LNURL of the contact that takes 5,000 to 100,000 sats. */
     private fun limitedLnurlDestination(): PaykitDestination {
         val lnurl = "lnurl1limited"
@@ -15350,6 +15449,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         payContact(any(), any(), any<PaykitDestination>(), any())
 
     private suspend fun payReviewedContact() = paykitRequests.payReviewedContact()
+
+    private fun TestScope.reviewContactFromSpending(quote: PaykitSpendingQuote) {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.thenReturn(quote)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        enterContactAmount(5_000u)
+        clearInvocations(toastManager)
+    }
+
+    private fun stubContactFailed(failure: PaykitPaymentFailure) {
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val attempt = paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN).copy(viaSpending = true, failure = failure)
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(failed, attempt))
+    }
 
     private fun stubContactPaid(rail: PaykitMethodAttempt.Rail, paymentHash: String? = null, txid: String? = null) {
         whenever { payReviewedContact() }.thenReturn(PaykitPayment(PAID, paykitAttempt(rail, paymentHash, txid)))

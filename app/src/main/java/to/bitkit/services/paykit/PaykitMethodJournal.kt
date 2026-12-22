@@ -40,6 +40,8 @@ data class PaykitMethodAttempt(
     val viaSpending: Boolean = false,
     /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
     val spendingFeeCapSats: ULong? = null,
+    /** The provider of the swap the user reviewed; null when Spark carries an on-chain payment from spending. */
+    val swapProvider: String? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
     /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */

@@ -32,7 +32,7 @@ enum class PaykitReceiptStatus {
 /** The receipt sent for a received payment. */
 @Serializable
 data class PaykitReceipt(
-    /** What the payment is known by: its Lightning payment hash, on-chain address or USDT transfer ID, lowercase. */
+    /** What the payment is known by: its Lightning payment hash, transaction IDs or USDT transfer ID, lowercase. */
     val payments: List<String>,
     /** The message that carries the receipt, null for one sent before a restore. */
     val msgId: String? = null,
@@ -58,7 +58,7 @@ class PaykitReceipts internal constructor(private val file: PaykitJsonFile<List<
     private val lock = Any()
     private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyList())) }
 
-    /** How far each payment's receipt got, by payment hash, on-chain address or USDT transfer ID, lowercase. */
+    /** How far each payment's receipt got, by payment hash, transaction ID or USDT transfer ID, lowercase. */
     val statuses: Flow<Map<String, PaykitReceiptStatus>> = flow {
         emitAll(
             state.map { receipts ->

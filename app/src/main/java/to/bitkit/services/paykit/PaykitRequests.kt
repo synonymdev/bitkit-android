@@ -42,7 +42,7 @@ data class PaykitIncomingRequest(
     val held: PaymentRefusal? = null,
     /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
     val isMerchantRequest: Boolean = false,
-    /** How this wallet paid it, null while it didn't. */
+    /** The balance this wallet paid it from, which can be spending also for an address; null while it didn't. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
     val stopReason: String? = null,
@@ -290,6 +290,8 @@ data class PaykitSentRequest(
     val paymentDeadlineMs: Long?
         get() = expiresAtMs?.takeIf { usdCents != null }?.let { it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds }
 
+    fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
+
     /** Whether its proof, and no bitcoin, paid it. */
     val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
 
@@ -301,7 +303,7 @@ data class PaykitSentRequest(
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
-                paymentDeadlineMs?.let { received.receivedAtMs > it } == true -> UsdtResult.AFTER_EXPIRY
+                isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
                 else -> UsdtResult.VERIFIED
             }
         }

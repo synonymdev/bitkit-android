@@ -82,9 +82,16 @@ data class PaykitRouteUi(
     /** Set while Spending pays the on-chain endpoint. */
     val spendingOnchain: SpendingOnchain? = null,
 ) {
-    /** What Spending pays at most to reach the on-chain endpoint, and the swap provider when one carries it. */
+    /**
+     * What Spending pays at most to reach the on-chain endpoint, and the pubky of the swap provider when one carries
+     * it, with its name when it is a contact.
+     */
     @Stable
-    data class SpendingOnchain(val feeSats: ULong, val swapProvider: String? = null)
+    data class SpendingOnchain(
+        val feeSats: ULong,
+        val swapProvider: String? = null,
+        val swapProviderName: String? = null,
+    )
 
     /** Whether the Lightning endpoint takes its amount: only an LNURL has limits. */
     val isLightningInLimits: Boolean
@@ -138,6 +145,7 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
         amountSats = amount,
         viaSpending = true,
         spendingFeeCapSats = spendingOnchain?.feeSats,
+        swapProvider = spendingOnchain?.swapProvider,
         tags = selectedTags,
     )
     onchainFeeUi.sats == null || satsPerVbyte == null -> null

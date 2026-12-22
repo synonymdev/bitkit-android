@@ -89,9 +89,9 @@ interface PaykitPaymentRails {
 
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
-     * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
-     * [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for none, and
-     * [payee] whom it pays, never by two ways at once.
+     * with [viaSpending] from the spending balance (a Pubky Swap of [swapProvider], or a Spark withdrawal without one)
+     * for at most [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for
+     * none, and [payee] whom it pays, never by two ways at once.
      * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
      * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
      */
@@ -106,6 +106,7 @@ interface PaykitPaymentRails {
         note: String,
         savings: PaykitSavingsChoice = PaykitSavingsChoice(),
         payee: String? = null,
+        swapProvider: String? = null,
         beforeSubmit: () -> Unit = {},
         onTxid: suspend (String) -> Unit,
     ): String
@@ -142,10 +143,10 @@ interface PaykitPaymentRails {
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
     /**
-     * When the confirmed payments to the output [script] first added up to [sats], in epoch milliseconds, what was
-     * spent since included; null while they don't. Throws when the wallet can't tell.
+     * The confirmed payments to the output [script] that first added up to [sats], ones spent since included; null
+     * while they don't. Throws when the wallet can't tell.
      */
-    suspend fun receivedOnchain(script: String, sats: ULong): Long?
+    suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived?
 }
 
 data class PaykitSpendable(
@@ -153,6 +154,13 @@ data class PaykitSpendable(
     val onchain: ULong,
     /** What spending can pay to an address, fees included: a Spark withdrawal may take its whole balance. */
     val spendingOnchain: ULong = lightning,
+)
+
+/** The payments to an address that together reached an amount. */
+data class PaykitOnchainReceived(
+    /** When the one that reached it confirmed, in epoch milliseconds. */
+    val confirmedAtMs: Long,
+    val txids: List<String>,
 )
 
 data class PaykitRailPayment(
@@ -259,6 +267,8 @@ data class PaykitPaymentPlan(
     val viaSpending: Boolean = false,
     /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
     val spendingFeeCapSats: ULong? = null,
+    /** The provider of the swap the user reviewed; null when Spark carries an on-chain payment from spending. */
+    val swapProvider: String? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
     /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
@@ -336,6 +346,11 @@ class PaykitWalletPaymentMethod(
      * asked for, and again each time Paykit asks again.
      */
     private val onUsdtReceived: (attemptId: String, PaykitUsdtReceived) -> Unit = { _, _ -> },
+    /**
+     * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
+     * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
+     */
+    private val onVerified: (attemptId: String, payments: List<String>) -> Unit = { _, _ -> },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
@@ -555,6 +570,7 @@ class PaykitWalletPaymentMethod(
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
+            swapProvider = plan?.swapProvider,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
             lightningFeeCapMsats = plan?.lightningFeeCapMsats,
             coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
@@ -698,6 +714,7 @@ class PaykitWalletPaymentMethod(
                 note = note,
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
                 payee = plan.payee,
+                swapProvider = attempt.swapProvider,
                 beforeSubmit = { ensurePayable(plan.request) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
@@ -913,7 +930,7 @@ class PaykitWalletPaymentMethod(
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         val invoice = proof.payload?.takeIf { proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 }
         if (invoice != null && rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }
+        return received { rails.receivedLightning(hash, msats) }?.also { onVerified(proof.attemptId, listOf(hash)) }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -922,7 +939,9 @@ class PaykitWalletPaymentMethod(
         val script = proof.payload?.let { PaykitBitcoin.script(it) } ?: return null
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
-        return received { rails.receivedOnchain(script, sats) }
+        val received = received { rails.receivedOnchain(script, sats) } ?: return null
+        onVerified(proof.attemptId, received.txids)
+        return received.confirmedAtMs
     }
 
     // Null says that not enough arrived yet. A failed read can't say that, so it is thrown. Paykit asks again after
@@ -946,7 +965,9 @@ class PaykitWalletPaymentMethod(
         runCatching { onUsdtReceived(proof.attemptId, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // At least the amount, also for a payment without a request: nothing here tells whose amount it is.
-        return receivedAtMs.toULong().takeIf { verified.units >= units }
+        if (verified.units < units) return null
+        onVerified(proof.attemptId, listOf(received.transfer))
+        return receivedAtMs.toULong()
     }
 
     override fun settlementId(endpoint: String, proofJson: ByteArray): ByteArray? =

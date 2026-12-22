@@ -202,10 +202,14 @@ class PaykitLivePaymentRails @Inject constructor(
 
     /**
      * What paying [sats] to [address] from spending costs now, shown for review and then the payment's cap, or why
-     * spending can't pay it. Reserves and commits nothing.
+     * spending can't pay it. A swap never pays a request. Reserves and commits nothing.
      */
-    suspend fun spendingOnchainQuote(address: String, sats: ULong, contact: String? = null): PaykitSpendingQuote =
-        spending.quote(address, sats, contact)
+    suspend fun spendingOnchainQuote(
+        address: String,
+        sats: ULong,
+        contact: String?,
+        isRequest: Boolean,
+    ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
@@ -479,11 +483,23 @@ class PaykitLivePaymentRails @Inject constructor(
         note: String,
         savings: PaykitSavingsChoice,
         payee: String?,
+        swapProvider: String?,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         if (viaSpending) {
-            return spending.send(address, sats, maxFeeSats, attemptId, note, savings.tags, payee, beforeSubmit, onTxid)
+            return spending.send(
+                address = address,
+                sats = sats,
+                maxFeeSats = maxFeeSats,
+                attemptId = attemptId,
+                note = note,
+                tags = savings.tags,
+                contact = payee,
+                swapProvider = swapProvider,
+                beforeSubmit = beforeSubmit,
+                onTxid = onTxid,
+            )
         }
         // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
         // restart finds the send; only a refusal marks it never sent.
@@ -641,7 +657,7 @@ class PaykitLivePaymentRails @Inject constructor(
             }
     }
 
-    override suspend fun receivedOnchain(script: String, sats: ULong): Long? {
+    override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
         // A send of our own, a self-send to the request's address included, is no payment received.
         val confirmed = payments.filter { it.direction == PaymentDirection.INBOUND }
@@ -650,6 +666,7 @@ class PaykitLivePaymentRails @Inject constructor(
             .distinctBy { (txid, _) -> txid }
             .sortedBy { (_, status) -> status.height }
         val service = lightningService.get()
+        val paidBy = mutableListOf<String>()
         var received = 0uL
         var hasUnread = false
         for ((txid, status) in confirmed) {
@@ -657,8 +674,10 @@ class PaykitLivePaymentRails @Inject constructor(
             if (outputs == null) hasUnread = true
             val paid = outputs.orEmpty().filter { it.scriptpubkey.equals(script, ignoreCase = true) }
                 .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
+            if (paid == 0uL) continue
+            paidBy += txid
             received = received.safe() + paid.safe()
-            if (paid > 0uL && received >= sats) return status.timestamp.toLong() * MS_PER_SECOND
+            if (received >= sats) return PaykitOnchainReceived(status.timestamp.toLong() * MS_PER_SECOND, paidBy)
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
