@@ -88,6 +88,8 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
+    private val allowances: Lazy<PaykitWalletAllowances>,
+    private val automaticPayments: Lazy<PaykitAutomaticPayments>,
     private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
@@ -514,6 +516,7 @@ class PaykitWalletService @Inject constructor(
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
+        allowances.get().reload()
         publicEndpoints.get().resume()
         _openToken.update { open }
         feedJob = scope.launch {
@@ -526,6 +529,7 @@ class PaykitWalletService @Inject constructor(
                 runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
                     .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
             }
+            launch { automaticPayments.get().follow() }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
             runFeed(wallet)
@@ -581,12 +585,12 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: it
-     * ends only when the user ends it.
+     * Refuses, as 3.2.0 did, while a subscription or Allowance runs with [publicKey], or with anyone when it is null:
+     * neither ends without the user ending it, and a deleted contact is never paid by itself.
      */
     suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
         whileOpen {
-            val counterparties = requests.get().activeSubscriptions()
+            val counterparties = requests.get().activeSubscriptions() + allowances.get().activeCounterparties()
             val isActive = if (publicKey == null) {
                 counterparties.isNotEmpty()
             } else {
@@ -598,7 +602,8 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Deletes a contact: both reasons it was admitted go, so it can't write first until the user adds it back. It is
-     * not blocked, so a request it sent before can still be paid. Refused while a subscription runs with it.
+     * not blocked, so a request it sent before can still be paid. Refused while a subscription or Allowance runs with
+     * it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
@@ -696,8 +701,11 @@ class PaykitWalletService @Inject constructor(
         }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
     }
 
-    /** The identity's subscription reminders go with its sign-in. */
-    private fun forgetIdentityState() = reminders.get().removeAll()
+    /** The identity's subscription reminders and the Allowance state kept in memory go with its sign-in. */
+    private fun forgetIdentityState() {
+        reminders.get().removeAll()
+        allowances.get().reset()
+    }
 
     private suspend fun deleteStore() {
         // The app a sign-in through Ring asks for has its keys in the store.
@@ -742,8 +750,9 @@ class PaykitWalletService @Inject constructor(
         nativeWallet = null
         _openToken.update { 0L }
         if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
-        // Open lists drop what the closed wallet showed.
+        // Open lists and allowance screens drop what the closed wallet showed.
         requests.get().onReset()
+        allowances.get().reload()
         if (wallet != null) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
@@ -860,6 +869,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
+        allowances.get().refresh()
+        allowances.get().refreshLedgerAlarm(wallet)
         val lookups = launch { lookUpOpenPayments(wallet) }
         readFeed(wallet)
         lookups.cancel()
@@ -947,6 +958,8 @@ class PaykitWalletService @Inject constructor(
         val isListed = report.recordsUnlisted == null
         if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
+        allowances.get().afterReceive(wallet)
+        allowances.get().refreshLedgerAlarm(wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
             .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
         handleNotices(wallet)
@@ -957,6 +970,8 @@ class PaykitWalletService @Inject constructor(
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
         if (isListed && !report.more && !report.stopped) requests.get().onSynced()
+        // Paykit pays nothing before its records are listed, as after an enrollment.
+        if (isListed) automaticPayments.get().afterReceive()
         wallet.flush()
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {

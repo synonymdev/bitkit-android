@@ -16,6 +16,7 @@ import androidx.navigation.NavController
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
 import to.bitkit.env.Env
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.Toast
 import to.bitkit.ui.Routes
 import to.bitkit.ui.activityListViewModel
@@ -43,6 +44,7 @@ fun DevSettingsScreen(
     val context = LocalContext.current
     val isWatchLinkMainnetOverride by settings.isWatchLinkMainnetOverride.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
+    val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
 
     ScreenColumn {
@@ -81,6 +83,16 @@ fun DevSettingsScreen(
 
             SectionHeader("RECOVERY")
             SettingsButtonRow("Legacy Close Recovery") { navController.navigateTo(Routes.LegacyRnRecovery) }
+
+            if (PaykitFeatureFlags.isUiAvailable) {
+                SectionHeader("PAYKIT")
+                SettingsSwitchRow(
+                    title = "Enable Allowances",
+                    isChecked = areAllowancesEnabled,
+                    onClick = { settings.setAreAllowancesEnabled(!areAllowancesEnabled) },
+                    switchTestTag = "AllowancesToggle",
+                )
+            }
 
             if (Env.isDebug) {
                 SectionHeader("WAKE")

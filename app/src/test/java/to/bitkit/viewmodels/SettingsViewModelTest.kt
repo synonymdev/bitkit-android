@@ -64,6 +64,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.identityExists).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.contactsLoadVersion).thenReturn(contactsLoadVersion)
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
 
         sut = createViewModel()
     }

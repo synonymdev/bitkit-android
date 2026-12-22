@@ -110,6 +110,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val allowances = mock<PaykitWalletAllowances> {
+        onBlocking { activeCounterparties() } doReturn emptySet()
+        onBlocking { refresh() } doReturn Result.success(Unit)
+    }
+    private val automaticPayments = mock<PaykitAutomaticPayments>()
     private val reminders = mock<PaykitSubscriptionReminders>()
     private val receipts = mock<PaykitReceipts>()
     private val pubkyService = mock<PubkyService>()
@@ -152,18 +157,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sign-out and wipe each forget the identity's reminders`() = test {
+    fun `sign-out and wipe each forget the identity's reminders and allowance state`() = test {
         sut.signOut()
         sut.wipe()
 
         verify(reminders, times(2)).removeAll()
+        verify(allowances, times(2)).reset()
     }
 
     @Test
-    fun `a shutdown before the revocation keeps the identity's reminders`() = test {
+    fun `a shutdown before the revocation forgets none of the identity's state`() = test {
         sut.shutdown()
 
         verify(reminders, never()).removeAll()
+        verify(allowances, never()).reset()
     }
 
     @Test
@@ -750,6 +757,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown tells the allowance screens to reload, as the open did`() = test {
+        runningWallet()
+        verify(allowances).reload()
+
+        sut.shutdown()
+
+        verify(allowances, times(2)).reload()
+    }
+
+    @Test
     fun `a shutdown leaves the public endpoints and their invoice up`() = test {
         val wallet = runningWallet()
 
@@ -898,11 +915,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact with an active subscription stays, and others can still be deleted`() = test {
+    fun `a contact with an active subscription or allowance stays, and others can still be deleted`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         whenever(requests.activeSubscriptions()).thenReturn(setOf(ALICE))
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
+        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        whenever(allowances.activeCounterparties()).thenReturn(setOf(ALICE))
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
@@ -912,7 +933,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
         // Once ended, nothing pays the contact any more and it goes.
-        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        whenever(allowances.activeCounterparties()).thenReturn(emptySet())
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
@@ -1361,6 +1382,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         publicEndpoints = Lazy { publicEndpoints },
+        allowances = Lazy { allowances },
+        automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         sharedPubkyClient = sharedPubkyClient,

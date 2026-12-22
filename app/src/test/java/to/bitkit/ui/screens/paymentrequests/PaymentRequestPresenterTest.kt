@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import app.cash.turbine.test
+import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.OneTimeRequestStatus
@@ -19,10 +20,12 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
@@ -45,6 +48,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { periodDestinations(any()) } doReturn emptyList()
         onBlocking { duePayments() } doReturn emptyList()
     }
+    private val allowances = mock<PaykitWalletAllowances> { onBlocking { allowances() } doReturn emptyList() }
     private var stored: String? = null
     private val keychain = mock<Keychain> {
         on { loadString(any()) } doAnswer { stored }
@@ -53,7 +57,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     private var identity: String? = ALICE
 
     private fun presenter() =
-        PaymentRequestPresenter(requests, PaykitShownRequests(keychain, testDispatcher)) { identity }
+        PaymentRequestPresenter(requests, allowances, PaykitShownRequests(keychain, testDispatcher)) { identity }
 
     @Test
     fun `a wipe waits out a mark under way, so nothing is saved after it`() = test {
@@ -335,6 +339,36 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `received ask is presented once, also after a relaunch, and an offer never`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val offer = allowance("1", PaykitAllowance.Role.ALLOWEE)
+        val answered = allowance("2", lifecycle = AllowanceStatus.ACCEPTED)
+        val sent = allowance("3").copy(isProposedByMe = true)
+        val ask = allowance("4")
+        whenever(allowances.allowances()).thenReturn(listOf(offer, answered, sent, ask))
+        val shown = mutableListOf<PaykitAllowance>()
+        val sut = presenter()
+
+        assertFalse(sut.presentNextAllowance({ false }) { shown += it })
+        assertTrue(sut.presentNextAllowance({ true }) { shown += it })
+        sut.markAllowanceShown(ask.id)
+        assertFalse(sut.presentNextAllowance({ true }) { shown += it })
+        assertEquals(listOf(ask.id), shown.map { it.id })
+
+        // Kept beside the shown requests, whichever is trimmed.
+        sut.markShown(payable())
+        val requestsShown = mutableListOf<PaykitIncomingRequest>()
+        val relaunched = presenter()
+        relaunched.presentNext({ true }) { request, _ -> requestsShown += request }
+        assertFalse(relaunched.presentNextAllowance({ true }) { shown += it })
+        presenter().presentNext({ true }) { request, _ -> requestsShown += request }
+        assertTrue(requestsShown.isEmpty())
+        assertEquals(1, shown.size)
+    }
+
+    @Test
     fun `a proposed subscription is presented once, also after a relaunch, when the user can answer it`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.isSynced).thenReturn(true)
@@ -354,25 +388,25 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.markSubscriptionShown(proposal.key)
         assertFalse(sut.presentNextSubscription({ true }) { shown += it })
 
-        // Kept beside the shown requests, whichever is trimmed.
+        // Kept beside the shown requests and Allowances, whichever is trimmed.
         sut.markShown(payable())
         val relaunched = presenter()
         relaunched.presentNext({ true }) { _, _ -> }
+        relaunched.presentNextAllowance({ true }) {}
         assertFalse(relaunched.presentNextSubscription({ true }) { shown += it })
         assertEquals(1, shown.size)
     }
 
     @Test
-    fun `a proposed subscription waits for the feed and for a tapped reminder`() = test {
+    fun `an asked-for allowance waits for the feed and for a tapped reminder`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
-        val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L))
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal))
+        whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))
         val sut = presenter()
 
-        assertFalse(sut.presentNextSubscription({ true }) {})
+        assertFalse(sut.presentNextAllowance({ true }) {})
         whenever(requests.isSynced).thenReturn(true)
         sut.open(due(1uL).key)
-        assertFalse(sut.presentNextSubscription({ true }) {})
+        assertFalse(sut.presentNextAllowance({ true }) {})
     }
 
     @Test
@@ -388,6 +422,24 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { request, _ -> shown += request }
 
         assertEquals(listOf(payable(3).key), shown.map { it.key })
+    }
+
+    @Test
+    fun `a request an allowance may still pay waits in the list, and opens once it is the user's`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        var incoming = listOf(payable().copy(awaitsAutomaticPayment = true))
+        whenever(requests.incomingRequests()).thenAnswer { incoming }
+        whenever(requests.isSynced).thenReturn(true)
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(emptyList(), shown)
+        assertEquals(1, sut.payableCount.first())
+
+        incoming = listOf(payable())
+        sut.presentNext({ true }) { request, _ -> shown += request }
+        assertEquals(incoming, shown)
     }
 
     @Test
@@ -463,6 +515,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         expiresAtMs = null,
         status = status,
         manualOnly = false,
+    )
+
+    private fun allowance(
+        id: String,
+        role: PaykitAllowance.Role = PaykitAllowance.Role.ALLOWER,
+        lifecycle: AllowanceStatus = AllowanceStatus.PROPOSED,
+    ) = PaykitAllowance(
+        id = id,
+        counterparty = BOB,
+        role = role,
+        lifecycle = lifecycle,
+        isProposedByMe = false,
+        perPaymentMaxSats = 1uL,
+        monthlyLimitSats = 2uL,
     )
 
     private fun due(

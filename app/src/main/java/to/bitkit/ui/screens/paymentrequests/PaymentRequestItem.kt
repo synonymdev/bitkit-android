@@ -41,6 +41,8 @@ data class PaymentRequestItem(
     /** The USDT units that arrived for it, shown after that status. */
     val receivedUsdtUnits: ULong? = null,
     val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** Whether an Allowance paid it without asking. */
+    val isAutoPaid: Boolean = false,
     /** Whether it is a Billing Period of a subscription, whose name [note] is. */
     val isSubscription: Boolean = false,
     /** The received request behind it, for the user to pay or dismiss; null when neither is offered. */
@@ -51,6 +53,8 @@ data class PaymentRequestItem(
     val isMerchantRequest: Boolean = false,
     /** Why the other side ended it, in its own words. */
     val stopReason: String? = null,
+    /** An Allowance is paying it now, so there is nothing to decide and only its details show it. */
+    val isUnlisted: Boolean = false,
 ) {
     companion object {
         fun from(
@@ -79,11 +83,13 @@ data class PaymentRequestItem(
                 isActive = isPayable,
                 isPaid = request.status == PaykitIncomingRequest.Status.PAID,
                 paidWith = request.paidWith,
+                isAutoPaid = request.isAutoPaid,
                 isSubscription = request.isDuePeriod,
                 payable = request.takeIf { isPayable },
                 isBusy = isBusy,
                 isMerchantRequest = request.isMerchantRequest,
                 stopReason = request.stopReason,
+                isUnlisted = request.awaitsAutomaticPayment && !request.isPayable,
             )
         }
 

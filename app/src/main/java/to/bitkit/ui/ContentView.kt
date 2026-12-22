@@ -139,6 +139,7 @@ import to.bitkit.ui.screens.shop.ShopIntroScreen
 import to.bitkit.ui.screens.shop.pubkyMarket.openPubkyMarket
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
+import to.bitkit.ui.screens.subscriptions.AllowanceSheet
 import to.bitkit.ui.screens.subscriptions.CreateSubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
@@ -599,8 +600,8 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A receive sheet that checks the user or sends a request, and a subscription change under way, locks its
-        // sheet, as Send does.
+        // A receive sheet that checks the user or sends a request, and a subscription or Allowance change under way,
+        // locks its sheet, as Send does.
         var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
@@ -652,7 +653,7 @@ fun ContentView(
                 },
                 sheetContainerColor = when {
                     usesFlatSheetStyle || currentSheet is Sheet.Widgets -> Colors.Gray7
-                    currentSheet is Sheet.Subscription -> Colors.Gray6
+                    currentSheet is Sheet.Subscription || currentSheet is Sheet.Allowance -> Colors.Gray6
                     else -> DefaultSheetContainerColor
                 },
                 sheets = {
@@ -711,6 +712,15 @@ fun ContentView(
                             initialRoute = sheet.route,
                             onClose = { appViewModel.hideSheet() },
                             onPay = { appViewModel.openPaymentRequest(it) },
+                            onLockChange = { isPaymentSheetLocked = it },
+                        )
+
+                        is Sheet.Allowance -> AllowanceSheet(
+                            route = sheet.route,
+                            onClose = { appViewModel.hideSheet() },
+                            viewModel = hiltViewModel(
+                                viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
+                            ),
                             onLockChange = { isPaymentSheetLocked = it },
                         )
 
@@ -1617,6 +1627,7 @@ private fun NavGraphBuilder.paymentRequests(
                 onDetails = { navController.navigateTo(Routes.SubscriptionDetail(it)) },
                 onReview = { appViewModel.showSheet(Sheet.Subscription(SubscriptionRoute.Review(it))) },
                 onCreateSubscription = { appViewModel.showSheet(Sheet.CreateSubscription()) },
+                onAllowance = { appViewModel.showSheet(Sheet.Allowance(it)) },
                 showPayments = backStackEntry.toRoute<Routes.Subscriptions>().showPayments,
                 pendingPaymentRequestCount = appViewModel.payableRequestCount.collectAsStateWithLifecycle().value,
                 paymentsContent = { topPadding ->
@@ -2481,11 +2492,14 @@ internal fun createSubscriptionStoreKey(sheet: Sheet.CreateSubscription) = "crea
 
 internal fun subscriptionStoreKey(sheet: Sheet.Subscription) = "subscription:${sheet.presentationId}"
 
+internal fun allowanceStoreKey(sheet: Sheet.Allowance) = "allowance:${sheet.presentationId}"
+
 /** Whether [sheet], the one on screen, still shows the presentation of the ViewModel store [key]. */
 internal fun keepsPresentationStore(sheet: Sheet?, key: String): Boolean = when (sheet) {
     is Sheet.Receive -> key == receiveStoreKey(sheet)
     is Sheet.CreateSubscription -> key == createSubscriptionStoreKey(sheet)
     is Sheet.Subscription -> key == subscriptionStoreKey(sheet)
+    is Sheet.Allowance -> key == allowanceStoreKey(sheet)
     is Sheet.Widgets -> key.startsWith(WIDGETS_STORE_KEY_PREFIX)
     else -> false
 }

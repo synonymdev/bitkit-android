@@ -116,7 +116,11 @@ class PaymentRequestsViewModel @Inject constructor(
 
     // Paid from the tap on: neither paid again nor dismissed.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isPayable && it.key in paying) it.copy(status = PaykitIncomingRequest.Status.BEING_PAID) else it
+        if (it.isPayable && it.key in paying) {
+            it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = false)
+        } else {
+            it
+        }
     }
 
     fun decline(request: PaykitIncomingRequest) {
@@ -163,4 +167,7 @@ data class PaymentRequestsUiState(
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }
             ).toImmutableList()
+
+    /** The [items] the list shows. */
+    val listed: ImmutableList<PaymentRequestItem> get() = items.filterNot { it.isUnlisted }.toImmutableList()
 }

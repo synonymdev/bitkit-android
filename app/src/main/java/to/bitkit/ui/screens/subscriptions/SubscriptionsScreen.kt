@@ -51,6 +51,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieCompositionSpec
@@ -82,6 +83,7 @@ import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalCurrencies
+import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
@@ -107,6 +109,7 @@ import to.bitkit.ui.scaffold.rememberChromeHazeStyle
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.sheets.TransactionConfetti
@@ -128,32 +131,49 @@ fun SubscriptionsScreen(
     onDetails: (String) -> Unit,
     onReview: (String) -> Unit,
     onCreateSubscription: () -> Unit,
+    onAllowance: (AllowanceRoute) -> Unit,
     showPayments: Boolean = false,
     pendingPaymentRequestCount: Int = 0,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
+    allowancesViewModel: AllowancesViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(uiState.subscriptions)
     val contactList = contacts.toImmutableList()
+    val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
 
-    SubscriptionsContent(
-        uiState = uiState,
-        contacts = contactList,
-        now = now,
-        onBack = onBack,
-        initialTab = if (showPayments) SubscriptionTab.Payments else SubscriptionTab.Overview,
-        pendingPaymentRequestCount = pendingPaymentRequestCount,
-        onSubscription = { subscription ->
-            if (subscription.isPayer && subscription.isProposalVisible(now)) {
-                onReview(subscription.id)
-            } else {
-                onDetails(subscription.id)
-            }
-        },
-        onCreateSubscription = onCreateSubscription,
-        paymentsContent = paymentsContent,
-    )
+    AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
+        SubscriptionsContent(
+            uiState = uiState,
+            contacts = contactList,
+            now = now,
+            onBack = onBack,
+            initialTab = if (showPayments) SubscriptionTab.Payments else SubscriptionTab.Overview,
+            showAllowances = showAllowances,
+            pendingPaymentRequestCount = pendingPaymentRequestCount,
+            onSubscription = { subscription ->
+                if (subscription.isPayer && subscription.isProposalVisible(now)) {
+                    onReview(subscription.id)
+                } else {
+                    onDetails(subscription.id)
+                }
+            },
+            onCreateSubscription = onCreateSubscription,
+            paymentsContent = paymentsContent,
+            allowancesContent = { topPadding ->
+                AllowancesScreen(
+                    topPadding = topPadding,
+                    onClickAdd = { onAllowance(AllowanceRoute.Set) },
+                    onClickAllowance = {
+                        val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
+                        onAllowance(route)
+                    },
+                    viewModel = allowancesViewModel,
+                )
+            },
+        )
+    }
 }
 
 @Composable
@@ -165,17 +185,19 @@ internal fun SubscriptionsContent(
     onSubscription: (PaykitSubscription) -> Unit,
     onCreateSubscription: () -> Unit,
     initialTab: SubscriptionTab = SubscriptionTab.Overview,
+    showAllowances: Boolean = true,
     pendingPaymentRequestCount: Int = 0,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
+    allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
     val subscriptions = uiState.subscriptions
     val sections = subscriptionSections(subscriptions, now)
     val hasVisibleSubscriptions = with(sections) {
         proposals.isNotEmpty() || active.isNotEmpty() || expired.isNotEmpty() || created.isNotEmpty()
     }
-    val tabs = SubscriptionTab.entries.toImmutableList()
+    val tabs = SubscriptionTab.entries.filter { showAllowances || it != SubscriptionTab.Allowances }.toImmutableList()
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(initialTab.ordinal) }
-    val selectedTab = tabs[selectedTabIndex]
+    val selectedTab = SubscriptionTab.entries[selectedTabIndex].takeIf { it in tabs } ?: SubscriptionTab.Overview
 
     val hazeState = rememberHazeState()
     val density = LocalDensity.current
@@ -195,6 +217,8 @@ internal fun SubscriptionsContent(
         ) {
             if (selectedTab == SubscriptionTab.Payments) {
                 paymentsContent(headerHeight)
+            } else if (selectedTab == SubscriptionTab.Allowances) {
+                allowancesContent(headerHeight)
             } else if (!uiState.hasLoaded) {
                 // Whether there are subscriptions isn't known yet.
                 Unit
@@ -359,12 +383,14 @@ private fun SubscriptionTabs(
 
 internal enum class SubscriptionTab : TabItem {
     Overview,
+    Allowances,
     Payments;
 
     override val uiText: String
         @Composable get() = stringResource(
             when (this) {
                 Overview -> R.string.subscriptions__overview
+                Allowances -> R.string.subscriptions__allowances
                 Payments -> R.string.subscriptions__payments
             }
         )

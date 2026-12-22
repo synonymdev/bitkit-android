@@ -935,6 +935,13 @@ class PaykitWalletRequestsTest {
         receipts = Lazy { mock() },
         walletBackup = mock(),
         publicEndpoints = Lazy { mock() },
+        allowances = Lazy {
+            mock {
+                onBlocking { activeCounterparties() } doReturn emptySet()
+                onBlocking { refresh() } doReturn Result.success(Unit)
+            }
+        },
+        automaticPayments = Lazy { mock() },
         reminders = Lazy { mock() },
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),

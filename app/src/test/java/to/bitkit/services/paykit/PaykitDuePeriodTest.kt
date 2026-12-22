@@ -3,6 +3,9 @@ package to.bitkit.services.paykit
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
+import com.synonym.paykit.AllowanceRole
+import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.NativeWallet
@@ -60,6 +63,11 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     private val startsAt = (nowMillis() - HOUR).toULong()
     private val dueNow = BillingPeriod(startsAt, startsAt + DAY)
     private val wallet = mock<NativeWallet>()
+    private val allowanceJournal by lazy {
+        PaykitAllowanceJournal(
+            PaykitJsonFile(file("allowances"), PaykitAllowanceState.serializer()) { PaykitAllowanceState() },
+        )
+    }
     private val workManager = mock<WorkManager>()
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn flowOf(SettingsData(notificationsGranted = true))
@@ -73,7 +81,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     )
 
     @Test
-    fun `reading the feed never pays a due subscription period, and its reminders come`() = withDays {
+    fun `an active allowance never pays a due subscription period, and its reminders come as before`() = withDays {
         test {
             val running = subscription()
             val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
@@ -85,6 +93,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             whenever(wallet.requests()).thenReturn(emptyList())
             whenever(wallet.notices()).thenReturn(emptyList())
             whenever(wallet.recurringRequests()).thenReturn(listOf(running))
+            whenever(wallet.allowances()).thenReturn(listOf(activeAllowance()))
             whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
             val requests = requests()
             val service = service(requests)
@@ -133,6 +142,24 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         periods = emptyList(),
     )
 
+    private fun activeAllowance() = AllowanceView(
+        record = ByteArray(8) { 3 },
+        counterparty = PAYEE,
+        allowanceId = "id",
+        role = AllowanceRole.ALLOWER,
+        proposedHere = true,
+        terms = PaykitWalletAllowances.terms(perPaymentSats = 10_000uL, monthlySats = 100_000uL),
+        acceptanceCreatedAtMs = null,
+        status = AllowanceStatus.ACCEPTED,
+        executorAppId = null,
+        consented = true,
+        confirmationNeeded = false,
+        hold = mock(),
+        resumeNeeded = false,
+        blocked = null,
+        totals = null,
+    )
+
     private fun requests() = PaykitWalletRequests(
         wallet = { wallet },
         orders = PaykitJsonFile(file("orders"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() },
@@ -157,7 +184,11 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         ioDispatcher = testDispatcher,
     )
 
-    private fun service(requests: PaykitWalletRequests) = PaykitWalletService(
+    private fun service(
+        requests: PaykitWalletRequests,
+        allowances: PaykitWalletAllowances = allowances(),
+        automaticPayments: PaykitAutomaticPayments = automaticPayments(requests, allowances),
+    ) = PaykitWalletService(
         store = mock(),
         pubkyService = mock(),
         keychain = mock(),
@@ -172,10 +203,33 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         receipts = Lazy { mock() },
         walletBackup = mock(),
         publicEndpoints = Lazy { mock() },
+        allowances = Lazy { allowances },
+        automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         ioDispatcher = testDispatcher,
+    )
+
+    private fun automaticPayments(requests: PaykitWalletRequests, allowances: PaykitWalletAllowances) =
+        PaykitAutomaticPayments(
+            wallet = { wallet },
+            requests = { requests },
+            allowances = allowances,
+            journal = allowanceJournal,
+            lightning = mock {
+                on { isReady(any()) } doReturn true
+                on { canSend(any()) } doReturn true
+            },
+            ioDispatcher = testDispatcher,
+            isEnabled = flowOf(true),
+        )
+
+    private fun allowances() = PaykitWalletAllowances(
+        wallet = { wallet },
+        journal = allowanceJournal,
+        ioDispatcher = testDispatcher,
+        isEnabled = flowOf(true),
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

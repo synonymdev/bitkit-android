@@ -4,6 +4,7 @@ package to.bitkit.viewmodels
 
 import android.content.Context
 import android.content.Intent
+import android.icu.text.ListFormatter
 import android.net.Uri
 import android.nfc.NfcAdapter
 import androidx.annotation.StringRes
@@ -13,6 +14,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -220,6 +222,9 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PubkyService
 import to.bitkit.services.SparkError
+import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitAllowanceEvent
+import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -238,15 +243,19 @@ import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.current
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.failureMessage
 import to.bitkit.services.paykit.payRequest
+import to.bitkit.ui.ID_NOTIFICATION_SKIPPED
 import to.bitkit.ui.Routes
+import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
@@ -344,6 +353,8 @@ class AppViewModel @Inject constructor(
     private val paykitRequests: PaykitWalletRequests,
     private val paykitRails: PaykitLivePaymentRails,
     private val paykitSavingsRetry: PaykitSavingsRetry,
+    private val walletAllowances: PaykitWalletAllowances,
+    private val automaticPayments: PaykitAutomaticPayments,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -897,6 +908,7 @@ class AppViewModel @Inject constructor(
             }
         }
         observePaymentRequests()
+        observeAllowances()
         viewModelScope.launch {
             // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
             watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
@@ -1093,6 +1105,11 @@ class AppViewModel @Inject constructor(
         if (sheet is Sheet.Subscription && sheet === currentSheet.value && _isAuthenticated.value) {
             val route = sheet.route as? SubscriptionRoute.Review ?: return
             viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markSubscriptionShown(route.id) }
+            return
+        }
+        if (sheet is Sheet.Allowance && sheet === currentSheet.value && _isAuthenticated.value) {
+            val route = sheet.route as? AllowanceRoute.Review ?: return
+            viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markAllowanceShown(route.entryId) }
             return
         }
         if (sheet is Sheet.TimedSheet && sheet.type == TimedSheetType.USDT) {
@@ -2611,6 +2628,10 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
         if (!walletRepo.walletExists()) return
+        val isAllowanceShown = paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
+            showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
+        }
+        if (isAllowanceShown) return
         val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
             canPresent = ::canPresentPaymentRequest,
         ) {
@@ -2803,9 +2824,12 @@ class AppViewModel @Inject constructor(
             )
             val isWaiting = refusal == PaykitRefusal.WAITING
             if (!isWaiting || attempt >= PAYMENT_DETAILS_QUICK_RETRIES) {
+                val current = runSuspendCatching { paykitRequests.current(request) }.getOrNull()
                 if (currentSheet.value === sheet) {
                     hideSheet()
-                    toastPaykitRefusal(if (isWaiting) PaykitRefusal.UNAVAILABLE else refusal)
+                    if (!toastPaidRequest(current)) {
+                        toastPaykitRefusal(if (isWaiting) PaykitRefusal.UNAVAILABLE else refusal)
+                    }
                 }
                 return null
             }
@@ -2814,6 +2838,25 @@ class AppViewModel @Inject constructor(
             withTimeoutOrNull(PAYMENT_DETAILS_QUICK_RETRY) { paykitRequests.changes.first() }
         }
         return null
+    }
+
+    /** Says that the opened request is already paid, or that an Allowance pays it now, and whether either is so. */
+    private fun toastPaidRequest(request: PaykitIncomingRequest?): Boolean {
+        val isPaid = request?.status == PaykitIncomingRequest.Status.PAID
+        val isBeingPaid = request?.status == PaykitIncomingRequest.Status.BEING_PAID && request.awaitsAutomaticPayment
+        if (!isPaid && !isBeingPaid) return false
+        toast(
+            type = Toast.ToastType.INFO,
+            title = context.getString(
+                if (isPaid) {
+                    R.string.subscriptions__allowance_request_already_paid
+                } else {
+                    R.string.subscriptions__allowance_payment_in_progress
+                }
+            ),
+            testTag = if (isPaid) "AllowanceRequestPaidToast" else "AllowancePaymentInProgressToast",
+        )
+        return true
     }
 
     private fun toastWaitingForDetails() = toast(
@@ -3597,6 +3640,83 @@ class AppViewModel @Inject constructor(
             isSoftwarePaymentSubmissionActive = false
         }
     }
+
+    // endregion
+
+    // region Allowances
+
+    private fun observeAllowances() {
+        viewModelScope.launch { automaticPayments.events.collect(::handlePaykitAllowanceEvent) }
+        viewModelScope.launch {
+            walletAllowances.offersToAnnounce.filter { it.isNotEmpty() }.collect { offers ->
+                announceAcceptedAllowanceOffers(offers)
+                withContext(bgDispatcher) { walletAllowances.markOffersAnnounced(offers) }
+            }
+        }
+    }
+
+    private fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
+        when (event) {
+            is PaykitAllowanceEvent.PaidAutomatically -> notifyAllowanceEvent(
+                type = Toast.ToastType.LIGHTNING,
+                title = context.getString(R.string.subscriptions__allowance_executed_title),
+                description = context.getString(R.string.subscriptions__allowance_executed_description)
+                    .replace("{amount}", allowanceFiatAmount(event.amountSats))
+                    .replace("{name}", allowanceContactName(event.counterparty)),
+                testTag = "AllowancePaidToast",
+            )
+
+            is PaykitAllowanceEvent.LimitReached -> {
+                // Unlocked in the foreground, the request sheet already shows the request.
+                if (App.currentActivity?.value != null && _isAuthenticated.value) return
+                notifyAllowanceEvent(
+                    type = Toast.ToastType.WARNING,
+                    title = context.getString(R.string.subscriptions__allowance_limit_title),
+                    description = context.getString(R.string.subscriptions__allowance_limit_description)
+                        .replace("{amount}", allowanceFiatAmount(event.amountSats))
+                        .replace("{name}", allowanceContactName(event.counterparty)),
+                    testTag = "AllowanceLimitToast",
+                )
+            }
+        }
+    }
+
+    private fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowance>) {
+        // Several offers accepted in one pass are announced together, so no toast replaces another.
+        val description = allowanceOffersAcceptedDescription(
+            names = offers.map { it.counterparty }.distinct().map(::allowanceContactName),
+            single = context.getString(R.string.subscriptions__allowance_offer_accepted_description),
+            several = context.getString(R.string.subscriptions__allowance_offers_accepted_description),
+            formatNames = { ListFormatter.getInstance().format(it) },
+        ) ?: return
+        notifyAllowanceEvent(
+            type = Toast.ToastType.SUCCESS,
+            title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
+            description = description,
+            testTag = "AllowanceOfferAcceptedToast",
+        )
+    }
+
+    /**
+     * Posts a system notification when allowed: the request sheet that opens right after a limit is reached would cover
+     * a toast. When notifications are off it falls back to one.
+     */
+    private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
+        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            context.pushNotification(title, description) != ID_NOTIFICATION_SKIPPED
+        if (isPosted) return
+        toast(type = type, title = title, description = description, testTag = testTag)
+    }
+
+    private fun allowanceFiatAmount(sats: ULong): String =
+        currencyRepo.convertSatsToFiat(sats.toLong()).getOrNull()?.let { "${it.symbol}${it.formatted}" }
+            ?: "$sats sats"
+
+    private fun allowanceContactName(publicKey: String): String =
+        pubkyRepo.contacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+            ?.name
+            ?.takeIf { it.isNotBlank() }
+            ?: PubkyPublicKeyFormat.display(publicKey)
 
     // endregion
 
@@ -8532,6 +8652,19 @@ internal sealed interface PubkyKeyRoute {
     data object Dropped : PubkyKeyRoute
     data object None : PubkyKeyRoute
     data class Open(val route: Routes) : PubkyKeyRoute
+}
+
+internal fun allowanceOffersAcceptedDescription(
+    names: List<String>,
+    single: String,
+    several: String,
+    formatNames: (List<String>) -> String,
+): String? {
+    return when (names.size) {
+        0 -> null
+        1 -> single.replace("{name}", names.single())
+        else -> several.replace("{names}", formatNames(names))
+    }
 }
 
 internal fun resolvePastedPubkyRoute(

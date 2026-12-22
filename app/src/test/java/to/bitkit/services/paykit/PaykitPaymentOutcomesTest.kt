@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
@@ -191,6 +192,41 @@ class PaykitPaymentOutcomesTest {
         outcomes.handle(listOf(PaymentOutcome.Paid("a1", "message")))
         assertTrue(checks.all().isEmpty())
         assertEquals(PaykitAppOutcomeEffects.Notice.PAID, notices.last())
+    }
+
+    @Test
+    fun `an automatic payment tells whom it paid, and nothing when it failed`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val paid = mutableListOf<Pair<String, ULong>>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> notices += notice },
+            onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            allowance = "0303",
+        )
+        val payee = ByteArray(32) { 2 }
+        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
+
+        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = payment, attempt = attempt)
+        assertEquals(emptyList(), paid)
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
+
+        assertEquals(listOf(PubkyPublicKeyFormat.fromBytes(payee) to 1_000uL), paid)
+        assertEquals(emptyList(), notices)
     }
 
     @Test
