@@ -100,46 +100,47 @@ jobs:
           python3 -I - gradle/verification-metadata.xml "$NEW" <<'EOF'
           import re
           import sys
-          import xml.etree.ElementTree as ET
 
-          NS = "{https://schema.gradle.org/dependency-verification}"
+          # Compares raw text, because Gradle's XML reader and Python's can read the same file differently.
+          # The file must have the recorded header and then only lines in the exact form Gradle writes.
+          START = "   <components>\n"
+          END = "   </components>\n</verification-metadata>\n"
+          TEXT = r'"([^"<>&\s]+)"'
+          COMPONENT = re.compile(
+              rf'      <component group={TEXT} name={TEXT} version={TEXT}>\n'
+              r'((?:         <artifact name="[^"<>&\s]+">\n'
+              r'            <sha256 value="[0-9a-f]{64}" origin="[^"<>&\n]+"/>\n'
+              r'         </artifact>\n)+)'
+              r'      </component>\n')
+          ARTIFACT = re.compile(rf'<artifact name={TEXT}>\n +<sha256 value={TEXT}')
 
-          def expect(ok, message):
-              if not ok:
-                  sys.exit(message)
-
-          # Gradle matches tag names without namespaces and merges repeated blocks and entries, so anything
-          # outside the exact structure is rejected instead of skipped.
           def load(path):
-              with open(path, encoding="utf-8") as file:
-                  text = file.read()
-              expect("<!" not in text, "Comments, CDATA and DOCTYPE are not allowed.")
-              root = ET.fromstring(text.encode())
-              expect(root.tag == f"{NS}verification-metadata", "Unexpected root element.")
-              expect([node.tag for node in root] == [f"{NS}configuration", f"{NS}components"],
-                     "Expected exactly one <configuration> and one <components> block.")
-              configuration, components = root
+              with open(path, encoding="utf-8", newline="") as file:
+                  header, start, body = file.read().partition(START)
+              if not start or not body.endswith(END):
+                  sys.exit(f"{path}: unexpected file structure.")
+              body = body[:-len(END)]
               checksums = {}
-              for component in components:
-                  expect(component.tag == f"{NS}component" and set(component.keys()) == {"group", "name", "version"},
-                         f"Unexpected component: {component.tag} {component.attrib}")
-                  for artifact in component:
-                      key = (component.get("group"), component.get("name"), component.get("version"), artifact.get("name"))
-                      expect(artifact.tag == f"{NS}artifact" and set(artifact.keys()) == {"name"},
-                             f"Unexpected artifact in {key}: {artifact.tag} {artifact.attrib}")
-                      expect(key not in checksums, f"Duplicate entry: {key}")
-                      expect([node.tag for node in artifact] == [f"{NS}sha256"], f"Expected one sha256 in {key}")
-                      checksum = artifact[0]
-                      expect(len(checksum) == 0 and set(checksum.keys()) == {"value", "origin"}
-                             and re.fullmatch("[0-9a-f]{64}", checksum.get("value")), f"Invalid sha256 in {key}")
-                      checksums[key] = checksum.get("value")
-              return ET.canonicalize(ET.tostring(configuration), strip_text=True), checksums
+              position = 0
+              while position < len(body):
+                  component = COMPONENT.match(body, position)
+                  if not component:
+                      sys.exit(f"{path}: unexpected content: {body[position:position + 300]!r}")
+                  for name, checksum in ARTIFACT.findall(component[4]):
+                      key = (component[1], component[2], component[3], name)
+                      if key in checksums:
+                          sys.exit(f"{path}: duplicate entry: {key}")
+                      checksums[key] = checksum
+                  position = component.end()
+              return header, checksums
 
-          old_configuration, old = load(sys.argv[1])
-          new_configuration, new = load(sys.argv[2])
-          expect(old_configuration == new_configuration, "The <configuration> block changed.")
+          old_header, old = load(sys.argv[1])
+          new_header, new = load(sys.argv[2])
+          if old_header != new_header:
+              sys.exit("The header or <configuration> block changed.")
           changed = [key for key, value in old.items() if new.get(key) != value]
-          expect(not changed, f"Recorded checksums changed or disappeared: {changed}")
+          if changed:
+              sys.exit(f"Recorded checksums changed or disappeared: {changed}")
           added = sorted(new.keys() - old.keys())
           print(f"{len(added)} new artifacts:")
           for key in added:
