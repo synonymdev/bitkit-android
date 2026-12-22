@@ -1230,6 +1230,7 @@
     <string name="wallet__payment_request_pay_from">Πληρωμή από</string>
     <string name="wallet__payment_request_priced_by_rate">Το ποσό αυτού του αιτήματος εξαρτάται από μια συναλλαγματική ισοτιμία. Πληρωμή με την τρέχουσα ισοτιμία;</string>
     <string name="wallet__payment_request_recipient">ΠΑΡΑΛΗΠΤΗΣ</string>
+    <string name="wallet__payment_request_recipient_failed">Δεν ήταν δυνατός ο έλεγχος των επαφών που μπορούν να λάβουν αίτημα πληρωμής. Έλεγξε τη σύνδεσή σου.</string>
     <string name="wallet__payment_request_recipient_no_match">Καμία αποθηκευμένη επαφή με ιδιωτική σύνδεση δεν ταιριάζει.</string>
     <string name="wallet__payment_request_recipient_unavailable">Τα αιτήματα πληρωμής μπορούν να σταλούν μόνο σε αποθηκευμένη επαφή με ιδιωτική σύνδεση.</string>
     <string name="wallet__payment_request_refused">Αυτό το αίτημα δεν μπορεί να πληρωθεί αυτή τη στιγμή. Δεν στάλθηκε τίποτα.</string>

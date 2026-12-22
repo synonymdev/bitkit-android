@@ -1226,6 +1226,7 @@
     <string name="wallet__payment_request_pay_from">الدفع من</string>
     <string name="wallet__payment_request_priced_by_rate">يعتمد مبلغ هذا الطلب على سعر صرف. هل تريد دفعه بالسعر الحالي؟</string>
     <string name="wallet__payment_request_recipient">المستلم</string>
+    <string name="wallet__payment_request_recipient_failed">تعذّر التحقق من جهات الاتصال التي يمكنها استلام طلب دفع. تحقق من اتصالك.</string>
     <string name="wallet__payment_request_recipient_no_match">لا توجد جهة اتصال محفوظة مطابقة لديها اتصال خاص.</string>
     <string name="wallet__payment_request_recipient_unavailable">لا يمكن إرسال طلبات الدفع إلا إلى جهة اتصال محفوظة لديها اتصال خاص.</string>
     <string name="wallet__payment_request_refused">لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.</string>

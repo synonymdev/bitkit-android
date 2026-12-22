@@ -1243,6 +1243,7 @@
     <string name="wallet__payment_request_pay_from">Betalen vanaf</string>
     <string name="wallet__payment_request_priced_by_rate">Het bedrag van dit verzoek hangt af van een wisselkoers. Betalen tegen de huidige koers?</string>
     <string name="wallet__payment_request_recipient">ONTVANGER</string>
+    <string name="wallet__payment_request_recipient_failed">Kon niet controleren welke contacten een betaalverzoek kunnen ontvangen. Controleer je verbinding.</string>
     <string name="wallet__payment_request_recipient_no_match">Geen overeenkomend opgeslagen contact met een privéverbinding.</string>
     <string name="wallet__payment_request_recipient_unavailable">Betaalverzoeken kunnen alleen worden verzonden naar een opgeslagen contact met een privéverbinding.</string>
     <string name="wallet__payment_request_refused">Dit verzoek kan nu niet worden betaald. Er is niets verzonden.</string>

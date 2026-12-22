@@ -27,6 +27,9 @@ import org.junit.Rule
 import org.junit.Test
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.AmountInputHandler
@@ -37,6 +40,7 @@ import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AmountInputViewModel
 import kotlin.test.assertEquals
+import kotlin.time.Instant
 
 @ComposeUi
 class CreatePaymentRequestScreenTest {
@@ -49,6 +53,14 @@ class CreatePaymentRequestScreenTest {
             note = "Dinner",
             canReceiveLightning = true,
         )
+
+        val draft = PaykitPaymentRequestDraft(
+            amount = state.amount,
+            note = state.note,
+            expiresAt = Instant.parse("2027-01-15T09:00:00Z"),
+        )
+
+        val target = PaykitPaymentRequestTarget(PUBLIC_KEY)
     }
 
     @get:Rule
@@ -128,7 +140,7 @@ class CreatePaymentRequestScreenTest {
                 ) {
                     PaymentRequestAmountContent(
                         amountInputViewModel = amountInputViewModel,
-                        initialAmount = state.amount,
+                        initialDraft = draft,
                         contact = PubkyProfile.placeholder(PUBLIC_KEY),
                         onBack = {},
                         onContinue = {},
@@ -160,7 +172,7 @@ class CreatePaymentRequestScreenTest {
                 ) {
                     PaymentRequestAmountContent(
                         amountInputViewModel = amountInputViewModel,
-                        initialAmount = state.amount,
+                        initialDraft = draft,
                         contact = PubkyProfile.placeholder(PUBLIC_KEY),
                         onBack = {},
                         onContinue = {},
@@ -173,7 +185,6 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestNumberPad").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestAmountContinue").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestNote").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("PaymentRequestDenominationToggle").assertDoesNotExist()
         val unitButton = composeTestRule.onNodeWithTag("PaymentRequestAmountUnit", useUnmergedTree = true)
         unitButton.assert(hasAnyDescendant(hasText("BITCOIN"))).performClick()
         unitButton.assert(hasAnyDescendant(hasText("USD")))
@@ -181,27 +192,60 @@ class CreatePaymentRequestScreenTest {
     }
 
     @Test
-    fun recipientListsContactsAndAdvancesOnSelection() {
-        var selected: String? = null
+    fun recipientShowsLoadingUntilDiscoveryFinishes() {
+        var status by mutableStateOf(PaykitPaymentRequestTargetsStatus.Loading)
         composeTestRule.setContent {
             AppThemeSurface {
                 PaymentRequestRecipientContent(
-                    contacts = persistentListOf(PubkyProfile.placeholder(PUBLIC_KEY)),
+                    targets = persistentListOf(),
+                    targetsStatus = status,
+                    contacts = persistentListOf(),
                     onBack = {},
-                    onPaste = { PUBLIC_KEY },
-                    onSelect = { selected = it },
+                    onPaste = { "" },
+                    onSelected = {},
                 )
             }
         }
 
-        composeTestRule.onNodeWithTag("PaymentRequestContact$PUBLIC_KEY").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientLoading").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientUnavailable").assertDoesNotExist()
+
+        status = PaykitPaymentRequestTargetsStatus.Failed
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientFailed").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientLoading").assertDoesNotExist()
+
+        status = PaykitPaymentRequestTargetsStatus.Loaded
+        composeTestRule.onNodeWithText(
+            "Payment requests can only be sent to a saved contact with a private connection."
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun recipientShowsEligibleContactAndAdvancesOnSelection() {
+        var selectedTarget: PaykitPaymentRequestTarget? = null
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestRecipientContent(
+                    targets = persistentListOf(target),
+                    targetsStatus = PaykitPaymentRequestTargetsStatus.Loaded,
+                    contacts = persistentListOf(PubkyProfile.placeholder(target.publicKey)),
+                    onBack = {},
+                    onPaste = { target.publicKey },
+                    onSelected = { selectedTarget = it },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("PaymentRequestContact${target.publicKey}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientSearch").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestRecipientPaste", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestContact$PUBLIC_KEY").performClick()
-        assertEquals(PUBLIC_KEY, selected)
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("PaymentRequestContact${target.publicKey}").performClick()
+        assertEquals(target, selectedTarget)
 
         composeTestRule.onNodeWithTag("PaymentRequestRecipientSearch").performTextInput("not this contact")
 
-        composeTestRule.onNodeWithTag("PaymentRequestContact$PUBLIC_KEY").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("PaymentRequestContact${target.publicKey}").assertDoesNotExist()
         composeTestRule.onNodeWithText("No matching saved contact with a private connection.").assertIsDisplayed()
     }
 

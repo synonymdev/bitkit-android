@@ -1247,6 +1247,7 @@
     <string name="wallet__payment_request_pay_from">Pagar desde</string>
     <string name="wallet__payment_request_priced_by_rate">El monto de esta solicitud depende de un tipo de cambio. ¿Pagarla al tipo actual?</string>
     <string name="wallet__payment_request_recipient">DESTINATARIO</string>
+    <string name="wallet__payment_request_recipient_failed">No se pudo comprobar qué contactos pueden recibir una solicitud de pago. Revise su conexión.</string>
     <string name="wallet__payment_request_recipient_no_match">No hay ningún contacto guardado con una conexión privada que coincida.</string>
     <string name="wallet__payment_request_recipient_unavailable">Las solicitudes de pago solo se pueden enviar a un contacto guardado con una conexión privada.</string>
     <string name="wallet__payment_request_refused">Esta solicitud no se puede pagar en este momento. No se envió nada.</string>

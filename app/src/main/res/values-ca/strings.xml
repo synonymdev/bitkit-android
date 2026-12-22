@@ -1242,6 +1242,7 @@
     <string name="wallet__payment_request_pay_from">Paga des de</string>
     <string name="wallet__payment_request_priced_by_rate">L\'import d\'aquesta sol·licitud depèn d\'un tipus de canvi. Vols pagar-la al tipus actual?</string>
     <string name="wallet__payment_request_recipient">DESTINATARI</string>
+    <string name="wallet__payment_request_recipient_failed">No s\'ha pogut comprovar quins contactes poden rebre una sol·licitud de pagament. Comprova la connexió.</string>
     <string name="wallet__payment_request_recipient_no_match">Cap contacte desat coincident amb una connexió privada.</string>
     <string name="wallet__payment_request_recipient_unavailable">Les sol·licituds de pagament només es poden enviar a un contacte desat amb una connexió privada.</string>
     <string name="wallet__payment_request_refused">Ara mateix no es pot pagar aquesta sol·licitud. No s\'ha enviat res.</string>

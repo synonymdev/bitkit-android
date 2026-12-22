@@ -1140,6 +1140,7 @@
     <string name="wallet__payment_request_pay_from">Zapłać z</string>
     <string name="wallet__payment_request_priced_by_rate">Kwota tego żądania zależy od kursu wymiany. Zapłacić po obecnym kursie?</string>
     <string name="wallet__payment_request_recipient">ODBIORCA</string>
+    <string name="wallet__payment_request_recipient_failed">Nie udało się sprawdzić, które kontakty mogą otrzymać żądanie płatności. Sprawdź połączenie.</string>
     <string name="wallet__payment_request_recipient_no_match">Brak pasującego zapisanego kontaktu z prywatnym połączeniem.</string>
     <string name="wallet__payment_request_recipient_unavailable">Żądania płatności można wysyłać tylko do zapisanego kontaktu z prywatnym połączeniem.</string>
     <string name="wallet__payment_request_refused">Tego żądania nie można teraz zapłacić. Nic nie zostało wysłane.</string>

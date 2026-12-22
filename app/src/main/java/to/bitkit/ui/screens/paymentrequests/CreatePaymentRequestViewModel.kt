@@ -41,8 +41,6 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.days
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -222,13 +220,6 @@ data class CreatePaymentRequestUiState(
 
     val canSend: Boolean
         get() = amount.atomic > 0uL && (amount.asset == PaykitAsset.USDT || selectedRails.isNotEmpty())
-}
-
-enum class PaymentRequestExpiration(val duration: Duration) {
-    Hour(1.hours),
-    Day(1.days),
-    Week(7.days),
-    Month(30.days),
 }
 
 /** Where a requested payment can land: savings take an on-chain address, spending a Lightning invoice. */

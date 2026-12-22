@@ -1259,6 +1259,7 @@
     <string name="wallet__payment_request_pay_from">Оплатить с</string>
     <string name="wallet__payment_request_priced_by_rate">Сумма этого запроса зависит от обменного курса. Оплатить по текущему курсу?</string>
     <string name="wallet__payment_request_recipient">ПОЛУЧАТЕЛЬ</string>
+    <string name="wallet__payment_request_recipient_failed">Не удалось проверить, какие контакты могут получить запрос на оплату. Проверьте подключение.</string>
     <string name="wallet__payment_request_recipient_no_match">Нет подходящего сохранённого контакта с приватным соединением.</string>
     <string name="wallet__payment_request_recipient_unavailable">Запросы на оплату можно отправлять только сохранённому контакту с приватным соединением.</string>
     <string name="wallet__payment_request_refused">Этот запрос сейчас нельзя оплатить. Ничего не отправлено.</string>
