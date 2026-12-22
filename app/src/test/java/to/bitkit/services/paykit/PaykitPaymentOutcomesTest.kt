@@ -214,7 +214,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, _ -> throw AppError("no activity") },
-            notify = {},
+            notify = { _, _ -> },
             requestNote = { note },
             showNote = { paymentHash, text -> shown += paymentHash to text },
         )
