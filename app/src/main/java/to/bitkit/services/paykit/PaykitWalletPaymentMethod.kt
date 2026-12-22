@@ -142,8 +142,8 @@ interface PaykitPaymentRails {
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
     /**
-     * The confirmed payments to the output [script] that first added up to [sats], ones spent since included; null
-     * while they don't. Throws when the wallet can't tell.
+     * The confirmed payments to the output [script] that first added up to [sats], ones spent since included and none
+     * that isn't needed; null while they don't. Throws when the wallet can't tell.
      */
     suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived?
 }
