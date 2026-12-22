@@ -430,6 +430,8 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
             checks++
+            // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
+            if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
             if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
@@ -460,6 +462,11 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(refusal ?: error))
         }
         throw error
+    }
+
+    private suspend fun isSparkSendOpen(paymentHash: String): Boolean {
+        val send = lightningRepo.get().sparkLightningSend(paymentHash)
+        return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
     }
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {

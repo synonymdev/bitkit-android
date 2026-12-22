@@ -664,6 +664,23 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an invoice a spark payment in doubt may still pay is left to that payment`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.PENDING, null))
+        val answers = stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()), checks = 1)
+        var submissions = 0
+        var admissions = 0
+
+        val refused = assertFailsWith<PaykitRailNotSent> {
+            rails(repo).submit(HASH, "bolt11", null, "refused", onAdmitted = { admissions++ }) { submissions++ }
+        }
+
+        assertEquals(listOf(false), answers)
+        assertEquals(0 to 0, submissions to admissions, "the request neither claimed the invoice nor set its tags")
+        assertNull(refused.failure, "it isn't paid yet")
+    }
+
+    @Test
     fun `a lightning send refused right before it leaves is stopped and fails with that refusal`() = runTest {
         val repo = mock<LightningRepo>()
         val answers = stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()))
