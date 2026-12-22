@@ -5835,10 +5835,13 @@ class AppViewModel @Inject constructor(
         }
         // Nothing pays a Paykit request again while Paykit is off.
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
+        val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
+            .getOrElse { return Result.failure(it) }
         val result = lightningRepo.retryOriginalOnchainSend(
             original.attemptId,
             original.walletId,
             feeRateSatsPerVByte,
+            recheckBeforeSubmission = recheckBeforeSubmission,
             approvePrepared = { receipt ->
                 val fee = requireNotNull(receipt.miningFeeSats)
                 check(fee <= Long.MAX_VALUE.toULong())

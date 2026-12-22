@@ -2977,7 +2977,7 @@ class LightningRepo @Inject constructor(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
-        paymentDeadlineAt: Instant? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("retryOriginalOnchainSend") {
@@ -2986,7 +2986,7 @@ class LightningRepo @Inject constructor(
             attemptId,
             walletId,
             feeRateSatsPerVByte,
-            paymentDeadlineAt,
+            recheckBeforeSubmission,
             approvePrepared,
             authorizeOriginal,
         )

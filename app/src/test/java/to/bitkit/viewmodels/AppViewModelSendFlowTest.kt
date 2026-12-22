@@ -10764,6 +10764,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `send pending checks a Paykit request once more right before its payment goes out again`() = test {
+        val original = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "paykit", requestId = null, orderId = null,
+            address = "bcrt1qrequest", amountSats = 5_000uL, isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+        )
+        val ended = OnchainSendBlockedError(original)
+        whenever { paykitSavingsRetry.submissionCheck(original) }.thenReturn { throw ended }
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), any(), any(), any()))
+            .doSuspendableAnswer { invocation ->
+                val recheck = invocation.getArgument<suspend () -> Unit>(3)
+                runCatching {
+                    recheck()
+                    OnchainSendOutcome.Accepted("ab".repeat(32))
+                }
+            }
+
+        assertEquals(ended, sut.retryOriginalOnchainSend(original, 2uL).exceptionOrNull())
+    }
+
+    @Test
     fun `recovery of a Blocktank order shows the sheet and broadcasts nothing`() = test {
         val order = to.bitkit.ext.mockOrder().copy(
             orderExpiresAt = (Clock.System.now() + 60.seconds).toString(),

@@ -40,6 +40,18 @@ class PaykitSavingsRetry @Inject constructor(
         rails.noteSavingsRetried(attemptId, attempt.candidateTxids)
     }
 
+    /**
+     * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
+     * request can end while the transaction waits for the node. Throws when the request can't be read.
+     */
+    suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
+        val attemptId = rails.savingsAttemptId(attempt) ?: return {}
+        val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
+        val paysFor = payment.paysFor ?: return {}
+        val reviewed = requests.review(request(paysFor) ?: throw OnchainSendBlockedError(attempt))
+        return { if (reviewed.refusal != null) throw OnchainSendBlockedError(attempt) }
+    }
+
     /** Keeps that [attempt] was canceled, so its request is payable again once the coins' way back confirmed. */
     fun noteReleased(attempt: OnchainSendAttempt) {
         val attemptId = rails.savingsAttemptId(attempt) ?: return
@@ -52,7 +64,10 @@ class PaykitSavingsRetry @Inject constructor(
         val payment = rails.savingsAttemptId(attempt)?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
-        val request = runSuspendCatching { requests.incomingRequests() }.getOrNull()?.firstOrNull { it.key == paysFor }
+        val request = request(paysFor)
         return request != null && !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }
+
+    private suspend fun request(paysFor: String): PaykitIncomingRequest? =
+        runSuspendCatching { requests.incomingRequests() }.getOrNull()?.firstOrNull { it.key == paysFor }
 }
