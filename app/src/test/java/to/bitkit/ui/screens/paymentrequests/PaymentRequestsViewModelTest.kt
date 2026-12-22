@@ -139,7 +139,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         val (paid, other) = sut.uiState.value.incoming
         assertEquals(PaykitIncomingRequest.Status.BEING_PAID, paid.status)
-        assertFalse(paid.canAct)
+        assertFalse(paid.isPayable)
         assertEquals(OTHER, other)
 
         paymentEnds.complete(Unit)

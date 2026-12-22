@@ -17,7 +17,7 @@ in the foreground unless a step says otherwise.
   list's Request Payment, which opens the Receive sheet on the recipient picker. Amount, then details
   (note up to 256 characters, expiry, the accepted rails), then Send Request and the Sent screen,
   whose card follows the request's status: Queued for delivery, Waiting for payment, Proof submitted,
-  Paid. Savings is offered only from the 546-sat dust limit; Spending only when Lightning can receive.
+  Paid. While it is queued the screen says it will send automatically. Savings is offered only from the 546-sat dust limit; Spending only when Lightning can receive.
 - A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
   per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
   every requests change once the Paykit wallet has read its feed, so one that arrives while the app is
@@ -27,12 +27,15 @@ in the foreground unless a step says otherwise.
   note), the expiry, Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
   payments ask for one, and the sheet closes; a toast says how it went. Dismiss declines the request;
   closing the sheet leaves it pending.
-- When Paykit has a question (the request may already be paid, the contact is blocked, a restore held
-  it), Pay first shows a confirmation dialog (`PaymentRequestConfirmDialog`). A blocked or held request
-  shows "Action required" in the list with Pay, which leads to that dialog, and Dismiss.
+- The sheet is the only review: its Pay (`PaymentRequestConfirmPay`) asks nothing more after the PIN
+  check. A request the payee may have canceled since the backup this wallet was restored from says so
+  on the sheet (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid
+  is never paid again: the list shows "Pending. Ask for a new request." without Pay, and if that is
+  found only while paying, a toast says so and the sheet closes. The open requests of a blocked payee
+  are not listed.
 - The Home bell (`PaymentRequestsBell`) shows while Paykit payments are on and opens the Payment Requests
   list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones; its state description
-  counts the requests that are payable, blocked or held.
+  counts the requests that can be paid.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
 
@@ -56,8 +59,9 @@ with no error toast or duplicate payment; closing a later unpaid request sends n
 `request-summary.xml` checks From and For on the sheet and the requester's Sent card following the
 request's status.
 
-`delete-and-readd-contact.xml` checks that deleting a contact blocks its requests, which then need a
-confirmation to pay, and that adding it again restores them. It does not send funds.
+`delete-and-readd-contact.xml` checks that a request received before its contact was deleted can still
+be paid or dismissed, that a deleted contact can't send a new one, and that adding it again lets it.
+It does not send funds.
 
 ## Retired on Paykit v0.2
 
@@ -83,9 +87,8 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   `PaymentRequestDismiss-<requestHash>`, `PaymentRequestCancel-<sentId>`, empty state
   `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestRequestPayment`
 - Payment Request sheet: `PaymentRequestSheet`, `PaymentRequestFrom`, `PaymentRequestFor`,
-  `PaymentRequestExpiry`, `PaymentRequestPayFrom-spending` and `-savings`, `PaymentRequestFee` or
-  `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
-- Confirmation dialog: `PaymentRequestConfirmDialog`, `PaymentRequestConfirmYes`
+  `PaymentRequestExpiry`, `PaymentRequestHeldAfterRestore`, `PaymentRequestPayFrom-spending` and
+  `-savings`, `PaymentRequestFee` or `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
 - Outcome toasts: `PaymentRequestPaidToast`, `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`
 - Request flow: `PaymentRequestRecipient`, `PaymentRequestContact<pubky>`, `PaymentRequestAmount`,
   `PaymentRequestAmountContinue`, `PaymentRequestDetails`, `PaymentRequestNote`,

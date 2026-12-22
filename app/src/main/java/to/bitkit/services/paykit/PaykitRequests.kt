@@ -7,7 +7,6 @@ import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
-import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.NonCancellable
@@ -28,6 +27,11 @@ data class PaykitIncomingRequest(
     val status: Status,
     /** Paid only by hand, never automatically. */
     val manualOnly: Boolean,
+    /**
+     * What a restore left open about the request. The user is told where they pay it, and Paykit gets it back when they
+     * do.
+     */
+    val held: PaymentRefusal? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -35,14 +39,15 @@ data class PaykitIncomingRequest(
         BEING_PAID,
         HANDLED_ELSEWHERE,
 
-        /** A payment may already have gone out; paying again needs the user's yes. */
+        /** A payment may already have gone out, so it is never paid again. */
         MAY_BE_PAID,
         PAID,
         DECLINED,
         CANCELLED,
         EXPIRED,
+
+        /** The payee may have canceled it since the backup this wallet was restored from. */
         HELD,
-        BLOCKED,
         UNAVAILABLE,
     }
 
@@ -57,6 +62,7 @@ data class PaykitIncomingRequest(
             expiresAtMs = request.proposalExpiresAtMs?.toLong(),
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
+            held = request.held,
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -71,10 +77,11 @@ data class PaykitIncomingRequest(
                 OneTimeRequestStatus.REJECTED -> Status.DECLINED
                 OneTimeRequestStatus.CANCELLED -> Status.CANCELLED
                 OneTimeRequestStatus.EXPIRED -> Status.EXPIRED
-                OneTimeRequestStatus.HELD, OneTimeRequestStatus.DIVERGENT -> Status.HELD
-                OneTimeRequestStatus.BLOCKED -> Status.BLOCKED
-                // Shown while its record is still owed, with no payment action, as Paykit's host guide says.
-                OneTimeRequestStatus.UNRECORDED, OneTimeRequestStatus.OTHER -> Status.UNAVAILABLE
+                OneTimeRequestStatus.HELD -> Status.HELD
+                // Shown with no payment action, as Paykit's host guide says of one whose record is still owed.
+                OneTimeRequestStatus.DIVERGENT, OneTimeRequestStatus.BLOCKED, OneTimeRequestStatus.UNRECORDED,
+                OneTimeRequestStatus.OTHER,
+                -> Status.UNAVAILABLE
             }
         }
     }
@@ -87,10 +94,8 @@ data class PaykitIncomingRequest(
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
 
-    val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.MAY_BE_PAID
-
-    /** Whether the user can pay or dismiss it: Paykit asks before it pays a held or blocked one. */
-    val canAct: Boolean get() = isPayable || status == Status.HELD || status == Status.BLOCKED
+    /** Whether the user can pay or dismiss it. */
+    val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.HELD
 
     /** The request's identity, as both payee and request hash name it. */
     val key: String get() = key(id)
@@ -101,53 +106,14 @@ sealed interface PaykitPayResult {
     /** Paykit decided the payment: show the outcome. */
     data class Outcome(val outcome: PaymentOutcome) : PaykitPayResult
 
-    /** Paying needs the user's yes first: ask, and on a yes pay again with the refusal confirmed. */
-    data class NeedsConfirmation(val confirmation: PaykitPaymentConfirmation) : PaykitPayResult
+    /** An earlier payment may already have gone out, so Paykit refused this one. */
+    data object MayBePaid : PaykitPayResult
 
     /** The payment may have gone out and its outcome is not known yet: it shows as pending, never as not sent. */
     data object Pending : PaykitPayResult
 
     /** Paykit refused: nothing was paid. */
     data class Refused(val code: String) : PaykitPayResult
-}
-
-/** A question Paykit asks before it pays. */
-class PaykitPaymentConfirmation private constructor(val reason: Reason, val refusal: PaymentRefusal) {
-    sealed interface Reason {
-        /**
-         * An earlier attempt may have paid it. [otherAppFailed] counts attempts another wallet of the identity reported
-         * failed, [pendingAtMethod] attempts this wallet's method still reports pending.
-         */
-        data class MayBePaid(val otherAppFailed: Int, val pendingAtMethod: Int, val unknown: Int) : Reason
-        data object Blocked : Reason
-        data object HeldAfterRestore : Reason
-        data object Transfer : Reason
-        data object PricedByRate : Reason
-    }
-
-    companion object {
-        /** The question for a refusal the user can confirm, null for one they can't. */
-        fun from(refusal: PaymentRefusal): PaykitPaymentConfirmation? {
-            val asked = if (refusal.kind() is RefusalKind.AttemptFailed) refusal.attemptedFailure() else refusal
-            asked ?: return null
-            val reason = when (val kind = asked.kind()) {
-                is RefusalKind.MayBePaid -> kind.doubt?.let {
-                    Reason.MayBePaid(
-                        otherAppFailed = it.otherAppFailed.size,
-                        pendingAtMethod = it.pendingAtMethod.size,
-                        unknown = it.unknown.size + it.orphaned.size + it.restored.size,
-                    )
-                }
-
-                is RefusalKind.Blocked -> Reason.Blocked
-                is RefusalKind.HeldAfterRestore -> Reason.HeldAfterRestore
-                is RefusalKind.Transfer -> Reason.Transfer
-                is RefusalKind.PricedByRate -> Reason.PricedByRate
-                else -> null
-            } ?: return null
-            return PaykitPaymentConfirmation(reason, asked)
-        }
-    }
 }
 
 /** A public endpoint a payee's app publishes, as the payer reads it. */

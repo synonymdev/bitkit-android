@@ -7,10 +7,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -34,7 +32,6 @@ import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
-import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
@@ -77,12 +74,6 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(PaymentRequestSheetUiState())
     val uiState: StateFlow<PaymentRequestSheetUiState> = _uiState.asStateFlow()
-
-    private val _effects = MutableSharedFlow<PaymentRequestSheetEffect>(extraBufferCapacity = 1)
-    val effects = _effects.asSharedFlow()
-
-    /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
-    private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
 
     /** The plan the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
     private var reviewed: PaykitPaymentPlan? = null
@@ -229,7 +220,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
         val state = _uiState.value
-        if (state.isPaying || state.isDeclining || state.request == null) return
+        if (state.isPaying || state.isDeclining || state.isFinished || state.request == null) return
         if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
             return quoteUnquotedSavingsFee(state)
         }
@@ -238,12 +229,11 @@ class PaymentRequestSheetViewModel @Inject constructor(
         }
         val plan = state.plan ?: return
         reviewed = plan
-        confirmed.clear()
         // Busy from the tap, so neither a second tap nor Decline runs beside the payment check.
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
-            if (!settings.requiresPaymentAuth) return@launch payWithConfirmed()
+            if (!settings.requiresPaymentAuth) return@launch payReviewed()
             // Checked before the PIN too, so a fee that rose is shown before the user authorizes it.
             if (!isSavingsFeeKept(state.request, plan)) {
                 _uiState.update { it.copy(isPaying = false) }
@@ -284,7 +274,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     fun onAuthorized() {
         if (_uiState.value.authorization == null) return
         _uiState.update { it.copy(authorization = null) }
-        payWithConfirmed()
+        payReviewed()
     }
 
     // Only while the check is open, so a late cancel never frees Pay during the payment it authorized.
@@ -293,20 +283,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
         _uiState.update { it.copy(authorization = null, isPaying = false) }
     }
 
-    fun confirmPay() {
-        if (_uiState.value.isPaying) return
-        val confirmation = _uiState.value.confirmation ?: return
-        confirmed += confirmation
-        _uiState.update { it.copy(confirmation = null) }
-        payWithConfirmed()
-    }
-
-    fun dismissConfirmation() {
-        confirmed.clear()
-        _uiState.update { it.copy(confirmation = null) }
-    }
-
-    private fun payWithConfirmed() {
+    private fun payReviewed() {
         val request = _uiState.value.request ?: return
         val plan = reviewed ?: return
         _uiState.update { it.copy(isPaying = true) }
@@ -315,10 +292,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
-            runSuspendCatching { requests.pay(request.id, plan, confirmed.map { it.refusal }) }
+            runSuspendCatching { requests.pay(request.id, plan, request.held) }
                 .onSuccess { onPayResult(it) }
                 .onFailure {
-                    confirmed.clear()
                     Logger.error("Failed to pay a payment request", it, context = TAG)
                     ToastEventBus.send(it)
                 }
@@ -333,12 +309,10 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val fee = PaykitSavingsFee.quote(lightningRepo, plan.amountSats, rate.toULong())
         if (fee == null) {
             // Unquoted now, as while the node restarts: the reviewed fee stays, and Pay can be tried again.
-            confirmed.clear()
             showFeeQuoteFailed()
             return false
         }
         if (fee <= cap) return true
-        confirmed.clear()
         reviewed = null
         _uiState.update { if (it.request?.key == request.key) it.copy(savingsFeeSats = fee) else it }
         ToastEventBus.send(
@@ -355,30 +329,34 @@ class PaymentRequestSheetViewModel @Inject constructor(
             if (PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.OPEN) {
                 toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
             }
-            _effects.emit(PaymentRequestSheetEffect.Close)
+            finish()
         }
 
-        is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
+        is PaykitPayResult.MayBePaid -> {
+            toast(Toast.ToastType.WARNING, R.string.wallet__payment_request_needs_check)
+            finish()
+        }
 
         is PaykitPayResult.Pending -> {
-            confirmed.clear()
             toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
-            _effects.emit(PaymentRequestSheetEffect.Close)
+            finish()
         }
 
-        is PaykitPayResult.Refused -> {
-            confirmed.clear()
-            toast(Toast.ToastType.ERROR, R.string.wallet__payment_request_refused)
-        }
+        is PaykitPayResult.Refused -> toast(
+            Toast.ToastType.ERROR,
+            PaymentRequestDisplay.refusalRes(result.code, otherwise = R.string.wallet__payment_request_refused),
+        )
     }
+
+    private fun finish() = _uiState.update { it.copy(isFinished = true) }
 
     fun decline() {
         val request = _uiState.value.request ?: return
-        if (_uiState.value.isDeclining || _uiState.value.isPaying) return
+        if (_uiState.value.run { isDeclining || isPaying || isFinished }) return
         _uiState.update { it.copy(isDeclining = true) }
         viewModelScope.launch {
             runSuspendCatching { requests.decline(request.id) }
-                .onSuccess { _effects.emit(PaymentRequestSheetEffect.Close) }
+                .onSuccess { finish() }
                 .onFailure {
                     Logger.error("Failed to decline a payment request", it, context = TAG)
                     ToastEventBus.send(it)
@@ -410,7 +388,8 @@ data class PaymentRequestSheetUiState(
     val spendingOnchainFeeSats: ULong? = null,
     val isPaying: Boolean = false,
     val isDeclining: Boolean = false,
-    val confirmation: PaykitPaymentConfirmation? = null,
+    /** Paid, handed over or dismissed: the sheet closes, also one a recreated screen shows again meanwhile. */
+    val isFinished: Boolean = false,
     /** While the payment check is open: whether it offers biometrics. */
     val authorization: Boolean? = null,
     /**
@@ -469,7 +448,3 @@ data class PaymentRequestSheetUiState(
 
 private val PaykitIncomingRequest.payableSats: ULong?
     get() = sats ?: amount.toPaykitAmount()?.takeUnless { isUsdt }?.atomic
-
-sealed interface PaymentRequestSheetEffect {
-    data object Close : PaymentRequestSheetEffect
-}

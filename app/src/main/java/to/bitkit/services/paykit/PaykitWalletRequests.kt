@@ -4,6 +4,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -12,6 +13,7 @@ import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
+import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
@@ -171,8 +173,9 @@ class PaykitWalletRequests internal constructor(
 
     // region Payer
 
+    /** The requests this identity received, without the open ones of payees it blocked, as on Bitkit 3.2. */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
-        openWallet().requests().mapNotNull { request ->
+        openWallet().requests().filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it) }
         }
     }
@@ -185,17 +188,17 @@ class PaykitWalletRequests internal constructor(
         }?.note.orEmpty()
     }
 
-    /** Pays the request, staging [plan] for the method. [confirmed] carries the refusals the user said yes to. */
+    /** Pays the request, staging [plan] for the method. [held] is the request's own, which the user was told about. */
     suspend fun pay(
         id: RequestId,
         plan: PaykitPaymentPlan,
-        confirmed: List<PaymentRefusal> = emptyList(),
+        held: PaymentRefusal? = null,
     ): PaykitPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(id)
         _paying.update { it + key }
         try {
-            payRequest(id, plan, confirmed, wallet)
+            payRequest(id, plan, held, wallet)
         } finally {
             _paying.update { it - key }
             notifyChanged()
@@ -205,7 +208,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun payRequest(
         id: RequestId,
         plan: PaykitPaymentPlan,
-        confirmed: List<PaymentRefusal>,
+        held: PaymentRefusal?,
         wallet: NativeWallet,
     ): PaykitPayResult {
         val options = PaymentOptions(
@@ -213,7 +216,7 @@ class PaykitWalletRequests internal constructor(
             listApp = null,
             publicEndpointsConfirmed = false,
             unconfirmedIdentityConfirmed = false,
-            confirmedRefusals = confirmed,
+            confirmedRefusals = listOfNotNull(held),
         )
         val result = unlessUnknown { plans.during(plan) { wallet.payRequest(id, options) } }
             ?: return PaykitPayResult.Pending
@@ -228,7 +231,6 @@ class PaykitWalletRequests internal constructor(
         publicKey: String,
         plan: PaykitPaymentPlan,
         publicEndpoint: PaykitPublicEndpoint? = null,
-        confirmed: List<PaymentRefusal> = emptyList(),
     ): PaykitPayResult = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val payer = openContactPay()
@@ -244,7 +246,7 @@ class PaykitWalletRequests internal constructor(
             listApp = publicEndpoint?.appId,
             publicEndpointsConfirmed = publicEndpoint != null,
             unconfirmedIdentityConfirmed = false,
-            confirmedRefusals = confirmed,
+            confirmedRefusals = emptyList(),
         )
         val result = unlessUnknown { plans.during(plan) { payer.payWithoutRequest(payee, amount, options) } }
             ?: return@withContext PaykitPayResult.Pending
@@ -291,14 +293,14 @@ class PaykitWalletRequests internal constructor(
 
     private fun refusedResult(error: WalletException): PaykitPayResult {
         val failure = failure(error)
-        val confirmation = failure?.refusal()?.let(PaykitPaymentConfirmation::from)
-        if (confirmation != null) return PaykitPayResult.NeedsConfirmation(confirmation)
         if (error is WalletException.OutcomeUnknown) {
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             return PaykitPayResult.Pending
         }
         val code = failure?.code() ?: PaykitWalletService.describe(error)
         Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
+        val refusal = failure?.refusal()?.let { it.attemptedFailure() ?: it }
+        if (refusal?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
         return PaykitPayResult.Refused(code)
     }
 
@@ -542,7 +544,8 @@ class PaykitWalletRequests internal constructor(
                 } else {
                     status(record.status, order.status)
                 }
-                updated.toMutableList().apply { set(index, order.copy(record = record.record.toHex(), status = status)) }
+                val followed = order.copy(record = record.record.toHex(), status = status)
+                updated.toMutableList().apply { set(index, followed) }
             }
         }
         if (isFollowed || isChanged) notifyChanged()

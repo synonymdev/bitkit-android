@@ -44,6 +44,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.isNull
@@ -60,7 +61,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -125,6 +125,14 @@ class PaykitWalletRequestsTest {
         contactPay = { contactPay },
         canPayWithoutRequest = canPayWithoutRequest,
     )
+
+    private fun request(seed: Byte, status: OneTimeRequestStatus, held: PaymentRefusal? = null) = mock<OneTimeRequest> {
+        on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
+        on { amount } doReturn PaykitBitcoin.amount(1uL)
+        on { paymentReference } doReturn "Dinner"
+        on { this.status } doReturn status
+        on { this.held } doReturn held
+    }
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
         on { code() } doReturn code
@@ -229,37 +237,66 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a may-be-paid refusal asks the user, counting other apps' failures`() = runTest {
-        val doubt = mock<PriorPaymentDoubt> {
-            on { otherAppFailed } doReturn listOf("other")
-            on { pendingAtMethod } doReturn emptyList()
-            on { unknown } doReturn emptyList()
-            on { orphaned } doReturn emptyList()
-            on { restored } doReturn emptyList()
-        }
-        val refusal = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubt) }
+    fun `a request that may already be paid is never paid again`() = runTest {
+        val doubt = RefusalKind.MayBePaid(mock<PriorPaymentDoubt>())
+        val refusal = mock<PaymentRefusal> { on { kind() } doReturn doubt }
         val error = WalletException.NeedsUser(failure("may_be_paid", refusal))
         whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-        assertIs<PaykitPayResult.NeedsConfirmation>(result)
-        assertEquals(PaykitPaymentConfirmation.Reason.MayBePaid(1, 0, 0), result.confirmation.reason)
-        assertEquals(refusal, result.confirmation.refusal)
+        assertEquals(PaykitPayResult.MayBePaid, result)
     }
 
     @Test
-    fun `an attempt-failed refusal asks about the refusal it wraps`() {
-        val inner = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.Blocked>() }
+    fun `an attempt that failed since the payment may already be out is not paid again`() = runTest {
+        val doubt = RefusalKind.MayBePaid(mock<PriorPaymentDoubt>())
+        val inner = mock<PaymentRefusal> { on { kind() } doReturn doubt }
         val outer = mock<PaymentRefusal> {
             on { kind() } doReturn RefusalKind.AttemptFailed
             on { attemptedFailure() } doReturn inner
         }
+        val error = WalletException.NeedsUser(failure("attempt_failed", outer))
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
 
-        val confirmation = PaykitPaymentConfirmation.from(outer)
+        val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-        assertEquals(PaykitPaymentConfirmation.Reason.Blocked, confirmation?.reason)
-        assertEquals(inner, confirmation?.refusal)
+        assertEquals(PaykitPayResult.MayBePaid, result)
+    }
+
+    @Test
+    fun `paying confirms the refusal a restore left and nothing else`() = runTest {
+        val held = mock<PaymentRefusal>()
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payRequest(any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan, held)
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan)
+
+        val options = argumentCaptor<PaymentOptions>()
+        verify(wallet, times(2)).payRequest(any(), options.capture())
+        assertEquals(listOf(listOf(held), emptyList()), options.allValues.map { it.confirmedRefusals })
+        assertTrue(options.allValues.none { it.publicEndpointsConfirmed || it.unconfirmedIdentityConfirmed })
+    }
+
+    @Test
+    fun `the open request of a blocked payee is left out, and a held one keeps what the restore left open`() = runTest {
+        val refusal = mock<PaymentRefusal>()
+        val held = request(1, OneTimeRequestStatus.HELD, refusal)
+        val open = request(2, OneTimeRequestStatus.OPEN)
+        val blocked = request(3, OneTimeRequestStatus.BLOCKED)
+        whenever(wallet.requests()).thenReturn(listOf(blocked, held, open))
+
+        val incoming = sut.incomingRequests()
+
+        assertEquals(
+            listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.PAYABLE),
+            incoming.map { it.status },
+        )
+        assertEquals(listOf(refusal, null), incoming.map { it.held })
+        assertTrue(incoming.all { it.isPayable })
     }
 
     @Test

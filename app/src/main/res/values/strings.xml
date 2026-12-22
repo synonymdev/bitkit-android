@@ -1557,7 +1557,10 @@
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
+    <string name="wallet__payment_request_expires_at">Expires</string>
+    <string name="wallet__payment_request_identity_unconfirmed">Can\'t check this contact\'s details now. Nothing was sent. Try again later.</string>
     <string name="wallet__payment_request_queued_description">Your payment request is queued and will send automatically</string>
+    <string name="wallet__payment_request_status_pending_ask_new">Pending. Ask for a new request.</string>
     <string name="wallet__payment_restored_invoice">Bitkit can\'t confirm this invoice wasn\'t paid before you restored your wallet. Please request a new invoice.</string>
     <string name="wallet__payment_failed_description">Your instant payment failed. Please try again.</string>
     <string name="wallet__payment_fee_quote_failed">The network fee could not be checked, so nothing was paid. Please try again.</string>
@@ -1567,9 +1570,7 @@
     <string name="wallet__payment_request">Payment Request</string>
     <string name="wallet__payment_request_accepted_methods">Accept payment in</string>
     <string name="wallet__payment_request_amount">Amount</string>
-    <string name="wallet__payment_request_blocked">You blocked this contact. Pay their request anyway?</string>
     <string name="wallet__payment_request_choose_recipient">Choose Recipient</string>
-    <string name="wallet__payment_request_confirm_title">Pay this request?</string>
     <string name="wallet__payment_request_contact">Contact</string>
     <string name="wallet__payment_request_dismiss">Dismiss</string>
     <string name="wallet__payment_request_enter_pubky">Enter pubky</string>
@@ -1581,17 +1582,14 @@
     <string name="wallet__payment_request_expiry_week">1 week</string>
     <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
     <string name="wallet__payment_request_for">For</string>
-    <string name="wallet__payment_request_held_after_restore">This request was held when your wallet was restored, and the contact may have canceled it. Pay it anyway?</string>
-    <string name="wallet__payment_request_may_be_paid">An earlier payment of this request may already have gone through. Paying again could pay it twice.</string>
-    <string name="wallet__payment_request_needs_check">This payment may already have been paid. Check it before paying again.</string>
+    <string name="wallet__payment_request_held_after_restore">This may have been canceled since your backup.</string>
+    <string name="wallet__payment_request_needs_check">This payment may already have been paid.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
     <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
-    <string name="wallet__payment_request_other_wallet_failed">Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>
     <string name="wallet__payment_request_paste">Paste</string>
     <string name="wallet__payment_request_pay">Pay</string>
     <string name="wallet__payment_request_pay_from">Pay from</string>
-    <string name="wallet__payment_request_priced_by_rate">The amount of this request depends on an exchange rate. Pay it at the current rate?</string>
     <string name="wallet__payment_request_rate_unavailable">Payment rates are unavailable or expired. Try again when online.</string>
     <string name="wallet__payment_request_recipient">RECIPIENT</string>
     <string name="wallet__payment_request_recipient_no_match">No matching saved contact with a private connection.</string>
@@ -1607,7 +1605,6 @@
     <string name="wallet__payment_request_sent_title">Sent</string>
     <string name="wallet__payment_request_spending_onchain_fee">Fee if paid on-chain</string>
     <string name="wallet__payment_request_status_accepted">Accepted</string>
-    <string name="wallet__payment_request_status_action_required">Action required</string>
     <string name="wallet__payment_request_status_canceled">Canceled</string>
     <string name="wallet__payment_request_status_expired">Expired</string>
     <string name="wallet__payment_request_status_paid">Paid</string>
@@ -1615,8 +1612,6 @@
     <string name="wallet__payment_request_status_proof_submitted">Proof submitted</string>
     <string name="wallet__payment_request_status_rejected">Rejected</string>
     <string name="wallet__payment_request_status_unavailable">Unavailable</string>
-    <string name="wallet__payment_request_still_pending">An earlier payment of this request is still pending. Paying again could pay it twice.</string>
-    <string name="wallet__payment_request_transfer">Your wallet would pay a different amount or asset than this request asks for. Pay anyway?</string>
     <string name="wallet__payment_request_waiting">Waiting for payment</string>
     <string name="wallet__payment_requests">Payment Requests</string>
     <string name="wallet__payment_requests_earlier">Earlier</string>
