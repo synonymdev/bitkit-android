@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contacten</string>
     <string name="contacts__not_saved">Dit contact is niet meer opgeslagen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Contacten betalen is nog niet beschikbaar voor een profiel dat via Pubky Ring is gekoppeld, omdat Pubky Ring nog geen Bitkit-betalingen kan goedkeuren.</string>
     <string name="fee__custom__description">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__duration">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__shortDescription">Afhankelijk van de vergoeding</string>

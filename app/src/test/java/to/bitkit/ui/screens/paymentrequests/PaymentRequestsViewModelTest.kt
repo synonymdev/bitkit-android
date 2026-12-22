@@ -57,13 +57,9 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         on { paying } doReturn MutableStateFlow(emptySet())
     }
     private val checks = mock<PaykitPaymentChecks>()
-    private val backupStateVersion = MutableStateFlow(0L)
     private val publicKey = MutableStateFlow<String?>("pubkyowner")
     private val contactsLoadVersion = MutableStateFlow(0L)
     private val pubkyRepo = mock<PubkyRepo> {
-        on { signIn } doReturn MutableStateFlow(null)
-        on { backupStateVersion } doReturn backupStateVersion
-        on { identityRefreshVersion } doReturn MutableStateFlow(0L)
         on { publicKey } doReturn publicKey
         on { contactsLoadVersion } doReturn contactsLoadVersion
     }
@@ -77,7 +73,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
         var reads = 0
@@ -104,7 +99,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `a load after a decline shows what it read, never the load still under way`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
@@ -136,7 +130,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(changes)
         whenever(requests.paying).thenReturn(paying)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(emptyList())
         val paymentEnds = CompletableDeferred<Unit>()
@@ -167,7 +160,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(listOf(PaykitPaymentCheck(attemptId = "a", requestHash = "ab")))
         var isClosed = false
         whenever(requests.sentRequests()).thenReturn(listOf(SENT))
@@ -190,73 +182,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a profile linked from pubky ring is offered no payments or requests`() = test {
-        whenever(requests.changes).thenReturn(MutableSharedFlow())
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(checks.all()).thenReturn(emptyList())
-        whenever(requests.sentRequests()).thenReturn(emptyList())
-        whenever(requests.incomingRequests()).thenReturn(emptyList())
-
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
-        val other = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
-        advanceUntilIdle()
-        assertFalse(other.uiState.value.isUnavailable)
-
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        val ring = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
-        advanceUntilIdle()
-        assertTrue(ring.uiState.value.isUnavailable)
-        assertTrue(ring.uiState.value.isIdentityChecked)
-    }
-
-    @Test
-    fun `no payment or request is offered until the identity is checked`() = test {
-        whenever(requests.changes).thenReturn(MutableSharedFlow())
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(checks.all()).thenReturn(emptyList())
-        whenever(requests.sentRequests()).thenReturn(emptyList())
-        whenever(requests.incomingRequests()).thenReturn(emptyList())
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        val initialized = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
-
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.isIdentityChecked)
-        assertFalse(sut.uiState.value.isUnavailable)
-
-        initialized.complete(Unit)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isIdentityChecked)
-        assertTrue(sut.uiState.value.isUnavailable)
-    }
-
-    @Test
-    fun `a sign-out that ends a ring identity offers payments again`() = test {
-        whenever(requests.changes).thenReturn(MutableSharedFlow())
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(checks.all()).thenReturn(emptyList())
-        whenever(requests.sentRequests()).thenReturn(emptyList())
-        whenever(requests.incomingRequests()).thenReturn(emptyList())
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-
-        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.isUnavailable)
-
-        // The teardown deleted the Ring keys and bumped the backup state.
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
-        backupStateVersion.value = 1L
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.isUnavailable)
-    }
-
-    @Test
     fun `a sent request that expires moves to the past requests with the next load`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(listOf(SENT.copy(expiresAtMs = 1_000)))
@@ -276,7 +205,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `dismissing says whether the request was declined, and keeps its buttons busy meanwhile`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
@@ -303,7 +231,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         val contacts = MutableStateFlow(emptyList<PubkyProfile>())
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
         advanceUntilIdle()
         assertFalse(sut.hasNoContacts.value)
@@ -329,11 +256,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         on { paying } doReturn MutableStateFlow(emptySet())
     }
     private val checks = mock<PaykitPaymentChecks>()
-    private val backupStateVersion = MutableStateFlow(0L)
     private val pubkyRepo = mock<PubkyRepo> {
-        on { signIn } doReturn MutableStateFlow(null)
-        on { backupStateVersion } doReturn backupStateVersion
-        on { identityRefreshVersion } doReturn MutableStateFlow(0L)
         on { publicKey } doReturn MutableStateFlow(null)
         on { contactsLoadVersion } doReturn MutableStateFlow(0L)
     }
@@ -343,7 +266,6 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     fun `the first load runs while the view model is still being built`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(listOf(PaykitSentRequest("id", "pubkypayer", 1uL, "", 0L)))
         whenever(requests.incomingRequests()).thenReturn(emptyList())

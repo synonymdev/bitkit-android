@@ -2527,18 +2527,6 @@ class AppViewModel @Inject constructor(
     val payableRequestCount: StateFlow<Int> =
         paymentRequestPresenter.payableCount.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
-    /**
-     * Whether the profile is linked from Pubky Ring, which can't approve payments or requests yet; null until checked.
-     * Checked again once a teardown ends too, since a sign-in ends before its Ring keys go.
-     */
-    val isRingIdentity: StateFlow<Boolean?> = combine(
-        pubkyRepo.signIn,
-        pubkyRepo.backupStateVersion,
-        pubkyRepo.identityRefreshVersion,
-    ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }
-        // Kept current while Home is away, so it never comes back to a stale answer.
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
     private fun observePaymentRequests() {
         // Every change presents a new payable request when nothing else is on screen, as master does after each
         // refresh. Each check runs to its end before the next change is read.

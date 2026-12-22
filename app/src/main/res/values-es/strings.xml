@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contactos</string>
     <string name="contacts__not_saved">Este contacto ya no está guardado</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Pagar a contactos aún no está disponible para un perfil vinculado desde Pubky Ring, que todavía no puede aprobar pagos de Bitkit.</string>
     <string name="fee__instant__duration">±2 segundos</string>
     <string name="fee__instant__shortDescription">Instantáneo</string>
     <string name="fee__instant__title">Instantáneo</string>

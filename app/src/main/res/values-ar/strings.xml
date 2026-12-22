@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">جهات الاتصال</string>
     <string name="contacts__not_saved">لم تعد جهة الاتصال هذه محفوظة</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">الدفع لجهات الاتصال غير متاح بعد لملف شخصي مرتبط من Pubky Ring، إذ لا يمكنه الموافقة على مدفوعات Bitkit بعد.</string>
     <string name="fee__custom__description">يعتمد على الرسوم</string>
     <string name="fee__custom__duration">يعتمد على الرسوم</string>
     <string name="fee__custom__shortDescription">يعتمد على الرسوم</string>
