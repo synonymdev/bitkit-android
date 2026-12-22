@@ -4384,7 +4384,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a ring identity's profile deletion goes on past its wallet, which never opens`() = test {
+    fun `a ring identity's profile deletion goes on past a wallet that can't open`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         val otherIdentity = VALID_CONTACT_KEY_B to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         sut.restoreRingContacts(mapOf(otherIdentity))

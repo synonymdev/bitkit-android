@@ -31,6 +31,10 @@ object SharedPubkyContract {
     /** Prefix of the stored `to.pubky.ring:<pubky>` source reference that marks an adopted Ring pubky. */
     const val RING_SOURCE_PREFIX = "$RING_PACKAGE:"
 
+    /** The pubky of the stored source [reference], or null when it marks none of Pubky Ring's. */
+    fun ringPubky(reference: String?): String? =
+        reference?.substringAfter(RING_SOURCE_PREFIX, "")?.takeIf { it.isNotBlank() }
+
     fun isValidSecret(
         secretKeyHex: String,
         pubky: String,

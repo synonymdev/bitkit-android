@@ -201,8 +201,15 @@ class PaykitRingSignIn<W>(
         signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled) }
     }
 
+    /** The identity of the sign-in that is saved, open or approved. */
+    fun identity(): String? = signInStore.load()?.identity
+
     /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
     fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true
+
+    /** Whether Ring has approved [identity], so its app can be installed. */
+    fun isApprovedFor(identity: String): Boolean =
+        signInStore.load()?.let { it.isFor(identity) && it.sessionSecret != null } == true
 
     /** Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. */
     suspend fun install(identity: String): W? {

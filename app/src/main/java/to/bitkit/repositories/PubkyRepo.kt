@@ -3256,8 +3256,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun adoptedRingPubky(): String? =
         runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }.getOrNull()
-            ?.substringAfter(SharedPubkyContract.RING_SOURCE_PREFIX, "")
-            ?.takeIf { it.isNotBlank() }
+            .let(SharedPubkyContract::ringPubky)
 
     private suspend fun adoptedSecretKeyHex(): String? {
         val pubky = adoptedRingPubky() ?: return null

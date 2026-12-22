@@ -60,9 +60,10 @@ class PaykitEnrollmentState(
     fun withRingSession(sessionSecret: String) =
         PaykitEnrollmentState(reference, clientKey, authSecret, appId, scopes, identity, sessionSecret)
 
+    fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
+
     /** The session Ring granted for [publicKey], or null: it is never used for another identity. */
-    fun ringSessionOf(publicKey: String): String? =
-        ringSession?.takeIf { identity != null && PubkyPublicKeyFormat.matches(identity, publicKey) }
+    fun ringSessionOf(publicKey: String): String? = ringSession?.takeIf { isFor(publicKey) }
 }
 
 interface PaykitEnrollmentStateStore {
@@ -77,7 +78,7 @@ interface PaykitEnrollmentStateStore {
  */
 suspend fun PaykitEnrollmentStateStore.loadFor(identity: String): PaykitEnrollmentState? {
     val state = load() ?: return null
-    if (state.identity?.let { PubkyPublicKeyFormat.matches(it, identity) } == true) return state
+    if (state.isFor(identity)) return state
     delete()
     return null
 }
