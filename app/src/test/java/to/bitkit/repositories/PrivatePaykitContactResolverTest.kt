@@ -7,6 +7,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitContactLists
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import javax.inject.Provider
@@ -27,6 +28,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
         on { contacts(any()) } doReturn emptySet()
     }
     private val requests = mock<PaykitWalletRequests>()
+    private val contactLists = mock<PaykitContactLists>()
 
     private lateinit var sut: PrivatePaykitContactResolver
 
@@ -37,7 +39,12 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             addressReservationRepo = Provider { addressReservationRepo },
             requests = Provider { requests },
+            contactLists = Provider { contactLists },
         )
+    }
+
+    private fun sharedContacts() = mock<PaykitReceivedPaymentContacts> {
+        on { withListInvoices(any()) } doReturn mock
     }
 
     private suspend fun givenTo(vararg contacts: String) {
@@ -48,7 +55,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
 
     @Test
     fun `shared request invoice hash resolves without local invoice reservations`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
+        val shared = sharedContacts()
         whenever(shared.contactsForPaymentHash(PAYMENT_HASH)).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
 
@@ -59,8 +66,16 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment to a list's invoice names the contact it was made for`() = test {
+        whenever(contactLists.contactsByPaymentHash()).thenReturn(mapOf("0a0b" to CONTACT_KEY))
+
+        assertEquals(CONTACT_KEY, sut.contactPublicKeyForPrivateInvoicePaymentHash("0A0B"))
+        assertNull(sut.contactPublicKeyForPrivateInvoicePaymentHash(PAYMENT_HASH))
+    }
+
+    @Test
     fun `conflicting local reservation and shared request stay unattributed`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
+        val shared = sharedContacts()
         whenever(shared.contactsForAddresses(listOf(PRIVATE_ADDRESS)))
             .thenReturn(setOf(PaykitReceivedPaymentContactsTest.BUYER))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
@@ -71,7 +86,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
 
     @Test
     fun `requests changing while resolving discard old shared request matches`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
+        val shared = sharedContacts()
         whenever(shared.contactsForAddresses(listOf(PRIVATE_ADDRESS))).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
         whenever(addressReservationRepo.contacts(any())).thenAnswer {
@@ -84,7 +99,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
 
     @Test
     fun `an unreadable reservation cannot turn a request's match into a contact`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
+        val shared = sharedContacts()
         whenever(shared.contactsForAddresses(any())).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
         whenever(addressReservationRepo.contacts(any()))
@@ -125,7 +140,7 @@ class PrivatePaykitContactResolverTest : BaseUnitTest() {
 
     @Test
     fun `an address two contacts hold names nobody, also when a request names one of them`() = test {
-        val shared = mock<PaykitReceivedPaymentContacts>()
+        val shared = sharedContacts()
         whenever(shared.contactsForAddresses(any())).thenReturn(setOf(CONTACT_KEY))
         whenever(requests.receivedPaymentContacts()).thenReturn(shared)
         givenTo(CONTACT_KEY, PaykitReceivedPaymentContactsTest.BUYER)

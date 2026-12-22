@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitContactLists
 import to.bitkit.services.paykit.PaykitWalletRequests
 import javax.inject.Inject
 import javax.inject.Provider
@@ -15,12 +16,13 @@ class PrivatePaykitContactResolver @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val addressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val requests: Provider<PaykitWalletRequests>,
+    private val contactLists: Provider<PaykitContactLists>,
 ) {
     internal val reservationVersion: Long
         get() = addressReservationRepo.get().attributionVersion
 
     internal suspend fun receivedPaymentContacts(): PaykitReceivedPaymentContacts = withContext(ioDispatcher) {
-        requests.get().receivedPaymentContacts()
+        requests.get().receivedPaymentContacts().withListInvoices(contactLists.get().contactsByPaymentHash())
     }
 
     suspend fun contactPublicKeyForPrivateInvoicePaymentHash(paymentHash: String): String? {

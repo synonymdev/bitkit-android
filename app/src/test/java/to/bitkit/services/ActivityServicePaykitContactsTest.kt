@@ -29,6 +29,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -50,6 +51,7 @@ import to.bitkit.repositories.PaykitReceivedPaymentContactsTest.Companion.BUYER
 import to.bitkit.repositories.PaykitReceivedPaymentContactsTest.Companion.OTHER_BUYER
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PrivatePaykitContactResolver
+import to.bitkit.services.paykit.PaykitContactLists
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -65,8 +67,11 @@ import org.lightningdevkit.ldknode.TransactionDetails as LdkTransactionDetails
 import org.lightningdevkit.ldknode.TxOutput as LdkTxOutput
 
 class ActivityServicePaykitContactsTest : BaseUnitTest() {
-    private val contacts = mock<PaykitReceivedPaymentContacts>()
+    private val contacts = mock<PaykitReceivedPaymentContacts> {
+        on { withListInvoices(any()) } doReturn mock
+    }
     private val requests = mock<PaykitWalletRequests>()
+    private val contactLists = mock<PaykitContactLists>()
     private val reservations = mock<PrivatePaykitAddressReservationRepo>()
     private val cacheStore = mock<CacheStore>()
     private val cacheData = MutableStateFlow(AppCacheData(onchainAddress = "wallet-address"))
@@ -78,6 +83,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             addressReservationRepo = Provider { reservations },
             requests = Provider { requests },
+            contactLists = Provider { contactLists },
         )
     }
     private val sut by lazy {
