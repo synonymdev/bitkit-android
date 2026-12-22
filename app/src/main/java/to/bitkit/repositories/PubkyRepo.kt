@@ -342,6 +342,10 @@ class PubkyRepo @Inject constructor(
     private val _contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     val contacts: StateFlow<List<PubkyProfile>> = _contacts.asStateFlow()
 
+    // Counted up with each contact that comes to the list, so one removed and saved again gets another number.
+    private var contactSaves = emptyMap<String, Long>()
+    private var lastContactSave = 0L
+
     private val _contactsLoadVersion = MutableStateFlow(0L)
     val contactsLoadVersion: StateFlow<Long> = _contactsLoadVersion.asStateFlow()
 
@@ -2270,7 +2274,7 @@ class PubkyRepo @Inject constructor(
                         }
                         val now = clock.nowMs()
                         val loadedContacts = savedContacts.map { it.withSessionProfile(pk, now) }
-                        _contacts.update { loadedContacts.map { it.profile }.sortedBy { it.name.lowercase() } }
+                        showContacts { loadedContacts.map { it.profile }.sortedBy { it.name.lowercase() } }
                         contactsToRefresh = loadedContacts.filter { it.needsRefresh }
                     }
                     markContactsLoaded(signIn)
@@ -3312,9 +3316,24 @@ class PubkyRepo @Inject constructor(
     private fun updateContacts(transform: (List<PubkyProfile>) -> List<PubkyProfile>) {
         synchronized(contactsLock) {
             contactsRevision++
-            _contacts.update(transform)
+            showContacts(transform)
         }
     }
+
+    private fun showContacts(transform: (List<PubkyProfile>) -> List<PubkyProfile>) {
+        synchronized(contactsLock) {
+            _contacts.update(transform)
+            contactSaves = _contacts.value.associate {
+                it.publicKey to (contactSaves[it.publicKey] ?: ++lastContactSave)
+            }
+        }
+    }
+
+    /**
+     * Which save of a contact is on the list, null when [publicKey] isn't. What was learned about a contact under
+     * another number is about one removed since.
+     */
+    fun contactSave(publicKey: String): Long? = synchronized(contactsLock) { contactSaves[publicKey] }
 
     // Under the lock a clear takes too, and only while [signIn] lasts: a load that ends after a sign-out or switch
     // never makes the next identity's contacts, not loaded yet, look known to be none.
@@ -3408,7 +3427,7 @@ class PubkyRepo @Inject constructor(
         val remembered = data.contactNames.keys.map { savedContact(it, data).profile }
         synchronized(contactsLock) {
             if (!isCurrent(signIn) || _contactsLoadVersion.value != 0L) return
-            _contacts.update { current -> current.ifEmpty { remembered.sortedBy { it.name.lowercase() } } }
+            showContacts { current -> current.ifEmpty { remembered.sortedBy { it.name.lowercase() } } }
         }
     }
 
