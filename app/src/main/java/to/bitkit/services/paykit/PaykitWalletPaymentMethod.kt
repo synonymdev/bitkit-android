@@ -89,9 +89,9 @@ interface PaykitPaymentRails {
 
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
-     * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
-     * [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for none, and
-     * [payee] whom it pays, never by two ways at once.
+     * with [viaSpending] from the spending balance (a Pubky Swap of [swapProvider], or a Spark withdrawal without one)
+     * for at most [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for
+     * none, and [payee] whom it pays, never by two ways at once.
      * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
      * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
      */
@@ -106,6 +106,7 @@ interface PaykitPaymentRails {
         note: String,
         savings: PaykitSavingsChoice = PaykitSavingsChoice(),
         payee: String? = null,
+        swapProvider: String? = null,
         beforeSubmit: () -> Unit = {},
         onTxid: suspend (String) -> Unit,
     ): String
@@ -266,6 +267,8 @@ data class PaykitPaymentPlan(
     val viaSpending: Boolean = false,
     /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
     val spendingFeeCapSats: ULong? = null,
+    /** The provider of the swap the user reviewed; null when Spark carries an on-chain payment from spending. */
+    val swapProvider: String? = null,
     /** The most an on-chain payment from savings may pay in fees, as the user reviewed it. */
     val savingsFeeCapSats: ULong? = null,
     /** The most a Lightning payment may pay in routing fees; null for the wallet's own limit. */
@@ -554,6 +557,7 @@ class PaykitWalletPaymentMethod(
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
+            swapProvider = plan?.swapProvider,
             savingsFeeCapSats = plan?.savingsFeeCapSats,
             lightningFeeCapMsats = plan?.lightningFeeCapMsats,
             coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
@@ -704,6 +708,7 @@ class PaykitWalletPaymentMethod(
                 note = note,
                 savings = PaykitSavingsChoice(attempt.coins, attempt.sendMax, attempt.tags),
                 payee = plan.payee,
+                swapProvider = attempt.swapProvider,
                 beforeSubmit = { ensurePayable(plan.request) },
             ) { txid -> saveAfterSend(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {

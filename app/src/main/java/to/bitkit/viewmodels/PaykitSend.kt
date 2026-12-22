@@ -118,6 +118,7 @@ internal fun SendUiState.paykitPlan(satsPerVbyte: UInt? = null): PaykitPaymentPl
         amountSats = amount,
         viaSpending = true,
         spendingFeeCapSats = spendingOnchain?.feeSats,
+        swapProvider = spendingOnchain?.swapProvider,
         tags = selectedTags,
     )
     onchainFeeUi.sats == null || satsPerVbyte == null -> null

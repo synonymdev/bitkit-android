@@ -920,6 +920,19 @@ class PaykitWalletPaymentMethodTest {
         assertIs<MethodOutcome.Paid>(outcome)
         assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, TXID).json, outcome.proofJson)
         assertEquals(true to 300uL, rails.onchainSpending)
+        assertNull(rails.onchainSwapProvider)
+    }
+
+    @Test
+    fun `a payment by a reviewed swap names its provider to the rail and keeps it`() = runTest {
+        rails.spendable = PaykitSpendable(lightning = 2_000uL, onchain = 0uL)
+        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+            .copy(swapProvider = "provider")
+
+        sut.pay(payment(onchain, ADDRESS, sats = 1_500uL))
+
+        assertEquals("provider", rails.onchainSwapProvider)
+        assertEquals("provider", journal().attempt("attempt")?.swapProvider)
     }
 
     @Test
@@ -1642,6 +1655,7 @@ class PaykitWalletPaymentMethodTest {
         var onchainSent: Triple<String, ULong, UInt>? = null
         var onchainTxidBeforeError = true
         var onchainSpending: Pair<Boolean, ULong?>? = null
+        var onchainSwapProvider: String? = null
         var onchainNote: String? = null
         var onchainSavings: PaykitSavingsChoice? = null
         val signedSends = mutableListOf<PaykitSignedTransaction>()
@@ -1718,6 +1732,7 @@ class PaykitWalletPaymentMethodTest {
             note: String,
             savings: PaykitSavingsChoice,
             payee: String?,
+            swapProvider: String?,
             beforeSubmit: () -> Unit,
             onTxid: suspend (String) -> Unit,
         ): String {
@@ -1726,6 +1741,7 @@ class PaykitWalletPaymentMethodTest {
             onOnchainSend()
             onchainSends++
             onchainSpending = viaSpending to maxFeeSats
+            onchainSwapProvider = swapProvider
             onchainNote = note
             onchainSavings = savings
             if (onchainTxidBeforeError) onTxid(TXID)
