@@ -1847,7 +1847,7 @@ class AppViewModel @Inject constructor(
                             cancelSendVisitScan()
                             hasLeftSendRecipient = true
                             setSendEffect(
-                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitEnabled.first())) {
+                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitSwitchOn.first())) {
                                     SendEffect.NavigateToContacts
                                 } else {
                                     SendEffect.NavigateToComingSoon
@@ -1942,7 +1942,7 @@ class AppViewModel @Inject constructor(
                     delay(ADDRESS_VALIDATION_DEBOUNCE_MS)
                     return@launch showHardwareOnchainOnlyValidationError()
                 }
-                if (isPaykitUiEnabledFromSettings()) _sendUiState.update { it.copy(isAddressInputValid = true) }
+                if (arePaykitPaymentsOn()) _sendUiState.update { it.copy(isAddressInputValid = true) }
             }
             return
         }
@@ -2476,14 +2476,14 @@ class AppViewModel @Inject constructor(
     internal suspend fun pubkyKeyRoute(
         key: String,
         walletGeneration: Long?,
-        isPaykitEnabled: Boolean = PaykitFeatureFlags.arePaymentsAvailable,
+        isPaykitEnabled: Boolean? = null,
     ): PubkyKeyRoute {
         val route = resolvePastedPubkyRoute(
             input = key,
             // While the session restore waits, as offline, the stored identity's key still opens the profile.
             ownPublicKey = pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey(),
             contacts = pubkyRepo.contacts.value,
-            isPaykitEnabled = isPaykitEnabled,
+            isPaykitEnabled = isPaykitEnabled ?: arePaykitPaymentsOn(),
         )
         // After the last wait, so a wallet changed meanwhile gets nothing of this key.
         if (!canPrepareSend(walletGeneration)) return PubkyKeyRoute.Dropped
@@ -2503,7 +2503,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean, key: String?): Boolean {
-        if (!isContactLink || pubkyRepo.publicKey.value == null || !PaykitFeatureFlags.arePaymentsAvailable) return true
+        if (!isContactLink || pubkyRepo.publicKey.value == null || !arePaykitPaymentsOn()) return true
         // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
             return true
@@ -2519,6 +2519,9 @@ class AppViewModel @Inject constructor(
 
     private suspend fun isPaykitUiEnabledFromSettings() =
         PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+
+    private suspend fun arePaykitPaymentsOn() =
+        PaykitFeatureFlags.arePaymentsOn(settingsStore.isPaykitSwitchOn.first())
 
     // region Payment requests
 
@@ -2602,7 +2605,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun presentNextPaymentRequest() {
-        if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
+        if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
         paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
             openPaymentRequest(request, persistentListOf(), destinations)

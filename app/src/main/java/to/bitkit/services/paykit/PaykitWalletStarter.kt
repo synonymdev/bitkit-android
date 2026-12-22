@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import to.bitkit.async.appScope
+import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
@@ -25,8 +26,9 @@ import javax.inject.Singleton
 
 /**
  * Opens the Paykit wallet while the node runs and the identity's session is active, and shuts it down when the node
- * stops. It follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
- * dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
+ * stops or the user turns Paykit off. It follows the node for the whole process, so a stop with no Activity left still
+ * closes the wallet. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet
+ * graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -34,6 +36,7 @@ class PaykitWalletStarter @Inject constructor(
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
+    private val settingsStore: Lazy<SettingsStore>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -71,7 +74,8 @@ class PaykitWalletStarter @Inject constructor(
         combine(
             lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
             pubkyRepo.get().signIn,
-        ) { isRunning, signIn -> signIn.takeIf { isRunning } }
+            settingsStore.get().isPaykitSwitchOn,
+        ) { isRunning, signIn, isSwitchOn -> signIn.takeIf { isRunning && isSwitchOn } }
             .distinctUntilChanged()
             .collectLatest { signIn ->
                 if (signIn == null) {

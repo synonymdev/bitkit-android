@@ -47,7 +47,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import to.bitkit.R
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.ui.Routes
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.navigateToProfile
@@ -86,6 +85,7 @@ fun DrawerMenu(
     areContactsConfirmedEmpty: Boolean = false,
     isProfileAuthenticated: Boolean = false,
     isPaykitEnabled: Boolean = false,
+    arePaykitPaymentsOn: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -139,8 +139,7 @@ fun DrawerMenu(
             },
             onClickContacts = {
                 when {
-                    !isPaykitEnabled || !PaykitFeatureFlags.arePaymentsAvailable ->
-                        rootNavController.navigateIfNotCurrent(Routes.Contacts())
+                    !arePaykitPaymentsOn -> rootNavController.navigateIfNotCurrent(Routes.Contacts())
 
                     // Only once the contacts are known to be none: while they load, the list shows its loading state.
                     !hasSeenContactsIntro && areContactsConfirmedEmpty ->

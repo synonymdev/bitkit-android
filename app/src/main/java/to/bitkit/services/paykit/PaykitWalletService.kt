@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
@@ -82,6 +83,7 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val settingsStore: SettingsStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -319,11 +321,11 @@ class PaykitWalletService @Inject constructor(
         isCurrent() && isSignerRestoreAllowed.compareAndSet(true, false)
 
     /** Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key. */
-    fun canOpen(): Boolean = canOpen(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+    suspend fun canOpen(): Boolean = canOpen(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
 
     @VisibleForTesting
-    internal fun canOpen(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean {
-        if (!paymentsAvailable || dispatchOrigin == null) return false
+    internal suspend fun canOpen(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean {
+        if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) return false
         // A key that can't be read fails the caller, never counts as none.
         return keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) != null &&
             !keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)
@@ -358,7 +360,7 @@ class PaykitWalletService @Inject constructor(
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || isTearingDown) return
+        if (isRunning || isTearingDown || !settingsStore.isPaykitSwitchOn.first()) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -392,7 +394,9 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun openForWake(load: suspend (ByteArray) -> NativeWallet): List<PaykitIncomingRequest>? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
-            if (nativeWallet != null || isTearingDown) return@withContext null
+            if (nativeWallet != null || isTearingDown || !settingsStore.isPaykitSwitchOn.first()) {
+                return@withContext null
+            }
             val secretKeyHex = ownSecretKeyHex() ?: return@withContext null
             val appId = wakeAppId(secretKeyHex) ?: return@withContext null
             val isCurrent = { !isTearingDown && generation.get() == startedAt }

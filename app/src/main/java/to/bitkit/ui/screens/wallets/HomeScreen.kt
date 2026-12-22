@@ -121,7 +121,6 @@ import to.bitkit.data.dto.price.PriceWidgetData
 import to.bitkit.data.dto.price.TradingPair
 import to.bitkit.data.isUsdtEnabled
 import to.bitkit.env.Env
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
 import to.bitkit.models.BannerItem
@@ -261,8 +260,8 @@ fun HomeScreen(
     val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
     // A profile linked from Pubky Ring can't approve payments or requests yet, so it gets no requests bell.
     val isRingIdentity by appViewModel.isRingIdentity.collectAsStateWithLifecycle()
-    val showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable &&
-        isRingIdentity == false && payableRequestCount > 0
+    val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+    val showPaymentRequests = arePaykitPaymentsOn == true && isRingIdentity == false && payableRequestCount > 0
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 

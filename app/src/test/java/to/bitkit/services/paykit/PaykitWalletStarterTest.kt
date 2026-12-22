@@ -18,6 +18,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
@@ -38,12 +39,15 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
             { pubkyRepo },
             { connectivityRepo },
             { paykitWalletService },
+            { settingsStore },
             testDispatcher,
         )
 
@@ -62,6 +66,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("pubky", pubkyRepo),
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
+            lazy("settings", settingsStore),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -69,7 +74,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "settings"), resolved.toSet())
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -88,6 +93,25 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService) { start() }
+    }
+
+    @Test
+    fun `turning Paykit off closes the wallet of the signed-in user and turning it on opens it again`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { shutdown() }
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        isPaykitSwitchOn.value = true
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test

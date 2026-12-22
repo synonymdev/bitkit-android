@@ -71,7 +71,7 @@ class ActivityListViewModelTest : BaseUnitTest() {
         }.thenReturn(Result.success(listOf(dbActivity)))
         whenever(hwWalletRepo.activities).thenReturn(hardwareActivities)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(false))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(false))
     }
 
     private fun createViewModel() = ActivityListViewModel(

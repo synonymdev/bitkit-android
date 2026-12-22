@@ -883,6 +883,7 @@ class PaykitWalletRequestsTest {
         receipts = Lazy { mock() },
         walletBackup = mock(),
         backedUpRecords = Lazy { mock() },
+        settingsStore = mock(),
         ioDispatcher = ioDispatcher,
     )
 

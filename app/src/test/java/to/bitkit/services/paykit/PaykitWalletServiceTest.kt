@@ -56,6 +56,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -104,6 +105,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val receipts = mock<PaykitReceipts>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val pubkyService = mock<PubkyService>()
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -271,12 +274,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet can open only with payments on, a dispatch set and bitkit's own key, and a key read error fails`() {
+    fun `a wallet can open only with payments on, a dispatch and bitkit's own key, and a read error fails`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
 
         assertFalse(sut.canOpen(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
         assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = null))
         assertTrue(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+
+        isPaykitSwitchOn.value = false
+        assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+        isPaykitSwitchOn.value = true
 
         whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
         assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
@@ -284,6 +291,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
         assertFailsWith<KeychainError> { sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN) }
+    }
+
+    @Test
+    fun `with Paykit turned off neither the app nor a wake opens the wallet`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        isPaykitSwitchOn.value = false
+
+        sut.start(DISPATCH_ORIGIN)
+        val requests = sut.openForWake { error("The wallet was opened") }
+
+        assertNull(requests)
+        assertNull(sut.nativeWallet)
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
     }
 
     @Test
@@ -1248,6 +1268,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         backedUpRecords = Lazy { backedUpRecords },
+        settingsStore = settingsStore,
         ioDispatcher = ioDispatcher,
     )
 }
