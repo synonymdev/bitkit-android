@@ -1754,6 +1754,7 @@
     <string name="pubky_auth__loading_identity_desc">O seu pedido de início de sessão será aberto quando o seu perfil estiver pronto.</string>
     <string name="pubky_auth__no_identity">Identidade Pubky necessária</string>
     <string name="pubky_auth__no_identity_desc">Crie uma identidade Pubky no seu perfil para aprovar pedidos de autenticação.</string>
+    <string name="pubky_auth__service_label_taken">Já existe outra aplicação ligada com este nome. Desligue-a em Aplicações autorizadas e inicie sessão novamente a partir do serviço.</string>
     <string name="pubky_auth__service_other_signer">Outra aplicação ou dispositivo gere este pubky. Aprove o pedido aí.</string>
     <string name="pubky_auth__signup_description">Crie uma nova identidade Pubky neste homeserver. Continue apenas se confiar nele.</string>
     <string name="pubky_auth__use_ring">Usar o Pubky Ring</string>

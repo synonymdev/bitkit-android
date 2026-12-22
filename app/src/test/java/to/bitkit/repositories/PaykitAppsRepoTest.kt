@@ -448,6 +448,29 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a label another connected app uses is refused before anything is shared`() = test {
+        signer.listed = listOf(app("08", scopes = SHOP_SCOPES))
+
+        assertIs<AppLabelTakenError>(sut.open(LINK, SHOP, CLIENT_ID).exceptionOrNull())
+
+        assertTrue(stored.value.appNames.isEmpty())
+        verifyBlocking(pubkyService, never()) { republishIdentityIfNeeded() }
+    }
+
+    @Test
+    fun `a label is free once its app was disconnected, for the same app and for another label`() = test {
+        signer.listed = listOf(
+            app(SHOP.appId, scopes = SHOP_SCOPES),
+            app("08", AppStandingView.Removed, SHOP_SCOPES),
+            app("09", AppStandingView.Revoking(atDispatch = true), SHOP_SCOPES),
+            app("0a", scopes = scopes("shop-2")),
+            app("0b", scopes = null),
+        )
+
+        assertEquals(SELLER, sut.open(LINK, SHOP, CLIENT_ID).getOrThrow())
+    }
+
+    @Test
     fun `the list has this phone's app first, each app's name and standing, and no finished disconnect`() = test {
         stored.value = PubkyStoreData(appNames = mapOf("07" to CLIENT_ID), disconnectedApps = setOf("0c"))
         val past = start.toEpochMilliseconds().toULong()

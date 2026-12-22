@@ -1766,6 +1766,7 @@
     <string name="pubky_auth__loading_identity_desc">Váš požadavek na přihlášení se otevře, až bude profil připraven.</string>
     <string name="pubky_auth__no_identity">Je vyžadována identita Pubky</string>
     <string name="pubky_auth__no_identity_desc">Pro schvalování požadavků na ověření si ve svém profilu vytvořte identitu Pubky.</string>
+    <string name="pubky_auth__service_label_taken">Pod tímto názvem je už připojena jiná aplikace. Odpojte ji v Autorizovaných aplikacích a pak se ze služby přihlaste znovu.</string>
     <string name="pubky_auth__service_other_signer">Tento pubky spravuje jiná aplikace nebo zařízení. Schvalte požadavek tam.</string>
     <string name="pubky_auth__signup_description">Vytvořte si na tomto homeserveru novou identitu Pubky. Pokračujte, jen pokud mu důvěřujete.</string>
     <string name="pubky_auth__use_ring">Použít Pubky Ring</string>

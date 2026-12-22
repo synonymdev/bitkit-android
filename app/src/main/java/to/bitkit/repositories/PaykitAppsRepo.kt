@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.AppScope
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.ResumedAppApprovals
@@ -37,6 +38,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -100,6 +102,7 @@ class PaykitAppsRepo @Inject constructor(
             // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
             walletService.startSigner()
             withSigner { it.reviewApp(authUrl) }.close()
+            requireFreeLabel(shop)
             saveName(shop.appId, clientId)
             pubkyService.republishIdentityIfNeeded()
             publicKey
@@ -282,6 +285,17 @@ class PaykitAppsRepo @Inject constructor(
             .getOrNull()
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 
+    // Nothing would tell the payment requests of two shops with one label apart.
+    private suspend fun requireFreeLabel(shop: PubkyAuthShop) {
+        val label = AppScope.RequestLabel(shop.label)
+        val isTaken = withSigner { it.apps() }
+            .filter { it.standing is AppStandingView.Listed && it.appId.toHex() != shop.appId }
+            .any { label in it.scopes.orEmpty() }
+        if (!isTaken) return
+        Logger.warn("Refused an app under the label of a connected one", context = TAG)
+        throw AppLabelTakenError()
+    }
+
     // Without it the app is listed by its App ID alone, so failing to keep it stops nothing.
     private suspend fun saveName(appId: String, clientId: String) {
         runSuspendCatching { pubkyStore.update { it.copy(appNames = it.appNames + (appId to clientId)) } }
@@ -327,3 +341,5 @@ class PaykitAppsRepo @Inject constructor(
         return walletService.withSigner(block)
     }
 }
+
+class AppLabelTakenError : AppError("Another app is connected under the same label")

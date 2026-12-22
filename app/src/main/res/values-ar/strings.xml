@@ -1759,6 +1759,7 @@
     <string name="pubky_auth__loading_identity_desc">سيُفتح طلب تسجيل الدخول عندما يصبح ملفك الشخصي جاهزًا.</string>
     <string name="pubky_auth__no_identity">مطلوب هوية Pubky</string>
     <string name="pubky_auth__no_identity_desc">أنشئ هوية Pubky في ملفك الشخصي للموافقة على طلبات المصادقة.</string>
+    <string name="pubky_auth__service_label_taken">يوجد تطبيق آخر متصل بالفعل بهذا الاسم. اقطع اتصاله في التطبيقات المصرح لها، ثم سجّل الدخول من الخدمة مرة أخرى.</string>
     <string name="pubky_auth__service_other_signer">يدير تطبيق أو جهاز آخر هذا الـ pubky. وافق على الطلب هناك.</string>
     <string name="pubky_auth__signup_description">أنشئ هوية Pubky جديدة على هذا الخادم الرئيسي. تابع فقط إذا كنت تثق به.</string>
     <string name="pubky_auth__use_ring">استخدام Pubky Ring</string>

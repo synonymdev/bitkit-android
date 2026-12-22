@@ -1756,6 +1756,7 @@
     <string name="pubky_auth__loading_identity_desc">Το αίτημα σύνδεσης θα ανοίξει μόλις το προφίλ σου είναι έτοιμο.</string>
     <string name="pubky_auth__no_identity">Απαιτείται ταυτότητα Pubky</string>
     <string name="pubky_auth__no_identity_desc">Δημιούργησε μια ταυτότητα Pubky στο προφίλ σου για να εγκρίνεις αιτήματα εξουσιοδότησης.</string>
+    <string name="pubky_auth__service_label_taken">Μια άλλη εφαρμογή είναι ήδη συνδεδεμένη με αυτό το όνομα. Αποσύνδεσέ την στις Εξουσιοδοτημένες εφαρμογές και συνδέσου ξανά από την υπηρεσία.</string>
     <string name="pubky_auth__service_other_signer">Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Έγκρινε το αίτημα εκεί.</string>
     <string name="pubky_auth__signup_description">Δημιούργησε μια νέα ταυτότητα Pubky σε αυτόν τον homeserver. Συνέχισε μόνο αν τον εμπιστεύεσαι.</string>
     <string name="pubky_auth__use_ring">Χρήση Pubky Ring</string>

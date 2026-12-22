@@ -919,6 +919,7 @@
     <string name="pubky_auth__loading_identity_desc">Your sign-in request opens when your profile is ready.</string>
     <string name="pubky_auth__no_identity">Pubky Identity Required</string>
     <string name="pubky_auth__no_identity_desc">Create a Pubky identity in your profile to approve auth requests.</string>
+    <string name="pubky_auth__service_label_taken">A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again.</string>
     <string name="pubky_auth__service_other_signer">Another app or device manages this pubky. Approve the request there.</string>
     <string name="pubky_auth__signup_description">Create a new Pubky identity on this homeserver. Only continue if you trust it.</string>
     <string name="pubky_auth__use_ring">Use Pubky Ring</string>

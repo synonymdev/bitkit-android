@@ -1778,6 +1778,7 @@
     <string name="pubky_auth__loading_identity_desc">Запрос на вход откроется, когда ваш профиль будет готов.</string>
     <string name="pubky_auth__no_identity">Требуется Идентификатор Pubky</string>
     <string name="pubky_auth__no_identity_desc">Создайте идентификатор Pubky в своём профиле, чтобы одобрять запросы авторизации.</string>
+    <string name="pubky_auth__service_label_taken">Под этим именем уже подключено другое приложение. Отключите его в разделе «Авторизованные приложения», а затем снова войдите из сервиса.</string>
     <string name="pubky_auth__service_other_signer">Этим pubky управляет другое приложение или устройство. Подтвердите запрос там.</string>
     <string name="pubky_auth__signup_description">Создайте новый идентификатор Pubky на этом домашнем сервере. Продолжайте, только если доверяете ему.</string>
     <string name="pubky_auth__use_ring">Использовать Pubky Ring</string>

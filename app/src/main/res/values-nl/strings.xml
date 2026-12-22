@@ -1761,6 +1761,7 @@
     <string name="pubky_auth__loading_identity_desc">Uw inlogverzoek wordt geopend zodra uw profiel klaar is.</string>
     <string name="pubky_auth__no_identity">Pubky-identiteit vereist</string>
     <string name="pubky_auth__no_identity_desc">Maak een Pubky-identiteit aan in uw profiel om autorisatieverzoeken goed te keuren.</string>
+    <string name="pubky_auth__service_label_taken">Er is al een andere app onder deze naam verbonden. Ontkoppel die in Geautoriseerde apps en log daarna opnieuw in vanuit de dienst.</string>
     <string name="pubky_auth__service_other_signer">Een andere app of een ander apparaat beheert deze pubky. Keur het verzoek daar goed.</string>
     <string name="pubky_auth__signup_description">Maak een nieuwe Pubky-identiteit aan op deze homeserver. Ga alleen verder als u deze vertrouwt.</string>
     <string name="pubky_auth__use_ring">Pubky Ring gebruiken</string>

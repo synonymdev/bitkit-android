@@ -1761,6 +1761,7 @@
     <string name="pubky_auth__loading_identity_desc">La teva sol·licitud d\'inici de sessió s\'obrirà quan el teu perfil estigui a punt.</string>
     <string name="pubky_auth__no_identity">Cal una identitat Pubky</string>
     <string name="pubky_auth__no_identity_desc">Crea una identitat Pubky al teu perfil per aprovar sol·licituds d\'autenticació.</string>
+    <string name="pubky_auth__service_label_taken">Ja hi ha una altra aplicació connectada amb aquest nom. Desconnecta-la a Aplicacions autoritzades i torna a iniciar la sessió des del servei.</string>
     <string name="pubky_auth__service_other_signer">Una altra aplicació o dispositiu gestiona aquest pubky. Aprova-hi la sol·licitud.</string>
     <string name="pubky_auth__signup_description">Crea una nova identitat Pubky en aquest homeserver. Continua només si hi confies.</string>
     <string name="pubky_auth__use_ring">Utilitzar Pubky Ring</string>

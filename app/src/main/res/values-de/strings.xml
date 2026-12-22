@@ -1761,6 +1761,7 @@
     <string name="pubky_auth__loading_identity_desc">Deine Anmeldeanfrage öffnet sich, sobald dein Profil bereit ist.</string>
     <string name="pubky_auth__no_identity">Pubky-Identität erforderlich</string>
     <string name="pubky_auth__no_identity_desc">Erstelle in deinem Profil eine Pubky-Identität, um Autorisierungsanfragen zu genehmigen.</string>
+    <string name="pubky_auth__service_label_taken">Unter diesem Namen ist bereits eine andere App verbunden. Trenne sie unter Autorisierte Apps und melde dich dann vom Dienst aus erneut an.</string>
     <string name="pubky_auth__service_other_signer">Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Genehmige die Anfrage dort.</string>
     <string name="pubky_auth__signup_description">Erstelle eine neue Pubky-Identität auf diesem Homeserver. Fahre nur fort, wenn du ihm vertraust.</string>
     <string name="pubky_auth__use_ring">Pubky Ring verwenden</string>

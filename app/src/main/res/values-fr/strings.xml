@@ -1763,6 +1763,7 @@
     <string name="pubky_auth__loading_identity_desc">Votre demande de connexion s\'ouvrira dès que votre profil sera prêt.</string>
     <string name="pubky_auth__no_identity">Identité Pubky requise</string>
     <string name="pubky_auth__no_identity_desc">Créez une identité Pubky dans votre profil pour approuver les demandes d\'authentification.</string>
+    <string name="pubky_auth__service_label_taken">Une autre application est déjà connectée sous ce nom. Déconnectez-la dans Applications autorisées, puis connectez-vous de nouveau depuis le service.</string>
     <string name="pubky_auth__service_other_signer">Une autre application ou un autre appareil gère ce pubky. Approuvez-y la demande.</string>
     <string name="pubky_auth__signup_description">Créez une nouvelle identité Pubky sur ce serveur domestique. Ne continuez que si vous lui faites confiance.</string>
     <string name="pubky_auth__use_ring">Utiliser Pubky Ring</string>

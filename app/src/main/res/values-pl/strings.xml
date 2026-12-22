@@ -1765,6 +1765,7 @@
     <string name="pubky_auth__loading_identity_desc">Żądanie logowania otworzy się, gdy Twój profil będzie gotowy.</string>
     <string name="pubky_auth__no_identity">Wymagana tożsamość Pubky</string>
     <string name="pubky_auth__no_identity_desc">Utwórz tożsamość Pubky w swoim profilu, aby zatwierdzać żądania autoryzacji.</string>
+    <string name="pubky_auth__service_label_taken">Pod tą nazwą jest już połączona inna aplikacja. Odłącz ją w Autoryzowanych aplikacjach, a następnie zaloguj się ponownie z usługi.</string>
     <string name="pubky_auth__service_other_signer">Tym pubky zarządza inna aplikacja lub inne urządzenie. Zatwierdź żądanie tam.</string>
     <string name="pubky_auth__signup_description">Utwórz nową tożsamość Pubky na tym serwerze domowym. Kontynuuj tylko, jeśli mu ufasz.</string>
     <string name="pubky_auth__use_ring">Użyj Pubky Ring</string>
