@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import android.content.Context
+import app.cash.turbine.test
 import com.synonym.paykit.ListEndpoint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,6 +22,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.PaykitAmount
@@ -31,11 +33,14 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -145,6 +150,27 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
         verify(lightningRepo).createInvoice(anyOrNull(), eq(""), any(), any())
         verify(activityRepo).keepRequestNote(INVOICE, note)
+    }
+
+    @Test
+    fun `a contact that can't receive requests is named as the reason, and the request can be sent again`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_recipient_unavailable)).thenReturn("saved contact")
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any()))
+            .doSuspendableAnswer { throw PaykitRequestsError.RecipientUnavailable() }
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleRail(PaymentRequestRail.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("saved contact", awaitItem().description)
+        }
+        assertNull(sut.uiState.value.sent)
+        assertFalse(sut.uiState.value.isSending)
     }
 
     @Test

@@ -81,6 +81,10 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
 
+        /** Refusals of a send that say the contact takes no request from this identity; nothing went out. */
+        private val RECIPIENT_REFUSALS =
+            setOf("dispatch_not_admitted", "dispatch_quota_connect_requests", "counterparty_blocked")
+
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status = when (status) {
             // This wallet's own record reads requested whatever became of the message, so it undoes neither.
             PayeeStatus.REQUESTED -> when (current) {
@@ -392,10 +396,11 @@ class PaykitWalletRequests internal constructor(
         }.getOrElse { error ->
             // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
             // the order to its record.
-            if (isNeverSent(error)) {
+            val isRecipientUnavailable = (error as? WalletException)?.let(::failure)?.code() in RECIPIENT_REFUSALS
+            if (isRecipientUnavailable || isNeverSent(error)) {
                 runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }
             }
-            throw error
+            throw if (isRecipientUnavailable) PaykitRequestsError.RecipientUnavailable() else error
         }
         // The feed may have followed the order to its record meanwhile: what it found stays, except that the record
         // reads requested before the payer's inbox has the request.
@@ -655,5 +660,6 @@ interface PaykitOutcomeEffects {
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
+    class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }

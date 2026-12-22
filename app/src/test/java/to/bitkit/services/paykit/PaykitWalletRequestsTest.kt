@@ -402,6 +402,24 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a contact that takes no request from this identity is said so and leaves no order`() = runTest {
+        whenever(wallet.sendRequest(any(), any()))
+            .thenThrow(WalletException.NotSent(failure("dispatch_not_admitted")))
+        assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
+            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        }
+        assertTrue(orders.load().isEmpty())
+
+        reset(wallet)
+        whenever(wallet.sendRequest(any(), any()))
+            .thenThrow(WalletException.NeedsUser(failure("counterparty_blocked")))
+        assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
+            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        }
+        assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
     fun `a request still owed a record read after every try leaves no order`() = runTest {
         whenever(wallet.sendRequest(any(), any())).thenAnswer {
             throw WalletException.RetryLater(failure("record_read_owed"))
