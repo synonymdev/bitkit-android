@@ -811,6 +811,7 @@ internal fun PaymentRequestSentContent(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isFailed = sent.status == PaykitSentRequest.Status.FAILED
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -819,7 +820,11 @@ internal fun PaymentRequestSentContent(
             .padding(horizontal = 16.dp)
             .testTag("PaymentRequestSent"),
     ) {
-        SheetTopBar(titleText = stringResource(R.string.wallet__payment_request_sent_title))
+        SheetTopBar(
+            titleText = stringResource(
+                if (isFailed) R.string.wallet__payment_request else R.string.wallet__payment_request_sent_title
+            )
+        )
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
             Column(
                 modifier = Modifier
@@ -833,31 +838,38 @@ internal fun PaymentRequestSentContent(
                         .fillMaxWidth(),
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.check),
+                        painter = painterResource(if (isFailed) R.drawable.cross else R.drawable.check),
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
                             .fillMaxHeight()
-                            .testTag("PaymentRequestSentCheck"),
+                            .testTag(if (isFailed) "PaymentRequestSentCross" else "PaymentRequestSentCheck"),
                     )
                 }
                 Display(
-                    text = stringResource(R.string.wallet__payment_request_sent_headline)
-                        .withAccent(accentColor = Colors.Purple),
-                )
-                VerticalSpacer(12.dp)
-                BodyM(
                     text = stringResource(
-                        if (sent.status == PaykitSentRequest.Status.SENDING) {
-                            R.string.wallet__payment_request_queued_description
+                        if (isFailed) {
+                            R.string.settings__support__title_unsuccess
                         } else {
-                            R.string.wallet__payment_request_sent_description
+                            R.string.wallet__payment_request_sent_headline
                         }
-                    ),
-                    color = Colors.White64,
-                    modifier = Modifier.fillMaxWidth(),
+                    ).withAccent(accentColor = Colors.Purple),
                 )
+                if (!isFailed) {
+                    VerticalSpacer(12.dp)
+                    BodyM(
+                        text = stringResource(
+                            if (sent.status == PaykitSentRequest.Status.SENDING) {
+                                R.string.wallet__payment_request_queued_description
+                            } else {
+                                R.string.wallet__payment_request_sent_description
+                            }
+                        ),
+                        color = Colors.White64,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 VerticalSpacer(32.dp)
                 Caption13Up(
                     text = stringResource(R.string.wallet__payment_request_recipient),

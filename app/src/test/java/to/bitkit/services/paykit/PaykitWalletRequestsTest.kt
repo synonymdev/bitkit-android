@@ -48,6 +48,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Before
@@ -154,6 +155,9 @@ class PaykitWalletRequestsTest {
             File(folder.root, "outcomes.json"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
+        dismissed = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
+            emptySet()
+        },
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
@@ -262,6 +266,23 @@ class PaykitWalletRequestsTest {
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
         assertNull(other.refusal)
+    }
+
+    @Test
+    fun `a request dismissed here reads rejected and one its sender ended canceled, also after a restart`() = runTest {
+        val dismissed = request(1, OneTimeRequestStatus.CANCELLED)
+        val withdrawn = request(2, OneTimeRequestStatus.CANCELLED)
+        val refused = request(3, OneTimeRequestStatus.CANCELLED)
+        whenever(wallet.requests()).thenReturn(listOf(dismissed, withdrawn, refused))
+        whenever(wallet.cancelRequest(any(), anyOrNull())).thenReturn("message")
+        sut.decline(dismissed.id)
+        whenever(wallet.cancelRequest(any(), anyOrNull())).thenThrow(WalletException.NotJoined())
+        assertFails { sut.decline(refused.id) }
+
+        val statuses = createSut().incomingRequests().map { it.status }
+
+        val canceled = PaykitIncomingRequest.Status.CANCELLED
+        assertEquals(listOf(PaykitIncomingRequest.Status.DECLINED, canceled, canceled), statuses)
     }
 
     @Test
@@ -696,6 +717,39 @@ class PaykitWalletRequestsTest {
 
         assertEquals(listOf(PaykitMethodAttempt.Rail.ONCHAIN, null), rails)
     }
+
+    @Test
+    fun `an on-chain payment from spending says spending, also after a restart`() = runTest {
+        val paid = listOf(request(1, OneTimeRequestStatus.PAID), request(2, OneTimeRequestStatus.PAID))
+        whenever(wallet.requests()).thenReturn(paid)
+        val payments = paid.map { it.id }.mapIndexed { index, id ->
+            mock<PaymentEntry> {
+                on { attemptId } doReturn "attempt-$index"
+                on { payee } doReturn id.payee
+                on { requestHash } doReturn id.requestHash
+                on { endpoint } doReturn PaykitBitcoin.onchainIdentifiers().first()
+                on { paidByMethod } doReturn true
+            }
+        }
+        whenever(wallet.payments()).thenReturn(payments)
+        sut.journal.begin(onchainAttempt("attempt-0", viaSpending = true))
+        sut.journal.begin(onchainAttempt("attempt-1", viaSpending = false))
+
+        val rails = createSut().incomingRequests().map { it.paidWith }
+
+        assertEquals(listOf(PaykitMethodAttempt.Rail.LIGHTNING, PaykitMethodAttempt.Rail.ONCHAIN), rails)
+    }
+
+    private fun onchainAttempt(attemptId: String, viaSpending: Boolean) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = PaykitBitcoin.onchainIdentifiers().first(),
+        payload = "address",
+        amountValue = "1",
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        createdAtMs = 0,
+        state = PaykitMethodAttempt.State.PAID,
+        viaSpending = viaSpending,
+    )
 
     @Test
     fun `paid requests are listed also when the payments can't be read`() = runTest {
@@ -1245,7 +1299,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.messageDelivery("receipt")).thenReturn(MessageDelivery.Accepted(1uL))
 
         sut.afterReceive(wallet)
-        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        assertEquals(PaykitSentRequest.Status.DECLINED, orders.load().single().status)
         sut.afterReceive(wallet)
 
         verify(wallet).confirmPayment(RECORD, null)
@@ -1369,15 +1423,14 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a cancelled order stays cancelled while its record still reads requested`() {
-        assertEquals(
-            PaykitSentRequest.Status.CANCELLED,
-            PaykitWalletRequests.status(PayeeStatus.REQUESTED, PaykitSentRequest.Status.CANCELLED),
-        )
-        assertEquals(
-            PaykitSentRequest.Status.DECLINED,
-            PaykitWalletRequests.status(PayeeStatus.REJECTED, PaykitSentRequest.Status.REQUESTED),
-        )
+    fun `a request its payer dismissed reads rejected, however Paykit tells it`() {
+        listOf(PayeeStatus.REJECTED, PayeeStatus.CANCELLED).forEach {
+            assertEquals(
+                PaykitSentRequest.Status.DECLINED,
+                PaykitWalletRequests.status(it, PaykitSentRequest.Status.REQUESTED),
+                "$it",
+            )
+        }
     }
 
     @Test
