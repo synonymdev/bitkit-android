@@ -815,6 +815,25 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `addresses are told apart by what came to them and by whether the node watches their type`() = test {
+        val addresses = listOf("bcrt1q0", "bcrt1q1", "bcrt1p2", "bcrt1q3")
+        whenever(coreService.getAddressUsage(addresses)).thenReturn(
+            mapOf(
+                "bcrt1q0" to Result.success(true),
+                "bcrt1q1" to Result.success(false),
+                "bcrt1p2" to Result.success(false),
+                "bcrt1q3" to Result.failure(IllegalStateException("unreadable")),
+            ),
+        )
+        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+
+        assertEquals(setOf("bcrt1q0", "bcrt1q1"), sut.usedAddresses(addresses))
+        assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
+        assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+    }
+
+    @Test
     fun `a contact gets no address while it can't be recorded`() = test {
         stubDerivation()
         whenever(reservationStore.update(any())).thenAnswer { error("disk unavailable") }

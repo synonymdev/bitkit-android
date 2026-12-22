@@ -1,0 +1,432 @@
+package to.bitkit.services.paykit
+
+import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
+import com.synonym.paykit.AllowList
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PrivateListEndpoint
+import com.synonym.paykit.WalletException
+import dagger.Lazy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import org.lightningdevkit.ldknode.Bolt11Invoice
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.nowMs
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.safe
+import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.BackupRepo
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The private payment list each contact holds: a savings address and an invoice made only for them, each to be paid
+ * once, so a payment to either says who paid. Every contact always holds one unused list. Once it is used, ages or
+ * can't be paid any more, they get a new one, never the old one in part changed.
+ *
+ * Which contact got which address is kept for good by [PrivatePaykitAddressReservationRepo]. The lists the contacts
+ * hold now are kept beside the Paykit store and are not backed up: after a restore every contact gets a new one.
+ */
+@Singleton
+class PaykitContactLists internal constructor(
+    private val file: PaykitJsonFile<PaykitContactListsRecord>,
+    private val addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
+    private val lightningRepo: Lazy<LightningRepo>,
+    private val sparkRepo: Lazy<SparkRepo>,
+    private val activityRepo: Lazy<ActivityRepo>,
+    private val backupRepo: Lazy<BackupRepo>,
+    private val requests: Lazy<PaykitWalletRequests>,
+    /** Whose list Paykit knows to need new endpoints, by public key, each with the reason for the log. */
+    private val waitingForEndpoints: suspend (NativeWallet) -> Map<String, String>,
+    private val parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
+    private val clock: Clock = Clock.System,
+) {
+    companion object {
+        private const val TAG = "PaykitContactLists"
+        private const val FILE = "contact-lists.json"
+
+        /** How many invoices of a contact's earlier lists still name them, as on Bitkit 3.2. */
+        private const val MAX_PAYMENT_HASHES = 100
+
+        /** A list is valid for as long, and Paykit asks for the next one halfway. */
+        private val INVOICE_EXPIRY = 30.days
+
+        /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
+        private const val ENDPOINT_REUSED = "endpoint_reused"
+
+        // The one reason that doesn't replace a list unless the new one has an invoice.
+        private const val LIGHTNING_POSSIBLE = "lightning possible"
+    }
+
+    @Inject
+    constructor(
+        store: PaykitWalletStore,
+        walletService: Lazy<PaykitWalletService>,
+        addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
+        lightningRepo: Lazy<LightningRepo>,
+        sparkRepo: Lazy<SparkRepo>,
+        activityRepo: Lazy<ActivityRepo>,
+        backupRepo: Lazy<BackupRepo>,
+        requests: Lazy<PaykitWalletRequests>,
+    ) : this(
+        file = PaykitJsonFile(
+            store.file(FILE),
+            PaykitContactListsRecord.serializer(),
+            store = store,
+            canWrite = { walletService.get().nativeWallet != null },
+        ) { PaykitContactListsRecord() },
+        addressReservationRepo = addressReservationRepo,
+        lightningRepo = lightningRepo,
+        sparkRepo = sparkRepo,
+        activityRepo = activityRepo,
+        backupRepo = backupRepo,
+        requests = requests,
+        waitingForEndpoints = { emptyMap() },
+    )
+
+    /** What is known of a wallet while it is open. */
+    private class OpenWallet(val native: NativeWallet) {
+        var contacts = emptyList<String>()
+        var contactsVersion: Long? = null
+
+        /** The activities as of the last look for payments to the lists; null while one it found waits for a list. */
+        var checkedActivities: Long? = null
+
+        /** What could take Lightning when an invoice showed payers no way to it, so none is made until it changes. */
+        var routesWithoutHints: Any? = null
+
+        /** Whether whom each address was given to is in the backup, or was given the time to get there. */
+        var isBackedUp = false
+    }
+
+    // Counts what asks for a pass since the open wallet read its feed whole, null before.
+    private val passes = MutableStateFlow<Long?>(null)
+
+    // Moved on by each contact saved or removed here.
+    private val contactsVersion = AtomicLong(0L)
+
+    // Held while one contact's list is made, sent or withdrawn, so none goes to a contact being removed.
+    private val mutex = Mutex()
+
+    private class Loaded(val record: PaykitContactListsRecord) {
+        val contactsByPaymentHash by lazy {
+            record.paymentHashes.flatMap { (contact, hashes) -> hashes.map { it to contact } }.toMap()
+        }
+    }
+
+    // Read once for the many payments a wallet sync goes through.
+    private val recordLock = Any()
+    private var loaded: Loaded? = null
+
+    /** Keeps every contact of [wallet] a list for as long as it is open, from its first whole read of the feed on. */
+    suspend fun follow(wallet: NativeWallet) {
+        val open = OpenWallet(wallet)
+        try {
+            passes.filterNotNull().collect {
+                runSuspendCatching { pass(open) }.onFailure { warn("Failed to check the contacts' payment lists", it) }
+            }
+        } finally {
+            passes.update { null }
+        }
+    }
+
+    /** The feed was read whole, so Paykit knows which lists were used, and the wallet which were paid without word. */
+    fun afterReceive() = passes.update { (it ?: 0L) + 1 }
+
+    /** Contacts were saved, who hold no list yet. */
+    fun contactsSaved() {
+        contactsVersion.incrementAndGet()
+        passes.update { it?.plus(1) }
+    }
+
+    /** Removes [contact] with [remove] once their list is withdrawn, so no pass gives them another in between. */
+    suspend fun <T> removing(wallet: NativeWallet, contact: String, remove: suspend () -> T): T = mutex.withLock {
+        try {
+            withdraw(wallet, contact)
+            remove()
+        } finally {
+            contactsVersion.incrementAndGet()
+        }
+    }
+
+    /**
+     * Withdraws every contact's list, as the end of a sign-in and a wipe do, and forgets them all, also when the time
+     * for it runs out: a list that stays with its contact can be paid until it expires, and the money still arrives.
+     */
+    suspend fun withdrawAll(wallet: NativeWallet) {
+        try {
+            record().lists.keys.forEach { mutex.withLock { withdraw(wallet, it) } }
+        } finally {
+            change { it.copy(lists = emptyMap()) }
+        }
+    }
+
+    /** Reads the file again once the store it lives in was deleted. */
+    fun reload() = synchronized(recordLock) { loaded = null }
+
+    /** Whom each invoice of a list was made for, by lowercase payment hash. */
+    fun contactsByPaymentHash(): Map<String, String> = loaded().contactsByPaymentHash
+
+    private suspend fun pass(open: OpenWallet) {
+        lightningRepo.get().lightningState.first { it.hasSyncedSavings }
+        if (isHalted()) return
+        val contacts = contacts(open)
+        val activities = activityRepo.get().activitiesChanged.value
+        val due = dueContacts(open, contacts, hasNewActivities = activities != open.checkedActivities)
+        open.checkedActivities = activities.takeIf { makeLists(open, due) }
+        send(open, contacts)
+    }
+
+    // A restore brings the addresses given before back late, and a wipe withdraws the lists.
+    private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
+
+    private suspend fun contacts(open: OpenWallet): List<String> {
+        val version = contactsVersion.get()
+        if (open.contactsVersion != version) {
+            open.contacts = open.native.allowList().contacts()
+            open.contactsVersion = version
+        }
+        return open.contacts
+    }
+
+    // The new lists, and those a crash or a failure may have kept from going out: the same again sends nothing twice.
+    private suspend fun send(open: OpenWallet, contacts: List<String>) {
+        val unsent = contacts.filter { record().lists[it]?.isSent == false }
+        if (unsent.isEmpty()) return
+        if (!open.isBackedUp) backupRepo.get().backUpWalletBeforeSending()
+        open.isBackedUp = true
+        unsent.forEach { contact -> mutex.withLock { sendList(open, contact) } }
+    }
+
+    private suspend fun sendList(open: OpenWallet, contact: String) {
+        val list = record().lists[contact]
+        // Removed meanwhile, or all are being withdrawn.
+        if (list == null || isHalted()) return
+        runSuspendCatching { open.native.publishListTo(peer(contact), endpoints(list)) }
+            .onSuccess { change { it.copy(lists = it.lists + (contact to list.copy(isSent = true))) } }
+            .onFailure {
+                if (it is WalletException.Closed) throw it
+                warn("Failed to send a contact their payment list", it)
+                if (requests.get().refusalCode(it) == ENDPOINT_REUSED) forget(contact)
+            }
+    }
+
+    private fun endpoints(list: PaykitContactList) = listOfNotNull(
+        list.invoice?.let { PrivateListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it.bolt11, singleUse = true) },
+        PrivateListEndpoint(
+            identifier = checkNotNull(PaykitBitcoin.onchainIdentifier(list.address)),
+            payload = list.address,
+            singleUse = true,
+        ),
+        // The same for everyone, so it stays payable.
+        list.usdtAddress?.let { PrivateListEndpoint(PaykitUsdtProfile.IDENTIFIER, it, singleUse = false) },
+    )
+
+    private suspend fun dueContacts(
+        open: OpenWallet,
+        contacts: List<String>,
+        hasNewActivities: Boolean,
+    ): Map<String, String> {
+        val lists = record().lists.filterKeys { it in contacts }
+        val waiting = waitingContacts(open, lists)
+        val paid = if (hasNewActivities) paidLists(lists) else emptySet()
+        val unwatched = addressReservationRepo.get().unwatchedAddresses(lists.values.map { it.address })
+        val usdt = usdtAddress()
+        val canAddLightning = lightningRepo.get().canReceive() && open.routesWithoutHints != routes()
+        return contacts.mapNotNull { contact ->
+            val list = lists[contact]
+            val reason = when {
+                list == null -> "none"
+                contact in waiting -> waiting.getValue(contact)
+                contact in paid -> "paid"
+                list.address in unwatched -> "address type off"
+                list.invoice?.let { isPayable(it) } == false -> "invoice unpayable"
+                usdt.getOrDefault(list.usdtAddress) != list.usdtAddress -> "usdt changed"
+                list.invoice == null && canAddLightning -> LIGHTNING_POSSIBLE
+                else -> null
+            }
+            reason?.let { contact to it }
+        }.toMap()
+    }
+
+    // Paykit speaks of the last list it got, so one that didn't reach it yet is not asked for again.
+    private suspend fun waitingContacts(open: OpenWallet, lists: Map<String, PaykitContactList>): Map<String, String> =
+        runSuspendCatching { waitingForEndpoints(open.native) }
+            .onFailure { warn("Failed to read who waits for a payment list", it) }
+            .getOrDefault(emptyMap())
+            .filterKeys { lists[it]?.isSent == true }
+
+    private suspend fun paidLists(lists: Map<String, PaykitContactList>): Set<String> {
+        val used = addressReservationRepo.get().usedAddresses(lists.values.map { it.address })
+        return lists.filterValues { it.address in used || it.invoice?.let { invoice -> isPaid(invoice) } == true }.keys
+    }
+
+    private suspend fun isPaid(invoice: PaykitListInvoice): Boolean {
+        val activity = activityRepo.get().getActivity(invoice.paymentHash).getOrNull() as? Activity.Lightning
+        return activity?.v1?.let { it.txType == PaymentType.RECEIVED && it.status == PaymentState.SUCCEEDED } == true
+    }
+
+    // Spark not being connected yet says nothing: its invoice is paid without the app.
+    private fun isPayable(invoice: PaykitListInvoice): Boolean {
+        if (invoice.expiresAtMs <= clock.nowMs()) return false
+        if (invoice.channelIds.isEmpty()) return !sparkRepo.get().state.value.isExiting
+        val channels = lightningRepo.get().getChannels() ?: return true
+        return channels.any { it.channelId in invoice.channelIds }
+    }
+
+    // Null when USDT is off, a failure while the USDT wallet can't tell.
+    private suspend fun usdtAddress(): Result<String?> = runSuspendCatching {
+        if (requests.get().isUsdtEnabled()) requests.get().usdtEndpoint().payload else null
+    }
+
+    // Whether all [due] contacts got one. It ends at the first that fails, as the next would too.
+    private suspend fun makeLists(open: OpenWallet, due: Map<String, String>): Boolean {
+        if (due.isEmpty()) return true
+        // Without Lightning now, a list would need another address as soon as Spark is there.
+        if (!lightningRepo.get().canReceive() && isSparkConnecting()) return false
+        backupRepo.get().awaitReservationImport()
+        return runSuspendCatching { due.map { (contact, reason) -> makeList(open, contact, reason) }.all { it } }
+            .onFailure { warn("Failed to make a contact's payment list", it) }
+            .getOrDefault(false)
+    }
+
+    private fun isSparkConnecting() =
+        sparkRepo.get().state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting }
+
+    private suspend fun makeList(open: OpenWallet, contact: String, reason: String): Boolean = mutex.withLock {
+        // Contacts that changed on the way are read again by the next pass.
+        if (contactsVersion.get() != open.contactsVersion || isHalted()) return@withLock false
+        // The invoice first: one that fails takes no address.
+        val invoice = newInvoice(open)
+        if (invoice == null && reason == LIGHTNING_POSSIBLE) return@withLock false
+        val address = addressReservationRepo.get().newListAddress(contact).getOrThrow()
+        val list = PaykitContactList(
+            address = address,
+            invoice = invoice,
+            usdtAddress = usdtAddress().getOrDefault(record().lists[contact]?.usdtAddress),
+        )
+        change {
+            val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(invoice?.paymentHash)
+            it.copy(
+                lists = it.lists + (contact to list),
+                paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
+            )
+        }
+        open.isBackedUp = false
+        Logger.info("Made a contact's new payment list for reason '$reason'", context = TAG)
+        true
+    }
+
+    // None while the wallet can't take Lightning, or when payers would find no way to it.
+    private suspend fun newInvoice(open: OpenWallet): PaykitListInvoice? {
+        val lightning = lightningRepo.get()
+        val routes = routes()
+        if (!lightning.canReceive() || open.routesWithoutHints == routes) return null
+        val bolt11 = lightning.createInvoice(
+            description = "",
+            expirySeconds = INVOICE_EXPIRY.inWholeSeconds.toUInt(),
+            isContactEndpoint = true,
+        ).getOrThrow()
+        val invoice = parseInvoice(bolt11)
+        val hints = invoice.routeHints().flatten().map { it.shortChannelId }
+        open.routesWithoutHints = routes.takeIf { hints.isEmpty() }
+        if (hints.isEmpty()) return null
+        val channels = lightning.getChannels().orEmpty().filter { channel ->
+            listOfNotNull(channel.inboundScidAlias, channel.shortChannelId).any { it in hints }
+        }
+        val expiresAt = (invoice.secondsSinceEpoch().safe() + invoice.expiryTimeSeconds().safe()).toLong().seconds
+        return PaykitListInvoice(
+            bolt11 = bolt11,
+            paymentHash = invoice.paymentHash().lowercase(),
+            expiresAtMs = expiresAt.inWholeMilliseconds,
+            channelIds = channels.map { it.channelId },
+        )
+    }
+
+    private fun routes(): Any =
+        sparkRepo.get().state.value.isReady to lightningRepo.get().getChannels()?.map { it.channelId to it.isUsable }
+
+    // A withdrawal Paykit couldn't deliver yet is its own to finish, so a failure stops no removal.
+    private suspend fun withdraw(wallet: NativeWallet, contact: String) {
+        runSuspendCatching { wallet.withdrawListFrom(peer(contact)) }.onFailure {
+            if (it is WalletException.Closed) throw it
+            warn("Failed to withdraw a contact's payment list", it)
+        }
+        forget(contact)
+    }
+
+    private fun forget(contact: String) = change { it.copy(lists = it.lists - contact) }
+
+    private fun peer(contact: String): ByteArray = checkNotNull(PubkyPublicKeyFormat.toBytes(contact))
+
+    private fun record(): PaykitContactListsRecord = loaded().record
+
+    private fun loaded(): Loaded = synchronized(recordLock) {
+        loaded ?: runCatching { file.load() }
+            // Without it every contact gets a new list, and the addresses are kept elsewhere.
+            .onFailure { Logger.warn("Failed to read the contacts' payment lists", it, context = TAG) }
+            .getOrDefault(PaykitContactListsRecord())
+            .let { record -> Loaded(record).also { loaded = it } }
+    }
+
+    private fun change(edit: (PaykitContactListsRecord) -> PaykitContactListsRecord) = synchronized(recordLock) {
+        val current = record()
+        val changed = edit(current)
+        if (changed == current) return@synchronized
+        file.save(changed)
+        loaded = Loaded(changed)
+    }
+
+    private fun warn(message: String, error: Throwable) = when (error) {
+        is WalletException -> Logger.warn("$message: '${PaykitWalletService.describe(error)}'", context = TAG)
+        else -> Logger.warn(message, error, context = TAG)
+    }
+}
+
+/** What [PaykitContactLists] keeps, each by the contact's public key. */
+@Serializable
+data class PaykitContactListsRecord(
+    /** The list each contact holds now. */
+    val lists: Map<String, PaykitContactList> = emptyMap(),
+    /** The payment hashes of the invoices each contact got, the latest last, kept after their list is gone. */
+    val paymentHashes: Map<String, List<String>> = emptyMap(),
+)
+
+/** The one payment list a contact holds, made only for them. */
+@Serializable
+data class PaykitContactList(
+    val address: String,
+    val invoice: PaykitListInvoice? = null,
+    val usdtAddress: String? = null,
+    /** Whether Paykit took it, and so brings it to the contact. */
+    val isSent: Boolean = false,
+)
+
+@Serializable
+data class PaykitListInvoice(
+    val bolt11: String,
+    val paymentHash: String,
+    val expiresAtMs: Long,
+    /** The node's channels it can be paid through; none for an invoice Spark made. */
+    val channelIds: List<String> = emptyList(),
+)
+
+/** Whom this identity keeps as a contact and hasn't blocked, by public key. */
+internal fun AllowList.contacts(): List<String> = peers
+    .filter { peer -> peer.kept && deny.none { it.contentEquals(peer.pubky) } }
+    .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }

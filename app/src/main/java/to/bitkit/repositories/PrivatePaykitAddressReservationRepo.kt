@@ -422,6 +422,20 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
+    /** Those of [addresses] a payment came to, an unconfirmed one too. One that can't be checked now is left out. */
+    suspend fun usedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
+        if (addresses.isEmpty()) return@withContext emptySet()
+        val usage = coreService.getAddressUsage(addresses)
+        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true || hasAddressBalance(it) }
+    }
+
+    /** Those of [addresses] of a type the node no longer watches, which would miss a payment to them. */
+    suspend fun unwatchedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
+        val unwatched = addresses.mapNotNull { it.addressTypeFromAddress() }.distinct()
+            .filterNot { isAddressTypeMonitored(it) }
+        addresses.filterTo(mutableSetOf()) { it.addressTypeFromAddress() in unwatched }
+    }
+
     private suspend fun isReservedAddressUsed(address: String): Boolean {
         if (coreService.isAddressUsed(address)) return true
         return hasAddressBalance(address)
