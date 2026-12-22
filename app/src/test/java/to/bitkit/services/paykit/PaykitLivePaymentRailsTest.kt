@@ -13,6 +13,7 @@ import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -56,6 +58,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.async.ServiceQueue
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -933,6 +936,39 @@ class PaykitLivePaymentRailsTest {
         }
 
         assertEquals(10.seconds.inWholeMilliseconds, testScheduler.currentTime)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a lookup that runs in the core queue ends in time too`() = runTest {
+        val repo = mock<LightningRepo> { onBlocking { listPaymentsOrNull() } doReturn emptyList() }
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        val service = mock<LightningService> { on { this.status } doReturn status }
+        val spark = mock<SparkRepo> {
+            onBlocking { hasWithdrawnTo(ADDRESS) } doReturn false
+            onBlocking { mayLackPayments() } doReturn true
+        }
+        val history = mock<ActivityService> { onBlocking { hasSentOnchainTo(ADDRESS) } doReturn false }
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Boolean>()
+        val onchain = mock<OnchainService> {
+            onBlocking { isUsed(eq(ADDRESS), any(), anyOrNull()) } doSuspendableAnswer {
+                ServiceQueue.CORE.background {
+                    asked.complete(Unit)
+                    answer.await()
+                }
+            }
+        }
+
+        val sut = rails(repo, spark, service, onchain = onchain, history = history)
+        val paid = async { runCatching { sut.hasPaid(ADDRESS) } }
+        asked.await()
+        advanceTimeBy(11.seconds)
+        val hasEnded = paid.isCompleted
+        answer.complete(false)
+
+        assertTrue(hasEnded, "Still waiting for the server")
+        assertTrue(paid.await().exceptionOrNull() is PaykitRailUnavailable)
     }
 
     @Test
