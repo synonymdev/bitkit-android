@@ -23,6 +23,7 @@ import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.SentRequest
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
@@ -430,6 +431,22 @@ class PaykitWalletRequestsTest {
     fun `an unwritten record Paykit throws keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(WalletException.Recovery(failure("storage_failed")), isThrown = true)
 
+    @Test
+    fun `a storage failure Paykit answers keeps the request from being paid again`() =
+        assertRequestStaysBeingPaid(WalletException.Storage(StorageException.Unknown()), isThrown = false)
+
+    @Test
+    fun `a storage failure Paykit throws keeps the request from being paid again`() =
+        assertRequestStaysBeingPaid(WalletException.Storage(StorageException.Unknown()), isThrown = true)
+
+    @Test
+    fun `an open restore question Paykit answers keeps the request from being paid again`() =
+        assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = false)
+
+    @Test
+    fun `an open restore question Paykit throws keeps the request from being paid again`() =
+        assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = true)
+
     private fun assertRequestStaysBeingPaid(error: WalletException, isThrown: Boolean) = runTest {
         val open = request(9, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(listOf(open))
@@ -451,6 +468,8 @@ class PaykitWalletRequestsTest {
         val errors = listOf(
             WalletException.Recovery(failure("storage_failed")),
             WalletException.OutcomeUnknown(failure("timeout")),
+            WalletException.Storage(StorageException.Unknown()),
+            WalletException.RestoreQuestionOpen(),
         )
         for (error in errors) {
             for (isThrown in listOf(false, true)) {

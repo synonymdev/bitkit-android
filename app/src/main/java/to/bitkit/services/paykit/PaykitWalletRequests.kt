@@ -335,10 +335,15 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Paykit doesn't know the outcome, or paid and couldn't write its record: either way the payment may have gone
-    // out, so it is pending, never "nothing was sent".
-    private fun mayHaveGoneOut(error: WalletException) =
-        error is WalletException.OutcomeUnknown || error is WalletException.Recovery
+    // Paykit doesn't know the outcome, or paid and couldn't write its record, which the last three can mean: either way
+    // the payment may have gone out, so it is pending, never "nothing was sent".
+    private fun mayHaveGoneOut(error: WalletException) = when (error) {
+        is WalletException.OutcomeUnknown, is WalletException.Recovery, is WalletException.Storage,
+        is WalletException.RestoreQuestionOpen,
+        -> true
+
+        else -> false
+    }
 
     private suspend fun unlessUnknown(pay: suspend () -> PaymentResult): PaymentResult? = try {
         pay()
