@@ -1,0 +1,21 @@
+<journey name="definite pre-broadcast payment request failure can retry">
+  <description>
+    Verifies that a Payment Request remains payable after its first send fails before Lightning
+    dispatch. Requires a build with PaykitFeatureFlags.arePaymentsAvailable set to true, a funded
+    regtest Lightning wallet, a Paykit v0.2 client as the issuer, saved as a contact, whose only
+    endpoint for the payer is an LNURL-pay one, and the local LNURL server. Keep the same Paykit
+    payment list for both attempts. Report this journey as blocked if that issuer is unavailable.
+  </description>
+  <actions>
+    <action>Launch the E2E Bitkit app with the issuer saved as a contact and the LNURL-pay invoice callback configured to fail</action>
+    <action>Have the issuer give the payer the failing LNURL-pay endpoint and send a one-time Payment Request for 21,000 sats</action>
+    <action>Verify the LNURL payment review shows 21,000 sats (testTag "ReviewAmount-primary" or "ReviewAmount-secondary", depending on the primary display setting)</action>
+    <action>Swipe the send control (testTag "GRAB")</action>
+    <action>Verify the send failure screen (testTag "SendFailure") appears</action>
+    <action>Configure the same LNURL-pay invoice callback to succeed without a new Paykit payment list</action>
+    <action>Tap Try Again (testTag "Retry") without leaving the screen</action>
+    <action>Verify the LNURL payment review appears again with 21,000 sats (testTag "ReviewAmount-primary" or "ReviewAmount-secondary", depending on the primary display setting)</action>
+    <action>Swipe the send control (testTag "GRAB")</action>
+    <action>Verify the payment success screen (testTag "SendSuccess") appears</action>
+  </actions>
+</journey>

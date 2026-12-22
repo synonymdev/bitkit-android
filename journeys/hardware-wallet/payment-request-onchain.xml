@@ -1,0 +1,21 @@
+<journey name="Hardware Payment Request">
+  <description>
+    Pays a contact's one-time on-chain Payment Request with the paired, funded Bridge Trezor emulator, and checks that
+    the transaction signed for the reviewed request is the only one that goes out. Requires the hardware-wallet Bridge
+    setup, a build with PaykitFeatureFlags.arePaymentsAvailable set to true, a requester saved as a contact, and a
+    native-segwit hardware account that covers 100,000 sats plus fees. This journey does not inject broadcast faults or
+    prove physical USB/BLE behavior.
+  </description>
+  <actions>
+    <action>Launch the E2E Bitkit app on regtest with a Pubky identity, the requester saved as a contact and the funded Bridge hardware wallet paired</action>
+    <action>On the requester, send the payer an on-chain-only Payment Request for 100,000 sats</action>
+    <action>Verify Payment Request confirmation (testTag "PaymentRequestConfirm") shows 100,000 sats and the requester under Show details (testTag "SendConfirmToggleDetails")</action>
+    <action>Tap the funding-source button (testTag "SendConfirmAssetButton"), select the paired hardware wallet from the dropdown (testTag "SendFundingSources"), and wait for FROM to show that wallet with the fixed 100,000-sat amount</action>
+    <action>Swipe to confirm (testTag "GRAB"); verify hardware sign shows the request's address (testTag "HardwareSendAddress") and 100,000 sats (testTag "HardwareSendAmount")</action>
+    <action>Tap Open Trezor Connect (testTag "HardwareSendOpenTrezorConnect") once and approve the Bridge emulator's transaction prompts</action>
+    <action>While signing is running, verify another tap cannot start another payment; wait for Success (testTag "SendSuccess") or the existing Payment Pending screen</action>
+    <action>If Pending is shown, verify there is no resend action; close the sheet and verify the request cannot be paid again from Payment Requests</action>
+    <action>Mine one regtest block and open the hardware wallet's activity; verify exactly one new outgoing transaction of 100,000 sats names the requester as its contact, and read from the regtest backend that it spends that hardware account's inputs</action>
+    <action>On the requester, verify the request reads as paid once the transaction confirms</action>
+  </actions>
+</journey>

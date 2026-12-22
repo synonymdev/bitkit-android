@@ -2,21 +2,23 @@
   <description>
     Proves that paying a Paykit v0.2 request whose only endpoint is on-chain from Spending, on a wallet whose spending
     balance is in Lightning channels and not on Spark, goes through a Pubky Swaps route without the user picking a
-    swap: the sheet shows the swap's own fee for review, the swap debits at most the amount plus that fee, and the
-    payee's address receives the exact amount on chain.
-
+    swap: the confirmation names the provider and shows the swap's own fee, the swap debits at most the amount plus
+    that fee, and the payee's address receives the exact amount on chain.
+    
     Preconditions: as paykit-spark-route.xml, but the payer has no Spark balance; instead it has a spending balance
     from an LNURL channel with bitkit-docker's LND above 25 000 sats. Both builds set PUBKY_SWAPS_ROUTES=true and the
     payer's PUBKY_SWAPS_PROVIDERS names a provider running against bitkit-docker's LND and funded.
   </description>
   <actions>
-    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue; turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
+    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue</action>
+    <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
-    <action>Open the incoming request sheet (tag "PaymentRequestSheet"), or open it from the Home bell (tag "PaymentRequestsBell")</action>
-    <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows the swap's fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay")</action>
+    <action>Verify the Payment Request confirmation (tag "PaymentRequestConfirm") opens by itself with 20 000 sats, or open the request from the Home bell (tag "PaymentRequestsBell")</action>
+    <action>Tap Show Details (tag "SendConfirmToggleDetails") and verify FROM (tag "SendConfirmAssetButton") is SPENDING, the recipient (tag "ReviewContactRecipient") is the payee, and ROUTE (tag "ReviewSwapRoute") reads "Pubky Swaps" followed by the provider's name or shortened pubky; note the fee</action>
+    <action>Swipe to pay (tag "GRAB")</action>
     <action>Once the provider logs "HTLC funded; awaiting client claim", mine one block on bitkit-docker's bitcoind</action>
+    <action>Verify the Bitcoin Sent screen (tag "SendSuccess") is visible, at once or after the pending screen</action>
     <action>Verify the provider logs "client claimed; hold invoice settled", and bitcoind shows the claim transaction paying exactly 0.0002 BTC to the request's address</action>
-    <action>Verify the payer shows the "paid" toast, its spending balance dropped by at most 20 000 plus the fee shown, and the request reads as paid on the payee's Payment Requests screen (tag "PaymentRequestsScreen") once the claim confirms</action>
+    <action>Verify the payer's spending balance dropped by at most 20 000 plus the fee shown, and the request reads as paid on the payee's Payment Requests screen (tag "PaymentRequestsScreen") once the claim confirms</action>
   </actions>
 </journey>

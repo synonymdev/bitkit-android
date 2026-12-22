@@ -4,16 +4,16 @@
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 5,000 sats with the note "Before deletion"</action>
-    <action>On the payer, verify the Payment Request sheet appears, then close it without paying</action>
+    <action>On the payer, verify the Payment Request confirmation (testTag "PaymentRequestConfirm") appears, then close it without paying</action>
     <action>On the payer, open Contacts, open the requester's contact, choose Delete Contact, and confirm deletion</action>
     <action>Verify the requester is absent from Contacts, and stays absent after leaving and reopening Contacts</action>
     <action>Open the Payment Requests bell and verify "Before deletion" is listed under PAYMENT REQUESTS with Pay and Dismiss</action>
-    <action>Tap its Pay, verify the Payment Request sheet opens, and close it without paying</action>
+    <action>Tap its Pay, verify the Payment Request confirmation opens, and close it without paying</action>
     <action>On the requester, send another Payment Request to the payer with the note "After deletion"</action>
     <action>On the payer, return Home, wait a minute, and record whether "After deletion" is presented or listed; it must not be paid without the payer's confirmation</action>
     <action>On the payer, add the requester's Pubky key as a contact again and verify it is listed once</action>
     <action>On the requester, send a new Payment Request with the note "After readd"</action>
-    <action>On the payer, verify the Payment Request sheet shows the saved contact's name in From (testTag "PaymentRequestFrom") and "After readd" in For</action>
-    <action>Close the sheet without paying</action>
+    <action>On the payer, verify the Payment Request confirmation shows the saved contact's name in From (testTag "PaymentRequestFrom") and "After readd" in For</action>
+    <action>Close the confirmation without paying</action>
   </actions>
 </journey>

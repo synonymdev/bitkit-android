@@ -1,25 +1,25 @@
 <journey name="paykit spark route">
   <description>
     Proves that paying a Paykit v0.2 request whose only endpoint is on-chain, from a wallet whose spending balance is
-    held on Spark, goes through a Spark withdrawal straight to the payee's address within the withdrawal fee the
-    sheet showed, without the user picking a route, and that the address receives the exact amount on chain.
-
+    held on Spark, goes through a Spark withdrawal straight to the payee's address, without the user picking a route,
+    and that the address receives the exact amount on chain.
+    
     Preconditions: two dev debug builds with E2E=true, E2E_BACKEND=local, E2E_HOMESERVER_PUBKY set to the local
-    homeserver and Paykit payments on; bitkit-docker's default stack with the payment-requests profile; adb reverse
-    for 6286, 6287, 6288, 15411, 15412, 60001, 23735, 23000 and 23010 on both devices. The payer has no channels, an
-    empty savings balance and a Spark balance of at least 25 000 sats from Lightspark's regtest faucet sent to the
-    deposit address on the Spark screen. Payer and payee have Pubky profiles on the local homeserver and are saved as
-    each other's contacts. Spark pays on Lightspark's regtest chain, so the payee's wallet does not see the payment:
-    check the address on Lightspark's regtest mempool.
+    homeserver and PaykitFeatureFlags.arePaymentsAvailable set to true; bitkit-docker's default stack with the
+    payment-requests profile; adb reverse for 6286, 6287, 6288, 15411, 15412, 60001, 23735, 23000 and 23010 on both
+    devices. The payer has no channels, an empty savings balance and a Spark balance of at least 25 000 sats from
+    Lightspark's regtest faucet sent to the deposit address on the Spark screen. Payer and payee have Pubky profiles on
+    the local homeserver and are saved as each other's contacts. Spark pays on Lightspark's regtest chain, so the
+    payee's wallet does not see the payment: check the address on Lightspark's regtest mempool.
   </description>
   <actions>
     <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue</action>
-    <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend"); note the address the request carries</action>
+    <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
-    <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell")</action>
-    <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows a fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay")</action>
-    <action>Verify the sheet closes and the "paid" toast appears, or the "on its way" toast followed by the "paid" toast</action>
+    <action>Verify the Payment Request confirmation (tag "PaymentRequestConfirm") opens by itself with 20 000 sats, or open the request from the Home bell (tag "PaymentRequestsBell")</action>
+    <action>Tap Show Details (tag "SendConfirmToggleDetails") and verify FROM (tag "SendConfirmAssetButton") is SPENDING, the recipient (tag "ReviewContactRecipient") is the payee, a fee is shown and no ROUTE row (tag "ReviewSwapRoute") shows</action>
+    <action>Swipe to pay (tag "GRAB")</action>
+    <action>Verify the Bitcoin Sent screen (tag "SendSuccess") shows 20 000, at once or after the pending screen</action>
     <action>Verify Lightspark's regtest mempool shows the withdrawal transaction paying exactly 20 000 sats to the request's address, and the spending balance dropped by 20 000 plus at most the fee shown</action>
   </actions>
 </journey>

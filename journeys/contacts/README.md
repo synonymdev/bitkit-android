@@ -15,13 +15,15 @@ the import journeys, which need a Ring identity.
 finding the contact once, without adding it again, and reaching Request. It requires two disposable identities.
 
 `contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
-first: while the contact has not saved this wallet back, the contact payment sheet offers the
-contact's public endpoints and pays one only on the user's pick, and the private list is paid once
-both sides have saved each other. It requires two disposable identities.
+first: while the contact has not saved this wallet back, Send opens on the contact's public payment
+details, and the private list is paid once both sides have saved each other. A contact without any
+payment details says so. It requires three disposable identities.
 
-`contact-pay-font-scale-recreation.xml` checks that the contact payment sheet survives the activity
-recreation a font-scale change causes, keeping its step and amount, and pays at most once. Android
-only: iOS does not recreate the screen on a Dynamic Type change.
+`contact-pay-font-scale-recreation.xml` checks that Pay on Contact Detail survives the activity
+recreation a font-scale change causes while payment details resolve, opens the amount screen once,
+and is still cancelled by leaving the screen. Android only: iOS does not recreate the screen on a
+Dynamic Type change. The font-scale change must land while the contact is resolving; record a run
+where the amount screen opened first as not proven.
 
 Both contact pay journeys need a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true on
 a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as in

@@ -4,14 +4,14 @@
   </description>
   <actions>
     <action>On the payer, with no request waiting, verify Home shows no Payment Requests bell (testTag "PaymentRequestsBell")</action>
-    <action>On the requester, send the payer two Payment Requests, 1,000 sats with the note "Coffee" and 2,000 sats with the note "Lunch"; on the payer, close each Payment Request sheet without paying</action>
+    <action>On the requester, send the payer two Payment Requests, 1,000 sats with the note "Coffee" and 2,000 sats with the note "Lunch"; on the payer, close each Payment Request confirmation (testTag "PaymentRequestConfirm") without paying</action>
     <action>Tap the bell and verify the Payment Requests sheet (testTag "PaymentRequestsSheet") lists both with Dismiss and Pay, above Not Now and See All</action>
     <action>Tap Not Now and verify the sheet closes and the bell stays</action>
     <action>Tap the bell, then the "Coffee" row, and verify its details (testTag "PaymentRequestDetailsScreen") show 1,000 sats, "Waiting for payment", the requester and the note</action>
     <action>Add the tag "food" (testTag "PaymentRequestAddTag") and verify it shows under Tags; go back</action>
     <action>Tap the bell, tap See All (testTag "PaymentRequestsSeeAll") and verify the list (testTag "PaymentRequestsScreen") shows both under PAYMENT REQUESTS</action>
     <action>Open the "Lunch" row and tap Dismiss (testTag "PaymentRequestDetailsDismiss"); verify the details close and the list shows the request as "Rejected" without actions</action>
-    <action>Tap Pay on "Coffee" (testTag "PaymentRequestPay-&lt;requestHash&gt;") and pay it; verify the list shows it signed with "-" and the icon of the balance that paid, and Home shows no bell</action>
+    <action>Tap Pay on "Coffee" (testTag "PaymentRequestPay-&lt;requestHash&gt;") and swipe to pay (testTag "GRAB"); close the success screen (testTag "SendSuccess") and verify the list shows it signed with "-" and the icon of the balance that paid, and Home shows no bell</action>
     <action>On the requester, verify the list shows "Coffee" as paid, signed with "+", and "Lunch" as "Rejected", both under TODAY</action>
   </actions>
 </journey>

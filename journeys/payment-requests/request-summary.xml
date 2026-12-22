@@ -1,17 +1,19 @@
 <journey name="Payment Request Summary">
   <description>
-    Verifies that the Payment Request sheet shows who the request is from and what it is for, shows "Not specified" in For when the request has no note, and that the requester's Sent receipt follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, with the payer funded to cover 21,000 sats plus fees. Android uses a 320 dp wide screen for the layout check. See README.md.
+    Verifies that the collapsed Payment Request confirmation shows who the request is from and what it is for, keeps the note in the details, shows "Not specified" in For when the request has no note, and that the requester's Sent receipt follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, with the payer funded to cover 21,000 sats plus fees. Android uses a 320 dp wide screen for the layout check. See README.md.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>
     <action>On the requester, verify the Sent screen (testTag "PaymentRequestSent") shows the heading "Payment Requested", the recipient card (testTag "PaymentRequestSentCard") under a RECIPIENT caption with "Lunch last week", and OK (testTag "PaymentRequestSentOk") at the bottom; close it with OK</action>
-    <action>On the payer, verify the Payment Request sheet (testTag "PaymentRequestSheet") appears with 21,000 sats without opening the Payment Requests bell</action>
+    <action>On the payer, verify the Payment Request confirmation (testTag "PaymentRequestConfirm") appears with 21,000 sats without opening the Payment Requests bell</action>
     <action>Verify From (testTag "PaymentRequestFrom") shows the requester's contact name and For (testTag "PaymentRequestFor") shows "Lunch last week"</action>
-    <action>Close the sheet without paying</action>
+    <action>Tap Show details (testTag "SendConfirmToggleDetails")</action>
+    <action>Verify From (testTag "PaymentRequestFrom") and For (testTag "PaymentRequestFor") are hidden in details, the recipient (testTag "ReviewContactRecipient") under Contact is the requester's contact, and the invoice note (testTag "PaymentRequestInvoiceNote") shows "Lunch last week"</action>
+    <action>Close the confirmation without paying</action>
     <action>On the requester, send the payer contact a Payment Request for 5,000 sats with no note, and keep the Sent screen open</action>
     <action>On the requester, verify the card's status moves from "Queued for delivery" to "Waiting for payment" once the request is delivered</action>
-    <action>On the payer, verify the sheet appears automatically with 5,000 sats, From shows the requester's contact name and For shows "Not specified"</action>
-    <action>On the payer, tap Pay (testTag "PaymentRequestConfirmPay") and complete any PIN check</action>
+    <action>On the payer, verify the confirmation appears automatically with 5,000 sats, From shows the requester's contact name and For shows "Not specified"</action>
+    <action>On the payer, wait for preparation to finish, swipe to pay (testTag "GRAB") and complete any PIN check</action>
     <action>On the requester, close any received-payment sheet covering the Sent screen, leaving it open underneath</action>
     <action>Keep the requester foregrounded; after the payment proof arrives, verify the same card shows "Proof submitted", then "Paid" once the payment is credited, while its "Payment Requested" heading stays</action>
     <action>On a 320 dp wide screen with enlarged text, open the Payment Requests list on the requester while a request is pending and verify a short contact name such as Maria and every status word stay complete; the amount and status may move below the contact name</action>
