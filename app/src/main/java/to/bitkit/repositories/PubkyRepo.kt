@@ -46,6 +46,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isPubkyConcurrentUpdate
+import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkyIdentityError
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.runSuspendCatching
@@ -1022,6 +1023,8 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching {
             pubkyService.signUp(secretKeyHex, signupDetails.first, signupDetails.second)
         }.getOrElse {
+            // The sign-up was tried again already, and a sign-in needs the same connection.
+            if (it.isPubkyConnectionFailure()) throw it
             Logger.warn("Retrying sign in after sign up failed", it, context = TAG)
             pubkyService.signIn(secretKeyHex)
         }

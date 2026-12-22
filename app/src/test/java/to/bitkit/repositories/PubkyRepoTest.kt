@@ -3250,13 +3250,12 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `createIdentity reports a transport failure without signing up again`() = test {
+    fun `createIdentity reports a transport failure without signing in`() = test {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         stubSignupKeys()
         val offline = PubkyException.Transport("Homeserver unavailable")
         whenever(pubkyService.signUp("secret", "test-homeserver", "test-code")).thenAnswer { throw AppError(offline) }
-        whenever(pubkyService.signIn("secret")).thenAnswer { throw AppError(offline) }
 
         val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
         httpClient.close()
@@ -3264,6 +3263,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.exceptionOrNull()?.isPubkyTemporarilyUnavailable() == true)
         assertNull(sut.publicKey.value)
         verifyBlocking(pubkyService, times(1)) { signUp(any(), any(), any()) }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
         verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
     }
 

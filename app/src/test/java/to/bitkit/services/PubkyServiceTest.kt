@@ -22,6 +22,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
@@ -90,6 +91,39 @@ class PubkyServiceTest : BaseUnitTest() {
 
         assertEquals(listOf("defaultPubkyClientConfig", "pubkyConfigureClient"), configured)
         assertEquals(listOf("normalizePubkyPublicKey", "fetchPubkyFileBounded"), coreCalls)
+    }
+
+    @Test
+    fun `a sign-up is tried again with the same code while the connection fails`() = test {
+        val registered = grantSession("session-secret", "/pub/pubky.app/:rw")
+        val codes = signUpCodes(
+            { throw PubkyException.Transport("PKARR failure") },
+            { throw PubkyException.Transport("PKARR failure") },
+            { registered },
+        ) { assertEquals(registered, sut.registerIdentity("secret", "homeserver", "code")) }
+
+        assertEquals(listOf("code", "code", "code"), codes)
+    }
+
+    @Test
+    fun `a sign-up gives up after the third failed connection`() = test {
+        val offline: () -> PubkyGrantSession = { throw PubkyException.Transport("PKARR failure") }
+
+        val codes = signUpCodes(offline, offline, offline) {
+            val error = assertFailsWith<AppError> { sut.registerIdentity("secret", "homeserver", "code") }
+            assertTrue(error.isPubkyConnectionFailure())
+        }
+
+        assertEquals(3, codes.size)
+    }
+
+    @Test
+    fun `a sign-up the homeserver refuses is not tried again`() = test {
+        val codes = signUpCodes({ throw PubkyException.Identity("Identity record is invalid") }) {
+            assertFailsWith<AppError> { sut.registerIdentity("secret", "homeserver", "code") }
+        }
+
+        assertEquals(listOf("code"), codes)
     }
 
     @Test
@@ -412,6 +446,33 @@ class PubkyServiceTest : BaseUnitTest() {
                 }
             },
         )
+
+    /** Runs [block] with bitkit-core giving [answers] to its sign-ups in turn, and returns the code each one used. */
+    private suspend fun signUpCodes(
+        vararg answers: () -> PubkyGrantSession,
+        block: suspend () -> Unit,
+    ): List<String> {
+        val codes = mutableListOf<String>()
+        // Opened and closed on the queue it holds on, while [block] waits on the test's own clock.
+        val core = ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                when (it.method.name.substringBefore('-')) {
+                    "pubkyGrantSignUp" -> {
+                        codes += it.arguments[2] as String
+                        answers[codes.lastIndex]()
+                    }
+                    "pubkyAppProfileSessionCapabilities" -> "/pub/pubky.app/:rw"
+                    else -> null
+                }
+            }
+        }
+        try {
+            block()
+        } finally {
+            ServiceQueue.PUBKY.background { core.close() }
+        }
+        return codes
+    }
 
     private suspend fun signInWith(capabilities: String) {
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))

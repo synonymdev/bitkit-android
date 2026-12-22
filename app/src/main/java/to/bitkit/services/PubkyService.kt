@@ -32,6 +32,7 @@ import com.synonym.bitkitcore.uploadPubkyAppAvatar
 import com.synonym.bitkitcore.wakeSignPubkyProof
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +42,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
+import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequest
@@ -55,6 +57,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import com.synonym.bitkitcore.deletePubkyProfile as coreDeletePubkyProfile
 
 /**
@@ -101,6 +104,11 @@ class PubkyService @Inject constructor(
         /** Where Bitkit 2.6.0 to 3.2.0 published its Paykit v0.1 payment endpoints. */
         private const val LEGACY_BITKIT_ENDPOINTS_PATH = "/pub/paykit/v0/apps/bitkit/endpoints/"
         private const val LEGACY_LIST_PAGE_SIZE: UShort = 100u
+
+        /** How often and how long a new identity's sign-up is tried again while the connection fails. */
+        private const val SIGN_UP_ATTEMPTS = 3
+        private val SIGN_UP_RETRY_DELAY = 1.seconds
+        private val SIGN_UP_RETRY_WINDOW = 10.seconds
 
         /**
          * Capabilities Bitkit's own session asks for: the pubky.app profile and Bitkit's profile copy. A session from
@@ -223,17 +231,34 @@ class PubkyService @Inject constructor(
 
     // region Homeserver auth
 
-    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
-        pubkyCall {
-            activate(registerIdentity(secretKeyHex, homeserverZ32, signupCode), secretKeyHex)
-        }
+    suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) {
+        val registered = registerIdentity(secretKeyHex, homeserverZ32, signupCode)
+        pubkyCall { activate(registered, secretKeyHex) }
+    }
 
-    /** Signs up without activating the session, so the caller can publish a profile first. */
+    /**
+     * Signs up without activating the session, so the caller can publish a profile first. The lookup of a new
+     * identity's record often fails at first, so a failed connection is tried again with the same [signupCode].
+     */
     suspend fun registerIdentity(
         secretKeyHex: String,
         homeserverZ32: String,
         signupCode: String?,
-    ): PubkyGrantSession = pubkyCall {
+    ): PubkyGrantSession {
+        val startedAt = TimeSource.Monotonic.markNow()
+        repeat(SIGN_UP_ATTEMPTS - 1) { attempt ->
+            runSuspendCatching { grantSignUp(secretKeyHex, homeserverZ32, signupCode) }
+                .onSuccess { return it }
+                .onFailure {
+                    if (!it.isPubkyConnectionFailure() || startedAt.elapsedNow() >= SIGN_UP_RETRY_WINDOW) throw it
+                    Logger.warn("Retrying Pubky sign-up after a failed connection", it, context = TAG)
+                }
+            delay(SIGN_UP_RETRY_DELAY * (attempt + 1))
+        }
+        return grantSignUp(secretKeyHex, homeserverZ32, signupCode)
+    }
+
+    private suspend fun grantSignUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?) = pubkyCall {
         pubkyGrantSignUp(
             secretKeyHex = secretKeyHex,
             homeserverPublicKey = homeserverZ32,
