@@ -470,9 +470,14 @@ class PaykitWalletRequests internal constructor(
             msgId = sent.msgId,
             status = if (status in isUnanswered) status(sent.delivery) else status,
         )
-        mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.sent() else it } }
+        // The request is out, so a failure to record that never fails the send: the user would send a second one. The
+        // feed follows the kept order to its record.
+        val recorded = runSuspendCatching {
+            mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.sent() else it } }
+            synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == order.id }
+        }.onFailure { Logger.warn("Failed to record a sent Paykit request", it, context = TAG) }.getOrNull()
         notifyChanged()
-        return synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == order.id } ?: order.sent()
+        return recorded ?: order.sent()
     }
 
     /** Whom each sent request gave its address and invoice, which tell the payer of a received payment. */

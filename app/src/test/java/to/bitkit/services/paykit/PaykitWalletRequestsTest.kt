@@ -503,6 +503,21 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request that went out is sent even when recording it fails`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            // A directory in the temporary file's place fails the next write of the orders.
+            File(folder.root, "sent.json.tmp").mkdir()
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+
+        val sent = sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+
+        assertEquals(HASH.toHex(), sent.requestHash)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, sent.status)
+        assertEquals(sent.id, orders.load().single().id)
+    }
+
+    @Test
     fun `the order is saved before the request goes out and gets its hash after`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
