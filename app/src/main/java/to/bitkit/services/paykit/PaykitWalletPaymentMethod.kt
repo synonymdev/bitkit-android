@@ -77,11 +77,8 @@ interface PaykitPaymentRails {
      */
     suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
-    /**
-     * When [txid] paying at least [sats] to [address] confirmed, in epoch milliseconds; null before it confirms.
-     * With no [address], what [txid] paid to addresses handed out as endpoints counts.
-     */
-    suspend fun receivedOnchain(txid: String, address: String?, sats: ULong): Long?
+    /** When [txid] paying at least [sats] to [address] confirmed, in epoch milliseconds; null before it confirms. */
+    suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long?
 }
 
 data class PaykitSpendable(val lightning: ULong, val onchain: ULong)
@@ -585,8 +582,9 @@ class PaykitWalletPaymentMethod(
             }
 
             PaykitMethodAttempt.Rail.ONCHAIN if parsed.type == PaykitBitcoin.Proof.ONCHAIN_TYPE -> {
-                // No payload when the payee named no destination and the payer used its public endpoints.
-                val address = proof.payload
+                // A request that named no address says nothing about which receive paid it: a transaction to any other
+                // address of this wallet may be a stranger's.
+                val address = proof.payload ?: return null
                 val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
                 runSuspendCatching { rails.receivedOnchain(parsed.data, address, sats) }.getOrNull()
             }

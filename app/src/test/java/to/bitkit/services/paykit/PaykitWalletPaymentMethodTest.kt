@@ -552,11 +552,11 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `verify accepts a txid paying the wallet when the payee named no destination`() = runTest {
-        rails.receivedOnchain = Triple(TXID, null, 1_000uL)
+    fun `a payment to the public address proves nothing for a request that named no address`() = runTest {
+        rails.receivedOnchain = Triple(TXID, ADDRESS, 1_000uL)
         val proof = PaykitBitcoin.Proof.onchain(TXID).json
 
-        assertEquals(3uL, sut.verify(MethodProof(onchain, null, PaykitBitcoin.amount(1_000uL), "a", proof)))
+        assertNull(sut.verify(MethodProof(onchain, null, PaykitBitcoin.amount(1_000uL), "a", proof)))
     }
 
     @Test
@@ -782,7 +782,7 @@ class PaykitWalletPaymentMethodTest {
         var receivedMsats = ULong.MAX_VALUE
         var onInvoice: suspend () -> Unit = {}
         var onOnchainSend: suspend () -> Unit = {}
-        var receivedOnchain: Triple<String, String?, ULong>? = null
+        var receivedOnchain: Triple<String, String, ULong>? = null
 
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
@@ -831,7 +831,7 @@ class PaykitWalletPaymentMethodTest {
         override suspend fun receivedLightning(paymentHash: String, msats: ULong) =
             received[paymentHash]?.takeIf { receivedMsats >= msats }
 
-        override suspend fun receivedOnchain(txid: String, address: String?, sats: ULong): Long? =
+        override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? =
             3L.takeIf { receivedOnchain == Triple(txid, address, sats) }
     }
 }

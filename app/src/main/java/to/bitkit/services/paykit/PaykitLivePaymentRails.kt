@@ -23,7 +23,6 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
-import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
@@ -48,7 +47,6 @@ class PaykitLivePaymentRails @Inject constructor(
     private val sparkRepo: Lazy<SparkRepo>,
     private val walletRepo: Lazy<WalletRepo>,
     private val coreService: Lazy<CoreService>,
-    private val addressReservations: Lazy<PrivatePaykitAddressReservationRepo>,
     private val swaps: Lazy<PubkySwapsRouteRepo>,
     private val store: PaykitWalletStore,
     private val stage: PaykitPaymentPlanStage,
@@ -329,7 +327,7 @@ class PaykitLivePaymentRails @Inject constructor(
         return spark.timestampSeconds.toLong() * MS_PER_SECOND
     }
 
-    override suspend fun receivedOnchain(txid: String, address: String?, sats: ULong): Long? {
+    override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? {
         val payments = lightningRepo.get().listPaymentsOrNull() ?: throw PaykitRailUnavailable()
         // A send of our own, a self-send to an endpoint address included, is no payment received.
         val payment = payments.firstOrNull {
@@ -340,12 +338,8 @@ class PaykitLivePaymentRails @Inject constructor(
         val confirmedAt = (kind.status as? ConfirmationStatus.Confirmed)?.timestamp ?: return null
         val service = lightningService.get()
         val details = service.getTransactionDetails(kind.txid, service.currentWalletIndex) ?: return null
-        // With no address named, only outputs to an address handed out as an endpoint count: a channel close or
-        // sweep, or a Spark withdrawal, pays this wallet its own funds to other addresses, and a peer knows its txid.
-        // A failed lookup throws, so the proof stays unproven until a later check.
-        val paidTo = address?.let { setOf(it.lowercase()) } ?: addressReservations.get().endpointAddresses()
         val paid = details.outputs
-            .filter { it.scriptpubkeyAddress?.lowercase() in paidTo }
+            .filter { it.scriptpubkeyAddress.equals(address, ignoreCase = true) }
             .fold(0uL) { total, output -> total.safe() + output.value.coerceAtLeast(0L).toULong().safe() }
         return if (paid >= sats) confirmedAt.toLong() * MS_PER_SECOND else null
     }
