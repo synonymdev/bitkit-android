@@ -127,6 +127,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -157,6 +158,7 @@ class LightningRepo @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
     private val nodeStopWork: NodeStopWork,
+    private val addressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -3189,7 +3191,8 @@ class LightningRepo @Inject constructor(
 
     override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
         requireWalletRestoreComplete()
-        return guardPreparedBroadcast(lightningService.prepareRelease(attempt))
+        val address = addressReservationRepo.get().nextSavingsAddress().getOrThrow()
+        return guardPreparedBroadcast(lightningService.prepareRelease(attempt, address))
     }
 
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =
@@ -3766,33 +3769,28 @@ class LightningRepo @Inject constructor(
     suspend fun accelerateByCpfp(
         originalTxId: Txid,
         satsPerVByte: ULong,
-        destinationAddress: Address,
     ): Result<Txid> = executeWhenNodeRunning("accelerateByCpfp") {
         requireWalletRestoreComplete()
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
-            require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
 
             val newDestinationTxId = lightningService.accelerateByCpfp(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
-                toAddress = destinationAddress,
             )
             Logger.debug(
                 "accelerateByCpfp success, " +
                     "newDestinationTxId: $newDestinationTxId " +
                     "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte " +
-                    "destinationAddress: $destinationAddress"
+                    "satsPerVByte: $satsPerVByte"
             )
             return@runCatching newDestinationTxId
         }.onFailure {
             Logger.error(
                 "accelerateByCpfp error: " +
                     "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte, " +
-                    "destinationAddress: $destinationAddress",
+                    "satsPerVByte: $satsPerVByte",
                 it,
                 context = TAG,
             )

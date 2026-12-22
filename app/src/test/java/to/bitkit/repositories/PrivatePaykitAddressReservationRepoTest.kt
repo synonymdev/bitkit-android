@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
@@ -777,6 +778,52 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         given.forEach { assertTrue(sut.isUnavailableForReusableReceive(it)) }
         assertFalse(sut.isUnavailableForReusableReceive("bcrt1q5"))
         verify(lightningRepo, never()).addressInfoForType(any(), any())
+    }
+
+    @Test
+    fun `a Savings address is no one's and stays reserved`() = test {
+        cacheData.value = AppCacheData(onchainAddress = "bcrt1q2")
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(PaykitGivenAddress("nativeSegwit", 1, "bcrt1q1"))),
+            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 1),
+        )
+        stubDerivation()
+
+        assertEquals("bcrt1q3", sut.nextSavingsAddress().getOrThrow())
+
+        assertEquals(mapOf("nativeSegwit" to 3), sut.backupSnapshot().getOrThrow())
+        assertNull(sut.contact(forAddresses = listOf("bcrt1q3")))
+        assertEquals("bcrt1q4", sut.newContactAddress(CONTACT_KEY).getOrThrow())
+        verify(lightningRepo, never()).newAddress()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `Savings takes the node's next address when the reservations fail or don't answer`() = test {
+        stubDerivation()
+        whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qnode"))
+
+        whenever(reservationStore.update(any())).doSuspendableAnswer { throw IOException("disk full") }
+        assertEquals("bcrt1qnode", sut.nextSavingsAddress().getOrThrow())
+
+        whenever(reservationStore.update(any())).doSuspendableAnswer { awaitCancellation() }
+        val before = testScheduler.currentTime
+        assertEquals("bcrt1qnode", sut.nextSavingsAddress().getOrThrow())
+        assertEquals(3_000, testScheduler.currentTime - before)
+
+        whenever(lightningRepo.newAddress()).thenReturn(Result.failure(IOException("node stopped")))
+        assertTrue(sut.nextSavingsAddress().isFailure)
+    }
+
+    @Test
+    fun `a Savings address doesn't keep Receive from showing its own while the node is off`() = test {
+        stubDerivation()
+        val shown = sut.nextReusableReceiveAddress().getOrThrow()
+        sut.nextSavingsAddress().getOrThrow()
+        sut = createSut()
+        whenever(lightningRepo.addressInfoForType(any(), any())).thenReturn(Result.failure(IOException("node off")))
+
+        assertFalse(sut.isUnavailableForReusableReceive(shown))
     }
 
     @Test

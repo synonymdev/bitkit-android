@@ -24,11 +24,13 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -48,6 +50,7 @@ class TransferViewModelTest : BaseUnitTest() {
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo>()
+    private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
 
     @Before
     fun setUp() {
@@ -55,18 +58,22 @@ class TransferViewModelTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.estimateWithdrawAllFeeSats(any()) }.thenReturn(Result.success(SPARK_FEE))
-        whenever { lightningRepo.newAddress() }.thenReturn(Result.success(CLAIM_ADDRESS))
+        whenever { addressReservationRepo.nextSavingsAddress() }.thenReturn(Result.success(CLAIM_ADDRESS))
         whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }.thenReturn(Result.success(Unit))
 
-        sut = TransferViewModel(
-            context = context,
-            lightningRepo = lightningRepo,
-            transferRepo = transferRepo,
-            clock = clock,
-            sparkRepo = sparkRepo,
-        )
-        sut.sharesNodeChain = { true }
+        sut = createSut()
     }
+
+    private fun createSut(
+        reservations: PrivatePaykitAddressReservationRepo = addressReservationRepo,
+    ) = TransferViewModel(
+        context = context,
+        lightningRepo = lightningRepo,
+        transferRepo = transferRepo,
+        clock = clock,
+        sparkRepo = sparkRepo,
+        addressReservationRepo = reservations,
+    ).apply { sharesNodeChain = { true } }
 
     @Test
     fun `savings selection moves everything by default`() {
@@ -323,7 +330,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         // The wallet is wiped and another restored in the same process, so the first address is no longer its own.
-        whenever { lightningRepo.newAddress() }.thenReturn(Result.success("bcrt1qrestored"))
+        whenever { addressReservationRepo.nextSavingsAddress() }.thenReturn(Result.success("bcrt1qrestored"))
 
         sut.beginSavingsTransfer()
         sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -333,6 +340,22 @@ class TransferViewModelTest : BaseUnitTest() {
 
         verify(sparkRepo).withdrawAll(eq("bcrt1qrestored"), any())
         verify(sparkRepo, never()).withdrawAll(eq(CLAIM_ADDRESS), any())
+    }
+
+    @Test
+    fun `spark's withdrawal never goes to an address a contact holds`() = test {
+        val given = GivenAddressFixture(testDispatcher, lightningRepo).apply { stubLightningRepo() }
+        val sut = createSut(given.reservations)
+        whenever(sparkRepo.estimateWithdrawAllFeeSats(any())).thenReturn(Result.success(SPARK_FEE))
+        sparkState.value = SparkState(balanceSats = SPARK_SATS)
+
+        sut.beginSavingsTransfer()
+        sut.loadSparkWithdrawFee(SPARK_SATS)
+        advanceUntilIdle()
+        sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+        sut.closeSelectedChannels()
+
+        verify(sparkRepo).withdrawAll(eq(GivenAddressFixture.PAST_GIVEN), any())
     }
 
     @Test

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -38,6 +39,7 @@ import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 
 sealed class PrivatePaykitAddressReservationError(message: String) : AppError(message) {
     data object AddressReservationFailed : PrivatePaykitAddressReservationError(
@@ -61,6 +63,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PrivatePaykitAddressReservationRepo"
+        private val SAVINGS_ADDRESS_WAIT = 3.seconds
     }
 
     private val mutex = Mutex()
@@ -334,6 +337,33 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /**
+     * A fresh address for this wallet's own money, never one a contact holds, where it would look like their payment.
+     * Reserved, so another phone on this wallet gives it to nobody while the money is on its way. The money has to
+     * arrive whatever happens here, so after an error or [SAVINGS_ADDRESS_WAIT] it goes to the node's next address.
+     */
+    suspend fun nextSavingsAddress(): Result<String> {
+        withTimeoutOrNull(SAVINGS_ADDRESS_WAIT) { reservedSavingsAddress().getOrNull() }
+            ?.let { return Result.success(it) }
+        Logger.warn("Took the node's next address for Savings, as none was reserved in time", context = TAG)
+        return lightningRepo.newAddress()
+    }
+
+    private suspend fun reservedSavingsAddress(): Result<String> = withContext(ioDispatcher) {
+        allocationMutex.withLock {
+            runSuspendCatching {
+                ensurePublicAddressRestoreComplete()
+                quarantineLegacyPublicAddress()
+                val addressType = selectedAddressType()
+                val info = nextAvailableAddress(addressType, ordinaryAddress = cacheStore.data.first().onchainAddress)
+                persistAllocation { it.reserving(info.index, addressType.toSettingsString()) }
+                info.address
+            }
+        }.onFailure {
+            Logger.warn("Failed to reserve an address for Savings", it, context = TAG)
+        }
+    }
+
+    /**
      * The contact who got these addresses, all paid by one transaction, in a list or a request. Null when none did, and
      * when more than one did.
      */
@@ -410,8 +440,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             if (locked { current -> current.handedOut().any { it.address == address } }) return@withLock true
             // A ceiling another device's backup raised after this address was issued can cover it.
             val issued = locked { current -> current.lastReusableReceive?.takeIf { it.address == address } }
-            if (issued != null && isUnavailableForReusableReceive(issued.receiveIndex, issued.addressType)) {
-                return@withLock true
+            if (issued != null) {
+                return@withLock isUnavailableForReusableReceive(issued.receiveIndex, issued.addressType)
             }
             val addressType = address.addressTypeFromAddress()?.toAddressType() ?: return@withLock false
             isUnavailableForReusableReceive(address, addressType)
