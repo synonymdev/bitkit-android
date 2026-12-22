@@ -54,6 +54,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -161,6 +162,32 @@ class PaykitWalletRequestsTest {
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
+    fun `a request is known to be being paid from the call until its outcome is recorded`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val id = RequestId(PAYER_BYTES, HASH)
+        val decision = PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message"))
+        val seen = mutableListOf<Set<String>>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            seen += sut.paying.value
+            PaymentResult(decision, emptyList())
+        }
+        whenever(wallet.payments()).doSuspendableAnswer {
+            seen += sut.paying.value
+            emptyList()
+        }
+        val pays = setOf(PaykitIncomingRequest.key(id))
+
+        sut.pay(id, plan)
+
+        assertEquals(listOf(pays, pays), seen)
+        assertTrue(sut.paying.value.isEmpty())
+
+        whenever(wallet.payRequest(any(), any())).thenThrow(IllegalStateException())
+        assertFails { sut.pay(id, plan) }
+        assertTrue(sut.paying.value.isEmpty())
     }
 
     @Test

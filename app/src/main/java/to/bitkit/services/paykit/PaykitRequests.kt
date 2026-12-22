@@ -47,6 +47,8 @@ data class PaykitIncomingRequest(
     }
 
     companion object {
+        fun key(id: RequestId): String = "${id.payee.toHex()}:${id.requestHash.toHex()}"
+
         fun from(request: OneTimeRequest, payee: String) = PaykitIncomingRequest(
             id = request.id,
             payee = payee,
@@ -91,7 +93,7 @@ data class PaykitIncomingRequest(
     val canAct: Boolean get() = isPayable || status == Status.HELD || status == Status.BLOCKED
 
     /** The request's identity, as both payee and request hash name it. */
-    val key: String get() = "${id.payee.toHex()}:${id.requestHash.toHex()}"
+    val key: String get() = key(id)
 }
 
 /** What paying a request came to. */

@@ -20,9 +20,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -141,6 +145,14 @@ class PaykitWalletRequests internal constructor(
     /** Emits when a request or a payment changed, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val _paying = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * The incoming requests being paid now, by key. Paykit lists its requests only once a payment under way has
+     * ended, which can take a minute, so until then only this says which one it pays.
+     */
+    val paying: StateFlow<Set<String>> = _paying.asStateFlow()
+
     // region Payer
 
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
@@ -156,6 +168,22 @@ class PaykitWalletRequests internal constructor(
         confirmed: List<PaymentRefusal> = emptyList(),
     ): PaykitPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
+        val key = PaykitIncomingRequest.key(id)
+        _paying.update { it + key }
+        try {
+            payRequest(id, plan, confirmed, wallet)
+        } finally {
+            _paying.update { it - key }
+            notifyChanged()
+        }
+    }
+
+    private suspend fun payRequest(
+        id: RequestId,
+        plan: PaykitPaymentPlan,
+        confirmed: List<PaymentRefusal>,
+        wallet: NativeWallet,
+    ): PaykitPayResult {
         val options = PaymentOptions(
             endpoint = null,
             listApp = null,
@@ -164,8 +192,8 @@ class PaykitWalletRequests internal constructor(
             confirmedRefusals = confirmed,
         )
         val result = unlessUnknown { plans.during(plan) { wallet.payRequest(id, options) } }
-            ?: return@withContext PaykitPayResult.Pending
-        decide(result, wallet)
+            ?: return PaykitPayResult.Pending
+        return decide(result, wallet)
     }
 
     /**

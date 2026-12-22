@@ -64,6 +64,12 @@ class PaymentRequestsViewModel @Inject constructor(
             requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
         }
         viewModelScope.launch {
+            // A load started now would wait for the payment to end, so its request changes here.
+            requests.paying.collect { paying ->
+                _uiState.update { it.copy(incoming = it.incoming.withPaying(paying).toImmutableList()) }
+            }
+        }
+        viewModelScope.launch {
             // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
             pubkyRepo.awaitInitialization()
             // Checked again on every sign-in change and after each teardown, as Home's bell is.
@@ -84,7 +90,7 @@ class PaymentRequestsViewModel @Inject constructor(
             val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
                 it.copy(
-                    incoming = incoming.toImmutableList(),
+                    incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
                     checkedHashes = checked.toImmutableSet(),
                 )
@@ -101,6 +107,11 @@ class PaymentRequestsViewModel @Inject constructor(
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
+    }
+
+    // Paid from the tap on: neither paid again nor dismissed.
+    private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
+        if (it.canAct && it.key in paying) it.copy(status = PaykitIncomingRequest.Status.BEING_PAID) else it
     }
 
     fun decline(request: PaykitIncomingRequest) = act(request.key) { requests.decline(request.id) }
