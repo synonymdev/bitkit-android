@@ -1084,22 +1084,19 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Keeps the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checked the proof.
-     * Returns the payer of the request it was sent for, null when it was sent for none of this wallet's.
+     * Keeps the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checked the proof,
+     * with the request it was sent for.
      */
-    fun onUsdtReceived(attemptId: String, received: PaykitUsdtReceived): String? {
-        val wallet = wallet() ?: return null
-        var payer: String? = null
+    fun onUsdtReceived(attemptId: String, received: PaykitUsdtReceived) {
+        val wallet = wallet() ?: return
         val isChanged = mutateOrders(wallet) { orders ->
             // One transfer is for one request, whatever other proofs name it.
             val order = orders.firstOrNull { it.usdtReceived?.transfer == received.transfer }
                 ?: orders.firstOrNull { it.attemptId == attemptId }
                 ?: return@mutateOrders orders
-            payer = order.payer
             orders.map { if (it.id == order.id) it.copy(usdtReceived = received) else it }
         }
         if (isChanged) notifyChanged()
-        return payer
     }
 
     /** Keeps what the payment Paykit is about to credit for [attemptId] is known by, for the receipt it sends. */

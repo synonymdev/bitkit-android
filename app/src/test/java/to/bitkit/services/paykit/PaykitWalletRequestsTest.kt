@@ -1788,13 +1788,13 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the usdt a proof names is kept with its request, once, and tells who paid`() = runTest {
+    fun `the usdt a proof names is kept with its request, once`() = runTest {
         val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)
         orders.save(listOf(sent, sent.copy(id = "other", requestHash = "ff", attemptId = "a2")))
         val received = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
         whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
         whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
-            assertEquals(PAYER, sut.onUsdtReceived("a1", received))
+            sut.onUsdtReceived("a1", received)
             null
         }
 
@@ -1804,9 +1804,9 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitSentRequest.Status.PROOF_RECEIVED, orders.load().first().status)
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, orders.load().first().usdtResult)
 
-        assertEquals(PAYER, sut.onUsdtReceived("a2", received))
-        assertNull(orders.load().last().usdtReceived)
-        assertNull(sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2")))
+        sut.onUsdtReceived("a2", received)
+        sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2"))
+        assertEquals(listOf(received, null), orders.load().map { it.usdtReceived })
     }
 
     @Test
