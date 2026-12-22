@@ -47,6 +47,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
@@ -57,10 +58,12 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
+import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.isPubkyConcurrentUpdate
@@ -70,6 +73,7 @@ import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
+import to.bitkit.models.BackupCategory
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
 import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
@@ -119,6 +123,10 @@ class PubkySignIn internal constructor(val publicKey: String, internal val gener
 
     override fun hashCode(): Int = 31 * publicKey.hashCode() + generation.hashCode()
 }
+
+/** The deleted contacts alone of a stored `MetadataBackupV1`. */
+@Serializable
+private data class StoredDeletedContacts(val pubkyDeletedContacts: Map<String, Set<String>>? = null)
 
 sealed class PubkyContactError(message: String) : AppError(message) {
     data object AlreadyExists : PubkyContactError("Contact already exists")
@@ -203,6 +211,7 @@ class PubkyRepo @Inject constructor(
     private val paykitWalletService: PaykitWalletService,
     private val clock: Clock,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val vssBackupClient: VssBackupClient,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -528,7 +537,7 @@ class PubkyRepo @Inject constructor(
 
     // A wallet reset that did not finish leaves credentials, which must not sign in again before it completes.
     private suspend fun requireNoPendingWipe() {
-        runSuspendCatching { profileRemovalStore.requireNoPending() }.onFailure {
+        runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.onFailure {
             _isRestoringSession.update { false }
             _sessionRestorationFailed.update { false }
             throw it as? ProfileRemovalPending ?: ProfileRemovalPending(it)
@@ -590,7 +599,7 @@ class PubkyRepo @Inject constructor(
 
     suspend fun republishIdentityIfNeeded(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            profileRemovalStore.requireNoPending()
+            profileRemovalStore.requireWalletAvailable()
             pubkyService.republishIdentityIfNeeded(publicKey.value)
         }
     }
@@ -2081,13 +2090,27 @@ class PubkyRepo @Inject constructor(
     // region Contact management
 
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
+        // Before a seller is added, what the user deleted on another device must be known: without it none is added.
+        val known = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+        if (withoutDeleted(signIn, keys).any { it !in known }) readStoredDeletedContacts(signIn)
         contactWriteMutex.withLock {
             requireContactWritable(signIn)
-            // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
-            val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
-            val sellers = keys.filter { it !in deleted }
+            val sellers = withoutDeleted(signIn, keys)
             if (keepsRingContacts()) addRingContacts(signIn, sellers) else paykitWalletService.importContacts(sellers)
         }
+    }
+
+    // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
+    private suspend fun withoutDeleted(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
+        val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
+        return publicKeys.filter { it !in deleted }
+    }
+
+    /** Adds the contacts another device on the same wallet deleted, as its stored metadata backup has them now. */
+    private suspend fun readStoredDeletedContacts(signIn: PubkySignIn) {
+        val stored = vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow() ?: return
+        val deleted = json.decodeFromString<StoredDeletedContacts>(stored.value.decodeToString()).pubkyDeletedContacts
+        updateStoreWhile(signIn) { it.withDeletedContacts(deleted.orEmpty()) }
     }
 
     private suspend fun addRingContacts(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
@@ -2162,7 +2185,7 @@ class PubkyRepo @Inject constructor(
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
      * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
      * a Ring-adopted identity, whose wallet can't open here; false too when the start ends without opening it, or the
-     * identity changes. The user asked for the contacts, so the start may restore the signer.
+     * identity changes.
      */
     suspend fun awaitContactsAvailable(): Boolean {
         awaitInitialization()
@@ -2171,7 +2194,6 @@ class PubkyRepo @Inject constructor(
         if (isRingAdoptedIdentity()) return false
         // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
         // wallet open, or opening, ends without opening another.
-        paykitWalletService.allowSignerRestore()
         paykitWalletService.launchStart().join()
         return isWalletOpen() && _signIn.value == owner
     }
@@ -2923,6 +2945,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    suspend fun snapshotDeletedContacts(): Result<Map<String, Set<String>>?> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            pubkyStore.data.first().deletedContacts.filterValues { it.isNotEmpty() }.takeUnless { it.isEmpty() }
+        }
+    }
+
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
             val signIn = withInitializedLock {
@@ -2938,11 +2966,7 @@ class PubkyRepo @Inject constructor(
                                 context = TAG,
                             )
                         }
-                    deleteKeys(
-                        Keychain.Key.PAYKIT_SESSION,
-                        Keychain.Key.PUBKY_SECRET_KEY,
-                        Keychain.Key.SHARED_PUBKY_SOURCE,
-                    )
+                    deleteIdentityKeys()
                     clearAuthenticatedState()
                     notifyBackupStateChanged()
                     started
@@ -3019,6 +3043,23 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
+     * Adds the contacts a backup or another device has as deleted, per identity. One the user added back since stays a
+     * contact: the list only keeps the Shop import from adding it.
+     */
+    suspend fun addDeletedContacts(backup: Map<String, Set<String>>?): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            if (backup.isNullOrEmpty()) return@withContext
+            pubkyStore.update { it.withDeletedContacts(backup) }
+        }
+    }
+
+    private fun PubkyStoreData.withDeletedContacts(others: Map<String, Set<String>>) = copy(
+        deletedContacts = (deletedContacts.keys + others.keys).associateWith {
+            deletedContacts[it].orEmpty() + others[it].orEmpty()
+        },
+    )
+
+    /**
      * Signs [signIn] in again with its stored key; false without a key. Runs under the initialize lock, which every
      * sign-in change and teardown takes, so none runs beside it; work already holding the lock refreshes in place. Once
      * [signIn] ended it fails with [PubkyContactError.SignInChanged], so a sign-in made meanwhile is left alone.
@@ -3058,7 +3099,8 @@ class PubkyRepo @Inject constructor(
     /**
      * Signs out [signIn], or whoever is signed in without one. With [whileSignedOut] it stops, checked under the lock,
      * once anyone signed in, as a profile deletion begun signed out must not sign out the identity signed in since.
-     * It always ends on this phone: what the network doesn't take in time stays undone there.
+     * It ends on this phone whatever the network does: what it doesn't take in time stays undone there. It fails only
+     * when the key can't be deleted here: the identity then stays, and another call tries again.
      */
     suspend fun signOut(
         signIn: PubkySignIn? = null,
@@ -3081,8 +3123,11 @@ class PubkyRepo @Inject constructor(
                         signOutRemotely(publicKey)
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
                     // Forgets a session the homeserver didn't revoke, too.
-                    runSuspendCatching { pubkyService.clearSessionAccess() }
-                        .onFailure { Logger.warn("Failed to forget Pubky session access", it, context = TAG) }
+                    val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
+                    if (forgotten.isFailure && !deleteIdentityKeys()) {
+                        clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
+                        forgotten.getOrThrow()
+                    }
                     clearLocalState(isPaykitWalletStopped = true)
                 }
             }
@@ -3354,8 +3399,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun clearLocalState(isPaykitWalletStopped: Boolean = false) = withContext(ioDispatcher) {
         tearingDown {
             if (!isPaykitWalletStopped) stopPaykitWallet()
-            // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
-            deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
+            deleteIdentityKeys()
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
                 .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
             clearAuthenticatedState()
@@ -3375,6 +3419,10 @@ class PubkyRepo @Inject constructor(
             teardowns.decrementAndGet()
         }
     }
+
+    // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
+    private suspend fun deleteIdentityKeys(): Boolean =
+        deleteKeys(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
 
     private suspend fun deleteKeys(vararg keys: Keychain.Key): Boolean = keys.map { key ->
         runSuspendCatching { keychain.delete(key.name) }

@@ -225,6 +225,7 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(0, rails.lightningSends)
         assertEquals(0, rails.onchainSends)
         assertTrue(usdt.sent.isEmpty())
+        assertTrue(rails.begun.isEmpty(), "None of them is the payment the user approved")
     }
 
     @Test
@@ -362,6 +363,7 @@ class PaykitWalletPaymentMethodTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
 
         val first = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
+        assertEquals(listOf("attempt"), rails.begun)
         val repeat = sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
 
         assertIs<MethodOutcome.Paid>(first)
@@ -1344,6 +1346,7 @@ class PaykitWalletPaymentMethodTest {
         )
 
         assertIs<MethodOutcome.Pending>(sut.pay(payment))
+        assertEquals(listOf("attempt"), rails.begun)
         assertEquals("quote", journal.attempt("attempt")?.usdtTransferId)
         usdt.transfer = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.CONFIRMED, 7L)
         val paid = assertIs<MethodOutcome.Paid>(sut.pay(payment))
@@ -1714,7 +1717,6 @@ class PaykitWalletPaymentMethodTest {
     }
 
     private class FakeRails : PaykitPaymentRails {
-        var begun: String? = null
         var spendable = PaykitSpendable(0uL, 0uL)
         var preview: PaykitPreview? = null
         val offered = mutableListOf<PaykitPreview.Endpoint>()
@@ -1730,6 +1732,7 @@ class PaykitWalletPaymentMethodTest {
         var onPay: suspend () -> Unit = {}
         var lnurlAsked: Pair<String, ULong>? = null
         var lightningTags = emptyList<String>()
+        val begun = mutableListOf<String>()
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
         var onchainSends = 0
@@ -1757,10 +1760,6 @@ class PaykitWalletPaymentMethodTest {
         var onRead: suspend () -> Unit = {}
 
         override fun spendableSats() = spendable
-        override fun began(attemptId: String) {
-            begun = attemptId
-        }
-
         override fun stagedPlan() = plan
         override fun preview() = preview
         override fun offers(endpoints: List<PaykitPreview.Endpoint>) {
@@ -1768,6 +1767,9 @@ class PaykitWalletPaymentMethodTest {
         }
 
         override fun estimatedSats(amount: Amount) = estimate
+        override fun began(attemptId: String) {
+            begun += attemptId
+        }
         override fun paymentHash(bolt11: String) = hash
 
         override fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure? {

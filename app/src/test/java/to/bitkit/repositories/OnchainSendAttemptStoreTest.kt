@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +61,23 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             sets.map { set -> set.map { it.valueSats } },
         )
         assertTrue(releaseInputSets(listOf(small, large), originalInput).isEmpty(), "A release needs an original coin")
+    }
+
+    @Test
+    fun `release must spend an original coin and outbid every candidate`() {
+        val txid = "ab".repeat(32)
+        val inputs = listOf(OnchainSendInput("11".repeat(32), 0u))
+        val attempt = OnchainSendAttempt(
+            walletId = "wallet0", attemptId = "attempt-1", requestId = null, orderId = null,
+            address = "bcrt1qrecipient", amountSats = 1_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL,
+            isTransfer = false, channelId = null, tags = emptyList(), originalInputs = inputs,
+            candidateTxids = listOf(txid), candidateMiningFees = mapOf(txid to 300uL),
+        )
+        fun receipt(spent: List<OnchainSendInput>, fee: ULong) =
+            OnchainPreparedReceipt("77".repeat(32), spent, "bcrt1qrelease", 500uL, miningFeeSats = fee)
+        assertTrue(releaseOutbids(receipt(inputs, 301uL), attempt))
+        assertFalse(releaseOutbids(receipt(inputs, 300uL), attempt))
+        assertFalse(releaseOutbids(receipt(listOf(OnchainSendInput("99".repeat(32), 7u)), 301uL), attempt))
     }
 
     @Test
@@ -178,6 +196,69 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
         assertNull(reopened.current())
         reopened.admitForTest(walletId = WalletScope.default)
+    }
+
+    @Test
+    fun `backup capture blocks receipt retention until the snapshot is complete`() = test {
+        var saved: String? = null
+        val keychain = mock<Keychain>()
+        whenever(keychain.loadString(key, 0)).thenAnswer { saved }
+        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
+        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+        val attempt = store.admitForTest()
+        val captureEntered = CompletableDeferred<Unit>()
+        val finishCapture = CompletableDeferred<Unit>()
+        val snapshot = async {
+            store.backupSnapshot(0) {
+                captureEntered.complete(Unit)
+                finishCapture.await()
+            }
+        }
+        captureEntered.await()
+        val receipt = OnchainPreparedReceipt(
+            "ab".repeat(32),
+            listOf(OnchainSendInput("11".repeat(32), 0u)),
+            attempt.address,
+            attempt.amountSats,
+        )
+        val retain = async { store.retainPreparedReceipt(attempt.attemptId, 0, receipt, false) }
+        runCurrent()
+        assertEquals(false, retain.isCompleted)
+        finishCapture.complete(Unit)
+        assertNull(snapshot.await()?.txid)
+        assertEquals(receipt.txid, retain.await().txid)
+    }
+
+    @Test
+    fun `restart releases unsigned ordinary sends and transfers but keeps live preparation`() = test {
+        for (isTransfer in listOf(false, true)) {
+            var saved: String? = null
+            val keychain = mock<Keychain>()
+            whenever(keychain.loadString(key, 0)).thenAnswer { saved }
+            whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
+            whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
+            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+            val original = store.admit(
+                walletId = WalletScope.default,
+                requestId = null,
+                orderId = if (isTransfer) "original-order" else null,
+                address = "bcrt1qrecipient",
+                amountSats = 1_000uL,
+                isMaxAmount = false,
+                feeRateSatsPerVByte = 1uL,
+                isTransfer = isTransfer,
+                channelId = null,
+                tags = emptyList(),
+                beforeSendAttempt = {},
+            )
+            assertEquals(original, store.current(), "Current process must retain its live preparation")
+            val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
+            val snapshot = reopened.backupSnapshot(0) {}
+            assertNull(snapshot, "An unsigned abandoned attempt must not stall wallet backup")
+            assertNull(reopened.current(), "An unsigned crash guard cannot represent a dispatched transaction")
+            assertNull(saved)
+            reopened.admitForTest()
+        }
     }
 
     @Test

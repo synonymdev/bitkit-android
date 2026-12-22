@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -72,6 +73,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.mockito.verification.VerificationMode
+import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
@@ -80,12 +82,14 @@ import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.isWebLink
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthRequest
@@ -104,6 +108,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
 import java.io.IOException
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -145,6 +150,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val imageLoader = mock<ImageLoader>()
     private val imageCacheEpoch = PubkyImageCacheEpoch()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
+    private val vssBackupClient = mock<VssBackupClient>()
     private val pubkyStore = mock<PubkyStore>()
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
@@ -197,6 +203,7 @@ class PubkyRepoTest : BaseUnitTest() {
             adoptedSource = null
             Unit
         }
+        whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(Result.success(null))
         sut = createSut()
     }
 
@@ -216,6 +223,7 @@ class PubkyRepoTest : BaseUnitTest() {
         paykitWalletService = paykitWalletService,
         clock = clock,
         profileRemovalStore = profileRemovalStore,
+        vssBackupClient = vssBackupClient,
     )
 
     private fun stubAdoptedRingSource() {
@@ -1759,6 +1767,40 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(paykitWalletService) { signOut() }
             verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         }
+    }
+
+    @Test
+    fun `signOut fails while the profile key can't be deleted and the next one finishes it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyStore)
+        var isKeychainAvailable = false
+        whenever { pubkyService.clearSessionAccess() }.thenAnswer {
+            if (!isKeychainAvailable) throw TestAppError("Keychain unavailable")
+        }
+        whenever { keychain.delete(any()) }.thenAnswer {
+            if (!isKeychainAvailable) throw TestAppError("Keychain unavailable")
+        }
+
+        assertTrue(sut.signOut().isFailure, "Disconnect reported success with the profile key still stored")
+        assertTrue(sut.forgetUnrestoredIdentity().isFailure)
+        verify(pubkyStore, never()).reset()
+
+        isKeychainAvailable = true
+        assertEquals(true, sut.forgetUnrestoredIdentity().getOrThrow())
+        verify(pubkyStore).reset()
+        assertNull(sut.signIn.value)
+    }
+
+    @Test
+    fun `a profile removal an earlier build never finished holds back neither restore nor disconnect`() = test {
+        val attempt = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(attempt, ProfileRemovalScope.PROFILE) { profileRemovalStore.begin(attempt) }
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.publicKey.value)
     }
 
     @Test
@@ -3906,6 +3948,51 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import leaves out a seller deleted on another device and waits until that is known`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        store.data = store.data.copy(deletedContacts = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A)))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.failure(AppError("offline")))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isFailure)
+        verify(paykitWalletService, never()).importContacts(any())
+
+        assertTrue(sut.importShopContacts().isSuccess)
+        verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
+        val both = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        assertEquals(both, sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
+    fun `a sign-out during the read of deleted contacts keeps them out`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        val released = CompletableDeferred<Unit>()
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).doSuspendableAnswer {
+            released.await()
+            Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1))
+        }
+
+        val import = async { sut.importShopContacts() }
+        runCurrent()
+        sut.signOut()
+        released.complete(Unit)
+
+        assertTrue(import.await().isFailure)
+        assertNull(sut.snapshotDeletedContacts().getOrThrow())
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
     fun `refreshContacts does not count an older successful read as its own success`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val released = CompletableDeferred<Unit>()
@@ -4231,14 +4318,13 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `contacts allow the start one signer restore and wait no longer once it ends without opening`() = test {
+    fun `contacts allow the start no signer restore and wait no longer once it ends without opening`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
 
         assertFalse(sut.awaitContactsAvailable())
 
-        val order = inOrder(paykitWalletService)
-        order.verify(paykitWalletService).allowSignerRestore()
-        order.verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService, never()).allowSignerRestore()
     }
 
     @Test

@@ -1660,7 +1660,8 @@ class ActivityService(
             ) {
                 return@commitReceiptState
             }
-            val contact = existingOnchainActivity?.v1?.contact ?: resolvedContact.takeUnless {
+            val payee = kind.txid.takeIf { payment.direction == PaymentDirection.OUTBOUND }?.let(cache::paidContact)
+            val contact = existingOnchainActivity?.v1?.contact ?: (resolvedContact ?: payee).takeUnless {
                 cache.isContactDetached(existingOnchainActivity?.v1?.id ?: payment.id, defaultWalletId)
             }
 
@@ -1813,6 +1814,7 @@ class ActivityService(
         channelId: String?,
         walletId: String = defaultWalletId,
     ) {
+        val payee = cacheStore.data.first().paidContact(txid)
         ServiceQueue.CORE.background {
             runCatching {
                 val existing = getOnchainActivityByTxId(txId = txid, walletId = walletId)
@@ -1840,6 +1842,7 @@ class ActivityService(
                     confirmed = false,
                     isTransfer = isTransfer,
                     channelId = channelId,
+                    contact = payee,
                     timestamp = now,
                     createdAt = now,
                     updatedAt = 0u,

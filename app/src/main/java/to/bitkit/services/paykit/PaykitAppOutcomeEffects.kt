@@ -140,6 +140,9 @@ class PaykitAppOutcomeEffects internal constructor(
         }
     }
 
+    override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) =
+        checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, activityOf(attempt)))
+
     private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
         // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
         attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }
@@ -169,8 +172,8 @@ class PaykitAppOutcomeEffects internal constructor(
 }
 
 /**
- * A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
- * 8.3), until a paid or failed outcome for the same attempt replaces it.
+ * A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+ * awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
  */
 @Serializable
 data class PaykitPaymentCheck(

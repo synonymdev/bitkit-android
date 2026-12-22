@@ -1200,7 +1200,6 @@
     <string name="wallet__payment_request_status_canceled">Annulée</string>
     <string name="wallet__payment_request_status_expired">Expirée</string>
     <string name="wallet__payment_request_status_paid">Payée</string>
-    <string name="wallet__payment_request_status_pending_ask_new">En attente. Demandez l\'envoi d\'une nouvelle demande.</string>
     <string name="wallet__payment_request_status_proof_submitted">Preuve envoyée</string>
     <string name="wallet__payment_request_status_rejected">Refusée</string>
     <string name="wallet__payment_request_status_unavailable">Indisponible</string>

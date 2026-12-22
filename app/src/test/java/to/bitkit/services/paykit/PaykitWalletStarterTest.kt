@@ -144,6 +144,12 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(3)) { start() }
         verify(paykitWalletService).allowSignerRestore()
+
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(4)) { start() }
+        // Coming back to the app takes no signing from the device that signs now; only its launch may restore it.
+        verify(paykitWalletService).allowSignerRestore()
     }
 
     @Test

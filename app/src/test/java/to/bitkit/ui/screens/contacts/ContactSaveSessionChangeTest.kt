@@ -27,6 +27,7 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
@@ -123,6 +124,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             httpClient = mock<HttpClient>(),
             paykitWalletService = paykitWalletService,
             clock = clock,
+            vssBackupClient = mock<VssBackupClient>(),
         )
     }
 

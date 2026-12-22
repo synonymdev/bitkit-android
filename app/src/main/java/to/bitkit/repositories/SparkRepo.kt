@@ -3177,7 +3177,7 @@ class SparkRepo @Inject constructor(
         if (payment.status == PaymentStatus.FAILED || cache.isContactDetached(paymentHash, WalletScope.default)) {
             return null
         }
-        if (payment.paymentType == SparkPaymentType.SEND) return cache.paykitPaymentContacts[paymentHash.lowercase()]
+        if (payment.paymentType == SparkPaymentType.SEND) return cache.paidContact(paymentHash)
         return runSuspendCatching { contactResolver.get().contactPublicKeyForPrivateInvoicePaymentHash(paymentHash) }
             .onFailure { Logger.warn("Failed to resolve contact of Spark receive '$paymentHash'", it, context = TAG) }
             .getOrNull()

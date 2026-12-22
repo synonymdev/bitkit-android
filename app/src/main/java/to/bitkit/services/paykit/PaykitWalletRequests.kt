@@ -436,7 +436,7 @@ class PaykitWalletRequests internal constructor(
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
         val invoiced = invoiced(plan, destination)
         readFeedUnlessFresh(wallet)
-        payReviewed(invoiced.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
+        payReviewed(invoiced.copy(request = reviewed(id, wallet), payee = payee), id.requestHash, wallet, isShown) {
             wallet.payRequest(id, destination.paymentOptions)
         }
     }
@@ -479,17 +479,35 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** Pays with [plan] staged, and keeps the warning of a payment that began and that Paykit gave no answer for. */
     private suspend fun payReviewed(
         plan: PaykitPaymentPlan,
+        requestHash: ByteArray?,
         wallet: NativeWallet,
         isShown: () -> Boolean,
         pay: suspend () -> PaymentResult,
     ): PaykitPayment {
-        val (paid, began) = plans.during(plan) { unlessUnknown(pay) to plans.attemptId }
-        val result = paid?.let { decide(it, wallet, isShown) } ?: PaykitPayResult.Pending
-        val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
-        val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
-        return PaykitPayment(result, attempt)
+        var began: String? = null
+        var isAnswered = false
+        try {
+            val answer = unlessUnknown(hasBegun = { began != null }) {
+                plans.during(plan) {
+                    try {
+                        pay()
+                    } finally {
+                        began = plans.attemptId
+                    }
+                }
+            }
+            val result = answer?.let { decide(it, wallet, hasBegun = began != null, isShown) }
+                ?: PaykitPayResult.Pending
+            isAnswered = result !is PaykitPayResult.Pending
+            val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
+            val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
+            return PaykitPayment(result, attempt)
+        } finally {
+            if (!isAnswered) keepUnanswered(began, requestHash)
+        }
     }
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
@@ -506,6 +524,20 @@ class PaykitWalletRequests internal constructor(
         val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
         synchronized(paidAgain) { paidAgain += reviewed }
         return reviewed
+    }
+
+    // Nothing went out when the method never began an attempt or knows it failed, and an outcome that came meanwhile
+    // says more than the missing answer.
+    private suspend fun keepUnanswered(attemptId: String?, requestHash: ByteArray?) = withContext(NonCancellable) {
+        attemptId ?: return@withContext
+        runSuspendCatching {
+            outcomesMutex.withLock {
+                val attempt = journal.attempt(attemptId)?.takeIf { it.state != PaykitMethodAttempt.State.FAILED }
+                val rank = ledger.load()[attemptId] ?: PaykitOutcomeRank.OPEN
+                if (attempt != null && rank == PaykitOutcomeRank.OPEN) effects()?.keepUnanswered(attempt, requestHash)
+            }
+        }.onFailure { Logger.warn("Failed to keep that a Paykit payment may have gone out", it, context = TAG) }
+        notifyChanged()
     }
 
     private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
@@ -526,6 +558,15 @@ class PaykitWalletRequests internal constructor(
         sentOut -= PaykitIncomingRequest.key(RequestId(payment.payee, requestHash))
     }
 
+    /**
+     * The store was deleted: the payments that went out were that store's, and the next one may list their requests as
+     * open again.
+     */
+    fun forgetPayments() = synchronized(sentOutLock) {
+        sentOut.clear()
+        failedAttempts.clear()
+    }
+
     /** Pays a contact without a request, to exactly the reviewed [destination]. See [pay] for the rest. */
     suspend fun payContact(
         publicKey: String,
@@ -536,7 +577,8 @@ class PaykitWalletRequests internal constructor(
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openContactWallet()
         val invoiced = invoiced(plan, destination)
-        payReviewed(invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee)), wallet, isShown) {
+        val reviewed = invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee))
+        payReviewed(reviewed, requestHash = null, wallet, isShown) {
             wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
         }
     }
@@ -545,6 +587,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun decide(
         result: PaymentResult,
         wallet: NativeWallet,
+        hasBegun: Boolean,
         isShown: () -> Boolean,
     ): PaykitPayResult = withContext(NonCancellable) {
         notifyChanged()
@@ -561,31 +604,32 @@ class PaykitWalletRequests internal constructor(
                 PaykitPayResult.Outcome(decision.outcome)
             }
 
-            is PaymentDecision.Error -> refusedResult(decision.error)
+            is PaymentDecision.Error -> refusedResult(decision.error, hasBegun)
         }
     }
 
-    // Paykit doesn't know the outcome, or paid and couldn't write its record, which the last three can mean: either way
-    // the payment may have gone out, so it is pending, never "nothing was sent".
-    private fun mayHaveGoneOut(error: WalletException) = when (error) {
+    // Paykit doesn't know the outcome, or paid and couldn't write its record, which the last three can mean. Once the
+    // method has begun to pay, an error that refuses nothing, as when the wallet closes, may hide a payment too. Either
+    // way the payment may have gone out, so it is pending, never "nothing was sent".
+    private fun mayHaveGoneOut(error: WalletException, hasBegun: Boolean) = when (error) {
         is WalletException.OutcomeUnknown, is WalletException.Recovery, is WalletException.Storage,
         is WalletException.RestoreQuestionOpen,
         -> true
 
-        else -> false
+        else -> hasBegun && failure(error) == null
     }
 
     // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
-    private suspend fun unlessUnknown(pay: suspend () -> PaymentResult): PaymentResult? =
+    private suspend fun unlessUnknown(hasBegun: () -> Boolean, pay: suspend () -> PaymentResult): PaymentResult? =
         runSuspendCatching { pay() }.getOrElse { error ->
-            if (error is WalletException && !mayHaveGoneOut(error)) throw error
+            if (error is WalletException && !mayHaveGoneOut(error, hasBegun())) throw error
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             notifyChanged()
             null
         }
 
-    private fun refusedResult(error: WalletException): PaykitPayResult {
-        if (mayHaveGoneOut(error)) {
+    private fun refusedResult(error: WalletException, hasBegun: Boolean): PaykitPayResult {
+        if (mayHaveGoneOut(error, hasBegun)) {
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             return PaykitPayResult.Pending
         }
@@ -1170,6 +1214,9 @@ interface PaykitOutcomeEffects {
         attempt: PaykitMethodAttempt?,
         isShown: Boolean = false,
     )
+
+    /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
+    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?)
 }
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {

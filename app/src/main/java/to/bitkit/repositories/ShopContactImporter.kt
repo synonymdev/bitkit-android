@@ -39,6 +39,10 @@ internal class ShopContactImporter(
     private var owner: PubkySignIn? = null
     private var cursor: String? = null
     private val handled = mutableSetOf<String>()
+
+    // Marker addresses whose marker or storefront was read and doesn't count. The listing doesn't tell when one
+    // changed, so they are read again at the next launch or sign-in.
+    private val refused = mutableSetOf<String>()
     private var refreshPending = false
     private var pageFull = false
 
@@ -119,6 +123,7 @@ internal class ShopContactImporter(
         cursor = null
         pageFull = false
         handled.clear()
+        refused.clear()
         refreshPending = false
     }
 
@@ -130,24 +135,29 @@ internal class ShopContactImporter(
     ): String? {
         requireCurrent(isStillCurrent)
         val seller = uri.removePrefix(root).removeSuffix(".json")
-        if (uri != "$root$seller.json" || !isRawKey(seller)) return null
+        if (uri != "$root$seller.json" || !isRawKey(seller) || uri in refused) return null
         // Compared as keys: another encoding of the buyer or of a handled seller is the same peer.
         val canonicalSeller = canonicalRawKey(seller)
         if (canonicalSeller == canonicalRawKey(buyer) || canonicalSeller in handled) return null
         return runSuspendCatching {
-            val marker = json.decodeFromString<SellerMarker>(
-                service.fetchFile(uri, MARKER_MAX_BYTES).decodeToString(),
-            )
+            val marker = decodeOrNull<SellerMarker>(service.fetchFile(uri, MARKER_MAX_BYTES))
             requireCurrent(isStillCurrent)
-            if (marker.seller != seller || marker.completedAt <= 0) return@runSuspendCatching null
-            val shop = json.decodeFromString<Storefront>(
-                service.fetchFile("pubky://$seller$SHOP_PATH", SHOP_MAX_BYTES).decodeToString(),
-            )
-            canonicalSeller.takeIf {
-                shop.schemaVersion == 1 && shop.recordType == "shop" && shop.ownerPubky == seller
+            if (marker?.seller != seller || marker.completedAt <= 0) {
+                refused += uri
+                return@runSuspendCatching null
             }
+            val shop = decodeOrNull<Storefront>(service.fetchFile("pubky://$seller$SHOP_PATH", SHOP_MAX_BYTES))
+            requireCurrent(isStillCurrent)
+            if (shop?.schemaVersion != 1 || shop.recordType != "shop" || shop.ownerPubky != seller) {
+                refused += uri
+                return@runSuspendCatching null
+            }
+            canonicalSeller
         }.getOrNull()
     }
+
+    private inline fun <reified T> decodeOrNull(bytes: ByteArray): T? =
+        runCatching { json.decodeFromString<T>(bytes.decodeToString()) }.getOrNull()
 
     private suspend fun requireCurrent(isStillCurrent: () -> Boolean) {
         currentCoroutineContext().ensureActive()

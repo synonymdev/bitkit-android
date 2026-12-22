@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -78,7 +79,7 @@ class ShopContactImporterTest {
     }
 
     @Test
-    fun `malformed markers self and mismatched storefronts are skipped and failed reads can retry`() = runTest {
+    fun `invalid markers and storefronts are read once and failed reads can retry`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()
         val uri = "$root$seller.json"
@@ -88,14 +89,18 @@ class ShopContactImporterTest {
         whenever(service.listPublicDirectoryPage(root, uri, 10u)).thenReturn(emptyList())
         imports.answer = { emptyList() }
         val importer = ShopContactImporter(service, imports::invoke)
+        // Each body is met by a new sign-in, which reads the markers again.
+        var signIn = signIn
         for (body in listOf(
             "{}",
             "{\"seller\":\"$other\",\"completedAt\":1}",
             "{\"seller\":\"$seller\",\"completedAt\":0}",
         )) {
+            signIn = PubkySignIn(signIn.publicKey, signIn.generation + 1)
             whenever(service.fetchFile(uri, ShopContactImporter.MARKER_MAX_BYTES)).thenReturn(body.toByteArray())
-            assertFalse(importer.importPage(signIn) { true })
-            importer.importPage(signIn) { true }
+            clearInvocations(service)
+            repeat(4) { assertFalse(importer.importPage(signIn) { true }) }
+            verify(service).fetchFile(uri, ShopContactImporter.MARKER_MAX_BYTES)
         }
         verify(service, never()).fetchFile(shopUri, ShopContactImporter.SHOP_MAX_BYTES)
         stubSeller(service, seller)
@@ -105,11 +110,15 @@ class ShopContactImporterTest {
             "{\"schemaVersion\":1,\"recordType\":\"listing\",\"ownerPubky\":\"$seller\"}",
             "{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"$other\"}",
         )) {
+            signIn = PubkySignIn(signIn.publicKey, signIn.generation + 1)
             whenever(service.fetchFile(shopUri, ShopContactImporter.SHOP_MAX_BYTES))
                 .thenReturn(body.toByteArray())
-            assertFalse(importer.importPage(signIn) { true })
-            importer.importPage(signIn) { true }
+            clearInvocations(service)
+            repeat(4) { assertFalse(importer.importPage(signIn) { true }) }
+            verify(service).fetchFile(uri, ShopContactImporter.MARKER_MAX_BYTES)
+            verify(service).fetchFile(shopUri, ShopContactImporter.SHOP_MAX_BYTES)
         }
+        signIn = PubkySignIn(signIn.publicKey, signIn.generation + 1)
         whenever(service.fetchFile(shopUri, ShopContactImporter.SHOP_MAX_BYTES))
             .thenThrow(IllegalStateException("offline"))
             .thenReturn("{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"$seller\"}".toByteArray())

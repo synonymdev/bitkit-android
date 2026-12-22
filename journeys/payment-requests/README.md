@@ -35,8 +35,8 @@ in the foreground unless a step says otherwise.
   that ends or expires while its confirmation is open closes it.
 - A request the payee may have canceled since the backup this wallet was restored from says so on the
   confirmation (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid
-  is never paid again: the list shows "Pending. Ask for a new request." without Pay, and if that is
-  found only while paying, Send shows it as pending. The open requests of a blocked payee are not
+  is never paid again: the list shows "This payment may already have been paid." without Pay, and if
+  that is found only while paying, Send shows it as pending. The open requests of a blocked payee are not
   listed.
 - The Home bell (`PaymentRequestsBell`) shows while a request waits for the user, its state description
   counting them, and opens the Payment Requests sheet with the first three. Its See All opens the list,
