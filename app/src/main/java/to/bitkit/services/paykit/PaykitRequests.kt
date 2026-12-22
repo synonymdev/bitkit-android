@@ -36,6 +36,10 @@ data class PaykitIncomingRequest(
     val held: PaymentRefusal? = null,
     /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
     val isMerchantRequest: Boolean = false,
+    /** When the payee sent it, once Paykit says it. */
+    val createdAtMs: Long? = null,
+    /** How this wallet paid it, null while it didn't. */
+    val paidWith: PaykitMethodAttempt.Rail? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -170,9 +174,14 @@ data class PaykitSentRequest(
     val usdCents: ULong? = null,
     /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
     val msgId: String? = null,
+    /** Where its payment arrived, null while none is known. */
+    val paidWith: PaykitMethodAttempt.Rail? = null,
 ) {
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }
+
+    /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
+    val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
 
     /** The amount as it was asked for. */
     val amount: PaykitAmount

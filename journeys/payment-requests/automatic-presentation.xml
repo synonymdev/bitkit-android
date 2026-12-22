@@ -8,7 +8,7 @@
     <action>On the payer, without leaving Home, verify the Payment Request sheet (testTag "PaymentRequestSheet") appears with From (testTag "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (testTag "PaymentRequestFor") showing "First request"</action>
     <action>Close the sheet with Back without paying</action>
     <action>Background and reopen the payer app; verify the request does not open again by itself</action>
-    <action>Tap the Payment Requests bell (testTag "PaymentRequestsBell"), verify "First request" is listed under PAYMENT REQUESTS, and tap its Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Tap the Payment Requests bell (testTag "PaymentRequestsBell"), verify "First request" is listed on the Payment Requests sheet (testTag "PaymentRequestsSheet"), and tap its Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
     <action>Verify the same Payment Request sheet opens with the same sender, amount and note, then close it without paying</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>

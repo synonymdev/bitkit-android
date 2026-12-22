@@ -1,0 +1,147 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestId
+import org.junit.Test
+import to.bitkit.R
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSentRequest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PaymentRequestPresentationTest {
+    private companion object {
+        const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        const val NOW = "2027-01-15T08:00:00Z"
+
+        fun ms(time: String) = Instant.parse(time).toEpochMilli()
+
+        fun incoming(status: PaykitIncomingRequest.Status, hash: Byte = 1) = PaykitIncomingRequest(
+            id = RequestId(ByteArray(32), ByteArray(32) { hash }),
+            payee = PUBLIC_KEY,
+            amount = Amount("btc", "0.000025"),
+            note = "Dinner",
+            expiresAtMs = null,
+            status = status,
+            manualOnly = false,
+        )
+
+        fun sent(status: PaykitSentRequest.Status, id: String = "sent", createdAt: String = NOW) = PaykitSentRequest(
+            id = id,
+            payer = PUBLIC_KEY,
+            sats = 2_500uL,
+            note = "Lunch",
+            createdAtMs = ms(createdAt),
+            status = status,
+        )
+    }
+
+    @Test
+    fun `unpaid request amounts are not signed as money movement`() {
+        val received = PaykitIncomingRequest.Status.entries - PaykitIncomingRequest.Status.PAID
+        val sent = PaykitSentRequest.Status.entries -
+            setOf(PaykitSentRequest.Status.PAID, PaykitSentRequest.Status.PROOF_RECEIVED)
+
+        received.forEach { assertEquals("", PaymentRequestItem.from(incoming(it)).amountPrefix, "$it") }
+        sent.forEach { assertEquals("", PaymentRequestItem.from(sent(it), ms(NOW)).amountPrefix, "$it") }
+    }
+
+    @Test
+    fun `paid request amounts preserve their movement direction`() {
+        assertEquals("-", PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAID)).amountPrefix)
+        assertEquals("+", PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID), ms(NOW)).amountPrefix)
+        assertEquals("+", PaymentRequestItem.from(sent(PaykitSentRequest.Status.PROOF_RECEIVED), ms(NOW)).amountPrefix)
+    }
+
+    @Test
+    fun `live pending incoming request shows waiting status`() {
+        val payable = PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAYABLE))
+
+        assertEquals(R.string.wallet__payment_request_waiting, payable.statusRes)
+        assertTrue(payable.isActive)
+        assertEquals(payable.key, payable.payable?.key)
+    }
+
+    @Test
+    fun `a request that may be paid already, or under a pubky ring identity, is not offered`() {
+        val request = incoming(PaykitIncomingRequest.Status.PAYABLE)
+
+        val checked = PaymentRequestItem.from(request, needsCheck = true)
+        assertEquals(R.string.wallet__payment_request_needs_check, checked.statusRes)
+        assertFalse(checked.isActive)
+        assertNull(checked.payable)
+
+        val unavailable = PaymentRequestItem.from(request, isUnavailable = true)
+        assertTrue(unavailable.isActive)
+        assertNull(unavailable.payable)
+    }
+
+    @Test
+    fun `a sent request shows pending with its amount until it is paid, declined, canceled or expired`() {
+        val pending = R.string.wallet__payment_request_pending
+        val expected = mapOf(
+            PaykitSentRequest.Status.SENDING to pending,
+            PaykitSentRequest.Status.REQUESTED to pending,
+            PaykitSentRequest.Status.PROOF_RECEIVED to pending,
+            PaykitSentRequest.Status.PAID to null,
+            PaykitSentRequest.Status.DECLINED to null,
+            PaykitSentRequest.Status.CANCELLED to null,
+        )
+
+        expected.forEach { (status, res) ->
+            assertEquals(res, PaymentRequestItem.from(sent(status), ms(NOW)).amountStatusRes, "$status")
+        }
+        val expired = PaymentRequestItem.from(
+            sent(PaykitSentRequest.Status.REQUESTED).copy(expiresAtMs = ms(NOW)),
+            ms(NOW),
+        )
+        assertNull(expired.amountStatusRes)
+        assertFalse(expired.isActive)
+        assertEquals(R.string.wallet__payment_request_status_expired, expired.statusRes)
+    }
+
+    @Test
+    fun `requests that wait come first, the others newest first under when they were requested`() {
+        val payable = PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAYABLE))
+        val undated = PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAID, hash = 2))
+        val open = PaymentRequestItem.from(sent(PaykitSentRequest.Status.REQUESTED, "open"), ms(NOW))
+        val old = PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, "old", "2020-03-02T08:00:00Z"), ms(NOW))
+        val first = PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, "first"), ms(NOW))
+        val second = PaymentRequestItem.from(
+            sent(PaykitSentRequest.Status.DECLINED, "second", "2027-01-15T08:00:01Z"),
+            ms(NOW),
+        )
+
+        val sections = PaymentRequestSections.from(listOf(payable, undated, open, old, first, second), ms(NOW))
+
+        assertEquals(listOf(payable, open), sections.active)
+        assertEquals(
+            listOf(
+                PaymentRequestPeriod.Today to listOf(second, first),
+                PaymentRequestPeriod.Earlier to listOf(old, undated),
+            ),
+            sections.history,
+        )
+    }
+
+    @Test
+    fun `a request falls into the first period that holds its day`() {
+        fun period(time: String?) = PaymentRequestPeriod.of(time?.let(::ms), ms(NOW), ZoneOffset.UTC, Locale.UK)
+
+        assertEquals(PaymentRequestPeriod.Today, period("2027-01-15T00:00:00Z"))
+        assertEquals(PaymentRequestPeriod.ThisWeek, period("2027-01-14T23:59:59Z"))
+        assertEquals(PaymentRequestPeriod.ThisWeek, period("2027-01-11T00:00:00Z"))
+        assertEquals(PaymentRequestPeriod.ThisMonth, period("2027-01-10T23:59:59Z"))
+        assertEquals(PaymentRequestPeriod.Earlier, period("2026-12-31T23:59:59Z"))
+        assertEquals(PaymentRequestPeriod.Earlier, period(null))
+        assertEquals(
+            PaymentRequestPeriod.ThisYear,
+            PaymentRequestPeriod.of(ms("2027-01-15T08:00:00Z"), ms("2027-03-15T08:00:00Z"), ZoneOffset.UTC, Locale.UK),
+        )
+    }
+}

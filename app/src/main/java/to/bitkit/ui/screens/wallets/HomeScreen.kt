@@ -261,7 +261,8 @@ fun HomeScreen(
     val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
     // A profile linked from Pubky Ring can't approve payments or requests yet, so it gets no requests bell.
     val isRingIdentity by appViewModel.isRingIdentity.collectAsStateWithLifecycle()
-    val showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable && isRingIdentity == false
+    val showPaymentRequests = isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable &&
+        isRingIdentity == false && payableRequestCount > 0
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -301,11 +302,10 @@ fun HomeScreen(
         profileDisplayName = profileDisplayName,
         profileDisplayImageUri = profileDisplayImageUri,
         showProfileButton = isPaykitEnabled,
-        // The list stays reachable with nothing pending, as sent requests live there too.
         showPaymentRequests = showPaymentRequests,
-        pendingPaymentRequestCount = if (showPaymentRequests) payableRequestCount else 0,
+        pendingPaymentRequestCount = payableRequestCount,
         onClickProfile = navigateToProfile,
-        onClickPaymentRequests = { rootNavController.navigateTo(Routes.PaymentRequests) },
+        onClickPaymentRequests = appViewModel::showPaymentRequests,
         latestActivities = latestActivities,
         hardwareIds = hardwareIds,
         onRefresh = {

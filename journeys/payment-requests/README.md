@@ -33,11 +33,13 @@ in the foreground unless a step says otherwise.
   is never paid again: the list shows "Pending. Ask for a new request." without Pay, and if that is
   found only while paying, a toast says so and the sheet closes. The open requests of a blocked payee
   are not listed.
-- The Home bell (`PaymentRequestsBell`) shows while Paykit payments are on and opens the Payment Requests
-  list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones; its state description
-  counts the requests that can be paid.
+- The Home bell (`PaymentRequestsBell`) shows while a request waits for the user, its state description
+  counting them, and opens the Payment Requests sheet with the first three. Its See All opens the list,
+  with PAYMENT REQUESTS for active requests and TODAY, THIS WEEK, THIS MONTH, THIS YEAR and EARLIER for
+  the others. A row opens the request's details, where tags for its payment can be added. A request that
+  expires before the user opened it shows a toast once.
 
-`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
+`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Pay asks whether to request or pay; it and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). Otherwise the picker is hidden and Contact Detail shows Request in Pay's place.
 
 `contact-request-or-pay-compact.xml` uses the same setup on a 320 x 640 dp display (`adb shell wm size` and `wm density`) at font scale 1.0 and 2.0; it resets both at the end. iOS runs it on an iPhone SE simulator with accessibility Dynamic Type.
 
@@ -59,6 +61,12 @@ with no error toast or duplicate payment; closing a later unpaid request sends n
 `request-summary.xml` checks From and For on the sheet and the requester's Sent card following the
 request's status.
 
+`../paykit-quoted-usdt.xml` checks creating a dollar request and how both sides show it.
+
+`request-list-and-details.xml` checks the bell's sheet, the list's sections and a request's details.
+
+`expiry-toast.xml` checks that a request that expires unopened shows the expired toast once.
+
 `delete-and-readd-contact.xml` checks that a request received before its contact was deleted can still
 be paid or dismissed, that a deleted contact can't send a new one, and that adding it again lets it.
 It does not send funds.
@@ -70,21 +78,21 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `absolute-payment-deadline.xml`: Bitkit honours no payment deadlines.
 - `accepted-device-ownership.xml`: no acceptance per install, failure screen or Retry.
 - `definite-pre-broadcast-retry.xml`: no failure screen or Try Again; a failed payment shows a toast.
-- `expiry-toast.xml`: no expiry toast; an expired request moves to EARLIER as Expired.
 - `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: no fixed-conversion requests.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: no preparing confirmation or retry toast.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
-- `payment-deadline-history.xml`: no payment deadlines, Payments tab or request details screen.
-- `../paykit-quoted-usdt.xml`: no USD-quoted requests; a request is in BTC or USDT.
+- `payment-deadline-history.xml`: no payment deadlines.
 - `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 
 ## Identifiers used
 
-- Pending-request bell: `PaymentRequestsBell`
+- Pending-request bell: `PaymentRequestsBell`; its sheet `PaymentRequestsSheet`, See All `PaymentRequestsSeeAll`
 - Payment Requests list: `PaymentRequestsScreen`, rows `PaymentRequestRow-<requestHash>` (incoming)
   and `PaymentRequestRow-<sentId>` (sent), `PaymentRequestPay-<requestHash>`,
-  `PaymentRequestDismiss-<requestHash>`, empty state `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestRequestPayment`
+  `PaymentRequestDismiss-<requestHash>`, empty state `PaymentRequestsEmptyIllustration`, Request Payment `PaymentRequestCreate`
+- Request details: `PaymentRequestDetailsScreen`, `PaymentRequestDetailsStatus`, `PaymentRequestAddTag`,
+  `PaymentRequestDetailsDismiss`, `PaymentRequestDetailsPay`
 - Payment Request sheet: `PaymentRequestSheet`, `PaymentRequestFrom`, `PaymentRequestFor`,
   `PaymentRequestExpiry`, `PaymentRequestHeldAfterRestore`, `PaymentRequestPayFrom-spending` and
   `-savings`, `PaymentRequestFee` or `PaymentRequestSpendingOnchainFee`, Dismiss `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
@@ -93,7 +101,8 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
   `PaymentRequestAmountContinue`, `PaymentRequestDetails`, `PaymentRequestNote`,
   `PaymentRequestAccept-savings` and `-spending`, `PaymentRequestSend`, `PaymentRequestSent`,
   `PaymentRequestSentCard`, `PaymentRequestSentOk`
-- Contact Detail: pay `ContactPay`, request `ContactRequest`
+- Contact Detail: pay `ContactPay`, request `ContactRequest`; Request or Pay `RequestOrPaySheet`,
+  `RequestOrPayPay`, `RequestOrPayRequest`
 - Contact payment sheet: `ContactPaymentSheet`, its review amount `ContactPaymentReviewAmount`, sources `ContactPaymentPayFrom-spending` and `ContactPaymentPayFrom-savings`, Pay button `ContactPaymentPay`, public endpoint rows `ContactPaymentPublic-<identifier>`, and on review the picked public endpoint `ContactPaymentPublicEndpoint` in place of the sources
 - Send contact picker: `SendContactSelectScreen`, rows `SendContact_<pubky>`
 

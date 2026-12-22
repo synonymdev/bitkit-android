@@ -350,6 +350,57 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the lists are told when a sent request nobody answered expires`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val open = PaykitSentRequest("open", PAYER, 1uL, "", createdAtMs = 0, expiresAtMs = 60_000)
+        val accepted = open.copy(id = "accepted", expiresAtMs = 30_000, status = PaykitSentRequest.Status.ACCEPTED)
+        orders.save(listOf(open.copy(status = PaykitSentRequest.Status.REQUESTED), accepted))
+        val changes = changesSeen()
+
+        sut.sentRequests()
+        advanceTimeBy(60.seconds)
+        assertTrue(changes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, changes.size)
+    }
+
+    @Test
+    fun `a paid request says which way it was paid, never the way of a failed attempt`() = runTest {
+        val paid = request(1, OneTimeRequestStatus.PAID)
+        val other = request(2, OneTimeRequestStatus.PAID)
+        whenever(wallet.requests()).thenReturn(listOf(paid, other))
+        fun payment(hash: Byte, identifier: String, isPaid: Boolean) = mock<PaymentEntry> {
+            on { payee } doReturn PAYER_BYTES
+            on { requestHash } doReturn ByteArray(32) { hash }
+            on { endpoint } doReturn identifier
+            on { paidByMethod } doReturn isPaid
+        }
+        val savings = payment(1, PaykitBitcoin.onchainIdentifiers().first(), isPaid = true)
+        val failed = payment(1, PaykitBitcoin.LIGHTNING_BOLT11, isPaid = false)
+        whenever(wallet.payments()).thenReturn(listOf(savings, failed))
+
+        val rails = sut.incomingRequests().map { it.paidWith }
+
+        assertEquals(listOf(PaykitMethodAttempt.Rail.ONCHAIN, null), rails)
+    }
+
+    @Test
+    fun `paid requests are listed also when the payments can't be read`() = runTest {
+        val paid = request(1, OneTimeRequestStatus.PAID)
+        whenever(wallet.requests()).thenReturn(listOf(paid))
+        whenever(wallet.payments()).thenThrow(IllegalStateException("ledger unavailable"))
+
+        val listed = sut.incomingRequests().single()
+
+        assertEquals(PaykitIncomingRequest.Status.PAID, listed.status)
+        assertNull(listed.paidWith)
+    }
+
+    @Test
     fun `a shop's request is told from a contact's by the label it sells under`() = runTest {
         val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop-1")
         val contact = request(2, OneTimeRequestStatus.OPEN)
@@ -410,7 +461,8 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
-        sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
+        val endpoint = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(endpoint))
 
         assertEquals(setOf(PAYER), payers(createSut(openWallet = { null })))
         assertTrue(sut.hasRequestAddress("bc1"))
@@ -566,7 +618,9 @@ class PaykitWalletRequestsTest {
             val changes = changesSeen()
 
             errors.forEach { error ->
-                val thrown = assertFailsWith<WalletException> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+                val thrown = assertFailsWith<WalletException> {
+                    sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+                }
                 assertEquals(error, thrown)
                 assertTrue(orders.load().isEmpty())
             }
@@ -679,7 +733,8 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", queued, RequestId(PAYER_BYTES, HASH))
         }
 
-        assertEquals(PaykitSentRequest.Status.SENDING, sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()).status)
+        val sending = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+        assertEquals(PaykitSentRequest.Status.SENDING, sending.status)
 
         whenever(wallet.messageDelivery("msg")).thenReturn(queued)
         sut.followOrders(wallet)
@@ -707,7 +762,8 @@ class PaykitWalletRequestsTest {
             SentRequest("msg", MessageDelivery.Failed("unknown", 1uL), RequestId(PAYER_BYTES, HASH)),
         )
 
-        assertEquals(PaykitSentRequest.Status.FAILED, sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()).status)
+        val failed = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+        assertEquals(PaykitSentRequest.Status.FAILED, failed.status)
         sut.followOrders(wallet)
         assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
 

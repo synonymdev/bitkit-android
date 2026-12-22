@@ -162,8 +162,8 @@ class PaykitWalletRequests internal constructor(
     )
 
     private val scope = appScope(ioDispatcher, TAG)
-    private val expiryLock = Any()
-    private var expiryJob: Job? = null
+    private val incomingExpiry = ExpiryReload()
+    private val sentExpiry = ExpiryReload()
     private val ordersLock = Any()
 
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
@@ -192,19 +192,44 @@ class PaykitWalletRequests internal constructor(
     /** The requests this identity received, without the open ones of payees it blocked, as on Bitkit 3.2. */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
-        openWallet().requests().filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
+        val wallet = openWallet()
+        val requests = wallet.requests().filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-        }.also { reloadAtNextExpiry(it, nowMs) }
+        }
+        incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
+        withPaymentRails(requests, wallet)
+    }
+
+    private suspend fun withPaymentRails(
+        requests: List<PaykitIncomingRequest>,
+        wallet: NativeWallet,
+    ): List<PaykitIncomingRequest> {
+        if (requests.none { it.status == PaykitIncomingRequest.Status.PAID }) return requests
+        // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
+        val payments = runSuspendCatching { wallet.payments() }.getOrElse {
+            Logger.warn("Failed to read how requests were paid", it, context = TAG)
+            return requests
+        }
+        val endpoints = payments.filter { it.paidByMethod }.mapNotNull { payment ->
+            payment.requestHash?.let { PaykitIncomingRequest.key(RequestId(payment.payee, it)) to payment.endpoint }
+        }.toMap()
+        return requests.map { request ->
+            if (request.status != PaykitIncomingRequest.Status.PAID) return@map request
+            request.copy(paidWith = endpoints[request.key]?.let { PaykitWalletPaymentMethod.rail(it) })
+        }
     }
 
     // Nothing arrives when a request expires, so the lists that show it are told at that moment.
-    private fun reloadAtNextExpiry(requests: List<PaykitIncomingRequest>, nowMs: Long) = synchronized(expiryLock) {
-        expiryJob?.cancel()
-        val expiresAtMs = requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }.minOrNull()
-        expiryJob = expiresAtMs?.let {
-            scope.launch {
-                delay((it - nowMs).milliseconds)
-                notifyChanged()
+    private inner class ExpiryReload {
+        private var job: Job? = null
+
+        fun schedule(expiriesMs: List<Long>, nowMs: Long) = synchronized(this) {
+            job?.cancel()
+            job = expiriesMs.filter { it > nowMs }.minOrNull()?.let {
+                scope.launch {
+                    delay((it - nowMs).milliseconds)
+                    notifyChanged()
+                }
             }
         }
     }
@@ -343,7 +368,8 @@ class PaykitWalletRequests internal constructor(
         else -> null
     }
 
-    suspend fun decline(id: RequestId) = withContext(ioDispatcher) {
+    /** Declines the request, to the end even when the screen that asked for it closes. */
+    suspend fun decline(id: RequestId) = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
         notifyChanged()
@@ -419,11 +445,10 @@ class PaykitWalletRequests internal constructor(
         }
         // The feed may have followed the order to its record meanwhile: what it found stays, except that the record
         // reads requested before the payer's inbox has the request.
-        val isUnanswered = setOf(PaykitSentRequest.Status.SENDING, PaykitSentRequest.Status.REQUESTED)
         fun PaykitSentRequest.sent() = copy(
             requestHash = requestHash ?: sent.request?.requestHash?.toHex(),
             msgId = sent.msgId,
-            status = if (status in isUnanswered) status(sent.delivery) else status,
+            status = if (isUnanswered) status(sent.delivery) else status,
         )
         mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.sent() else it } }
         notifyChanged()
@@ -440,7 +465,9 @@ class PaykitWalletRequests internal constructor(
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
     suspend fun sentRequests(): List<PaykitSentRequest> = withContext(ioDispatcher) {
-        synchronized(ordersLock) { orders.load() }.sortedByDescending { it.createdAtMs }
+        synchronized(ordersLock) { orders.load() }.sortedByDescending { it.createdAtMs }.also { sent ->
+            sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
+        }
     }
 
     suspend fun cancelSentRequest(id: String) = withContext(ioDispatcher) {
@@ -665,7 +692,8 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
-        synchronized(expiryLock) { expiryJob?.cancel() }
+        incomingExpiry.schedule(emptyList(), nowMs = 0)
+        sentExpiry.schedule(emptyList(), nowMs = 0)
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
     }
