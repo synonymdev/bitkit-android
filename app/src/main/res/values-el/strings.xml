@@ -1358,6 +1358,7 @@
     <string name="wallet__send_clipboard_empty_title">Κενό πρόχειρο</string>
     <string name="wallet__send_confirming_in">Επιβεβαίωση σε</string>
     <string name="wallet__send_contact_empty">Δεν έχεις ακόμα επαφές.</string>
+    <string name="wallet__send_contact_title">Επιλογή επαφής</string>
     <string name="wallet__send_details">Λεπτομέρειες</string>
     <string name="wallet__send_dialog1">Φαίνεται ότι στέλνεις πάνω από $100. Θέλεις να συνεχίσεις;</string>
     <string name="wallet__send_dialog2">Φαίνεται ότι στέλνεις πάνω από 50% του συνολικού υπολοίπου σου. Θέλεις να συνεχίσεις;</string>

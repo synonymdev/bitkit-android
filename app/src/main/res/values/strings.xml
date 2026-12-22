@@ -1720,6 +1720,7 @@
     <string name="wallet__send_clipboard_empty_title">Clipboard Empty</string>
     <string name="wallet__send_confirming_in">Confirming in</string>
     <string name="wallet__send_contact_empty">You don\'t have any contacts yet.</string>
+    <string name="wallet__send_contact_title">Select Contact</string>
     <string name="wallet__send_details">Details</string>
     <string name="wallet__send_dialog1">It appears you are sending over $100. Do you want to continue?</string>
     <string name="wallet__send_dialog2">It appears you are sending over 50% of your total balance. Do you want to continue?</string>

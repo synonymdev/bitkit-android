@@ -1371,6 +1371,7 @@
     <string name="wallet__send_clipboard_empty_title">Appunti Vuoti</string>
     <string name="wallet__send_confirming_in">Conferma in</string>
     <string name="wallet__send_contact_empty">Non hai ancora nessun contatto.</string>
+    <string name="wallet__send_contact_title">Seleziona Contatto</string>
     <string name="wallet__send_details">Dettagli</string>
     <string name="wallet__send_dialog1">Sembra che tu stia inviando più di $100. Vuoi continuare?</string>
     <string name="wallet__send_dialog2">Sembra che tu stia inviando più del 50% del suo saldo totale. Vuoi continuare?</string>

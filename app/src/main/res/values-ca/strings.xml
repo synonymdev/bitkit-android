@@ -1371,6 +1371,7 @@
     <string name="wallet__send_clipboard_empty_title">Porta-retalls buit</string>
     <string name="wallet__send_confirming_in">Confirmant en</string>
     <string name="wallet__send_contact_empty">Encara no tens cap contacte.</string>
+    <string name="wallet__send_contact_title">Selecciona Contacte</string>
     <string name="wallet__send_details">Detalls</string>
     <string name="wallet__send_dialog1">Sembla que estàs enviant més de 100 $. Vols continuar?</string>
     <string name="wallet__send_dialog2">Sembla que estàs enviant més del 50% del teu saldo total. Vols continuar?</string>

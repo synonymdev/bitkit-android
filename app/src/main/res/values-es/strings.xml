@@ -1241,6 +1241,7 @@
     <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo de gasto aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
     <string name="wallet__send_contact_empty">Aún no tiene ningún contacto.</string>
+    <string name="wallet__send_contact_title">Seleccionar contacto</string>
     <string name="wallet__send_pending__abandon">Cancelar pago caducado</string>
     <string name="wallet__send_pending__abandon_checking">Comprobando la red. Esto puede tardar hasta 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas han vuelto a tu billetera.</string>

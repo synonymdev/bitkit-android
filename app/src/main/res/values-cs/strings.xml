@@ -1376,6 +1376,7 @@
     <string name="wallet__send_clipboard_empty_title">Schránka je prázdná</string>
     <string name="wallet__send_confirming_in">Potvrzení během</string>
     <string name="wallet__send_contact_empty">Zatím nemáte žádné kontakty.</string>
+    <string name="wallet__send_contact_title">Vybrat kontakt</string>
     <string name="wallet__send_details">Podrobnosti</string>
     <string name="wallet__send_dialog1">Zdá se, že posíláte více než $100. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog2">Zdá se, že posíláte více než 50 % svého celkového zůstatku. Přejete si pokračovat?</string>

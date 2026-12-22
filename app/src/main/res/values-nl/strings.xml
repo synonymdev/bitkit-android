@@ -1371,6 +1371,7 @@
     <string name="wallet__send_clipboard_empty_title">Klembord leeg</string>
     <string name="wallet__send_confirming_in">Bevestigt in</string>
     <string name="wallet__send_contact_empty">U hebt nog geen contacten.</string>
+    <string name="wallet__send_contact_title">Selecteer Een Contact</string>
     <string name="wallet__send_details">Details</string>
     <string name="wallet__send_dialog1">Het lijkt erop dat je meer dan $100 verstuurt. Wil je doorgaan?</string>
     <string name="wallet__send_dialog2">Het lijkt erop dat je meer dan 50% van je totale saldo verstuurt. Wil je doorgaan?</string>

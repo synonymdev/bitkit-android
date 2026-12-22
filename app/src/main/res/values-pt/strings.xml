@@ -1108,6 +1108,7 @@
     <string name="wallet__send_paykit_no_route__title">Não é possível pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Um levantamento anterior do seu saldo de gastos ainda está a ser concluído. Tente novamente quando terminar.</string>
     <string name="wallet__send_contact_empty">Ainda não tem contactos.</string>
+    <string name="wallet__send_contact_title">Selecionar contacto</string>
     <string name="wallet__send_pending__abandon">Cancelar pagamento expirado</string>
     <string name="wallet__send_pending__abandon_checking">A verificar a rede. Isto pode demorar até 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pagamento cancelado. As moedas estão de volta à sua carteira.</string>

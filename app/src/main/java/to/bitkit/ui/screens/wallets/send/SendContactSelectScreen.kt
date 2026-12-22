@@ -61,7 +61,7 @@ internal fun SendContactSelectContent(
             .testTag("SendContactSelectScreen")
     ) {
         SheetTopBar(
-            titleText = stringResource(R.string.wallet__recipient_contact),
+            titleText = stringResource(R.string.wallet__send_contact_title),
             onBack = onBack,
         )
 

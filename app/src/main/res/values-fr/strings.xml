@@ -1243,6 +1243,7 @@
     <string name="wallet__send_paykit_no_route__title">Impossible de payer ce contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retrait précédent de votre solde dépenses est encore en cours de règlement. Réessayez une fois terminé.</string>
     <string name="wallet__send_contact_empty">Vous n\'avez pas encore de contacts.</string>
+    <string name="wallet__send_contact_title">Sélectionnez un contact</string>
     <string name="wallet__send_pending__abandon">Annuler le paiement expiré</string>
     <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à 30 secondes.</string>
     <string name="wallet__send_pending__abandon_done">Paiement annulé. Les pièces sont de retour dans votre portefeuille.</string>

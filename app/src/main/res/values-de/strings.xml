@@ -1242,6 +1242,7 @@
     <string name="wallet__send_paykit_no_route__title">Zahlung an diesen Kontakt nicht möglich</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>
     <string name="wallet__send_contact_empty">Du hast noch keine Kontakte.</string>
+    <string name="wallet__send_contact_title">Kontakt auswählen</string>
     <string name="wallet__send_pending__abandon">Abgelaufene Zahlung stornieren</string>
     <string name="wallet__send_pending__abandon_checking">Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.</string>
     <string name="wallet__send_pending__abandon_done">Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.</string>

@@ -1376,6 +1376,7 @@
     <string name="wallet__send_clipboard_empty_title">Portapapeles vacío</string>
     <string name="wallet__send_confirming_in">Confirmando en</string>
     <string name="wallet__send_contact_empty">Aún no tiene contactos.</string>
+    <string name="wallet__send_contact_title">Seleccionar contacto</string>
     <string name="wallet__send_details">Detalles</string>
     <string name="wallet__send_dialog1">Parece que está enviando más de 100 dólares. ¿Desea continuar?</string>
     <string name="wallet__send_dialog2">Parece que está enviando más del 50% de su saldo total. ¿Desea continuar?</string>

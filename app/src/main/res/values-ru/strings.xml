@@ -1389,6 +1389,7 @@
     <string name="wallet__send_clipboard_empty_title">Буфер обмена пуст</string>
     <string name="wallet__send_confirming_in">Подтверждение через</string>
     <string name="wallet__send_contact_empty">У вас пока нет контактов.</string>
+    <string name="wallet__send_contact_title">Выбрать Контакт</string>
     <string name="wallet__send_details">Подробности</string>
     <string name="wallet__send_dialog1">Похоже, вы отправляете более 100$. Вы хотите продолжать?</string>
     <string name="wallet__send_dialog2">Похоже, вы отправляете более 50% от общего баланса. Вы хотите продолжать?</string>
