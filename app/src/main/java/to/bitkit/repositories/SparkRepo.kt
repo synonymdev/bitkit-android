@@ -149,9 +149,6 @@ class SparkRepo @Inject constructor(
         /** How long a journaled withdrawal Spark doesn't list stays open before a sync closes it as never sent. */
         private val UNLISTED_WITHDRAWAL_GRACE = 10.minutes
 
-        /** How many sent contact withdrawals stay recorded for a request proof to complete from. */
-        private const val MAX_SENT_WITHDRAWALS = 20
-
         private val SETTLE_RETRY_INTERVAL = 30.seconds
 
         /** Sends again under the same key while Spark can't select the leaves, as after a payment to Spark lands. */
@@ -1515,7 +1512,7 @@ class SparkRepo @Inject constructor(
     ): SparkWithdrawalOutcome = withContext(bgDispatcher) {
         // A withdrawal recorded as sent stays sent, also once Spark's list lacks it after a restart.
         cacheStore.data.first().sentSparkWithdrawals.firstOrNull {
-            it.address == address && it.amountSats == amountSats && it.txid !in earlierTxids
+            !it.isPending && it.address == address && it.amountSats == amountSats && it.txid !in earlierTxids
         }?.let { return@withContext SparkWithdrawalOutcome.Sent(it.txid) }
         if (!_state.value.hasSynced || isWithdrawing) return@withContext SparkWithdrawalOutcome.Unknown
         val attempts = listPayments().filter { payment ->
@@ -2166,6 +2163,7 @@ class SparkRepo @Inject constructor(
         info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
         val payments = listPayments()
+        bestEffort("keep Spark's withdrawals") { keepWithdrawals(payments) }
         val claimedPayments = payments
             .filter { it.method == PaymentMethod.DEPOSIT && it.status == PaymentStatus.COMPLETED }
         val claimed = claimedPayments
@@ -2743,6 +2741,9 @@ class SparkRepo @Inject constructor(
     /** Keeps Spark's pending and paid sends once, from a list read after it synced, so a restart holds the node off. */
     private suspend fun seedSendHashes(payments: List<Payment>) {
         if (cacheStore.data.first().sparkHistoryUnseededSince == null) return
+        // First, as the seeding ends the wait for this list, and nothing else may know a withdrawal from before the
+        // restore.
+        keepWithdrawals(payments)
         val sends = payments
             .filter { it.status != PaymentStatus.FAILED && it.sendHash() != null }
             .sortedBy { it.timestamp }
@@ -2753,6 +2754,26 @@ class SparkRepo @Inject constructor(
             expiresAt?.let { requireNotNull(send.sendHash()) to it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong() }
         }.toMap()
         cacheStore.seedSparkSendHashes(sends.mapNotNull { it.sendHash() }, expiries)
+    }
+
+    /** Keeps the withdrawals Spark lists, known then without Spark too, except the failed ones, which paid nothing. */
+    private suspend fun keepWithdrawals(payments: List<Payment>) {
+        val listed = payments.mapNotNull { payment ->
+            val withdraw = payment.details as? PaymentDetails.Withdraw ?: return@mapNotNull null
+            payment.status to SentSparkWithdrawal(
+                address = withdraw.destinationAddress,
+                amountSats = payment.amount.toLong().toULong(),
+                txid = withdraw.txId,
+                isPending = payment.status == PaymentStatus.PENDING,
+            )
+        }
+        if (listed.isEmpty()) return
+        val listedTxids = listed.mapTo(mutableSetOf()) { (_, withdrawal) -> withdrawal.txid }
+        val sent = listed.filter { (status, _) -> status != PaymentStatus.FAILED }.map { (_, withdrawal) -> withdrawal }
+        cacheStore.update { cache ->
+            val unlisted = cache.sentSparkWithdrawals.filter { it.txid !in listedTxids }
+            cache.copy(sentSparkWithdrawals = unlisted + sent)
+        }
     }
 
     /**
@@ -2823,7 +2844,8 @@ class SparkRepo @Inject constructor(
             val sent = sentTxid?.let { txid -> SentSparkWithdrawal(journal.address, journal.amountSats, txid) }
             it.copy(
                 pendingSparkWithdrawal = null,
-                sentSparkWithdrawals = (it.sentSparkWithdrawals + listOfNotNull(sent)).takeLast(MAX_SENT_WITHDRAWALS),
+                sentSparkWithdrawals = it.sentSparkWithdrawals.filter { kept -> kept.txid != sentTxid } +
+                    listOfNotNull(sent),
             )
         }
         return cleared
@@ -3233,12 +3255,14 @@ data class SparkSentDeposit(
     }
 }
 
-/** A withdrawal to a Paykit contact that Spark sent as [txid]. */
+/** A withdrawal that Spark sent as [txid]. */
 @Serializable
 data class SentSparkWithdrawal(
     val address: String,
     val amountSats: ULong,
     val txid: String,
+    /** Whether Spark listed it as pending when last asked, so it can still fail. */
+    val isPending: Boolean = false,
 )
 
 /** A journaled withdrawal to [address] closed: sent as [txid], or never sent when [txid] is null. */
