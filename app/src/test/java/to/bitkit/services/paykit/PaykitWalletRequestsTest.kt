@@ -978,6 +978,7 @@ class PaykitWalletRequestsTest {
             manualOnly = false,
             divergent = false,
             receipt = null,
+            allowance = null,
         )
         whenever(wallet.requests()).thenReturn(listOf(request))
 
