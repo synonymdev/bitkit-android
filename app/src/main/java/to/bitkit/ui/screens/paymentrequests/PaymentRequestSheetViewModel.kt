@@ -37,6 +37,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -119,7 +120,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
      */
     private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
         val sats = request.payableSats ?: return
-        val fee = rails.spendingOnchainFeeSats(sats) ?: return
+        // An output as large as any payee's, whose address is known only once Paykit picks the endpoint.
+        val quote = rails.spendingOnchainQuote(PaykitSavingsFee.placeholderAddress(Env.network), sats)
+        val fee = (quote as? PaykitSpendingQuote.Fee)?.sats ?: return
         _uiState.update { if (it.request?.key == request.key) it.copy(spendingOnchainFeeSats = fee) else it }
     }
 

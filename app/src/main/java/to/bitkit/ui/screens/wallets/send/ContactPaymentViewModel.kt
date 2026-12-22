@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
+import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
@@ -39,6 +40,7 @@ import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPublicEndpoint
 import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
 import to.bitkit.ui.screens.paymentrequests.contactFor
@@ -131,7 +133,9 @@ class ContactPaymentViewModel @Inject constructor(
 
     /** What paying an on-chain endpoint from spending costs now: a Spark withdrawal, else a Pubky Swap. */
     private suspend fun loadSpendingOnchainFee(sats: ULong) {
-        val fee = rails.spendingOnchainFeeSats(sats) ?: return
+        // An output as large as any payee's, whose address is known only once Paykit picks the endpoint.
+        val quote = rails.spendingOnchainQuote(PaykitSavingsFee.placeholderAddress(Env.network), sats)
+        val fee = (quote as? PaykitSpendingQuote.Fee)?.sats ?: return
         // A public Lightning endpoint chosen meanwhile is paid from spending with no on-chain fee.
         _uiState.update {
             if (it.sats == sats && it.publicEndpoint == null) it.copy(spendingOnchainFeeSats = fee) else it

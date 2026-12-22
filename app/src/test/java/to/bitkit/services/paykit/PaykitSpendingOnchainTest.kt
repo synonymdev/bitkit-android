@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
+import com.synonym.bitkitcore.ServiceRouteLeg
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.MapSerializer
@@ -24,6 +25,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PaykitSwapHold
+import to.bitkit.ext.paykitSats
 import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkRepo
@@ -34,6 +36,7 @@ import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -42,6 +45,8 @@ class PaykitSpendingOnchainTest {
         private const val ADDRESS = "bcrt1qpayee"
         private const val SATS = 20_000uL
         private val SWAP_QUOTE_FEE = 100uL + PaykitSpendingOnchain.holdRoutingAllowanceSats(SATS + 100uL)
+        private const val PROVIDER = "provider"
+        private val SWAP_QUOTE = PaykitSpendingQuote.Fee(SWAP_QUOTE_FEE, PROVIDER)
         private const val ATTEMPT = "attempt"
         private const val SWAP_ID = "swap"
         private const val HOLD = "lnbcrt1hold"
@@ -352,9 +357,9 @@ class PaykitSpendingOnchainTest {
     @Test
     fun `spending quotes spark's withdrawal fee when spark covers the amount`() = runTest {
         sparkReady()
-        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.success(300uL))
+        stubWithdrawal(Result.success(withdrawalLeg(feeSats = 300uL)))
 
-        assertEquals(300uL, sut.quoteFee(ADDRESS, SATS))
+        assertEquals(PaykitSpendingQuote.Fee(300uL, swapProvider = null), sut.quote(ADDRESS, SATS))
 
         verify(swaps, never()).route(any(), any(), any(), any())
     }
@@ -363,12 +368,16 @@ class PaykitSpendingOnchainTest {
     fun `without spark spending quotes the swap's fee with its funding allowance and caps the hold's routing fee`() =
         runTest {
             stubSwap()
-            val fee = requireNotNull(sut.quoteFee(ADDRESS, SATS))
+            stubWithdrawal(Result.success(null))
+            val quote = assertIs<PaykitSpendingQuote.Fee>(sut.quote(ADDRESS, SATS))
+            verify(swaps, never()).commit(any())
+            val fee = quote.sats
 
             assertFailsWith<PaykitRailInDoubt> { send(maxFeeSats = fee) }
 
             // 100 sats of swap fee, and 1% of the 20,100 sats debited plus 50 for the hold's routing.
             assertEquals(351uL, fee)
+            assertEquals(PROVIDER, quote.swapProvider)
             verify(swaps).commit("quote")
             verify(holds).payHold(HOLD, 251uL)
         }
@@ -376,23 +385,67 @@ class PaykitSpendingOnchainTest {
     @Test
     fun `a spark quote that fails falls back to the swap's fee, and no route quotes nothing`() = runTest {
         sparkReady()
-        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.failure(SparkError.NotConnected()))
+        stubWithdrawal(Result.failure(SparkError.NotConnected()))
         stubSwap()
 
-        assertEquals(SWAP_QUOTE_FEE, sut.quoteFee(ADDRESS, SATS))
+        assertEquals(SWAP_QUOTE, sut.quote(ADDRESS, SATS))
 
         whenever(swaps.isEnabled).thenReturn(false)
-        assertNull(sut.quoteFee(ADDRESS, SATS))
+        assertEquals(PaykitSpendingQuote.NoRoute, sut.quote(ADDRESS, SATS))
     }
 
     @Test
     fun `a spark that covers the amount but not its withdrawal fee quotes the swap's fee`() = runTest {
         sparkReady(balanceSats = SATS + 100uL)
-        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.success(300uL))
+        stubWithdrawal(Result.failure(SparkError.WithdrawalOverBalance()))
         stubSwap()
 
-        assertEquals(SWAP_QUOTE_FEE, sut.quoteFee(ADDRESS, SATS))
+        assertEquals(SWAP_QUOTE, sut.quote(ADDRESS, SATS))
+
+        whenever(swaps.isEnabled).thenReturn(false)
+        assertEquals(PaykitSpendingQuote.BalanceShort, sut.quote(ADDRESS, SATS))
     }
+
+    @Test
+    fun `a spending balance below the amount is short`() = runTest {
+        sparkReady(balanceSats = SATS - 1uL)
+        stubWithdrawal(Result.success(null))
+        whenever(holds.lightningSpendableSats()).thenReturn(SATS - 1uL)
+
+        assertEquals(PaykitSpendingQuote.BalanceShort, sut.quote(ADDRESS, SATS))
+    }
+
+    @Test
+    fun `an earlier withdrawal still settling is why spending can't pay, and is never paid around by a swap`() =
+        runTest {
+            sparkReady()
+            stubSwap()
+
+            stubWithdrawal(Result.failure(SparkError.WithdrawalPending(address = ADDRESS)))
+            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))
+            stubWithdrawal(Result.failure(SparkError.WithdrawalPending()))
+            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))
+            verify(swaps, never()).route(any(), any(), any(), any())
+
+            // One to someone else leaves this payment to a swap.
+            stubWithdrawal(Result.failure(SparkError.WithdrawalPending(address = "bcrt1qother")))
+            assertEquals(SWAP_QUOTE, sut.quote(ADDRESS, SATS))
+            whenever(swaps.isEnabled).thenReturn(false)
+            assertEquals(PaykitSpendingQuote.WithdrawalSettling, sut.quote(ADDRESS, SATS))
+        }
+
+    private suspend fun stubWithdrawal(leg: Result<ServiceRouteLeg?>) {
+        whenever(sparkRepo.withdrawalRouteLeg(any(), eq(SATS))).thenReturn(leg)
+    }
+
+    private fun withdrawalLeg(feeSats: ULong) = ServiceRouteLeg(
+        service = "spark",
+        endpoint = PaykitEndpoint("btc-bitcoin-p2wpkh", ADDRESS),
+        delivered = paykitSats(SATS),
+        debit = paykitSats(SATS + feeSats),
+        atomicity = "",
+        validUntilUnix = 0uL,
+    )
 
     private fun sparkReady(balanceSats: ULong = SATS * 2uL) {
         sparkState.value = SparkState(isReady = true, balanceSats = balanceSats)
@@ -413,7 +466,7 @@ class PaykitSpendingOnchainTest {
 
     private fun swapRoute(deliveredSat: ULong) = PaykitRoute.Swap(
         PubkySwapRouteQuote(
-            providerPubky = "provider",
+            providerPubky = PROVIDER,
             quoteId = "quote",
             endpoint = PaykitEndpoint(requireNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)), ADDRESS),
             deliveredSat = deliveredSat,

@@ -28,6 +28,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.env.Env
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
@@ -40,6 +41,8 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtLiveRail
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitUsdtQuote
@@ -53,6 +56,11 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestSheetViewModelTest : BaseUnitTest() {
+    companion object {
+        // What the fee is quoted to, as the payee's address isn't known yet.
+        private val OUTPUT = PaykitSavingsFee.placeholderAddress(Env.network)
+    }
+
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests>()
     private val walletRepo = mock<WalletRepo> {
@@ -414,8 +422,8 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         val paid = CompletableDeferred<PaykitPayResult>()
         whenever(requests.pay(any(), any(), any())).doSuspendableAnswer { paid.await() }
         val sut = createSut()
@@ -426,7 +434,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.decline()
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
         advanceUntilIdle()
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
         sut.onAuthorized()
         advanceUntilIdle()
@@ -449,15 +457,15 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `a fee quoted for an earlier request never lands on the next one`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         val next = request.copy(id = RequestId(ByteArray(32), ByteArray(32) { 2 }), amount = Amount("btc", "0.0005"))
         val sut = createSut()
         sut.load(request)
         advanceUntilIdle()
 
         sut.load(next)
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
 
         assertEquals(next, sut.uiState.value.request)
@@ -467,7 +475,8 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `spending carries the spark withdrawal fee quoted to the wallet's own address`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL))
+            .thenReturn(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         val sut = createSut()
 
         sut.load(request)

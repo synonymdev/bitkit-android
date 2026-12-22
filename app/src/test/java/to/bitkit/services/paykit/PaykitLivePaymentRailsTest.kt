@@ -6,7 +6,6 @@ import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -31,7 +30,6 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
@@ -39,7 +37,6 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
-import to.bitkit.env.Env
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
@@ -50,7 +47,6 @@ import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
-import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
@@ -173,23 +169,6 @@ class PaykitLivePaymentRailsTest {
         assertFalse(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = false))
         assertTrue(PaykitLivePaymentRails.isUnsent(failed, isFreshInvoice = true))
         assertFalse(PaykitLivePaymentRails.isUnsent(pending, isFreshInvoice = true))
-    }
-
-    @Test
-    fun `a spending fee quote sizes the payee's output as the largest kind, without taking an address`() = runTest {
-        val wallet = mock<WalletRepo>()
-        val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 50_000uL))
-        val spark = mock<SparkRepo> { on { state } doReturn sparkState }
-        whenever(spark.canWithdraw(any())).thenReturn(true)
-        whenever(spark.withdrawalFeeSats(any(), any())).thenReturn(Result.success(300uL))
-
-        val sut = rails(mock(), spark = spark, store = sendsStore(), wallet = wallet)
-
-        assertEquals(300uL, sut.spendingOnchainFeeSats(25_000uL))
-
-        verify(spark).withdrawalFeeSats(PaykitSavingsFee.placeholderAddress(Env.network), 25_000uL)
-        verify(wallet, never()).getOnchainAddress()
-        verifyBlocking(wallet, never()) { newAddress() }
     }
 
     @Test

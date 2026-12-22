@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import kotlinx.serialization.Serializable
 import to.bitkit.data.PaykitSwapHold
+import to.bitkit.ext.debitSat
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
 import to.bitkit.repositories.PaymentAbortedBeforeSend
@@ -17,6 +18,21 @@ import to.bitkit.services.SparkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import kotlin.time.Clock
+
+/** What paying an address from spending costs, or why spending can't pay it. */
+sealed interface PaykitSpendingQuote {
+    /** The most it costs, and the public key of the provider when a Pubky Swap carries it. */
+    data class Fee(val sats: ULong, val swapProvider: String?) : PaykitSpendingQuote
+
+    /** Spending doesn't hold the amount and its fee. */
+    data object BalanceShort : PaykitSpendingQuote
+
+    /** Spark takes one withdrawal to a contact at a time, and an earlier one is still settling. */
+    data object WithdrawalSettling : PaykitSpendingQuote
+
+    /** Nothing carries the payment from spending to the address now. */
+    data object NoRoute : PaykitSpendingQuote
+}
 
 /** The Lightning side a swap route needs: the spending balance, and its hold invoice paid. */
 interface PaykitHoldPayer {
@@ -75,22 +91,35 @@ class PaykitSpendingOnchain(
     }
 
     /**
-     * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (an output as large as any
-     * payee's, since the payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark
-     * covers the amount and that fee, else the Pubky Swap's own fee plus the most its Lightning funding may pay in
-     * routing fees; null when neither quotes it.
+     * What an on-chain payment of [sats] to [address] from spending costs now, or why spending can't pay it: Spark's
+     * withdrawal fee when Spark covers the amount and that fee, else the Pubky Swap's own fee plus the most its
+     * Lightning funding may pay in routing fees. Only asks for quotes: it reserves and commits nothing.
      */
-    suspend fun quoteFee(address: String, sats: ULong): ULong? {
-        if (sparkRepo.state.value.canSend(sats)) {
-            sparkRepo.withdrawalFeeSats(address, sats)
-                .onSuccess { fee -> if (sparkRepo.canWithdraw(sats.safe() + fee.safe())) return fee }
-                .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
+    suspend fun quote(address: String, sats: ULong): PaykitSpendingQuote {
+        val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return PaykitSpendingQuote.NoRoute
+        val endpoint = PaykitEndpoint(identifier, address)
+        val withdrawal = sparkRepo.withdrawalRouteLeg(endpoint, sats)
+            .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
+        withdrawal.getOrNull()?.let {
+            return PaykitSpendingQuote.Fee(it.debitSat.safe() - sats.safe(), swapProvider = null)
         }
-        val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return null
-        if (!swaps.isEnabled) return null
-        val quote = swapQuote(PaykitEndpoint(identifier, address), sats) ?: return null
-        return (quote.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(quote.debitSat).safe()
+        val error = withdrawal.exceptionOrNull()
+        // While a withdrawal to this address may still settle, a swap could pay it a second time.
+        val isSettlingHere = error is SparkError.WithdrawalPending && error.address.let { it == null || it == address }
+        val swap = if (isSettlingHere || !swaps.isEnabled) null else swapQuote(endpoint, sats)
+        swap?.let { return PaykitSpendingQuote.Fee(reviewedFeeSats(it, sats), it.providerPubky) }
+        val isShort = error is SparkError.WithdrawalOverBalance ||
+            sats > holds.lightningSpendableSats() && !sparkRepo.canWithdraw(sats)
+        return when {
+            isShort -> PaykitSpendingQuote.BalanceShort
+            error is SparkError.WithdrawalPending -> PaykitSpendingQuote.WithdrawalSettling
+            else -> PaykitSpendingQuote.NoRoute
+        }
     }
+
+    // The swap's own fee plus the most its hold payment may pay in routing fees.
+    private fun reviewedFeeSats(quote: PubkySwapRouteQuote, sats: ULong): ULong =
+        (quote.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(quote.debitSat).safe()
 
     /**
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
@@ -226,11 +255,7 @@ class PaykitSpendingOnchain(
     ): Pair<PubkySwapRoutePayment, ULong> {
         // A swap whose fee and funding allowance would cost more than the fee the user reviewed is refused.
         val quote = swapQuote(endpoint, sats)
-            ?.takeIf {
-                val swapFee = it.debitSat.safe() - sats.safe()
-                val reviewedFee = swapFee.safe() + holdRoutingAllowanceSats(it.debitSat).safe()
-                maxFeeSats == null || reviewedFee <= maxFeeSats
-            }
+            ?.takeIf { maxFeeSats == null || reviewedFeeSats(it, sats) <= maxFeeSats }
             ?: throw PaykitRailNotSent("no swap route")
         val payment = swaps.commit(quote.quoteId).getOrElse {
             Logger.warn("Failed to commit Pubky Swaps route for a Paykit payment", it, context = TAG)

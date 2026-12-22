@@ -1383,14 +1383,6 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    /** The fee [withdraw] pays now for [amountSats] to [address] at medium speed, broadcast fee included. */
-    suspend fun withdrawalFeeSats(address: String, amountSats: ULong): Result<ULong> = withContext(bgDispatcher) {
-        runSuspendCatching {
-            val speed = sparkService.prepareSend(address, amountSats).withdrawalQuote().speedMedium
-            speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()
-        }
-    }
-
     private suspend fun prepareWithdrawAll(address: String): PreparedWithdrawal {
         // A held quote is reused, as asking for a second one took minutes on regtest.
         val balanceSats = sparkService.getInfo().balanceSats

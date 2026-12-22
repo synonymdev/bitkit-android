@@ -22,6 +22,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.env.Env
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
@@ -32,6 +33,8 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPublicEndpoint
+import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
@@ -52,6 +55,9 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             "bcrt1q",
         )
         private val USDT = PaykitPublicEndpoint(ByteArray(4) { 1 }, "usdt-arbitrum-address", "0xabc")
+
+        // What the fee is quoted to, as the payee's address isn't known yet.
+        private val OUTPUT = PaykitSavingsFee.placeholderAddress(Env.network)
     }
 
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
@@ -138,8 +144,8 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     fun `a fee quote or balance tap while the PIN is open pays the reviewed plan and Back stays on review`() = test {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         whenever(requests.payContact(any(), any(), anyOrNull(), any()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
         val sut = reviewing()
@@ -149,7 +155,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         assertTrue(sut.back())
         sut.selectOption(PaymentRequestPayOption.SAVINGS)
         advanceUntilIdle()
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
         sut.onAuthorized()
         advanceUntilIdle()
@@ -167,13 +173,13 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a public Lightning endpoint shows no on-chain fee, even from a quote that lands after it`() = test {
-        val fee = CompletableDeferred<ULong?>()
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val fee = CompletableDeferred<PaykitSpendingQuote>()
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL)).doSuspendableAnswer { fee.await() }
         val sut = reviewing()
         advanceUntilIdle()
 
         sut.selectPublicEndpoint(LIGHTNING)
-        fee.complete(300uL)
+        fee.complete(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         advanceUntilIdle()
 
         assertEquals(PaymentRequestPayOption.SPENDING, sut.uiState.value.option)
@@ -182,7 +188,8 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `spending carries the quoted withdrawal fee so an on-chain endpoint is paid within it`() = test {
-        whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
+        whenever(rails.spendingOnchainQuote(OUTPUT, 25_000uL))
+            .thenReturn(PaykitSpendingQuote.Fee(300uL, swapProvider = null))
         val sut = reviewing()
         advanceUntilIdle()
 

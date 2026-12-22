@@ -142,13 +142,11 @@ class PaykitLivePaymentRails @Inject constructor(
     /** The Lightning payment hash a swap-routed on-chain attempt shows as in the activity, null for others. */
     fun swapHoldHash(attemptId: String): String? = spending.holdHash(attemptId)
 
-    /** The fee paying [sats] on-chain from spending costs now, shown for review and then the payment's cap. */
-    suspend fun spendingOnchainFeeSats(sats: ULong): ULong? {
-        if (sats == 0uL) return null
-        // The payee's address is known only once Paykit picks the endpoint, so the fee is quoted to an output as large
-        // as any payee's.
-        return spending.quoteFee(PaykitSavingsFee.placeholderAddress(Env.network), sats)
-    }
+    /**
+     * What paying [sats] to [address] from spending costs now, shown for review and then the payment's cap, or why
+     * spending can't pay it. Reserves and commits nothing.
+     */
+    suspend fun spendingOnchainQuote(address: String, sats: ULong): PaykitSpendingQuote = spending.quote(address, sats)
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         PaykitSpendable(lightning = it.maxSendLightningSats, onchain = it.maxSendOnchainSats)
