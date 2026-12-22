@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -42,6 +43,7 @@ class RingSignInRepoTest : BaseUnitTest() {
 
     private val adopted = PubkySignIn("pubky$PUBKY", generation = 1)
     private val identityExists = MutableStateFlow<Boolean?>(false)
+    private val ringReturns = MutableSharedFlow<Unit>()
     private val approval = CompletableDeferred<PaykitRingSignInResult>()
     private var ending: PaykitRingSignInResult? = null
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
@@ -55,6 +57,7 @@ class RingSignInRepoTest : BaseUnitTest() {
     @Before
     fun setUp() = test {
         whenever(pubkyRepo.identityExists).thenReturn(identityExists)
+        whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.success(true))
         whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(Unit))
@@ -200,6 +203,28 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
         verify(paykitWalletService).launchStart()
         verify(sharedPubkyClient, never()).openRing(any())
+    }
+
+    @Test
+    fun `a sign-in the user left goes on when ring returns, and one still waiting goes on once`() = test {
+        whenever(paykitWalletService.start()).thenReturn(true)
+        sut.resume()
+        val left = async { sut.signIn(PUBKY) }
+        runCurrent()
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        ringReturns.emit(Unit)
+        runCurrent()
+        verify(ringSignIn, times(1)).await()
+
+        left.cancelAndJoin()
+        ringReturns.emit(Unit)
+        runCurrent()
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
+        verify(paykitWalletService).launchStart()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
     }
 
     @Test

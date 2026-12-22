@@ -27,9 +27,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -391,6 +394,11 @@ class PubkyRepo @Inject constructor(
 
     private val _adoptedSourceLost = MutableStateFlow(false)
     val adoptedSourceLost: StateFlow<Boolean> = _adoptedSourceLost.asStateFlow()
+
+    private val _ringReturns = MutableSharedFlow<Unit>()
+
+    /** Emits each time Pubky Ring returned, once its sign-in took the link. */
+    val ringReturns: SharedFlow<Unit> = _ringReturns.asSharedFlow()
 
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
@@ -980,6 +988,7 @@ class PubkyRepo @Inject constructor(
         withContext(ioDispatcher) {
             runSuspendCatching { paykitWalletService.ringSignIn.onReturn(link) }
                 .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
+            _ringReturns.emit(Unit)
         }
     }
 
