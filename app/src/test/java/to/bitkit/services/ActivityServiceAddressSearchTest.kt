@@ -54,7 +54,7 @@ class ActivityServiceAddressSearchTest : BaseUnitTest() {
     private val coreService = mock<CoreService>()
     private val sut by lazy {
         val recovery = connectionRecoveryFixture(settingsStore)
-        ActivityService(coreService, cacheStore, lightningService, settingsStore) { recovery }
+        ActivityService(coreService, cacheStore, lightningService, settingsStore, { recovery }, { mock() })
     }
     private var rows = listOf<Activity>()
     private var details: TransactionDetails? = null
