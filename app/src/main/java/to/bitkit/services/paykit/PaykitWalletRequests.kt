@@ -69,6 +69,7 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** The user's choice for the next payment, shared by the request flows and the payment method's rails. */
@@ -111,6 +112,10 @@ class PaykitWalletRequests internal constructor(
 
         /** How long the payer's proof may take once the money is here, before the request is closed without it. */
         private val PROOF_WAIT = 1.hours
+
+        // Paykit names a receipt only while this wallet confirms its payment: a restored one does once it has synced,
+        // or never, so it isn't asked at each pass for good.
+        private val RECEIPT_WAIT = 10.minutes
 
         /** Tells the payer's app, in the same words from every Bitkit, why a request that was paid is closed. */
         private const val PAID_OUTSIDE_REASON = "Paid outside Paykit"
@@ -231,6 +236,9 @@ class PaykitWalletRequests internal constructor(
 
     /** What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept. */
     private val verifiedPayments = ConcurrentHashMap<String, List<String>>()
+
+    // When each receipt was first asked for again, by the record it is in.
+    private val receiptsAskedAtMs = ConcurrentHashMap<String, Long>()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
     private val _changes = MutableSharedFlow<Unit>(
@@ -1130,7 +1138,12 @@ class PaykitWalletRequests internal constructor(
         val missing = synchronized(ordersLock) { orders.load() }
             .filter { it.receiptMsgId == null }
             .mapNotNullTo(mutableSetOf()) { it.requestHash }
+        val nowMs = clock.nowMs()
         records.filter { it.status == PayeeStatus.RECEIPTED && !it.recurring && it.requestHash?.toHex() in missing }
+            .filter {
+                val askedAtMs = receiptsAskedAtMs.getOrPut(it.record.toHex()) { nowMs }
+                nowMs - askedAtMs < RECEIPT_WAIT.inWholeMilliseconds
+            }
             .forEach { record ->
                 runSuspendCatching {
                     PaykitRecordReadOwed.retrying(receive = { readFeed(wallet, followsOrders = false) }) {
