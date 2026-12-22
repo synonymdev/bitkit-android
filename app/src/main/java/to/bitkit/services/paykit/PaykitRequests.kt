@@ -1,12 +1,15 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -185,6 +188,34 @@ object PaykitStopReason {
         text ?: return null
         val end = text.offsetByCodePoints(0, minOf(text.codePointCount(0, text.length), MAX_LENGTH))
         return text.take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
+    }
+}
+
+/** Where one read of the feed ended. */
+enum class PaykitFeedReadEnd {
+    /** At the end of the feed, with every record listed and everything this wallet kept sent. */
+    COMPLETE,
+
+    /** The next read goes on. */
+    MORE,
+
+    /** Something still waits, so what the wallet's records lack may yet come. */
+    INCOMPLETE,
+    ;
+
+    companion object {
+        fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
+            val keepsBatches = report.events.any {
+                (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.KeptBatchesWaiting
+            }
+            return when {
+                // Entries a refused certificate holds back aren't in the records either.
+                report.stopped || report.certificateRefused != null -> INCOMPLETE
+                report.more -> MORE
+                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                else -> COMPLETE
+            }
+        }
     }
 }
 

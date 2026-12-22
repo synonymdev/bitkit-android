@@ -578,7 +578,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a feed read marks the request lists synced after it handled what the read brought`() = test {
+    fun `a feed read counts from when it returned and marks the lists synced after it was handled`() = test {
         val wallet = mock<NativeWallet>()
         val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
         whenever(wallet.receive()).thenReturn(report)
@@ -589,6 +589,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.readFeedOnce(wallet)
 
         val order = inOrder(requests)
+        order.verify(requests).onRead(wallet, report)
         order.verify(requests).afterReceive(wallet, hasEvents = false)
         order.verify(requests).onSynced()
     }

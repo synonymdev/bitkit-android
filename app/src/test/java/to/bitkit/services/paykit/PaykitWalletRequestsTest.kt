@@ -60,11 +60,13 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.check
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.mockingDetails
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
@@ -129,8 +131,18 @@ class PaykitWalletRequestsTest {
 
     private fun bitcoin(sats: ULong) = PaykitRequestPrice(PaykitAmount(PaykitAsset.BTC, sats))
 
-    private fun receiveReport(vararg events: WalletEvent) = mock<WalletReceiveReport> {
+    private fun receiveReport(
+        vararg events: WalletEvent,
+        stopped: Boolean = false,
+        more: Boolean = false,
+        certificateRefused: PaymentRefusal? = null,
+        recordsUnlisted: String? = null,
+    ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.toList()
+        on { this.stopped } doReturn stopped
+        on { this.more } doReturn more
+        on { this.certificateRefused } doReturn certificateRefused
+        on { this.recordsUnlisted } doReturn recordsUnlisted
     }
 
     private fun TestScope.changesSeen(): List<Unit> {
@@ -266,7 +278,50 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the invoice of an lnurl is asked for before Paykit pays`() = runTest {
+    fun `the feed is read before a payment, unless it was just read to its end`() = runTest {
+        val id = RequestId(PAYER_BYTES, HASH)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val clock = mock<Clock>()
+        fun at(ms: Long) = whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(ms))
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val sut = createSut(clock = clock)
+        suspend fun reads(): Int {
+            clearInvocations(wallet)
+            assertFailsWith<WalletException.NotSent> { sut.pay(id, plan) }
+            val calls = mockingDetails(wallet).invocations.map { it.method.name }
+            return calls.take(calls.indexOf("payRequest")).count { it == "receive" }
+        }
+
+        at(1_000L)
+        assertEquals(PaykitFeedReadEnd.COMPLETE, sut.onRead(wallet, receiveReport()))
+        at(5_999L)
+        assertEquals(0, reads())
+        at(6_000L)
+        assertEquals(1, reads())
+        assertEquals(0, reads(), "the payment's own read counts too")
+
+        at(20_000L)
+        sut.onRead(wallet, receiveReport(more = true))
+        sut.onRead(mock(), receiveReport())
+        assertEquals(1, reads(), "a read that stopped early, or of another wallet, says nothing")
+    }
+
+    @Test
+    fun `a feed that can't be read doesn't stop a payment`() = runTest {
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        whenever(wallet.payRequest(any(), any()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("timeout")) }
+
+        val result = sut.pay(
+            RequestId(PAYER_BYTES, HASH),
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL),
+        )
+
+        assertEquals(PaykitPayResult.Pending, result)
+    }
+
+    @Test
+    fun `the invoice of an lnurl is asked for before the feed is read and Paykit pays`() = runTest {
         val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL, comment = "Thanks")
         val id = RequestId(PAYER_BYTES, HASH)
@@ -285,6 +340,7 @@ class PaykitWalletRequestsTest {
         sut.pay(id, plan, lnurl) { true }
         inOrder(rails, wallet) {
             verify(rails).invoice(any(), any(), any())
+            verify(wallet).receive()
             verify(wallet).payRequest(any(), any())
         }
         sut.payContact(PAYER, plan, lnurl) { true }
@@ -697,7 +753,9 @@ class PaykitWalletRequestsTest {
         val blocked = request(9, OneTimeRequestStatus.BLOCKED)
         val outcome = PaymentOutcome.Paid("attempt", "message")
         val refusal = WalletException.Permanent(failure("counterparty_blocked"))
-        whenever { wallet.receive() }.doSuspendableAnswer { awaitCancellation() }
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever { wallet.feedWait(any()) }.doSuspendableAnswer { awaitCancellation() }
         whenever(wallet.allowList()).thenAnswer { AllowList(peers, emptyList(), emptyList(), emptyList()) }
         whenever(wallet.removeKeptPeer(PAYER_BYTES)).thenAnswer { peers = emptyList() }
         // As Paykit does: a blocked payee's requests read blocked, and paying one is refused.

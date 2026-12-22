@@ -773,6 +773,7 @@ class PaykitWalletService @Inject constructor(
 
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
+        requests.get().onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.

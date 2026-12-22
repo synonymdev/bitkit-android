@@ -21,6 +21,7 @@ import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ShownDestination
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
@@ -63,6 +64,7 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /** The user's choice for the next payment, shared by the request flows and the payment method's rails. */
 @Singleton
@@ -102,6 +104,9 @@ class PaykitWalletRequests internal constructor(
 
         /** Tells the payer's app, in the same words from every Bitkit, why a request that was paid is closed. */
         private const val PAID_OUTSIDE_REASON = "Paid outside Paykit"
+
+        /** How long after the feed was read to its end a payment needs no read of its own. */
+        private val FRESH_READ = 5.seconds
 
         private val ENDED = setOf(
             OneTimeRequestStatus.CANCELLED,
@@ -192,6 +197,9 @@ class PaykitWalletRequests internal constructor(
     private val sentExpiry = ExpiryReload()
     private val ordersLock = Any()
 
+    @Volatile
+    private var lastRead: FeedRead? = null
+
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
@@ -258,6 +266,8 @@ class PaykitWalletRequests internal constructor(
             request.copy(paidWith = endpoints[request.key]?.let { PaykitWalletPaymentMethod.rail(it) })
         }
     }
+
+    private class FeedRead(val wallet: NativeWallet, val atMs: Long)
 
     // Nothing arrives when a request expires, so the lists that show it are told at that moment.
     private inner class ExpiryReload {
@@ -379,6 +389,7 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = paying(id, plan) { wallet ->
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
         val invoiced = invoiced(plan, destination)
+        readFeedUnlessFresh(wallet)
         payReviewed(invoiced.copy(request = reviewed(id, wallet), payee = payee), wallet, isShown) {
             wallet.payRequest(id, destination.paymentOptions)
         }
@@ -394,6 +405,15 @@ class PaykitWalletRequests internal constructor(
             throw it as? PaykitRailNotSent ?: PaykitRailNotSent("invoice unavailable", PaykitPaymentFailure.of(it))
         }
         return plan.copy(lnurlInvoice = invoice)
+    }
+
+    // A request its payee cancelled meanwhile is then not paid. A read that fails doesn't stop the payment.
+    private suspend fun readFeedUnlessFresh(wallet: NativeWallet) {
+        val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
+        if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) return
+        runSuspendCatching { readFeed(wallet, followsOrders = false) }.onFailure {
+            Logger.warn("Failed to read Paykit before a payment: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
     }
 
     private suspend fun paying(
@@ -537,7 +557,7 @@ class PaykitWalletRequests internal constructor(
         // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
         val key = PaykitIncomingRequest.key(id)
         closeRequests { it == key }
-        PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
+        PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { wallet.cancelRequest(id, null) }
         notifyChanged()
     }
 
@@ -615,7 +635,7 @@ class PaykitWalletRequests internal constructor(
             inviteCode = null,
         )
         val sent = runSuspendCatching {
-            PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.sendRequest(peer, draft) }
+            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { wallet.sendRequest(peer, draft) }
         }.getOrElse { error ->
             // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
             // the order to its record.
@@ -686,11 +706,25 @@ class PaykitWalletRequests internal constructor(
         if (hasEvents) notifyChanged()
     }
 
-    // A retry's receive reads the feed as the service's does, so what it brings is handled and reaches the lists. While
-    // following orders, it leaves them to the pass under way.
-    private suspend fun receiveForRetry(wallet: NativeWallet, followsOrders: Boolean = true) {
-        val hasEvents = wallet.receive().events.isNotEmpty()
-        if (followsOrders) return afterReceive(wallet, hasEvents)
+    /**
+     * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
+     * right after it a read of its own.
+     */
+    fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
+        PaykitFeedReadEnd.of(report).also {
+            if (it == PaykitFeedReadEnd.COMPLETE) lastRead = FeedRead(wallet, clock.nowMs())
+        }
+
+    // A read made here goes through the feed as the service's does, so what it brings is handled and reaches the lists.
+    // One that a payment, a send or the pass over the orders waits for leaves the orders to the next pass.
+    private suspend fun readFeed(wallet: NativeWallet, followsOrders: Boolean = true): PaykitFeedReadEnd {
+        val report = wallet.receive()
+        val end = onRead(wallet, report)
+        val hasEvents = report.events.isNotEmpty()
+        if (followsOrders) {
+            afterReceive(wallet, hasEvents)
+            return end
+        }
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
@@ -698,6 +732,7 @@ class PaykitWalletRequests internal constructor(
             )
         }
         if (hasEvents) notifyChanged()
+        return end
     }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
@@ -748,7 +783,7 @@ class PaykitWalletRequests internal constructor(
                 runSuspendCatching {
                     val receive: suspend () -> Unit = {
                         isStale = true
-                        receiveForRetry(wallet, followsOrders = false)
+                        readFeed(wallet, followsOrders = false)
                     }
                     PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record.record, null) }
                 }.onSuccess {
@@ -853,7 +888,7 @@ class PaykitWalletRequests internal constructor(
             .filter { it.record.toHex() in paid }
             .forEach { record ->
                 runSuspendCatching {
-                    PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet, followsOrders = false) }) {
+                    PaykitRecordReadOwed.retrying(receive = { readFeed(wallet, followsOrders = false) }) {
                         wallet.cancelSentRequest(record.record, PAID_OUTSIDE_REASON)
                     }
                 }.onFailure {
@@ -968,6 +1003,7 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
+        lastRead = null
         incomingExpiry.schedule(emptyList(), nowMs = 0)
         sentExpiry.schedule(emptyList(), nowMs = 0)
         synchronized(ordersLock) { receivedContacts = null }
