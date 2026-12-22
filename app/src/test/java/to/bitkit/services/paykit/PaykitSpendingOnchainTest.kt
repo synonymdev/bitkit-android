@@ -15,10 +15,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -38,6 +40,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PaykitSpendingOnchainTest {
@@ -54,6 +57,9 @@ class PaykitSpendingOnchainTest {
         private const val NOTE = "Swap"
         private val TXID = "cc".repeat(32)
         private val CLAIM_TXID = "dd".repeat(32)
+
+        /** The position of `beforeSubmit` among `PaykitHoldPayer.payHold`'s arguments. */
+        private const val BEFORE_SUBMIT = 2
     }
 
     @get:Rule
@@ -62,7 +68,9 @@ class PaykitSpendingOnchainTest {
     private val sparkState = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo> { on { state } doReturn sparkState }
     private val swaps = mock<PubkySwapsRouteRepo>()
-    private val holds = mock<PaykitHoldPayer>()
+    private val holds = mock<PaykitHoldPayer> {
+        onBlocking { payHold(any(), anyOrNull(), any()) } doAnswer { it.getArgument<() -> Unit>(BEFORE_SUBMIT)() }
+    }
     private val onTxid = mutableListOf<String>()
     private lateinit var file: File
     private lateinit var sut: PaykitSpendingOnchain
@@ -163,7 +171,7 @@ class PaykitSpendingOnchainTest {
         // Labelled before the hold goes out, so its row shows the payment and its note.
         inOrder(holds) {
             verify(holds).labelHold(HOLD_HASH, PaykitSwapHold(deliveredSats = SATS, note = NOTE))
-            verify(holds).payHold(HOLD, null)
+            verify(holds).payHold(eq(HOLD), isNull(), any())
         }
         verify(swaps).watchHold(SWAP_ID, HOLD_HASH)
         assertEquals(PaykitRailOnchainSend.Route.SWAP, sends().send(ATTEMPT)?.route)
@@ -226,14 +234,48 @@ class PaykitSpendingOnchainTest {
         assertFailsWith<PaykitRailNotSent> { send() }
 
         verify(swaps, times(2)).dropFailedSwap(SWAP_ID)
-        verify(holds, never()).payHold(any(), anyOrNull())
-        assertNull(sends().send(ATTEMPT))
+        verify(holds, never()).payHold(any(), anyOrNull(), any())
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a swap stopped before its hold invoice is paid sent nothing, also once it was committed`() = runTest {
+        stubSwap()
+        val stop = IllegalStateException("app killed")
+        var afterCommit: PaykitRailOnchainStatus? = null
+        whenever(swaps.watchHold(any(), any())).doSuspendableAnswer {
+            afterCommit = spending().status(ATTEMPT)
+            throw stop
+        }
+
+        assertSame(stop, assertFailsWith<IllegalStateException> { send() })
+
+        verify(swaps).commit("quote")
+        verify(holds, never()).payHold(any(), anyOrNull(), any())
+        assertEquals(PaykitRailOnchainStatus.NeverSent, afterCommit)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a swap is on record before its hold payment leaves, and stays pending from then on`() = runTest {
+        stubSwap()
+        var whileLeaving: PaykitRailOnchainStatus? = null
+        whenever(holds.payHold(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<() -> Unit>(BEFORE_SUBMIT)()
+            whileLeaving = spending().status(ATTEMPT)
+        }
+        whenever(swaps.claimTxid(SWAP_ID)).thenReturn(Result.success(null))
+
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        assertEquals(PaykitRailOnchainStatus.Pending, whileLeaving)
+        assertEquals(HOLD_HASH, spending().holdHash(ATTEMPT))
     }
 
     @Test
     fun `a refused hold invoice drops the swap and marks its send never sent`() = runTest {
         stubSwap()
-        whenever(holds.payHold(HOLD, null)).thenAnswer { throw PaykitRailNotSent("refused") }
+        whenever(holds.payHold(eq(HOLD), isNull(), any())).thenAnswer { throw PaykitRailNotSent("refused") }
 
         assertFailsWith<PaykitRailNotSent> { send() }
 
@@ -244,7 +286,10 @@ class PaykitSpendingOnchainTest {
     @Test
     fun `a hold payment left pending keeps the swap claiming`() = runTest {
         stubSwap()
-        whenever(holds.payHold(HOLD, null)).thenAnswer { throw IllegalStateException("payment pending") }
+        whenever(holds.payHold(eq(HOLD), isNull(), any())).thenAnswer {
+            it.getArgument<() -> Unit>(BEFORE_SUBMIT)()
+            throw IllegalStateException("payment pending")
+        }
 
         assertFailsWith<PaykitRailInDoubt> { send() }
 
@@ -379,7 +424,7 @@ class PaykitSpendingOnchainTest {
             assertEquals(351uL, fee)
             assertEquals(PROVIDER, quote.swapProvider)
             verify(swaps).commit("quote")
-            verify(holds).payHold(HOLD, 251uL)
+            verify(holds).payHold(eq(HOLD), eq(251uL), any())
         }
 
     @Test

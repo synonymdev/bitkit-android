@@ -418,26 +418,34 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a savings send with no txid noted stays pending without reading the wallet`() = runTest {
+    fun `a savings send stopped before a transaction was signed sent nothing`() = runTest {
         val repo = mock<LightningRepo>()
         val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
 
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+        whenever(repo.currentOnchainSendAttempt())
+            .thenReturn(attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT)).copy(address = "bcrt1qother"))
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+
+        // Unless the wallet's own guard can't tell, or holds a send to the same address.
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(attempt(txid = null, candidates = emptyList()))
         assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
-        verifyBlocking(repo, never()) { currentOnchainSendAttempt() }
+        whenever(repo.currentOnchainSendAttempt()).thenAnswer { throw IllegalStateException("unreadable") }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
     }
 
     @Test
-    fun `a savings send stopped after its record was saved stays pending with or without a txid`() = runTest {
+    fun `a hardware payment stopped before its transaction was handed over sent nothing`() = runTest {
+        val send = SAVINGS_SEND.copy(route = PaykitRailOnchainSend.Route.SIGNED)
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, rails(mock(), store = sendsStore(send)).onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send whose transaction was signed stays pending until the wallet knows how it ended`() = runTest {
         val repo = mock<LightningRepo>()
         whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
-        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
-        val dispatched = rails(repo, store = sendsStore(SAVINGS_SEND))
-
-        // Dispatched, then the process died before the wallet noted any txid, and another send took its slot.
-        assertEquals(PaykitRailOnchainStatus.Pending, dispatched.onchainSend(ATTEMPT))
-        whenever(repo.currentOnchainSendAttempt())
-            .thenReturn(attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT)).copy(address = "bcrt1qother"))
-        assertEquals(PaykitRailOnchainStatus.Pending, dispatched.onchainSend(ATTEMPT))
 
         // Broadcast with its txid noted, and still unconfirmed.
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))

@@ -232,13 +232,14 @@ class PaykitLivePaymentRails @Inject constructor(
     override suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold) =
         cacheStore.addPaykitSwapHold(paymentHash, hold)
 
-    override suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?) = submit(
+    override suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?, beforeSubmit: () -> Unit) = submit(
         paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice"),
         bolt11 = bolt11,
         sats = null,
         reason = "swap hold invoice refused",
         isFreshInvoice = true,
         maxRoutingFeeMsat = maxRoutingFeeSats?.let { it.safe() * MSATS_PER_SAT.safe() },
+        beforeSubmit = beforeSubmit,
     )
 
     @VisibleForTesting
@@ -366,7 +367,7 @@ class PaykitLivePaymentRails @Inject constructor(
         ).getOrElse {
             // The send may have been dispatched: its candidate is kept, so a later look-up tells whether it paid.
             if (it is OnchainSendPendingError && broadcast == null) {
-                spending.saveSavingsInDoubt(attemptId, address, sats, it.txid)
+                it.txid?.let { txid -> spending.saveSavingsInDoubt(attemptId, address, sats, txid) }
                 throw PaykitRailInDoubt()
             }
             if (it is OnchainSendBlockedError || broadcast == null) {
@@ -440,15 +441,24 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus =
         spending.status(attemptId) { send ->
-            // A send with no txid noted stays pending: the txid is saved before the transaction goes out, so only a
-            // send stopped before that is without one, and only its refusal mark says it never went out.
-            val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
+            val candidate = send.candidateTxid ?: return@status unpreparedStatus(send)
             if (send.route == PaykitRailOnchainSend.Route.SIGNED) return@status signedStatus(send.address, candidate)
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
             savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
+
+    // The txid is saved before the transaction goes out, so a send without one stopped before that and sent nothing.
+    // The wallet's own guard must agree: while it holds a send to the address, or can't be read, the send stays open.
+    private suspend fun unpreparedStatus(send: PaykitRailOnchainSend): PaykitRailOnchainStatus {
+        if (send.route == PaykitRailOnchainSend.Route.SIGNED) return PaykitRailOnchainStatus.NeverSent
+        val held = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
+            return PaykitRailOnchainStatus.Pending
+        }
+        val mayBeThisOne = held?.blocksNextSend == true && held.address.equals(send.address, ignoreCase = true)
+        return if (mayBeThisOne) PaykitRailOnchainStatus.Pending else PaykitRailOnchainStatus.NeverSent
+    }
 
     override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
         val payments = lightningRepo.get().listPaymentsOrNull()

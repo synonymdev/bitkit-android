@@ -47,10 +47,11 @@ interface PaykitHoldPayer {
     suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold)
 
     /**
-     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null. Throws
-     * [PaykitRailNotSent] only when nothing went out.
+     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null.
+     * [beforeSubmit] runs right before the payment leaves; when it throws, nothing is sent and this throws the same.
+     * Throws [PaykitRailNotSent] only when nothing went out.
      */
-    suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?)
+    suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?, beforeSubmit: () -> Unit)
 }
 
 /**
@@ -190,19 +191,21 @@ class PaykitSpendingOnchain(
     ): String {
         val identifier = PaykitBitcoin.onchainIdentifier(address)
         if (!swaps.isEnabled || identifier == null) throw PaykitRailNotSent("no spending route")
-        val (payment, swapFeeSats) = commitSwap(PaykitEndpoint(identifier, address), sats, maxFeeSats)
+        // Saved before a provider is asked, and given its swap right before the hold invoice is paid. Only that payment
+        // makes the provider fund the swap, so a send stopped before it, also after the commit, sent nothing.
+        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now())
+        persist(attemptId, record)
+        val (payment, swapFeeSats) = runSuspendCatching {
+            commitSwap(PaykitEndpoint(identifier, address), sats, maxFeeSats)
+        }.getOrElse {
+            noteNotSent(attemptId)
+            throw it
+        }
         val holdHash = holds.paymentHash(payment.invoice)
         val matches = payment.deliveredSat == sats && payment.destinationAddress == address && holdHash != null
-        val record = PaykitRailOnchainSend(
-            route = PaykitRailOnchainSend.Route.SWAP,
-            address = address,
-            sats = sats,
-            startedAtMs = now(),
-            swapId = payment.swapId,
-            holdHash = holdHash,
-        )
-        if (!matches || runCatching { sends.save(attemptId, record) }.isFailure) {
+        if (!matches) {
             swaps.dropFailedSwap(payment.swapId)
+            noteNotSent(attemptId)
             throw PaykitRailNotSent("swap pays another amount or address")
         }
         swaps.watchHold(payment.swapId, requireNotNull(holdHash))
@@ -214,7 +217,11 @@ class PaykitSpendingOnchain(
         // ends the swap.
         // The hold's routing fee gets what the reviewed fee leaves after the swap's own.
         val maxRoutingFeeSats = maxFeeSats?.let { it.safe() - swapFeeSats.safe() }
-        runSuspendCatching { holds.payHold(payment.invoice, maxRoutingFeeSats) }.onFailure {
+        runSuspendCatching {
+            holds.payHold(payment.invoice, maxRoutingFeeSats) {
+                persist(attemptId, record.copy(swapId = payment.swapId, holdHash = holdHash))
+            }
+        }.onFailure {
             if (it !is PaykitRailNotSent) return@onFailure
             swaps.dropFailedSwap(payment.swapId)
             noteNotSent(attemptId)
@@ -277,10 +284,11 @@ class PaykitSpendingOnchain(
 
     /**
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail
-     * refused it before anything went out, failed while the rail reads it as ended unpaid (Spark sent nothing, the
-     * swap failed), else pending. A missing or unreadable record is pending too: a restore onto a fresh store loses
-     * records of sends that went out, and only a positive mark proves one never did. [other] reads a send that didn't
-     * go out from spending. It saves only a txid it found: only the send itself marks a send never sent.
+     * refused it before anything went out or that it never got to paying the swap, failed while the rail reads it as
+     * ended unpaid (Spark sent nothing, the swap failed), else pending. A missing or unreadable record is pending too:
+     * a restore onto a fresh store loses records of sends that went out, and only the record itself proves that one
+     * never did. [other] reads a send that didn't go out from spending. It saves only a txid it found: only the send
+     * itself marks a send never sent.
      */
     suspend fun status(
         attemptId: String,
@@ -300,7 +308,7 @@ class PaykitSpendingOnchain(
                 }
             }
 
-            PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.Pending
+            PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.NeverSent
             PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
         if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
@@ -360,7 +368,7 @@ class PaykitSpendingOnchain(
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
 
     /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
-    fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String?) {
+    fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String) {
         val send = PaykitRailOnchainSend(
             route = PaykitRailOnchainSend.Route.SAVINGS,
             address = address,
@@ -396,6 +404,7 @@ data class PaykitRailOnchainSend(
     val startedAtMs: Long,
     /** The withdrawals to [address] Spark knew before this one, so its own is told apart. */
     val earlierTxids: Set<String> = emptySet(),
+    /** The swap whose hold invoice was handed to the wallet to pay; null while nothing was. */
     val swapId: String? = null,
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
     val holdHash: String? = null,
