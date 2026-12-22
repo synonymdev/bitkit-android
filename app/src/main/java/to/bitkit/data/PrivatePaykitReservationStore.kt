@@ -82,6 +82,10 @@ data class PaykitGivenAddress(
     }
 }
 
+/** The highest index given of each address type. */
+internal fun Map<String, List<PaykitGivenAddress>>.highestIndexes(): Map<String, Int> =
+    values.flatten().groupBy({ it.addressType }, { it.receiveIndex }).mapValues { (_, indexes) -> indexes.max() }
+
 internal object PrivatePaykitReservationSerializer : Serializer<PrivatePaykitReservationData> {
     private const val TAG = "PrivatePaykitReservationSerializer"
 

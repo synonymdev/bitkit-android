@@ -4250,7 +4250,8 @@ class BackupRepoTest : BaseUnitTest() {
         stubBackupObservers()
         stubActivityBackupReads()
         stubHeldTagRows(emptySet())
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
+            .thenReturn(Result.success(true))
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         val exit = TransferEntity(id = "exit", type = TransferType.SPARK_EXIT, amountSats = 2000, createdAt = 1)
         val stored = walletCopy(transfers = listOf(exit))
@@ -4271,7 +4272,7 @@ class BackupRepoTest : BaseUnitTest() {
                 verifyBlocking(cacheStore) { update(argThat { clearsReceiveAddress() }) }
                 verify(walletRepo).clearReceiveAddress()
                 verifyBlocking(privatePaykitAddressReservationRepo) {
-                    mergeBackup(mapOf("nativeSegwit" to 9), emptySet())
+                    mergeBackup(mapOf("nativeSegwit" to 9), emptySet(), emptyMap())
                 }
             }
             verifyBlocking(vssBackupClient, never()) { mergeStored(eq(BackupCategory.WALLET.name), any(), any()) }
@@ -4300,7 +4301,7 @@ class BackupRepoTest : BaseUnitTest() {
         stubActivityBackupReads()
         stubHeldTagRows(emptySet())
         var raised = false
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenAnswer {
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }.thenAnswer {
             raised = true
             Result.success(true)
         }
@@ -4431,7 +4432,7 @@ class BackupRepoTest : BaseUnitTest() {
         stubActivityBackupReads()
         stubHeldTagRows(emptySet())
         var raised = false
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenAnswer {
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }.thenAnswer {
             raised = true
             Result.success(true)
         }
@@ -6118,7 +6119,8 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `wallet merge raises reservations and account indexes, and replaces the receive address`() =
         test {
-            whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
+            whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
+                .thenReturn(Result.success(true))
             whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
             val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9},
                 "publicPaykitLegacyAddresses": ["old"],
@@ -6130,7 +6132,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
 
             verifyBlocking(privatePaykitAddressReservationRepo) {
-                mergeBackup(mapOf("nativeSegwit" to 9), setOf("old"))
+                mergeBackup(mapOf("nativeSegwit" to 9), setOf("old"), emptyMap())
             }
             verifyBlocking(privatePaykitAddressReservationRepo) { reconcileReservedIndexesWithLdk() }
             // Backup status writes go through the cache too; exactly one write clears the receive address.
@@ -6229,7 +6231,8 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `wallet merge replaces the cleared receive address when nothing was raised here`() = test {
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(false))
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
+            .thenReturn(Result.success(false))
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
@@ -6243,23 +6246,15 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(privatePaykitAddressReservationRepo, never()) { reconcileReservedIndexesWithLdk() }
     }
 
-    @Test
-    fun `wallet merge retires the shown receive address the other device reserved below this device's own`() = test {
-        val reservationData = MutableStateFlow(PrivatePaykitReservationData())
-        val reservationStore = mock<PrivatePaykitReservationStore>()
-        whenever(reservationStore.data).thenReturn(reservationData)
-        whenever { reservationStore.update(any()) }.thenAnswer {
-            reservationData.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
+    /** The real record of given addresses, whose next two new addresses have the indexes 12 and 13. */
+    private suspend fun reservationRepo(
+        data: MutableStateFlow<PrivatePaykitReservationData> = MutableStateFlow(PrivatePaykitReservationData()),
+    ): PrivatePaykitAddressReservationRepo {
+        val store = mock<PrivatePaykitReservationStore>()
+        whenever(store.data).thenReturn(data)
+        whenever { store.update(any()) }.thenAnswer {
+            data.update(it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0))
         }
-        val reservations = PrivatePaykitAddressReservationRepo(
-            testDispatcher,
-            reservationStore,
-            settingsStore,
-            coreService,
-            lightningRepo,
-            cacheStore,
-            keychain,
-        )
         whenever { lightningRepo.revealReceiveAddresses(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { lightningRepo.newAddressInfoForType(any()) }.thenReturn(
             Result.success(AddressDerivationInfo("address12", 12)),
@@ -6268,6 +6263,76 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         whenever { coreService.isAddressUsed(any()) }.thenReturn(false)
         whenever { lightningRepo.getAddressBalance(any()) }.thenReturn(Result.success(0u))
+        return PrivatePaykitAddressReservationRepo(
+            testDispatcher,
+            store,
+            settingsStore,
+            coreService,
+            lightningRepo,
+            cacheStore,
+            keychain,
+        )
+    }
+
+    @Test
+    fun `wallet merge joins the addresses both devices gave their contacts`() = test {
+        val (alice, bob) = "pubky" + "y".repeat(52) to "pubky" + "z".repeat(52)
+        val reservationData = MutableStateFlow(PrivatePaykitReservationData())
+        val reservations = reservationRepo(reservationData)
+        reservations.newListAddress(alice).getOrThrow()
+        val theirs = PaykitGivenAddress("nativeSegwit", 30, "address30")
+        val request = PaykitGivenAddress("nativeSegwit", 31, "address31", PaykitGivenAddress.USE_REQUEST)
+        val stored = """{"createdAt": 1, "transfers": [], "paykitGivenAddresses": {
+            "$alice": [${json.encodeToString(theirs)}, {"laterEntry": 1}],
+            "$bob": [${json.encodeToString(request)}]}}""".toByteArray()
+        // The client's rules don't know the field, so whatever they return for it is not used.
+        val merged = """{"createdAt": 1, "transfers": [], "paykitGivenAddresses": {"$bob": []}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(stored)
+
+        createSut(reservationRepo = reservations).triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        val own = PaykitGivenAddress("nativeSegwit", 12, "address12")
+        val joined = mapOf(alice to listOf(own, theirs), bob to listOf(request))
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertEquals(joined, json.decodeFromString<WalletBackupV1>(String(data.firstValue)).paykitGivenAddresses)
+        assertEquals(joined, reservationData.value.contactAssignmentHistory)
+        // Nothing here had reserved up to the other device's addresses yet, so Receive takes a new one past them.
+        assertEquals(
+            mapOf("nativeSegwit" to 31),
+            reservationData.value.restoredReservedReceiveIndexCeilingsByAddressType,
+        )
+        verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+    }
+
+    @Test
+    fun `wallet merge adds given addresses below the known ceiling and leaves Receive alone`() = test {
+        val alice = "pubky" + "y".repeat(52)
+        val reservationData = MutableStateFlow(
+            PrivatePaykitReservationData(
+                restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 30),
+            )
+        )
+        val given = PaykitGivenAddress("nativeSegwit", 30, "address30")
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitGivenAddresses": {"$alice": [${json.encodeToString(given)}]}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(stored)
+        storeWalletCopy(stored)
+
+        createSut(reservationRepo = reservationRepo(reservationData))
+            .triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        assertEquals(mapOf(alice to listOf(given)), reservationData.value.contactAssignmentHistory)
+        verify(walletRepo, never()).clearReceiveAddress()
+        verifyBlocking(walletRepo, never()) { replaceReusableReceiveAddress() }
+    }
+
+    @Test
+    fun `wallet merge retires the shown receive address the other device reserved below this device's own`() = test {
+        val reservations = reservationRepo()
         // Receive shows index 12 here, then a contact takes index 13.
         assertEquals("address12", reservations.nextReusableReceiveAddress().getOrThrow())
         val contact = "pubky" + "z".repeat(52)
@@ -6293,7 +6358,7 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a wallet merge that fails to save the ceilings takes no new receive address`() = test {
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("store unavailable")))
         val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
@@ -6308,7 +6373,8 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a wipe cancels the receive address replacement a wallet merge started`() = test {
-        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
+            .thenReturn(Result.success(true))
         var cancelled = false
         whenever(walletRepo.replaceReusableReceiveAddress()).doSuspendableAnswer {
             try {

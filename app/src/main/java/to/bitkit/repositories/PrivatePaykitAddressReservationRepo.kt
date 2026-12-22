@@ -19,6 +19,7 @@ import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.PrivatePaykitStoredAssignmentData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.highestIndexes
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -193,17 +194,19 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             }
         }
 
-    /**
-     * Raises the reserved index ceilings to another device's and adds its public address exclusions, keeping every
-     * reservation of this device. Returns whether anything changed.
-     */
+    /** The highest index per address type that another copy of this wallet reserved. */
     suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {
         locked { it.restoredReservedReceiveIndexCeilingsByAddressType }
     }
 
+    /**
+     * Raises the reserved index ceilings to another device's and adds its public address exclusions and the addresses
+     * it gave contacts, keeping every reservation of this device. Returns whether anything changed.
+     */
     suspend fun mergeBackup(
         highestReservedReceiveIndexByAddressType: Map<String, Int>,
         quarantinedPublicAddresses: Set<String>,
+        givenAddresses: Map<String, List<PaykitGivenAddress>>,
     ): Result<Boolean> = withContext(ioDispatcher) {
         allocationMutex.withLock {
             runSuspendCatching {
@@ -215,6 +218,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         index > (ceilings[type] ?: -1)
                     }
                     val next = current.copy(
+                        contactAssignmentHistory = current.contactAssignmentHistory.joinedWith(givenAddresses),
                         restoredReservedReceiveIndexCeilingsByAddressType =
                         current.restoredReservedReceiveIndexCeilingsByAddressType + raised,
                         quarantinedPublicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses,
@@ -625,9 +629,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     entry.copy(address = copies.firstNotNullOfOrNull { it.address })
                 }
             }
-
-    private fun Map<String, List<PaykitGivenAddress>>.highestIndexes(): Map<String, Int> =
-        values.flatten().groupBy({ it.addressType }, { it.receiveIndex }).mapValues { (_, indexes) -> indexes.max() }
 
     private suspend fun ensureLedger(): PrivatePaykitReservationData {
         ledger?.let { return it }

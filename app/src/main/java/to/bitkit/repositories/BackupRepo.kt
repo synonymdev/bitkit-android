@@ -63,6 +63,7 @@ import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
+import to.bitkit.data.PaykitGivenAddress
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchOnlyAccountAllocationState
@@ -81,6 +82,7 @@ import to.bitkit.data.backup.VssMergeConflict
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.data.entities.TransferEntity
+import to.bitkit.data.highestIndexes
 import to.bitkit.data.hwWalletNames
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -1269,16 +1271,18 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * This device's copy merged with another device's stored one, keeping this device's own Paykit wallet, which holds
-     * the stored one's parts already, and its own active on-chain send and proofs, which [mergeStoredPaykitRecords]
-     * added the other's to. Neither device applies the other's send, so one carried while this device has none would
-     * come back on every write after the device that held it ended it, and a restore would install it.
+     * This device's copy merged with another device's stored one, keeping this device's own Paykit wallet and given
+     * addresses, which hold the stored one's already, and its own active on-chain send and proofs, which
+     * [mergeStoredPaykitRecords] added the other's to. Neither device applies the other's send, so one carried while
+     * this device has none would come back on every write after the device that held it ended it, and a restore would
+     * install it.
      */
     private fun withStoredWallet(local: ByteArray, stored: ByteArray): ByteArray {
         val merged = vssBackupClient.mergeJson(BackupCategory.WALLET.name, local, stored)
         val own = json.parseToJsonElement(String(local)).jsonObject
         val result = json.parseToJsonElement(String(merged)).jsonObject
             .withField(PAYKIT_WALLET, own[PAYKIT_WALLET])
+            .withField(PAYKIT_GIVEN_ADDRESSES, own[PAYKIT_GIVEN_ADDRESSES])
         val payments = result[PAYKIT_PAYMENT_STATE] as? JsonObject ?: return result.toString().toByteArray()
         val ownPayments = own[PAYKIT_PAYMENT_STATE] as? JsonObject
         // The rules bring the proof of an attempt they hand over.
@@ -1291,12 +1295,14 @@ class BackupRepo @Inject constructor(
     /**
      * Applies the fields the client's WALLET rules merge from another device's stored copy: transfers, reserved address
      * indexes and public address exclusions, and watch-only account indexes. Its Paykit wallet adds the parts missing
-     * here, and the Paykit v0.1 records only that copy holds join this device's too. The rest, such as the USDT export
-     * and the active on-chain send with its proof, stays this device's.
+     * here, and the addresses it gave contacts and the Paykit v0.1 records only that copy holds join this device's too.
+     * The rest, such as the USDT export and the active on-chain send with its proof, stays this device's.
      * A field or entry this build can't read is skipped, so it never gets the stored copy written over unmerged.
      */
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
         val local = localForMerge { walletMergeFields() }
+        // Its Paykit parts are read from the stored copy itself: the client's rules don't know how they are merged.
+        val stored = json.parseToJsonElement(String(dataBytes)).jsonObject
         val merged = mergeByRules(BackupCategory.WALLET, json.encodeToJsonElement(local), dataBytes)
         val localTransfers = local.transfers.associateBy { it.id }
         val (held, added) = merged.read<List<JsonElement>>("transfers").orEmpty()
@@ -1324,15 +1330,15 @@ class BackupRepo @Inject constructor(
             local = local,
             ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
             addresses = merged.read<Set<String>>("publicPaykitLegacyAddresses").orEmpty(),
+            given = stored.readGivenAddresses(),
         )
         val accountIndexes = merged.read<JsonObject>("watchOnlyAccountAllocationState")
             .read<Map<String, Int>>("highestAccountIndexByWallet").orEmpty()
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
-        // Read from the stored copy itself: the client's rules don't know how its parts are merged.
-        json.parseToJsonElement(String(dataBytes)).jsonObject.read<PaykitWalletBackup>(PAYKIT_WALLET)
-            ?.let { stored -> localForMerge { paykitWalletBackupStore.update { it + stored } } }
+        stored.read<PaykitWalletBackup>(PAYKIT_WALLET)
+            ?.let { theirs -> localForMerge { paykitWalletBackupStore.update { it + theirs } } }
         mergeStoredPaykitRecords(dataBytes)
     }
 
@@ -1356,20 +1362,25 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * Raises the reserved index ceilings and adds the public address exclusions. When either differs, the cached
-     * receive address is replaced as a restore does, since it may sit at or below an index the other device reserved.
+     * Raises the reserved index ceilings and adds the public address exclusions and the addresses the other device gave
+     * contacts. When a ceiling or an exclusion differs, the cached receive address is replaced as a restore does, since
+     * it may sit at or below an index the other device reserved.
      */
     private suspend fun mergeStoredReservations(
         local: WalletMergeFields,
         ceilings: Map<String, Int>,
         addresses: Set<String>,
+        given: Map<String, List<PaykitGivenAddress>>,
     ) {
+        val reservations = privatePaykitAddressReservationRepo.get()
+        val reserved = ceilings.raisedTo(given.highestIndexes())
         // Compared with the ceilings already restored, not this device's own reservations: an index the other device
         // reserved below this device's own ceiling still retires the address Receive shows.
-        val restored = privatePaykitAddressReservationRepo.get().restoredCeilings()
-        if (ceilings.all { (type, index) -> index <= (restored[type] ?: -1) } &&
+        val restored = reservations.restoredCeilings()
+        if (reserved.all { (type, index) -> index <= (restored[type] ?: -1) } &&
             addresses == local.publicPaykitLegacyAddresses.orEmpty().toSet()
         ) {
+            if (given.isNotEmpty()) reservations.mergeBackup(reserved, addresses, given).getOrThrow()
             return
         }
         // Cleared before the ceilings are saved, so a merge cut short between the two never leaves a reserved address
@@ -1379,8 +1390,7 @@ class BackupRepo @Inject constructor(
         try {
             cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
             walletRepo.get().clearReceiveAddress()
-            val reservations = privatePaykitAddressReservationRepo.get()
-            if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
+            if (reservations.mergeBackup(reserved, addresses, given).getOrThrow()) {
                 reservations.reconcileReservedIndexesWithLdk()
             }
         } finally {
@@ -1409,6 +1419,11 @@ class BackupRepo @Inject constructor(
 
     private inline fun <reified T> JsonElement.readAs(): T? =
         runCatching { json.decodeFromJsonElement<T>(this) }.getOrNull()
+
+    private fun JsonObject.readGivenAddresses(): Map<String, List<PaykitGivenAddress>> =
+        (this[PAYKIT_GIVEN_ADDRESSES] as? JsonObject).orEmpty()
+            .mapValues { (_, given) -> (given as? JsonArray).orEmpty().mapNotNull { it.readAs<PaykitGivenAddress>() } }
+            .filterValues { it.isNotEmpty() }
 
     private suspend fun walletMergeFields(): WalletMergeFields {
         val reservations = privatePaykitAddressReservationRepo.get()
@@ -2677,6 +2692,9 @@ private const val PAYKIT_PAYMENT_STATE = "paykitPaymentState"
 
 /** The WALLET key of what a restored wallet carries on with Paykit by. */
 private const val PAYKIT_WALLET = "paykitWallet"
+
+/** The WALLET key of the addresses each contact got. */
+private const val PAYKIT_GIVEN_ADDRESSES = "paykitGivenAddresses"
 
 /** The payment state key of this device's on-chain send in flight. */
 private const val ACTIVE_ONCHAIN_ATTEMPT = "activeOnchainAttempt"

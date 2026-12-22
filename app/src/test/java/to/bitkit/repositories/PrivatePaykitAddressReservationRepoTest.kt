@@ -602,7 +602,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
         )
 
-        assertTrue(sut.mergeBackup(mapOf("nativeSegwit" to 4, "taproot" to 2), setOf("old")).getOrThrow())
+        assertTrue(sut.mergeBackup(mapOf("nativeSegwit" to 4, "taproot" to 2), setOf("old"), emptyMap()).getOrThrow())
 
         assertEquals(
             PrivatePaykitReservationData(
@@ -614,7 +614,30 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             reservationData.value,
         )
         val version = sut.backupStateVersion.value
-        assertFalse(sut.mergeBackup(mapOf("nativeSegwit" to 1), setOf("old")).getOrThrow())
+        assertFalse(sut.mergeBackup(mapOf("nativeSegwit" to 1), setOf("old"), emptyMap()).getOrThrow())
+        assertEquals(version, sut.backupStateVersion.value)
+    }
+
+    @Test
+    fun `mergeBackup keeps the addresses either device gave, and one both gave names nobody`() = test {
+        val shared = PaykitGivenAddress("nativeSegwit", 1, PRIVATE_ADDRESS)
+        val theirs = PaykitGivenAddress("nativeSegwit", 2, "address2")
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignmentHistory = mapOf(CONTACT_KEY to listOf(shared)),
+        )
+        assertEquals(CONTACT_KEY, sut.contact(listOf(PRIVATE_ADDRESS)))
+        val given = mapOf(CONTACT_KEY to listOf(theirs), OTHER_CONTACT_KEY to listOf(shared))
+
+        assertTrue(sut.mergeBackup(emptyMap(), emptySet(), given).getOrThrow())
+
+        assertEquals(
+            mapOf(CONTACT_KEY to listOf(shared, theirs), OTHER_CONTACT_KEY to listOf(shared)),
+            reservationData.value.contactAssignmentHistory,
+        )
+        assertNull(sut.contact(listOf(PRIVATE_ADDRESS)))
+        assertEquals(CONTACT_KEY, sut.contact(listOf("address2")))
+        val version = sut.backupStateVersion.value
+        assertFalse(sut.mergeBackup(emptyMap(), emptySet(), given).getOrThrow())
         assertEquals(version, sut.backupStateVersion.value)
     }
 
@@ -658,7 +681,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals("address3", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
         assertFalse(sut.isUnavailableForReusableReceive("address3"))
 
-        sut.mergeBackup(mapOf("nativeSegwit" to 3), emptySet()).getOrThrow()
+        sut.mergeBackup(mapOf("nativeSegwit" to 3), emptySet(), emptyMap()).getOrThrow()
 
         assertTrue(sut.isUnavailableForReusableReceive("address3"))
         verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
@@ -674,7 +697,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals("address12", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
         assertEquals("address13", sut.newListAddress(CONTACT_KEY).getOrThrow())
 
-        sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet()).getOrThrow()
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), emptySet(), emptyMap()).getOrThrow()
 
         assertTrue(
             sut.isUnavailableForReusableReceive("address12"),

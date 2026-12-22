@@ -955,10 +955,12 @@ class WalletRepo @Inject constructor(
     }
 
     /** An address for one payment request to [contact], which Receive never shows, backed up before it goes out. */
-    suspend fun newRequestAddress(contact: String): Result<String> =
-        privatePaykitAddressReservationRepo.newRequestAddress(contact).onSuccess {
+    suspend fun newRequestAddress(contact: String): Result<String> {
+        backupRepo.awaitReservationImport()
+        return privatePaykitAddressReservationRepo.newRequestAddress(contact).onSuccess {
             backupRepo.backUpWalletBeforeSending()
         }
+    }
 
     /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = runSuspendCatching {
