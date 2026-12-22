@@ -1014,7 +1014,6 @@
     <string name="settings__widgets__section_display">Weergave</string>
     <string name="settings__widgets__section_reset">Standaardinstellingen herstellen</string>
     <string name="slashtags__error_pay_empty_msg">Het contact waaraan u probeert te betalen, heeft geen betalingen ingeschakeld.</string>
-    <string name="slashtags__error_pay_not_opened_msg">Er is geen compatibel betaaleindpunt beschikbaar.</string>
     <string name="slashtags__error_pay_title">Contact kan niet worden betaald</string>
     <string name="slashtags__error_pay_waiting_msg">Wachten tot het contact de betaalgegevens bijwerkt. Probeer het zo opnieuw.</string>
     <string name="usdt__address">Adres ontvanger</string>
@@ -1224,7 +1223,6 @@
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
     <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
-    <string name="wallet__contact_pay_public_description">{name} kan nu niet privé worden betaald. Je kunt in plaats daarvan een van hun openbare adressen betalen, die iedereen kan zien.</string>
     <string name="wallet__contact_pay_public_title">Openbaar adres</string>
     <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
@@ -1270,7 +1268,6 @@
     <string name="wallet__payment_request_dismiss">Negeren</string>
     <string name="wallet__payment_request_enter_pubky">Voer pubky in</string>
     <string name="wallet__payment_request_expires">Verloopt over</string>
-    <string name="wallet__payment_request_expires_at">Verloopt</string>
     <string name="wallet__payment_request_expiry_day">1 dag</string>
     <string name="wallet__payment_request_expiry_hour">1 uur</string>
     <string name="wallet__payment_request_expiry_month">1 maand</string>
@@ -1281,13 +1278,11 @@
     <string name="wallet__payment_request_needs_check">Deze betaling is mogelijk al betaald.</string>
     <string name="wallet__payment_request_note">Notitie</string>
     <string name="wallet__payment_request_note_placeholder">Waar is deze betaling voor?</string>
-    <string name="wallet__payment_request_on_its_way">Je betaling is onderweg.</string>
     <string name="wallet__payment_request_or_pay">Verzoeken of betalen</string>
     <string name="wallet__payment_request_or_pay_description">Betaal %1$s of vraag een betaling aan.</string>
     <string name="wallet__payment_request_or_pay_headline">Verzoek\n&lt;accent&gt;of betaal ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>
     <string name="wallet__payment_request_pay">Betalen</string>
-    <string name="wallet__payment_request_pay_from">Betalen vanaf</string>
     <string name="wallet__payment_request_payment_verified">Betaling geverifieerd</string>
     <string name="wallet__payment_request_pending">in behandeling</string>
     <string name="wallet__payment_request_queued_description">Uw betaalverzoek staat in de wachtrij en wordt automatisch verzonden</string>
@@ -1305,7 +1300,6 @@
     <string name="wallet__payment_request_sent_description">U hebt een betaalverzoek verzonden</string>
     <string name="wallet__payment_request_sent_headline">Betaling &lt;accent&gt;aangevraagd&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Verzonden</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Kosten bij on-chain betaling</string>
     <string name="wallet__payment_request_status_canceled">Geannuleerd</string>
     <string name="wallet__payment_request_status_expired">Verlopen</string>
     <string name="wallet__payment_request_status_paid">Betaald</string>

@@ -1002,7 +1002,6 @@
     <string name="settings__widgets__section_display">Εμφάνιση</string>
     <string name="settings__widgets__section_reset">Επαναφορά προεπιλογών</string>
     <string name="slashtags__error_pay_empty_msg">Η επαφή στην οποία προσπαθείς να στείλεις δεν έχει ενεργοποιήσει πληρωμές.</string>
-    <string name="slashtags__error_pay_not_opened_msg">Δεν υπάρχει διαθέσιμο συμβατό endpoint πληρωμής.</string>
     <string name="slashtags__error_pay_title">Αδυναμία πληρωμής επαφής</string>
     <string name="slashtags__error_pay_waiting_msg">Αναμονή για ενημέρωση των στοιχείων πληρωμής της επαφής. Δοκίμασε ξανά σε λίγο.</string>
     <string name="usdt__address">Διεύθυνση παραλήπτη</string>
@@ -1211,7 +1210,6 @@
     <string name="wallet__boost_swipe">Σύρε για ενίσχυση</string>
     <string name="wallet__boost_title">Ενίσχυση συναλλαγής</string>
     <string name="wallet__contact_pay_clock_behind">Το ρολόι της συσκευής σας πάει πίσω. Διορθώστε το και δοκιμάστε ξανά.</string>
-    <string name="wallet__contact_pay_public_description">Δεν είναι δυνατή η ιδιωτική πληρωμή προς {name} αυτή τη στιγμή. Μπορείτε να πληρώσετε σε μία από τις δημόσιες διευθύνσεις, που τις βλέπει οποιοσδήποτε.</string>
     <string name="wallet__contact_pay_public_title">Δημόσια διεύθυνση</string>
     <string name="wallet__contact_pay_refused">Αυτή η πληρωμή δεν μπορεί να γίνει αυτή τη στιγμή. Δεν στάλθηκε τίποτα.</string>
     <string name="wallet__details_transfer_subtitle">Εισερχόμενη μεταφορά: </string>
@@ -1257,7 +1255,6 @@
     <string name="wallet__payment_request_dismiss">Απόρριψη</string>
     <string name="wallet__payment_request_enter_pubky">Εισαγωγή pubky</string>
     <string name="wallet__payment_request_expires">Λήγει σε</string>
-    <string name="wallet__payment_request_expires_at">Λήγει</string>
     <string name="wallet__payment_request_expiry_day">1 ημέρα</string>
     <string name="wallet__payment_request_expiry_hour">1 ώρα</string>
     <string name="wallet__payment_request_expiry_month">1 μήνας</string>
@@ -1268,13 +1265,11 @@
     <string name="wallet__payment_request_needs_check">Αυτή η πληρωμή μπορεί να έχει ήδη γίνει.</string>
     <string name="wallet__payment_request_note">Σημείωση</string>
     <string name="wallet__payment_request_note_placeholder">Για τι είναι αυτή η πληρωμή;</string>
-    <string name="wallet__payment_request_on_its_way">Η πληρωμή σας είναι καθ\' οδόν.</string>
     <string name="wallet__payment_request_or_pay">Αίτημα ή πληρωμή</string>
     <string name="wallet__payment_request_or_pay_description">Πλήρωσε τον/την %1$s ή ζήτησε πληρωμή.</string>
     <string name="wallet__payment_request_or_pay_headline">Αίτημα\n&lt;accent&gt;ή πληρωμή ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Η πληρωμή σας ολοκληρώθηκε.</string>
     <string name="wallet__payment_request_pay">Πληρωμή</string>
-    <string name="wallet__payment_request_pay_from">Πληρωμή από</string>
     <string name="wallet__payment_request_payment_verified">Η πληρωμή επαληθεύτηκε</string>
     <string name="wallet__payment_request_pending">σε εκκρεμότητα</string>
     <string name="wallet__payment_request_queued_description">Το αίτημα πληρωμής σου είναι σε αναμονή και θα σταλεί αυτόματα</string>
@@ -1292,7 +1287,6 @@
     <string name="wallet__payment_request_sent_description">Έστειλες αίτημα πληρωμής</string>
     <string name="wallet__payment_request_sent_headline">Η πληρωμή &lt;accent&gt;ζητήθηκε&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Στάλθηκε</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Χρέωση αν πληρωθεί on-chain</string>
     <string name="wallet__payment_request_status_canceled">Ακυρώθηκε</string>
     <string name="wallet__payment_request_status_expired">Έληξε</string>
     <string name="wallet__payment_request_status_paid">Πληρώθηκε</string>

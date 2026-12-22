@@ -1018,7 +1018,6 @@
     <string name="settings__rgs__update_success_title">Rapid-Gossip-Sync zaktualizowany</string>
     <string name="settings__rgs__update_success_description">Zmiana może wymagać ponownego uruchomienia aplikacji raz lub dwa razy.</string>
     <string name="slashtags__error_pay_empty_msg">Kontakt, do którego chcesz wysłać, nie aktywował płatności.</string>
-    <string name="slashtags__error_pay_not_opened_msg">Brak dostępnego zgodnego punktu płatności.</string>
     <string name="slashtags__error_pay_waiting_msg">Oczekiwanie, aż kontakt zaktualizuje swoje dane płatności. Spróbuj ponownie za chwilę.</string>
     <string name="slashtags__error_pay_title">Brak możliwości zapłaty Kontaktowi</string>
     <string name="usdt__address">Adres odbiorcy</string>
@@ -1146,7 +1145,6 @@
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Odłącz</string>
     <string name="wallet__contact_pay_clock_behind">Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.</string>
-    <string name="wallet__contact_pay_public_description">Nie można teraz zapłacić {name} prywatnie. Zamiast tego możesz zapłacić na jeden z publicznych adresów, które każdy może zobaczyć.</string>
     <string name="wallet__contact_pay_public_title">Adres publiczny</string>
     <string name="wallet__contact_pay_refused">Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.</string>
     <string name="wallet__drawer__wallet">Portfel</string>
@@ -1167,7 +1165,6 @@
     <string name="wallet__payment_request_dismiss">Odrzuć</string>
     <string name="wallet__payment_request_enter_pubky">Wprowadź pubky</string>
     <string name="wallet__payment_request_expires">Wygasa za</string>
-    <string name="wallet__payment_request_expires_at">Wygasa</string>
     <string name="wallet__payment_request_expiry_day">1 dzień</string>
     <string name="wallet__payment_request_expiry_hour">1 godzina</string>
     <string name="wallet__payment_request_expiry_month">1 miesiąc</string>
@@ -1178,13 +1175,11 @@
     <string name="wallet__payment_request_needs_check">Ta płatność mogła już zostać zrealizowana.</string>
     <string name="wallet__payment_request_note">Notatka</string>
     <string name="wallet__payment_request_note_placeholder">Za co jest ta płatność?</string>
-    <string name="wallet__payment_request_on_its_way">Twoja płatność jest w drodze.</string>
     <string name="wallet__payment_request_or_pay">Zażądaj lub zapłać</string>
     <string name="wallet__payment_request_or_pay_description">Zapłać %1$s lub zażądaj płatności.</string>
     <string name="wallet__payment_request_or_pay_headline">Zażądaj\n&lt;accent&gt;lub zapłać ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Twoja płatność doszła.</string>
     <string name="wallet__payment_request_pay">Zapłać</string>
-    <string name="wallet__payment_request_pay_from">Zapłać z</string>
     <string name="wallet__payment_request_payment_verified">Płatność zweryfikowana</string>
     <string name="wallet__payment_request_pending">oczekujące</string>
     <string name="wallet__payment_request_queued_description">Twoje żądanie płatności jest w kolejce i zostanie wysłane automatycznie</string>
@@ -1202,7 +1197,6 @@
     <string name="wallet__payment_request_sent_description">Wysłano żądanie płatności</string>
     <string name="wallet__payment_request_sent_headline">Płatność &lt;accent&gt;zażądana&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Wysłano</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Opłata przy płatności on-chain</string>
     <string name="wallet__payment_request_status_canceled">Anulowane</string>
     <string name="wallet__payment_request_status_expired">Wygasłe</string>
     <string name="wallet__payment_request_status_paid">Opłacone</string>

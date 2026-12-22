@@ -1002,7 +1002,6 @@
     <string name="settings__widgets__section_display">العرض</string>
     <string name="settings__widgets__section_reset">إعادة التعيين إلى الافتراضي</string>
     <string name="slashtags__error_pay_empty_msg">جهة الاتصال التي تحاول الإرسال إليها لم تفعّل المدفوعات.</string>
-    <string name="slashtags__error_pay_not_opened_msg">لا تتوفر نقطة دفع متوافقة.</string>
     <string name="slashtags__error_pay_title">تعذر الدفع لجهة الاتصال</string>
     <string name="slashtags__error_pay_waiting_msg">في انتظار تحديث جهة الاتصال لتفاصيل الدفع الخاصة بها. يرجى المحاولة مرة أخرى قريبًا.</string>
     <string name="usdt__address">عنوان المستلم</string>
@@ -1207,7 +1206,6 @@
     <string name="wallet__boost_swipe">اسحب للتعزيز</string>
     <string name="wallet__boost_title">تعزيز المعاملة</string>
     <string name="wallet__contact_pay_clock_behind">ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.</string>
-    <string name="wallet__contact_pay_public_description">لا يمكن الدفع إلى {name} بشكل خاص الآن. يمكنك بدلًا من ذلك الدفع إلى أحد عناوينه العامة، التي يمكن لأي شخص رؤيتها.</string>
     <string name="wallet__contact_pay_public_title">عنوان عام</string>
     <string name="wallet__contact_pay_refused">لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__details_transfer_subtitle">تحويل وارد: </string>
@@ -1253,7 +1251,6 @@
     <string name="wallet__payment_request_dismiss">تجاهل</string>
     <string name="wallet__payment_request_enter_pubky">أدخل pubky</string>
     <string name="wallet__payment_request_expires">ينتهي خلال</string>
-    <string name="wallet__payment_request_expires_at">ينتهي</string>
     <string name="wallet__payment_request_expiry_day">يوم واحد</string>
     <string name="wallet__payment_request_expiry_hour">ساعة واحدة</string>
     <string name="wallet__payment_request_expiry_month">شهر واحد</string>
@@ -1264,13 +1261,11 @@
     <string name="wallet__payment_request_needs_check">ربما تم دفع هذه الدفعة بالفعل.</string>
     <string name="wallet__payment_request_note">ملاحظة</string>
     <string name="wallet__payment_request_note_placeholder">ما الغرض من هذه الدفعة؟</string>
-    <string name="wallet__payment_request_on_its_way">دفعتك في الطريق.</string>
     <string name="wallet__payment_request_or_pay">طلب أو دفع</string>
     <string name="wallet__payment_request_or_pay_description">ادفع لـ %1$s أو اطلب دفعة.</string>
     <string name="wallet__payment_request_or_pay_headline">اطلب\n&lt;accent&gt;أو ادفع ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">اكتملت دفعتك.</string>
     <string name="wallet__payment_request_pay">دفع</string>
-    <string name="wallet__payment_request_pay_from">الدفع من</string>
     <string name="wallet__payment_request_payment_verified">تم التحقق من الدفع</string>
     <string name="wallet__payment_request_pending">معلق</string>
     <string name="wallet__payment_request_queued_description">طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا</string>
@@ -1288,7 +1283,6 @@
     <string name="wallet__payment_request_sent_description">لقد أرسلت طلب دفع</string>
     <string name="wallet__payment_request_sent_headline">تم &lt;accent&gt;طلب الدفع&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">مُرسل</string>
-    <string name="wallet__payment_request_spending_onchain_fee">الرسوم إذا دُفعت على السلسلة</string>
     <string name="wallet__payment_request_status_canceled">ملغى</string>
     <string name="wallet__payment_request_status_expired">منتهي الصلاحية</string>
     <string name="wallet__payment_request_status_paid">مدفوع</string>

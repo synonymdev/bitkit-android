@@ -1017,7 +1017,6 @@
     <string name="settings__widgets__section_display">Zobrazení</string>
     <string name="settings__widgets__section_reset">Obnovit výchozí</string>
     <string name="slashtags__error_pay_empty_msg">Kontakt, kterému se snažíte odeslat platbu, nemá platby povolené.</string>
-    <string name="slashtags__error_pay_not_opened_msg">Není k dispozici žádný kompatibilní platební endpoint.</string>
     <string name="slashtags__error_pay_waiting_msg">Čeká se, až kontakt aktualizuje své platební údaje. Zkuste to prosím za chvíli znovu.</string>
     <string name="slashtags__error_pay_title">Není možné zaplatit kontaktu</string>
     <string name="usdt__address">Adresa příjemce</string>
@@ -1227,7 +1226,6 @@
     <string name="wallet__boost_swipe">Přejetím posilte</string>
     <string name="wallet__boost_title">Posílit transakci</string>
     <string name="wallet__contact_pay_clock_behind">Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.</string>
-    <string name="wallet__contact_pay_public_description">{name} teď nelze zaplatit soukromě. Můžete místo toho zaplatit na jednu z veřejných adres, které vidí kdokoli.</string>
     <string name="wallet__contact_pay_public_title">Veřejná adresa</string>
     <string name="wallet__contact_pay_refused">Tuto platbu teď nelze provést. Nic nebylo odesláno.</string>
     <string name="wallet__details_transfer_subtitle">Příchozí transakce: </string>
@@ -1273,7 +1271,6 @@
     <string name="wallet__payment_request_dismiss">Odmítnout</string>
     <string name="wallet__payment_request_enter_pubky">Zadejte pubky</string>
     <string name="wallet__payment_request_expires">Vyprší za</string>
-    <string name="wallet__payment_request_expires_at">Vyprší</string>
     <string name="wallet__payment_request_expiry_day">1 den</string>
     <string name="wallet__payment_request_expiry_hour">1 hodina</string>
     <string name="wallet__payment_request_expiry_month">1 měsíc</string>
@@ -1284,13 +1281,11 @@
     <string name="wallet__payment_request_needs_check">Tato platba už možná byla zaplacena.</string>
     <string name="wallet__payment_request_note">Poznámka</string>
     <string name="wallet__payment_request_note_placeholder">Za co je tato platba?</string>
-    <string name="wallet__payment_request_on_its_way">Vaše platba je na cestě.</string>
     <string name="wallet__payment_request_or_pay">Požádat nebo zaplatit</string>
     <string name="wallet__payment_request_or_pay_description">Zaplaťte kontaktu %1$s nebo požádejte o platbu.</string>
     <string name="wallet__payment_request_or_pay_headline">Požádat\n&lt;accent&gt;nebo zaplatit ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>
     <string name="wallet__payment_request_pay">Zaplatit</string>
-    <string name="wallet__payment_request_pay_from">Platit z</string>
     <string name="wallet__payment_request_payment_verified">Platba ověřena</string>
     <string name="wallet__payment_request_pending">čeká</string>
     <string name="wallet__payment_request_queued_description">Vaše žádost o platbu je ve frontě a bude odeslána automaticky</string>
@@ -1308,7 +1303,6 @@
     <string name="wallet__payment_request_sent_description">Odeslali jste žádost o platbu</string>
     <string name="wallet__payment_request_sent_headline">Žádost o &lt;accent&gt;platbu odeslána&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Posláno</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Poplatek při platbě na blockchainu</string>
     <string name="wallet__payment_request_status_canceled">Zrušeno</string>
     <string name="wallet__payment_request_status_expired">Vypršelo</string>
     <string name="wallet__payment_request_status_paid">Zaplaceno</string>

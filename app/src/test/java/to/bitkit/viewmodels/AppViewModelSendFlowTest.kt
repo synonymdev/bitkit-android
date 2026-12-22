@@ -9526,10 +9526,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a payment request sheet visible under the lock is marked shown only once unlocked`() = test {
         val request = paymentRequest(1)
         sut.setIsAuthenticated(true)
-        sut.showSheet(Sheet.PaymentRequest(request))
+        sut.showSheet(Sheet.Send(SendRoute.Confirm, request = request))
         advanceUntilIdle()
         val sheet = sut.currentSheet.value
-        assertIs<Sheet.PaymentRequest>(sheet)
+        assertIs<Sheet.Send>(sheet)
 
         sut.setIsAuthenticated(false)
         sut.onSheetVisible(sheet)
@@ -9545,7 +9545,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `the user hears of a request that expired unopened, and not of the opened one`() = test {
         val opened = paymentRequest(1)
-        sut.showSheet(Sheet.PaymentRequest(opened))
+        sut.showSheet(Sheet.Send(SendRoute.Confirm, request = opened))
         advanceUntilIdle()
         clearInvocations(toastManager)
 

@@ -10,7 +10,6 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
 import com.synonym.paykit.PaymentEntry
-import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
@@ -84,7 +83,6 @@ class PaykitWalletRequests internal constructor(
     private val receipts: PaykitReceipts,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
-    private val contactPay: () -> PaykitContactPayWallet? = { null },
     private val destinationWallet: () -> PaykitDestinationWallet? = { null },
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
@@ -345,13 +343,6 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Pays the request, staging [plan] for the method. [held] is the request's own, which the user was told about. */
-    suspend fun pay(
-        id: RequestId,
-        plan: PaykitPaymentPlan,
-        held: PaymentRefusal? = null,
-    ): PaykitPayResult = paying(id, plan) { wallet -> payRequest(id, plan, held, wallet) }.result
-
     private suspend fun paying(
         id: RequestId,
         plan: PaykitPaymentPlan,
@@ -372,7 +363,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun payReviewed(
         plan: PaykitPaymentPlan,
         wallet: NativeWallet,
-        isShown: () -> Boolean = { false },
+        isShown: () -> Boolean,
         pay: suspend () -> PaymentResult,
     ): PaykitPayment {
         val (paid, began) = plans.during(plan) { unlessUnknown(pay) to plans.attemptId }
@@ -380,22 +371,6 @@ class PaykitWalletRequests internal constructor(
         val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
         val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
         return PaykitPayment(result, attempt)
-    }
-
-    private suspend fun payRequest(
-        id: RequestId,
-        plan: PaykitPaymentPlan,
-        held: PaymentRefusal?,
-        wallet: NativeWallet,
-    ): PaykitPayment {
-        val options = PaymentOptions(
-            endpoint = null,
-            listApp = null,
-            publicEndpointsConfirmed = false,
-            unconfirmedIdentityConfirmed = false,
-            confirmedRefusals = listOfNotNull(held),
-        )
-        return payReviewed(plan.copy(request = reviewed(id, wallet)), wallet) { wallet.payRequest(id, options) }
     }
 
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
@@ -423,34 +398,6 @@ class PaykitWalletRequests internal constructor(
         sentOut -= PaykitIncomingRequest.key(RequestId(payment.payee, requestHash))
     }
 
-    /**
-     * Pays a contact the plan's amount without a request: to its private list, or to [publicEndpoint] when the user
-     * chose one of its public endpoints.
-     */
-    suspend fun payContact(
-        publicKey: String,
-        plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint? = null,
-    ): PaykitPayResult = withContext(ioDispatcher) {
-        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
-        val payer = openContactPay()
-        val wallet = openWallet()
-        val amount = if (plan.rail == PaykitMethodAttempt.Rail.USDT) {
-            PaykitUsdtProfile.amount(plan.usdtUnits ?: 0uL)
-        } else {
-            PaykitBitcoin.amount(plan.amountSats)
-        }
-        // Public endpoints are paid only when the user picked one; the wallet never switches lists by itself.
-        val options = PaymentOptions(
-            endpoint = publicEndpoint?.identifier,
-            listApp = publicEndpoint?.appId,
-            publicEndpointsConfirmed = publicEndpoint != null,
-            unconfirmedIdentityConfirmed = false,
-            confirmedRefusals = emptyList(),
-        )
-        payReviewed(plan, wallet) { payer.payWithoutRequest(payee, amount, options) }.result
-    }
-
     /** Pays a contact without a request, to exactly the reviewed [destination]. See [pay] for the rest. */
     suspend fun payContact(
         publicKey: String,
@@ -465,17 +412,11 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** The public endpoints a contact may be paid at now. */
-    suspend fun publicEndpoints(publicKey: String): List<PaykitPublicEndpoint> = withContext(ioDispatcher) {
-        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
-        openContactPay().payeePublicEndpoints(payee, unconfirmedIdentityConfirmed = false)
-    }
-
     // Paykit decided, so its answer is recorded even when the caller, such as a closed sheet, no longer waits for it.
     private suspend fun decide(
         result: PaymentResult,
         wallet: NativeWallet,
-        isShown: () -> Boolean = { false },
+        isShown: () -> Boolean,
     ): PaykitPayResult = withContext(NonCancellable) {
         notifyChanged()
         when (val decision = result.decision) {
@@ -918,9 +859,6 @@ class PaykitWalletRequests internal constructor(
 
     private fun openContactDestinations(): PaykitDestinationWallet =
         destinationWallet()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
-
-    private fun openContactPay(): PaykitContactPayWallet =
-        contactPay()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
 
     // Writes only a change, and says whether there was one.
     private fun mutateOrders(

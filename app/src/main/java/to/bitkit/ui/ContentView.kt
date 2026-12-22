@@ -112,7 +112,6 @@ import to.bitkit.ui.screens.contacts.EditContactScreen
 import to.bitkit.ui.screens.contacts.EditContactViewModel
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.paymentrequests.IncomingPaymentRequestDetailsScreen
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsSheet
 import to.bitkit.ui.screens.profile.CreateProfileScreen
@@ -173,7 +172,6 @@ import to.bitkit.ui.screens.wallets.activity.DateRangeSelectorSheet
 import to.bitkit.ui.screens.wallets.activity.TagSelectorSheet
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
-import to.bitkit.ui.screens.wallets.send.ContactPaymentSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
 import to.bitkit.ui.screens.wallets.usdt.UsdtDepositsScreen
@@ -581,13 +579,13 @@ fun ContentView(
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
         // A sheet that counts as seen once visible: the USDT intro, and a payment request, never shown again after.
         val isSeenWhenUncovered = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT ||
-            currentSheet is Sheet.PaymentRequest || (currentSheet as? Sheet.Send)?.request != null
+            (currentSheet as? Sheet.Send)?.request != null
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A payment request or contact payment that pays, declines or checks the user locks its sheet, as Send does.
+        // A receive sheet that checks the user or sends a request locks its sheet, as Send does.
         var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
@@ -680,17 +678,6 @@ fun ContentView(
                             }
                         }
 
-                        // Each presentation gets ViewModels of its own, cleared once its sheet is gone.
-                        is Sheet.PaymentRequest -> {
-                            val owner = rememberViewModelStoreOwner(paymentRequestStoreKey(sheet))
-                            PaymentRequestSheet(
-                                request = sheet.request,
-                                onClose = { appViewModel.hideSheet() },
-                                onLockChange = { isPaymentSheetLocked = it },
-                                viewModel = hiltViewModel(viewModelStoreOwner = owner),
-                            )
-                        }
-
                         Sheet.PaymentRequests -> PaymentRequestsSheet(
                             onNotNow = { appViewModel.hideSheet() },
                             onSeeAll = {
@@ -703,17 +690,6 @@ fun ContentView(
                                 navController.navigateTo(Routes.PaymentRequestDetails(it))
                             },
                         )
-
-                        is Sheet.ContactPayment -> {
-                            val owner = rememberViewModelStoreOwner(contactPaymentStoreKey(sheet))
-                            ContactPaymentSheet(
-                                publicKey = sheet.publicKey,
-                                onClose = { appViewModel.hideSheet() },
-                                onLockChange = { isPaymentSheetLocked = it },
-                                viewModel = hiltViewModel(viewModelStoreOwner = owner),
-                                amountInputViewModel = hiltViewModel(viewModelStoreOwner = owner),
-                            )
-                        }
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
                         is Sheet.ActivityTagSelector -> TagSelectorSheet()
@@ -2425,16 +2401,10 @@ internal fun shouldDismissSheetForScreenLink(handled: Boolean, currentSheet: She
 
 internal fun receiveSheetPresentationKey(sheet: Sheet.Receive): String = sheet.presentationId
 
-internal fun paymentRequestStoreKey(sheet: Sheet.PaymentRequest) = "payreq:${sheet.presentationId}"
-
-internal fun contactPaymentStoreKey(sheet: Sheet.ContactPayment) = "contactpay:${sheet.presentationId}"
-
 internal fun receiveStoreKey(sheet: Sheet.Receive) = "receive:${sheet.presentationId}"
 
 /** Whether [sheet], the one on screen, still shows the presentation of the ViewModel store [key]. */
 internal fun keepsPresentationStore(sheet: Sheet?, key: String): Boolean = when (sheet) {
-    is Sheet.PaymentRequest -> key == paymentRequestStoreKey(sheet)
-    is Sheet.ContactPayment -> key == contactPaymentStoreKey(sheet)
     is Sheet.Receive -> key == receiveStoreKey(sheet)
     is Sheet.Widgets -> key.startsWith(WIDGETS_STORE_KEY_PREFIX)
     else -> false

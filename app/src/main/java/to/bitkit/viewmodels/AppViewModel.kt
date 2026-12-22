@@ -1067,11 +1067,10 @@ class AppViewModel @Inject constructor(
 
     fun onSheetVisible(sheet: Sheet?) {
         // Marked only once its sheet is visible, opened by itself or from the list, so it never opens by itself again.
-        val request = (sheet as? Sheet.PaymentRequest)?.request ?: (sheet as? Sheet.Send)?.request
+        val request = (sheet as? Sheet.Send)?.request
         if (request != null && sheet === currentSheet.value && _isAuthenticated.value) {
             viewModelScope.launch(bgDispatcher) { paymentRequestPresenter.markShown(request) }
         }
-        if (sheet is Sheet.PaymentRequest) return
         if (sheet is Sheet.TimedSheet && sheet.type == TimedSheetType.USDT) {
             if (sheet === currentSheet.value && _isAuthenticated.value) {
                 viewModelScope.launch { settingsStore.update { it.copy(hasSeenUsdtIntro = true) } }
@@ -2572,11 +2571,7 @@ class AppViewModel @Inject constructor(
 
     private fun toastExpiredPaymentRequests(expired: List<PaykitIncomingRequest>) {
         // The opened request gives its own feedback.
-        val opened = when (val sheet = currentSheet.value) {
-            is Sheet.PaymentRequest -> sheet.request.key
-            is Sheet.Send -> sheet.request?.key
-            else -> null
-        }
+        val opened = (currentSheet.value as? Sheet.Send)?.request?.key
         if (expired.all { it.key == opened }) return
         toast(
             type = Toast.ToastType.ERROR,
@@ -7523,10 +7518,7 @@ class AppViewModel @Inject constructor(
         showPairingCodeSheet(requestId)
     }
 
-    // A payment request or contact payment pays as master's Send sheet does, so nothing replaces it mid-payment.
     private fun isHighPrioritySheet(sheet: Sheet?) = sheet is Sheet.Send ||
-        sheet is Sheet.PaymentRequest ||
-        sheet is Sheet.ContactPayment ||
         sheet is Sheet.BTCPayConnection ||
         sheet is Sheet.LnurlAuth ||
         sheet is Sheet.Pin ||

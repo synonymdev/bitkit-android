@@ -73,19 +73,9 @@ sealed interface Sheet {
         val hardwareWalletId: String? = null,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
-    data class PaymentRequest(
-        val request: PaykitIncomingRequest,
-        val presentationId: String = UUID.randomUUID().toString(),
-    ) : Sheet
 
     /** The payment requests that wait for the user. */
     data object PaymentRequests : Sheet
-
-    /** Paying a contact without a request. */
-    data class ContactPayment(
-        val publicKey: String,
-        val presentationId: String = UUID.randomUUID().toString(),
-    ) : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet
     data object ChangePin : Sheet
     data object DisablePin : Sheet

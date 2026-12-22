@@ -1018,7 +1018,6 @@
     <string name="settings__widgets__section_display">Exibição</string>
     <string name="settings__widgets__section_reset">Redefinir padrões</string>
     <string name="slashtags__error_pay_empty_msg">O contato para o qual você está tentando enviar não habilitou pagamentos.</string>
-    <string name="slashtags__error_pay_not_opened_msg">Nenhum endpoint de pagamento compatível está disponível.</string>
     <string name="slashtags__error_pay_waiting_msg">Aguardando o contato atualizar os dados de pagamento. Tente novamente em breve.</string>
     <string name="slashtags__error_pay_title">Não foi Possível Pagar Contato</string>
     <string name="usdt__address">Endereço do destinatário</string>
@@ -1228,7 +1227,6 @@
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_title">Impulsionar Transação</string>
     <string name="wallet__contact_pay_clock_behind">O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.</string>
-    <string name="wallet__contact_pay_public_description">No momento não é possível pagar {name} de forma privada. Você pode pagar para um dos endereços públicos, que qualquer pessoa pode ver.</string>
     <string name="wallet__contact_pay_public_title">Endereço público</string>
     <string name="wallet__contact_pay_refused">Este pagamento não pode ser feito agora. Nada foi enviado.</string>
     <string name="wallet__details_transfer_subtitle">Transferência chegando:</string>
@@ -1274,7 +1272,6 @@
     <string name="wallet__payment_request_dismiss">Dispensar</string>
     <string name="wallet__payment_request_enter_pubky">Digite a pubky</string>
     <string name="wallet__payment_request_expires">Expira em</string>
-    <string name="wallet__payment_request_expires_at">Expira</string>
     <string name="wallet__payment_request_expiry_day">1 dia</string>
     <string name="wallet__payment_request_expiry_hour">1 hora</string>
     <string name="wallet__payment_request_expiry_month">1 mês</string>
@@ -1285,13 +1282,11 @@
     <string name="wallet__payment_request_needs_check">Este pagamento pode já ter sido feito.</string>
     <string name="wallet__payment_request_note">Nota</string>
     <string name="wallet__payment_request_note_placeholder">Para que é este pagamento?</string>
-    <string name="wallet__payment_request_on_its_way">Seu pagamento está a caminho.</string>
     <string name="wallet__payment_request_or_pay">Solicitar ou Pagar</string>
     <string name="wallet__payment_request_or_pay_description">Pague %1$s ou solicite um pagamento.</string>
     <string name="wallet__payment_request_or_pay_headline">Solicitar\n&lt;accent&gt;ou Pagar ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_paid">Seu pagamento foi concluído.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
-    <string name="wallet__payment_request_pay_from">Pagar com</string>
     <string name="wallet__payment_request_payment_verified">Pagamento verificado</string>
     <string name="wallet__payment_request_pending">pendente</string>
     <string name="wallet__payment_request_queued_description">Sua solicitação de pagamento está na fila e será enviada automaticamente</string>
@@ -1309,7 +1304,6 @@
     <string name="wallet__payment_request_sent_description">Você enviou uma solicitação de pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;Solicitado&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Taxa se pago on-chain</string>
     <string name="wallet__payment_request_status_canceled">Cancelada</string>
     <string name="wallet__payment_request_status_expired">Expirada</string>
     <string name="wallet__payment_request_status_paid">Paga</string>

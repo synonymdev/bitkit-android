@@ -4,10 +4,8 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
-import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
-import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.NonCancellable
@@ -160,29 +158,6 @@ sealed interface PaykitPayResult {
 
 /** What paying came to, with the attempt that paid: Paykit's own answer doesn't always name it. */
 data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodAttempt?)
-
-/** A public endpoint a payee's app publishes, as the payer reads it. */
-class PaykitPublicEndpoint(val appId: ByteArray, val identifier: String, val payload: String) {
-    override fun equals(other: Any?): Boolean = other is PaykitPublicEndpoint &&
-        appId.contentEquals(other.appId) && identifier == other.identifier && payload == other.payload
-
-    override fun hashCode(): Int = (appId.contentHashCode() * 31 + identifier.hashCode()) * 31 + payload.hashCode()
-
-    /** The endpoint's identity as a list key: the same endpoint from two of the payee's apps are two endpoints. */
-    val key: String get() = "${appId.toHex()}:$identifier:$payload"
-}
-
-/**
- * The wallet calls for paying without a request (pubky/paykit-rs#956). `NativeWallet` takes them on in the Paykit
- * release that has them; until then nothing provides them.
- */
-interface PaykitContactPayWallet {
-    suspend fun payWithoutRequest(payee: ByteArray, amount: Amount, options: PaymentOptions): PaymentResult
-    suspend fun payeePublicEndpoints(
-        payee: ByteArray,
-        unconfirmedIdentityConfirmed: Boolean,
-    ): List<PaykitPublicEndpoint>
-}
 
 /** Why the other side ended a request, in its own words. */
 object PaykitStopReason {

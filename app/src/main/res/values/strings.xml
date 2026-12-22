@@ -1331,7 +1331,6 @@
     <string name="settings__widgets__section_reset">Reset To Defaults</string>
     <string name="settings__widgets__showWidgets">Show Widgets</string>
     <string name="slashtags__error_pay_empty_msg">The contact you\'re trying to send to hasn\'t enabled payments.</string>
-    <string name="slashtags__error_pay_not_opened_msg">No compatible payment endpoint is available.</string>
     <string name="slashtags__error_pay_title">Unable To Pay Contact</string>
     <string name="slashtags__error_pay_waiting_msg">Waiting for the contact to update their payment details. Please try again shortly.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
@@ -1547,7 +1546,6 @@
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
-    <string name="wallet__contact_pay_public_description">{name} can\'t be paid privately right now. You can pay one of their public addresses instead, which anyone can see.</string>
     <string name="wallet__contact_pay_public_title">Public Address</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
@@ -1593,7 +1591,6 @@
     <string name="wallet__payment_request_after_expiry">Received · After expiry</string>
     <string name="wallet__payment_request_before_request">Received · Before request</string>
     <string name="wallet__payment_request_date">Date</string>
-    <string name="wallet__payment_request_expires_at">Expires</string>
     <string name="wallet__payment_request_identity_unconfirmed">Can\'t check this contact\'s details now. Nothing was sent. Try again later.</string>
     <string name="wallet__payment_request_note">Note</string>
     <string name="wallet__payment_request_note_placeholder">What is this payment for?</string>
@@ -1639,11 +1636,9 @@
     <string name="wallet__payment_request_held_after_restore">This may have been canceled since your backup.</string>
     <string name="wallet__payment_request_needs_check">This payment may already have been paid.</string>
     <string name="wallet__payment_request_not_specified">Not specified</string>
-    <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>
     <string name="wallet__payment_request_paste">Paste</string>
     <string name="wallet__payment_request_pay">Pay</string>
-    <string name="wallet__payment_request_pay_from">Pay from</string>
     <string name="wallet__payment_request_rate_unavailable">Payment rates are unavailable or expired. Try again when online.</string>
     <string name="wallet__payment_request_recipient">RECIPIENT</string>
     <string name="wallet__payment_request_recipient_failed">Couldn\'t check which contacts can receive a payment request. Check your connection.</string>
@@ -1658,7 +1653,6 @@
     <string name="wallet__payment_request_sent_description">You have sent a payment request</string>
     <string name="wallet__payment_request_sent_headline"><![CDATA[Payment <accent>Requested</accent>]]></string>
     <string name="wallet__payment_request_sent_title">Sent</string>
-    <string name="wallet__payment_request_spending_onchain_fee">Fee if paid on-chain</string>
     <string name="wallet__payment_request_status_canceled">Canceled</string>
     <string name="wallet__payment_request_status_expired">Expired</string>
     <string name="wallet__payment_request_status_paid">Paid</string>
