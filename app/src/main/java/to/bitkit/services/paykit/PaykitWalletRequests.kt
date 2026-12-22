@@ -225,6 +225,9 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
+    @Volatile
+    private var denyList: DenyList? = null
+
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
@@ -261,20 +264,21 @@ class PaykitWalletRequests internal constructor(
     // region Payer
 
     /**
-     * The requests this identity received, without the open ones of payees it blocked, as on Bitkit 3.2. One being
-     * paid, or that a payment may have gone out for, reads as being paid.
+     * The requests this identity received, without the open and the ended ones of payees it blocked, as on Bitkit 3.2.
+     * One being paid, or that a payment may have gone out for, reads as being paid.
      */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         val listed = wallet.requests()
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
+        val blocked = blockedPeers(wallet)
         val requests = listed.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val isBeingPaid = PaykitIncomingRequest.key(request.id) in beingPaid
                 PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid)
             }
-        }
+        }.filterNot { it.isOver && it.id.payee.toHex() in blocked }
         incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
         withPaymentRails(withDismissals(requests), wallet)
     }
@@ -308,6 +312,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
+
+    private class DenyList(val wallet: NativeWallet, val peers: Set<String>)
 
     // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
     private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
@@ -677,9 +683,20 @@ class PaykitWalletRequests internal constructor(
         val ended = wallet.requests().filter { it.status in ENDED || it.receipt != null }
             .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
-        val blocked = wallet.allowList().deny.map { it.toHex() }
+        val blocked = blockedPeers(wallet)
         closeRequests { key -> blocked.any(key::startsWith) }
     }
+
+    /** Keeps whom the user blocked, as [wallet] last read or changed it: each read asks the server. */
+    fun onDenyListRead(wallet: NativeWallet, deny: List<ByteArray>) {
+        val peers = deny.map { it.toHex() }.toSet()
+        val isChanged = peers != blockedPeers(wallet)
+        denyList = DenyList(wallet, peers)
+        if (isChanged) notifyChanged()
+    }
+
+    private fun blockedPeers(wallet: NativeWallet): Set<String> =
+        denyList?.takeIf { it.wallet === wallet }?.peers.orEmpty()
 
     // endregion
 
@@ -895,10 +912,15 @@ class PaykitWalletRequests internal constructor(
     internal fun hasRequestAddress(address: String): Boolean =
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
+    /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
     suspend fun sentRequests(): List<PaykitSentRequest> = withContext(ioDispatcher) {
-        synchronized(ordersLock) { orders.load() }.sortedByDescending { it.createdAtMs }.also { sent ->
-            sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
-        }
+        val blocked = wallet()?.let(::blockedPeers).orEmpty()
+        synchronized(ordersLock) { orders.load() }
+            .filterNot { PubkyPublicKeyFormat.toBytes(it.payer)?.toHex() in blocked }
+            .sortedByDescending { it.createdAtMs }
+            .also { sent ->
+                sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
+            }
     }
 
     // endregion
@@ -911,6 +933,9 @@ class PaykitWalletRequests internal constructor(
      * incoming requests or change their status.
      */
     suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
+        runSuspendCatching { onDenyListRead(wallet, wallet.allowList().deny) }.onFailure {
+            Logger.warn("Failed to read who is blocked: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
         runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
             Logger.warn("Failed to check the requests being paid: '${PaykitWalletService.describe(it)}'", context = TAG)
         }

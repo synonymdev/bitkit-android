@@ -516,6 +516,43 @@ class PaykitWalletRequestsTest {
             .thenReturn(AllowList(emptyList(), listOf(PAYER_BYTES), emptyList(), emptyList()))
         sut.afterReceive(wallet)
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
+
+        // The list read last counts while the server can't be asked. A contact added again isn't on it any more.
+        whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        val offline = start()
+        sut.afterReceive(wallet)
+        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, offline.refusal)
+        sut.onDenyListRead(wallet, emptyList())
+        val unblocked = start()
+        sut.afterReceive(wallet)
+        assertNull(unblocked.refusal)
+    }
+
+    @Test
+    fun `nothing over or sent of a blocked contact is listed, and the lists ask no server`() = runTest {
+        val beingPaid = request(1, OneTimeRequestStatus.BEING_PAID_HERE)
+        val paid = request(2, OneTimeRequestStatus.PAID)
+        val expired = request(3, OneTimeRequestStatus.EXPIRED)
+        whenever(wallet.requests()).thenReturn(listOf(beingPaid, paid, expired))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        assertEquals(3, sut.incomingRequests().size)
+        assertEquals(1, sut.sentRequests().size)
+        verify(wallet, never()).allowList()
+        val changes = changesSeen()
+
+        whenever(wallet.allowList())
+            .thenReturn(AllowList(emptyList(), listOf(PAYER_BYTES), emptyList(), emptyList()))
+        sut.afterReceive(wallet)
+        assertEquals(1, changes.size)
+        whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        sut.afterReceive(wallet)
+
+        assertEquals(listOf(beingPaid.id), sut.incomingRequests().map { it.id })
+        assertTrue(sut.sentRequests().isEmpty())
+        verify(wallet, times(2)).allowList()
     }
 
     private fun incoming(
