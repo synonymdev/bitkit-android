@@ -151,6 +151,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val imageCacheEpoch = PubkyImageCacheEpoch()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val vssBackupClient = mock<VssBackupClient>()
+    private val paykitLegacyImport = mock<PaykitLegacyImport>()
     private val pubkyStore = mock<PubkyStore>()
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
@@ -204,6 +205,7 @@ class PubkyRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(Result.success(null))
+        whenever(paykitLegacyImport.areBlocksIn()).thenReturn(true)
         sut = createSut()
     }
 
@@ -224,6 +226,7 @@ class PubkyRepoTest : BaseUnitTest() {
         clock = clock,
         profileRemovalStore = profileRemovalStore,
         vssBackupClient = vssBackupClient,
+        paykitLegacyImport = paykitLegacyImport,
     )
 
     private fun stubAdoptedRingSource() {
@@ -3991,6 +3994,99 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
         val both = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
         assertEquals(both, sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
+    fun `an opened wallet takes over the contacts of 3_2 before the Shop import, which waits for the blocks`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        whenever(paykitLegacyImport.areBlocksIn()).thenReturn(false)
+        val blocksIn = CompletableDeferred<Unit>()
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            blocksIn.await()
+            whenever(paykitLegacyImport.areBlocksIn()).thenReturn(true)
+            true
+        }
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        walletOpenToken.value = ++walletOpens
+        advanceUntilIdle()
+        assertTrue(sut.importShopContacts().isSuccess)
+        verify(paykitWalletService, never()).importContacts(any())
+
+        blocksIn.complete(Unit)
+        advanceUntilIdle()
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_B))
+    }
+
+    @Test
+    fun `the import from 3_2 leaves out deleted contacts and ends with the sign-in`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("identity_secret")
+        whenever(pubkyService.publicKeyFromSecret("identity_secret")).thenReturn(VALID_SELF_KEY)
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        assertTrue(sut.importLegacyContacts())
+
+        assertEquals(VALID_SELF_KEY, contacts.publicKey)
+        assertEquals("identity_secret", contacts.secretKey())
+        assertEquals(setOf(VALID_CONTACT_KEY_B), contacts.deleted())
+        contacts.block(listOf(VALID_CONTACT_KEY_B), takenOver = setOf(VALID_CONTACT_KEY_A))
+        contacts.add(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+
+        verify(paykitWalletService).importBlocks(listOf(VALID_CONTACT_KEY_B), setOf(VALID_CONTACT_KEY_A))
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.secretKey() }
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B), emptySet()) }
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }
+        assertFalse(sut.importLegacyContacts())
+    }
+
+    @Test
+    fun `a failed import from 3_2 has to be tried again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { paykitLegacyImport.run(any()) }.thenAnswer { throw TestAppError("offline") }
+
+        assertFalse(sut.importLegacyContacts())
+    }
+
+    @Test
+    fun `a contact shows its edited name, else its public one, else the one it had on 3_2`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        val (edited, public) = VALID_CONTACT_KEY_A to VALID_CONTACT_KEY_B
+        val (blank, none) = listOf('6', '7').map { VALID_SELF_KEY.replaceFirst('5', it) }
+        val contacts = listOf(edited, public, blank, none)
+        store.data = store.data.copy(
+            ownerPublicKey = VALID_SELF_KEY,
+            contactProfileOverrides = mapOf(edited to PubkyProfileData(name = "Edited", bio = "")),
+        )
+        whenever(paykitLegacyImport.names(VALID_SELF_KEY)).thenReturn(contacts.associateWith { "Old" })
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = contacts)
+        stubProfileRead(public, name = "Public")
+        stubProfileRead(blank, name = "")
+        whenever(pubkyService.fetchPubkyProfileWithRevision(none)).thenReturn(null)
+
+        repeat(2) {
+            sut.loadContacts()
+            advanceUntilIdle()
+
+            val shown = sut.contacts.value.associate { it.publicKey to it.name }
+            assertEquals(mapOf(edited to "Edited", public to "Public", blank to "Old", none to "Old"), shown)
+        }
     }
 
     @Test

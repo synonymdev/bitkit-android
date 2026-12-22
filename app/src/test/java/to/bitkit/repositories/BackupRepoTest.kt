@@ -7065,6 +7065,26 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Paykit v0 1 fields are kept once without an upload, and not while a wipe runs`() = test {
+        val state = PaykitPaymentStateBackup(usdt = JsonPrimitive("usdt-kept"))
+        stubWalletBackup(paykitPaymentState = state)
+        var stored: PaykitLegacyBackup? = null
+        whenever(paykitLegacyBackupStore.load()).thenAnswer { stored }
+        whenever { paykitLegacyBackupStore.save(any()) }.doSuspendableAnswer {
+            stored = it.getArgument(0)
+            Unit
+        }
+        sut.setWiping(true)
+        assertTrue(sut.keepPaykitLegacyBackup().isFailure)
+        sut.setWiping(false)
+
+        repeat(2) { assertEquals(PaykitLegacyBackup(paymentState = state), sut.keepPaykitLegacyBackup().getOrThrow()) }
+
+        verifyBlocking(paykitLegacyBackupStore) { save(any()) }
+        verifyBlocking(vssBackupClient, never()) { putObject(any(), any()) }
+    }
+
+    @Test
     fun `wallet backup writes the stored Paykit v0 1 fields back unchanged`() = test {
         val legacyState = PaykitPaymentStateBackup(
             subscriptions = mapOf("sub" to JsonPrimitive("kept")),

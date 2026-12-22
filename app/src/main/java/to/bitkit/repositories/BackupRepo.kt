@@ -1182,6 +1182,14 @@ class BackupRepo @Inject constructor(
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
         performExplicitBackup(BackupCategory.USDT_RECOVERY, snapshot)
 
+    /**
+     * The Paykit v0.1 fields of the wallet backup kept on this device. The first upload keeps them before it replaces
+     * the stored backup; until then this does.
+     */
+    suspend fun keepPaykitLegacyBackup(): Result<PaykitLegacyBackup> = withBackupOperation {
+        walletBackupMutex.withLock { runSuspendCatching { captureStoredPaykitLegacyBackup() } }
+    }.mapCatching { checkNotNull(paykitLegacyBackupStore.load()) { "Paykit v0.1 backup fields not captured yet" } }
+
     private suspend fun withBackupOperation(
         operation: suspend (BackupOwner) -> Result<Unit>,
     ): Result<Unit> {
