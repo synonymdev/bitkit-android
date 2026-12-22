@@ -101,6 +101,7 @@ class PaykitWalletRequests internal constructor(
     companion object {
         private const val TAG = "PaykitWalletRequests"
         private const val NO_DESTINATION = "no_destination"
+        private const val DESTINATION_CHANGED = "destination_changed"
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
@@ -636,8 +637,11 @@ class PaykitWalletRequests internal constructor(
         val failure = failure(error)
         val code = failure?.code() ?: PaykitWalletService.describe(error)
         Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
-        val refusal = failure?.refusal()?.let { it.attemptedFailure() ?: it }
-        if (refusal?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
+        val refusal = failure?.refusal()
+        val attempted = refusal?.attemptedFailure()
+        if ((attempted ?: refusal)?.kind() is RefusalKind.MayBePaid) return PaykitPayResult.MayBePaid
+        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+        if (attempted?.kind() is RefusalKind.Destination) return PaykitPayResult.Refused(DESTINATION_CHANGED)
         return PaykitPayResult.Refused(code)
     }
 

@@ -588,6 +588,26 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `details replaced at the last check are reviewed again and any other failed attempt is not`() = runTest {
+        for ((kind, code) in listOf(
+            RefusalKind.Destination to "destination_changed",
+            RefusalKind.NotFound to "attempt_failed",
+        )) {
+            val inner = mock<PaymentRefusal> { on { kind() } doReturn kind }
+            val outer = mock<PaymentRefusal> {
+                on { kind() } doReturn RefusalKind.AttemptFailed
+                on { attemptedFailure() } doReturn inner
+            }
+            val error = WalletException.NotSent(failure("attempt_failed", outer))
+            whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
+
+            val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+            assertEquals(PaykitPayResult.Refused(code), result)
+        }
+    }
+
+    @Test
     fun `a request's way shows its price at the agreed rate and is paid with only what its review showed`() = runTest {
         val byRate = mock<RefusalKind.PricedByRate>()
         val priced = mock<PaymentRefusal> { on { kind() } doReturn byRate }
