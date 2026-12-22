@@ -73,6 +73,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.mockito.verification.VerificationMode
+import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.data.PubkyImageCacheEpoch
@@ -107,6 +108,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
 import java.io.IOException
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -1765,6 +1767,40 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(paykitWalletService) { signOut() }
             verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         }
+    }
+
+    @Test
+    fun `signOut fails while the profile key can't be deleted and the next one finishes it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyStore)
+        var isKeychainAvailable = false
+        whenever { pubkyService.clearSessionAccess() }.thenAnswer {
+            if (!isKeychainAvailable) throw TestAppError("Keychain unavailable")
+        }
+        whenever { keychain.delete(any()) }.thenAnswer {
+            if (!isKeychainAvailable) throw TestAppError("Keychain unavailable")
+        }
+
+        assertTrue(sut.signOut().isFailure, "Disconnect reported success with the profile key still stored")
+        assertTrue(sut.forgetUnrestoredIdentity().isFailure)
+        verify(pubkyStore, never()).reset()
+
+        isKeychainAvailable = true
+        assertEquals(true, sut.forgetUnrestoredIdentity().getOrThrow())
+        verify(pubkyStore).reset()
+        assertNull(sut.signIn.value)
+    }
+
+    @Test
+    fun `a profile removal an earlier build never finished holds back neither restore nor disconnect`() = test {
+        val attempt = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(attempt, ProfileRemovalScope.PROFILE) { profileRemovalStore.begin(attempt) }
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.publicKey.value)
     }
 
     @Test

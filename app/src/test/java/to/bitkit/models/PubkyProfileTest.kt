@@ -176,4 +176,46 @@ class PubkyProfileTest {
 
         assertFailsWith<IllegalArgumentException> { PubkyProfileData.fromBitkitProfileCopy(json.encodeToByteArray()) }
     }
+
+    @Test
+    fun `toPubkyProfile converts correctly`() {
+        val data = PubkyProfileData(
+            name = "Satoshi",
+            bio = "Bio",
+            image = "pubky://img",
+            links = listOf(PubkyProfileDataLink("X", "https://x.com/s")),
+            tags = listOf("Founder"),
+        )
+        val profile = data.toPubkyProfile("pubkyabc123")
+
+        assertEquals("pubkyabc123", profile.publicKey)
+        assertEquals("Satoshi", profile.name)
+        assertEquals("Bio", profile.bio)
+        assertEquals("pubky://img", profile.imageUrl)
+        assertEquals(1, profile.links.size)
+        assertEquals("X", profile.links[0].label)
+        assertEquals(listOf("Founder"), profile.tags)
+        assertNull(profile.status)
+    }
+
+    @Test
+    fun `PubkyProfile toProfileData converts correctly`() {
+        val profile = PubkyProfile(
+            publicKey = "pubkyabc",
+            name = "Alice",
+            bio = "Hello",
+            imageUrl = "pubky://img",
+            links = listOf(PubkyProfileLink("Email", "alice@example.com")),
+            tags = listOf("Designer"),
+            status = null,
+        )
+        val data = profile.toProfileData()
+
+        assertEquals("Alice", data.name)
+        assertEquals("Hello", data.bio)
+        assertEquals("pubky://img", data.image)
+        assertEquals(1, data.links.size)
+        assertEquals("Email", data.links[0].label)
+        assertEquals(listOf("Designer"), data.tags)
+    }
 }
