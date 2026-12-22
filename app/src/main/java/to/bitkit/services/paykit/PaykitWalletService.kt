@@ -794,6 +794,9 @@ class PaykitWalletService @Inject constructor(
         )
     }
 
+    /** Has Pubky Ring approve a shop for a pubky it manages. */
+    val ringShop: PaykitRingShopApproval by lazy { PaykitRingShopApproval(keychain, json, ::ringPubky) }
+
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
     private fun paymentMethod() = PaykitWalletPaymentMethod(
         rails = rails.get(),

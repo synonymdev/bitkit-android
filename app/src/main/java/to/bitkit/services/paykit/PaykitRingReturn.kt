@@ -18,8 +18,11 @@ private const val NONCE = "nonce"
  * approved is read from the relay, never from here.
  */
 enum class PaykitRingReturn {
-    /** Ring sent its approval, or can't tell whether it did: it is on the relay within minutes, or never. */
+    /** Ring sent its approval: it is on the relay within minutes. */
     SENT,
+
+    /** Ring can't tell whether its approval was sent: it is on the relay within minutes, or never. */
+    UNCONFIRMED,
 
     /** Ring may still send an approval: it keeps one it couldn't deliver, and its screen stays open to try again. */
     OPEN,
@@ -38,7 +41,7 @@ enum class PaykitRingReturn {
         private const val ENROLLMENT_HELD = "dispatch-refused/first-enrollment-held"
 
         /** Ring lost the answer to its one delivery and never repeats it. */
-        private const val UNCONFIRMED = "dispatch-pending/unconfirmed"
+        private const val DELIVERY_UNCONFIRMED = "dispatch-pending/unconfirmed"
 
         /** Whether [link] is one of Ring's return links, of any sign-in. */
         fun isReturnLink(link: String): Boolean = link.startsWith("$RETURN_SCHEME://$RETURN_HOST/", ignoreCase = true)
@@ -62,7 +65,7 @@ enum class PaykitRingReturn {
         }
 
         private fun fromErrorCode(code: String?): PaykitRingReturn = when {
-            code == UNCONFIRMED -> SENT
+            code == DELIVERY_UNCONFIRMED -> UNCONFIRMED
             code == ENROLLMENT_HELD -> OPEN
             code?.startsWith(REFUSED_PREFIX) == true -> REFUSED
             else -> OPEN

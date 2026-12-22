@@ -5,6 +5,7 @@ import to.bitkit.services.paykit.PaykitRingReturn.CANCELLED
 import to.bitkit.services.paykit.PaykitRingReturn.OPEN
 import to.bitkit.services.paykit.PaykitRingReturn.REFUSED
 import to.bitkit.services.paykit.PaykitRingReturn.SENT
+import to.bitkit.services.paykit.PaykitRingReturn.UNCONFIRMED
 import java.net.URI
 import java.net.URLDecoder
 import kotlin.test.assertEquals
@@ -75,7 +76,7 @@ class PaykitRingReturnTest {
             "dispatch-pending/retry" to OPEN,
             "dispatch-pending/clock" to OPEN,
             "dispatch-pending/of-a-later-ring" to OPEN,
-            "dispatch-pending/unconfirmed" to SENT,
+            "dispatch-pending/unconfirmed" to UNCONFIRMED,
             "AUTH_FAILED" to OPEN,
             "AUTH_ERROR" to OPEN,
             "" to OPEN,
