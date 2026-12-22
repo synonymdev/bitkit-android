@@ -517,6 +517,7 @@ class PubkyRepo @Inject constructor(
                 importShopContacts()
             }
         }
+        scope.launch { combine(contacts, contactsLoadVersion, ::Pair).collectLatest { rememberContacts() } }
     }
 
     // region Admission
@@ -1658,6 +1659,7 @@ class PubkyRepo @Inject constructor(
             if (!isCurrent(signIn)) return@update data
             data.copy(
                 contactProfileOverrides = emptyMap(),
+                contactNames = emptyMap(),
                 ringContacts = data.ringContacts - ringKey(signIn.publicKey),
                 deletedContacts = data.withDeleted(signIn, deleted),
             )
@@ -2231,6 +2233,8 @@ class PubkyRepo @Inject constructor(
         var loaded = false
         var contactsToRefresh = emptyList<SavedContact>()
         try {
+            runSuspendCatching { showRememberedContacts(signIn) }
+                .onFailure { Logger.warn("Failed to read the remembered contacts", it, context = TAG) }
             var reload: Boolean
             do {
                 val revision = synchronized(contactsLock) { contactsRevision }
@@ -2238,11 +2242,10 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching {
                     withContext(ioDispatcher) {
                         val data = pubkyStore.data.first()
-                        val overrides = data.contactProfileOverrides
                         if (keepsRingContacts()) {
-                            data.ringContacts[ringKey(pk)].orEmpty().map { savedRingContact(it, overrides) }
+                            data.ringContacts[ringKey(pk)].orEmpty().map { savedRingContact(it, data) }
                         } else {
-                            paykitWalletService.contacts().map { savedContact(it, overrides) }
+                            paykitWalletService.contacts().map { savedContact(it, data) }
                         }
                     }
                 }.onSuccess { savedContacts ->
@@ -3352,21 +3355,53 @@ class PubkyRepo @Inject constructor(
             .isSuccess
     }.all { it }
 
-    private fun savedContact(publicKey: String, overrides: Map<String, PubkyProfileData>): SavedContact {
+    // The wallet keeps only a contact's key, so its last seen name shows until its profile is read, as when offline.
+    private fun savedContact(publicKey: String, data: PubkyStoreData): SavedContact {
         val prefixedKey = publicKey.ensurePubkyPrefix()
-        overrides[prefixedKey]?.let {
+        data.contactProfileOverrides[prefixedKey]?.let {
             return SavedContact(it.toPubkyProfile(prefixedKey).withNameFallback(), label = null, needsRefresh = false)
         }
-        val profile = PubkyProfile.forDisplay(publicKey = prefixedKey, name = null, imageUrl = null)
+        val name = data.contactNames[prefixedKey]?.takeIf { it.isNotBlank() }
+        val profile = PubkyProfile.forDisplay(publicKey = prefixedKey, name = name, imageUrl = null)
         return SavedContact(profile, label = null, needsRefresh = true, showsLabelOnly = true)
     }
 
     // A Ring contact shows the name kept for it, which the user may have edited, over the one its profile has.
-    private fun savedRingContact(contact: RingContact, overrides: Map<String, PubkyProfileData>): SavedContact {
-        if (contact.publicKey in overrides) return savedContact(contact.publicKey, overrides)
+    private fun savedRingContact(contact: RingContact, data: PubkyStoreData): SavedContact {
+        if (contact.publicKey in data.contactProfileOverrides) return savedContact(contact.publicKey, data)
         val label = contact.name.takeIf { it.isNotBlank() }
         val profile = PubkyProfile.forDisplay(publicKey = contact.publicKey, name = label, imageUrl = null)
         return SavedContact(profile, label = label, needsRefresh = true, showsLabelOnly = true)
+    }
+
+    private suspend fun rememberContacts() {
+        val (signIn, listed) = synchronized(contactsLock) {
+            if (_contactsLoadVersion.value == 0L) return
+            (currentSignIn() ?: return) to _contacts.value
+        }
+        runSuspendCatching {
+            // Bitkit keeps a Ring identity's contacts itself.
+            if (keepsRingContacts()) return@runSuspendCatching
+            updateStoreWhile(signIn) { data ->
+                val names = listed.associate {
+                    val isNamed = it.name != PubkyProfile.placeholder(it.publicKey).name
+                    it.publicKey to if (isNamed) it.name else data.contactNames[it.publicKey].orEmpty()
+                }
+                data.copy(ownerPublicKey = signIn.publicKey, contactNames = names)
+            }
+        }.onFailure { Logger.warn("Failed to remember contacts", it, context = TAG) }
+    }
+
+    // The wallet opens, and answers, only after the app: until its first read the contacts it last had show.
+    private suspend fun showRememberedContacts(signIn: PubkySignIn) {
+        if (_contactsLoadVersion.value != 0L || keepsRingContacts()) return
+        val data = pubkyStore.data.first()
+        if (data.ownerPublicKey != signIn.publicKey) return
+        val remembered = data.contactNames.keys.map { savedContact(it, data).profile }
+        synchronized(contactsLock) {
+            if (!isCurrent(signIn) || _contactsLoadVersion.value != 0L) return
+            _contacts.update { current -> current.ifEmpty { remembered.sortedBy { it.name.lowercase() } } }
+        }
     }
 
     private fun PubkyProfile.withLabel(label: String?): PubkyProfile =
@@ -3613,6 +3648,7 @@ class PubkyRepo @Inject constructor(
             data.copy(
                 ownerPublicKey = signIn.publicKey,
                 contactProfileOverrides = data.contactProfileOverrides - prefixedKey,
+                contactNames = data.contactNames - prefixedKey,
                 deletedContacts = data.withDeleted(signIn, listOf(prefixedKey)),
             )
         }

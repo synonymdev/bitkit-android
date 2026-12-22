@@ -3669,6 +3669,60 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact shows its last seen name while its profile can't be read`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A))
+            .thenReturn(createSnapshot(VALID_CONTACT_KEY_A, createPubkyProfile(name = "Alice")))
+        sut.loadContacts()
+        advanceUntilIdle()
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store.data.contactNames)
+
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A) }
+            .thenAnswer { throw TestAppError("offline") }
+        sut = createSut()
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A))
+        sut.loadContacts()
+        advanceUntilIdle()
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+        assertEquals(emptyMap(), store.data.contactNames)
+    }
+
+    @Test
+    fun `the contacts last read show until the wallet answers, then its own list replaces them`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        store.data = PubkyStoreData(
+            ownerPublicKey = VALID_SELF_KEY,
+            contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice", VALID_CONTACT_KEY_B to ""),
+        )
+        var isOpen = false
+        whenever(paykitWalletService.contacts()).thenAnswer {
+            if (!isOpen) throw PaykitWalletClosedError()
+            listOf(VALID_CONTACT_KEY_B)
+        }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = null)
+
+        sut.refreshContacts()
+
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+        assertTrue(sut.contacts.value.any { it.name == "Alice" })
+        assertEquals(0L, sut.contactsLoadVersion.value)
+        assertEquals(2, store.data.contactNames.size)
+
+        isOpen = true
+        sut.refreshContacts()
+        advanceUntilIdle()
+
+        assertEquals(listOf(VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey })
+        assertEquals(setOf(VALID_CONTACT_KEY_B), store.data.contactNames.keys)
+    }
+
+    @Test
     fun `loadContacts should treat an empty allow list as no contacts`() = test {
         authenticateForTesting()
         stubContacts()
@@ -6373,13 +6427,14 @@ class PubkyRepoTest : BaseUnitTest() {
         publicKey: String = "test_pk_12345",
         secret: String = "test_secret",
         profileName: String = "Test",
+        contacts: List<String>? = emptyList(),
     ) {
         val prefixedPublicKey = publicKey.ensurePubkyPrefixForTest()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(secret)
         whenever { pubkyService.importSession(secret) }.thenReturn(publicKey)
         whenever { pubkyService.fetchPubkyProfileWithRevision(prefixedPublicKey) }
             .thenReturn(createSnapshot(prefixedPublicKey, createPubkyProfile(name = profileName)))
-        stubContacts()
+        if (contacts != null) stubContacts(*contacts.toTypedArray())
 
         sut.initialize()
     }
