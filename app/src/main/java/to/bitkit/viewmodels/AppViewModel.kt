@@ -2676,10 +2676,13 @@ class AppViewModel @Inject constructor(
         if (reachable.isEmpty()) return rejectHardwarePaymentTarget()
         val sheet = currentSheet.value
         val payment = ContactPaymentContext(publicKey, destinations = reachable)
+        val route = readPaykitRoute(payment)
+        // Before the send state changes, so a contact left during this wait leaves the current review as it was.
+        awaitRouteBalances(route, walletGeneration)
+        if (currentSheet.value !== sheet) return
         if (!resetSendState(payment = payment, walletGeneration = walletGeneration)) return
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
-        val route = readPaykitRoute(payment)
         requireCurrentPaymentPreparation(walletGeneration)
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
@@ -2831,6 +2834,8 @@ class AppViewModel @Inject constructor(
             }
             return
         }
+        awaitRouteBalances(route, walletGeneration)
+        if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
         applyPaykitRoute(payment, route)
@@ -2926,6 +2931,18 @@ class AppViewModel @Inject constructor(
             invoice = invoice,
             lnurl = lnurl,
         )
+    }
+
+    /**
+     * A request or contact can be opened before the node runs or its channels reconnect, so wait for them before
+     * [route] is weighed against the balances, unless Spark covers it.
+     */
+    private suspend fun awaitRouteBalances(route: PaykitRouteUi, walletGeneration: Long?) {
+        if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
+        val lightning = lightningRepo.lightningState.value
+        val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
+        if (lightning.nodeLifecycleState.isRunning() && !isReconnecting) return
+        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {

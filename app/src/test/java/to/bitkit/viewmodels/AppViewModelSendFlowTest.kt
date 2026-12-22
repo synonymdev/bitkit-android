@@ -13797,6 +13797,71 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request opened before the node runs waits for it, then is weighed against its channels`() = test {
+        val bolt11 = "lnbcrt1earlyrequest"
+        val nodeStarted = stubStartingNode(bolt11)
+
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(SendRoute.Confirm, sheet.route)
+        assertFalse(sheet.isPreparing)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request closed while it waits for the node stays closed`() = test {
+        val bolt11 = "lnbcrt1closedrequest"
+        val nodeStarted = stubStartingNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+
+        sut.hideSheet()
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        assertNull(sut.sendUiState.value.paykitRoute)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a contact picked before the node runs opens the amount once the node's channels are known`() = test {
+        val bolt11 = "lnbcrt1earlycontact"
+        val nodeStarted = stubStartingNode(bolt11)
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11), onchainDestination(1u)) })
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    // A node still starting, without its channels, until what is returned completes.
+    private suspend fun stubStartingNode(bolt11: String): CompletableDeferred<Unit> {
+        val nodeStarted = CompletableDeferred<Unit>()
+        val starting = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(starting))
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        return nodeStarted
+    }
+
+    @Test
     fun `a link opened while a request is prepared keeps its own payment`() = test {
         val bolt11 = "lnbcrt1slowrequest"
 
