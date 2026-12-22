@@ -5,7 +5,9 @@ import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.Amount
 import dagger.Lazy
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -16,17 +18,20 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.SpendableUtxo
+import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.safe
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
@@ -67,6 +72,8 @@ class PaykitLivePaymentRails @Inject constructor(
     private val store: PaykitWalletStore,
     private val stage: PaykitPaymentPlanStage,
     private val cacheStore: CacheStore,
+    private val activityRepo: Lazy<ActivityRepo>,
+    @BgDispatcher bgDispatcher: CoroutineDispatcher,
 ) : PaykitPaymentRails, PaykitHoldPayer {
     companion object {
         private const val TAG = "PaykitRails"
@@ -124,6 +131,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 ?: both.firstOrNull()
         }
     }
+
+    private val scope = appScope(bgDispatcher, TAG)
 
     private val spending by lazy {
         PaykitSpendingOnchain(
@@ -325,7 +334,15 @@ class PaykitLivePaymentRails @Inject constructor(
             throw it
         }
         return when (outcome) {
-            is OnchainSendOutcome.Accepted -> outcome.txid
+            is OnchainSendOutcome.Accepted -> {
+                // Not waited for: the payment is made, and Paykit waits for the answer.
+                scope.launch {
+                    lightningRepo.get().sync()
+                    activityRepo.get().syncActivities()
+                }
+                outcome.txid
+            }
+
             is OnchainSendOutcome.Rejected, is OnchainSendOutcome.Unknown -> {
                 spending.saveSavingsInDoubt(attemptId, address, sats, outcome.txid)
                 throw PaykitRailInDoubt()

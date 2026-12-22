@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.BroadcastException
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
@@ -37,6 +38,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
@@ -384,6 +386,24 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `the wallet and its activity catch up after a savings send that went out`() = runTest {
+        val repo = mock<LightningRepo>()
+        val activity = mock<ActivityRepo>()
+        whenever(repo.sync()).thenReturn(Result.success(Unit))
+        whenever(activity.syncActivities()).thenReturn(Result.success(Unit))
+        val sut = rails(repo, store = sendsStore(), activity = activity)
+
+        stubSendOnChain(repo, Result.success(OnchainSendOutcome.Unknown(TXID)))
+        assertFailsWith<PaykitRailInDoubt> { sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, "doubt", "") {} }
+        verifyBlocking(repo, never()) { sync() }
+
+        stubSendOnChain(repo)
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+        verifyBlocking(repo) { sync() }
+        verifyBlocking(activity) { syncActivities() }
+    }
+
+    @Test
     fun `a send of everything sweeps the wallet only while every coin was picked`() = runTest {
         val repo = mock<LightningRepo>()
         stubSendOnChain(repo)
@@ -584,6 +604,7 @@ class PaykitLivePaymentRailsTest {
         trezor: TrezorRepo = mock(),
         onchain: OnchainService = mock(),
         chain: SparkPayoutChain = mock(),
+        activity: ActivityRepo = mock(),
     ) =
         PaykitLivePaymentRails(
             lightningRepo = { repo },
@@ -599,6 +620,8 @@ class PaykitLivePaymentRailsTest {
             store = store,
             stage = PaykitPaymentPlanStage(),
             cacheStore = mock<CacheStore>(),
+            activityRepo = { activity },
+            bgDispatcher = Dispatchers.Unconfined,
         )
 
     private suspend fun broadcaster(result: Result<String>) = mock<TrezorRepo>().also { stubBroadcast(it, result) }
@@ -610,7 +633,10 @@ class PaykitLivePaymentRailsTest {
         }
     }
 
-    private suspend fun stubSendOnChain(repo: LightningRepo) {
+    private suspend fun stubSendOnChain(
+        repo: LightningRepo,
+        result: Result<OnchainSendOutcome> = Result.success(OnchainSendOutcome.Accepted(TXID)),
+    ) {
         whenever(
             repo.sendOnChain(
                 any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
@@ -622,7 +648,7 @@ class PaykitLivePaymentRailsTest {
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
             ),
-        ).thenReturn(Result.success(OnchainSendOutcome.Accepted(TXID)))
+        ).thenReturn(result)
     }
 
     private fun verifySendOnChain(
