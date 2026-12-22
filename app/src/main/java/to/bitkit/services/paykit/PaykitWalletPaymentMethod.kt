@@ -236,6 +236,9 @@ class PaykitWalletPaymentMethod(
                 rail == null -> "unsupported endpoint"
                 plan == null -> UNREVIEWED
                 rail == PaykitMethodAttempt.Rail.USDT -> usdtFailure(candidate, amount, plan)
+                rail == PaykitMethodAttempt.Rail.ONCHAIN && !isAddress(candidate.identifier, candidate.payload) ->
+                    "invalid address"
+
                 else -> bitcoinFailure(rail, sats, plan, balances)
             }
             if (failure == null) {
@@ -246,6 +249,9 @@ class PaykitWalletPaymentMethod(
         }
         return SelectedEndpoints(payable.sortedBy { it.second }.map { it.first }, failures)
     }
+
+    private fun isAddress(identifier: String, payload: String): Boolean =
+        PaykitBitcoin.onchainIdentifier(payload) == identifier && PaykitBitcoin.script(payload) != null
 
     private fun bitcoinFailure(
         rail: PaykitMethodAttempt.Rail,
@@ -392,6 +398,7 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun payOnchain(attempt: PaykitMethodAttempt, msats: ULong, note: String): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
+        if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         val isReviewed = attempt.satsPerVbyte != null || attempt.viaSpending && attempt.spendingFeeCapSats != null
         if (!isReviewed) return markFailed(attempt, UNREVIEWED)

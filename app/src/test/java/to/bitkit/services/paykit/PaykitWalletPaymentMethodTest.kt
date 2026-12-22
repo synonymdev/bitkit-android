@@ -111,6 +111,32 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `selection skips an on-chain endpoint whose payload isn't its address and falls back to a valid one`() {
+        rails.spendable = PaykitSpendable(lightning = 0uL, onchain = 10_000uL)
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+        val (segwit, taproot) = PaykitBitcoin.onchainIdentifiers(Env.network)
+        val candidates = listOf(
+            EndpointCandidate(0u, segwit, "not-an-address"),
+            EndpointCandidate(1u, segwit, ADDRESS.dropLast(1)),
+            EndpointCandidate(2u, segwit, TAPROOT_ADDRESS),
+            EndpointCandidate(3u, taproot, TAPROOT_ADDRESS),
+        )
+
+        val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+
+        assertEquals(listOf(3u), selected.payable)
+        assertEquals(listOf(0u, 1u, 2u), selected.failures.map { it.id })
+    }
+
+    @Test
+    fun `an on-chain payment to no address is not sent`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, "not-an-address")))
+        assertEquals(0, rails.onchainSends)
+    }
+
+    @Test
     fun `selection offers only the rail the plan chose and the balance covers`() {
         rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 10_000uL)
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_000uL)
