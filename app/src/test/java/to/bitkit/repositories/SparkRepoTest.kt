@@ -1688,6 +1688,95 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal from before a restore stays known once spark is out`() = test {
+        val store = restoredCacheStore()
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(contactWithdrawal(), withdrawalTo("bcrt1qfailed", PaymentStatus.FAILED))
+        )
+        readySpark(balanceSats = 50_000uL, cacheStore = store)
+        assertNull(store.data.first().sparkHistoryUnseededSince)
+
+        val restarted = restartedWithoutSpark(store)
+
+        assertEquals(true, restarted.hasWithdrawnTo("bcrt1qcontact"))
+        assertEquals(false, restarted.hasWithdrawnTo("bcrt1qfailed"))
+    }
+
+    @Test
+    fun `a withdrawal pending after a restore counts as sent only once spark completed it`() = test {
+        val store = restoredCacheStore()
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(contactWithdrawal().copy(status = PaymentStatus.PENDING)))
+        readySpark(balanceSats = 50_000uL, cacheStore = store)
+
+        val restarted = restartedWithoutSpark(store)
+
+        assertEquals(true, restarted.hasWithdrawnTo("bcrt1qcontact"))
+        assertEquals(
+            SparkWithdrawalOutcome.Unknown,
+            restarted.withdrawalOutcome("bcrt1qcontact", 20_000uL, emptySet()),
+        )
+
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        readySpark(balanceSats = 50_000uL, cacheStore = store)
+
+        assertEquals(
+            SparkWithdrawalOutcome.Sent("withdrawal"),
+            restartedWithoutSpark(store).withdrawalOutcome("bcrt1qcontact", 20_000uL, emptySet()),
+        )
+    }
+
+    @Test
+    fun `a withdrawal that was pending after a restore and failed no longer counts`() = test {
+        val store = restoredCacheStore()
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(contactWithdrawal().copy(status = PaymentStatus.PENDING)))
+        readySpark(balanceSats = 50_000uL, cacheStore = store)
+
+        val failed = contactWithdrawal().copy(status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        runCurrent()
+
+        assertEquals(false, restartedWithoutSpark(store).hasWithdrawnTo("bcrt1qcontact"))
+    }
+
+    @Test
+    fun `the oldest of many withdrawals stays known`() = test {
+        val earlier = (1..20).map { SentSparkWithdrawal("bcrt1qearlier$it", 20_000uL, "earlier$it") }
+        val store = CacheStore(InMemoryDataStore(AppCacheData(sentSparkWithdrawals = earlier)), clock)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(contactWithdrawal())
+
+        readySpark(balanceSats = 50_000uL, cacheStore = store)
+            .withdraw("bcrt1qcontact", 20_000uL, "pubkycontact").getOrThrow()
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+
+        val restarted = restartedWithoutSpark(store)
+        assertEquals(true, restarted.hasWithdrawnTo("bcrt1qearlier1"))
+        assertEquals(true, restarted.hasWithdrawnTo("bcrt1qcontact"))
+        assertEquals(21, store.data.first().sentSparkWithdrawals.size, "each withdrawal is kept once")
+    }
+
+    private fun restoredCacheStore(): CacheStore {
+        val cache = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds, sparkRestoredAt = now.epochSeconds)
+        return CacheStore(InMemoryDataStore(cache), clock)
+    }
+
+    private fun restartedWithoutSpark(cacheStore: CacheStore): SparkRepo {
+        whenever(sparkService.isConnected).thenReturn(false)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        return createSut(cacheStore)
+    }
+
+    private fun withdrawalTo(address: String, status: PaymentStatus) = contactWithdrawal().copy(
+        id = "withdrawal-to-$address",
+        status = status,
+        details = PaymentDetails.Withdraw("to-$address", 0u, address),
+    )
+
+    @Test
     fun `refuses a withdrawal while an earlier one is unsettled`() = test {
         val sut = journaledSpark()
         cacheData.update { it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null)) }
@@ -2505,7 +2594,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     private val contactEndpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = "bcrt1qcontact")
 
-    private suspend fun readySpark(balanceSats: ULong): SparkRepo {
+    private suspend fun readySpark(balanceSats: ULong, cacheStore: CacheStore = this.cacheStore): SparkRepo {
         whenever { sparkService.getInfo() }.thenReturn(info(balanceSats))
         val speed = SendOnchainSpeedFeeQuote(userFeeSat = 300uL, l1BroadcastFeeSat = 200uL)
         val prepared = mock<PrepareSendPaymentResponse>()
@@ -2517,7 +2606,7 @@ class SparkRepoTest : BaseUnitTest() {
         )
         whenever { sparkService.prepareSend(eq("bcrt1qcontact"), eq(20_000uL), anyOrNull()) }.thenReturn(prepared)
         whenever(sparkService.isConnected).thenReturn(true)
-        return createSut().also { it.start(0).getOrThrow() }
+        return createSut(cacheStore).also { it.start(0).getOrThrow() }
     }
 
     @Test

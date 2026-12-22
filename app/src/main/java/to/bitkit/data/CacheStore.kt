@@ -484,7 +484,10 @@ data class AppCacheData(
      * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
      */
     val heldUsdtSends: Map<String, String> = emptyMap(),
-    /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
+    /**
+     * Every Spark withdrawal the wallet knows of that didn't fail, so none is read as unsent, nor its address as never
+     * paid, while Spark's list lacks it or can't be read.
+     */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */
     val sparkSentDeposits: Map<String, SparkSentDeposit> = mapOf(),
