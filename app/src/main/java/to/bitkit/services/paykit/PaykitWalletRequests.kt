@@ -1114,7 +1114,7 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.status == PayeeStatus.RECEIPTED && !it.recurring && it.requestHash?.toHex() in missing }
             .forEach { record ->
                 runSuspendCatching {
-                    PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet, followsOrders = false) }) {
+                    PaykitRecordReadOwed.retrying(receive = { readFeed(wallet, followsOrders = false) }) {
                         wallet.confirmPayment(record.record, null)
                     }
                 }.onSuccess {
