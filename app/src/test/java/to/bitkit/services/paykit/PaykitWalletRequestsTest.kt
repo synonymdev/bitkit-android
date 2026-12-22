@@ -1517,6 +1517,17 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a typed note that looks like a generated reference still reads back as the note`() = runTest {
+        val note = "bitkit-0a1b2c3d"
+
+        val reference = PaykitPaymentReference.of(note, "11111111")
+
+        assertEquals("bitkit-0a1b2c3d ", reference)
+        assertEquals("bitkit-0a1b2c3d ", PaykitPaymentReference.note(reference))
+        assertEquals("", PaykitPaymentReference.note(note))
+    }
+
+    @Test
     fun `a request Paykit didn't send leaves no order`() = runTest {
         val error = WalletException.NotSent(failure("blocked"))
         whenever(wallet.sendRequest(any(), any())).thenThrow(error)

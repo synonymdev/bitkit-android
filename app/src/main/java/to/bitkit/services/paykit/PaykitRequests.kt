@@ -359,15 +359,19 @@ class PaykitPaymentPlans {
 
 /**
  * The note travels as Paykit's payment reference, which must be 1 to 256 characters. A request with no note carries a
- * short generated reference instead, which reads back as no note.
+ * short generated reference instead, which reads back as no note. A typed note that looks like one gets a space at its
+ * end, so it still reads back as the note.
  */
 object PaykitPaymentReference {
     private const val GENERATED_PREFIX = "bitkit-"
     private const val GENERATED_LENGTH = 8
     private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
 
-    fun of(note: String, orderId: String): String =
-        note.ifEmpty { GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase() }
+    fun of(note: String, orderId: String): String = when {
+        note.isEmpty() -> GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
+        generated.matches(note) -> "$note "
+        else -> note
+    }
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
 }
