@@ -410,7 +410,7 @@ class PaykitSpendingOnchainTest {
         assertFailsWith<PaykitRailInDoubt> { sendSwap() }
 
         assertEquals(PaykitRailOnchainStatus.Pending, whileLeaving)
-        assertEquals(HOLD_HASH, spending().holdHash(ATTEMPT))
+        assertEquals(HOLD_HASH, spending().record(ATTEMPT)?.holdHash)
     }
 
     @Test
@@ -437,7 +437,7 @@ class PaykitSpendingOnchainTest {
         verify(swaps, never()).dropFailedSwap(any())
         verify(swaps).claimInBackground(eq(SWAP_ID), any())
         assertEquals(SWAP_ID, sends().send(ATTEMPT)?.swapId)
-        assertEquals(HOLD_HASH, spending().holdHash(ATTEMPT))
+        assertEquals(HOLD_HASH, spending().record(ATTEMPT)?.holdHash)
     }
 
     @Test

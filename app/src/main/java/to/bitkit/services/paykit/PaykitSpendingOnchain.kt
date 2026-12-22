@@ -334,9 +334,6 @@ class PaykitSpendingOnchain(
         return payment to quote.debitSat.safe() - sats.safe()
     }
 
-    /** The hold invoice hash of a swap saved under [attemptId], whose Lightning payment is its activity. */
-    fun holdHash(attemptId: String): String? = sends.send(attemptId)?.holdHash
-
     /** What is kept of the send saved under [attemptId], null for none or an unreadable one. */
     fun record(attemptId: String): PaykitRailOnchainSend? = runCatching { sends.send(attemptId) }
         .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }

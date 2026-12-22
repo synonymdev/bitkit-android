@@ -197,9 +197,6 @@ class PaykitLivePaymentRails @Inject constructor(
         )
     }
 
-    /** The Lightning payment hash a swap-routed on-chain attempt shows as in the activity, null for others. */
-    fun swapHoldHash(attemptId: String): String? = spending.holdHash(attemptId)
-
     /** What is kept of an on-chain attempt's send, null for others and for one that can't be read. */
     fun onchainRecord(attemptId: String): PaykitRailOnchainSend? = spending.record(attemptId)
 
