@@ -7130,14 +7130,76 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a restore keeps the v0 1 USDT payments only a recovery record holds`() = test {
-        fun attempt(id: String, isStarted: Boolean) =
-            """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""
-        fun payments(vararg attempts: String) =
-            json.parseToJsonElement("""{"attempts":[${attempts.joinToString(",")}],"receipts":[]}""")
-        val uploaded = payments(attempt("both", isStarted = false))
-        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = uploaded))
+        stubWalletBackup(paykitPaymentState = PaykitPaymentStateBackup(usdt = usdtAttempts("both" to false)))
         stubLegacyRecords()
-        val records = listOf(payments(attempt("both", isStarted = true), attempt("new", isStarted = true)), payments())
+        stubUsdtRecovery()
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(usdtAttempts("new" to true, "both" to true), paykitLegacyBackupStore.load()?.paymentState?.usdt)
+    }
+
+    @Test
+    fun `a restore without a wallet backup keeps the v0 1 USDT payments of the recovery records`() = test {
+        stubLegacyRecords()
+        stubUsdtRecovery()
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(usdtAttempts("both" to true, "new" to true), paykitLegacyBackupStore.load()?.paymentState?.usdt)
+    }
+
+    @Test
+    fun `a USDT recovery by itself adds the v0 1 payments of its records to the ones kept`() = test {
+        val uploaded = PaykitPaymentStateBackup(usdt = usdtAttempts("both" to false, "uploaded" to true))
+        val stored = WalletBackupV1(
+            createdAt = 1,
+            transfers = emptyList(),
+            paykitSdkBackupState = "sdk",
+            paykitPaymentState = uploaded,
+        )
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.thenReturn(
+            Result.success(VssItem(BackupCategory.WALLET.name, json.encodeToString(stored).toByteArray(), 1)),
+        )
+        stubUsdtRecovery()
+        val earlier = PaykitPaymentStateBackup(usdt = usdtAttempts("both" to false, "earlier" to true))
+        // Before the first upload these fields are still in the uploaded copy only.
+        for ((own, other) in listOf(null to "uploaded", PaykitLegacyBackup("sdk", earlier) to "earlier")) {
+            var kept = own
+            var isLocked = true
+            whenever(paykitLegacyBackupStore.load()).thenAnswer { kept }
+            whenever { paykitLegacyBackupStore.save(any()) }.doSuspendableAnswer {
+                if (isLocked) throw BackupRepoTestError("The keychain is locked")
+                kept = it.getArgument(0)
+            }
+            var isPending = true
+            whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenAnswer { isPending }
+            whenever { keychain.delete(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name) }
+                .doSuspendableAnswer { isPending = false }
+
+            assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+            assertTrue(isPending, "A recovery that couldn't keep its payments runs again")
+
+            isLocked = false
+            sut.performFullRestoreFromLatestBackup().getOrThrow()
+            assertFalse(isPending)
+            sut.restoreUsdtRecoveryAfterLegacyMigration().getOrThrow()
+
+            val expected = PaykitPaymentStateBackup(usdt = usdtAttempts("new" to true, "both" to true, other to true))
+            assertEquals(PaykitLegacyBackup("sdk", expected), kept)
+        }
+    }
+
+    private fun usdtAttempts(vararg attempts: Pair<String, Boolean>): JsonObject {
+        val entries = attempts.joinToString(",") { (id, isStarted) ->
+            """{"wallet":"w","quoteId":"$id","paymentStarted":$isStarted,"proof":null,"proofQueued":false}"""
+        }
+        return json.parseToJsonElement("""{"attempts":[$entries],"receipts":[]}""").jsonObject
+    }
+
+    /** Two recovery records, one of them with the v0.1 payments "both" and "new". */
+    private suspend fun stubUsdtRecovery() {
+        val records = listOf(usdtAttempts("both" to true, "new" to true), usdtAttempts())
             .map { """{"version":1,"usdtWallet":"signed","paykitUsdtState":$it}""".toByteArray() }
             .associateBy { data ->
                 val digest = MessageDigest.getInstance("SHA-256").digest(data)
@@ -7148,13 +7210,6 @@ class BackupRepoTest : BaseUnitTest() {
             whenever { vssBackupClient.getObject(key) }.thenReturn(Result.success(VssItem(key, data, 1)))
         }
         whenever { usdtRepo.restoreBackup("signed") }.thenReturn(Result.success(Unit))
-
-        sut.performFullRestoreFromLatestBackup().getOrThrow()
-
-        assertEquals(
-            payments(attempt("new", isStarted = true), attempt("both", isStarted = true)),
-            paykitLegacyBackupStore.load()?.paymentState?.usdt,
-        )
     }
 
     // Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.

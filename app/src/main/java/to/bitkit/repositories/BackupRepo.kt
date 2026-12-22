@@ -1893,9 +1893,11 @@ class BackupRepo @Inject constructor(
         val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
         // A wipe or restore that began during the fetch keeps the old wallet's fields out of the keychain.
         if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
-        val uploaded = PaykitLegacyBackup.from(
-            stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) },
-        ).let { backup ->
+        capturePaykitLegacyBackup(stored?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) })
+    }
+
+    private suspend fun capturePaykitLegacyBackup(stored: WalletBackupV1?) {
+        val uploaded = PaykitLegacyBackup.from(stored).let { backup ->
             backup.copy(
                 paykitSdkBackupState = backup.paykitSdkBackupState?.let {
                     PaykitLegacyRecords.withUsedPaymentLists(it, localUsedPaymentLists())
@@ -1912,6 +1914,23 @@ class BackupRepo @Inject constructor(
             paykitLegacyBackupStore.save(legacy)
         }
     }
+
+    private suspend fun keepRecoveredUsdtPayments(payments: List<JsonObject>, stored: WalletBackupV1?) {
+        if (payments.isEmpty()) return
+        // The first upload takes the v0.1 fields only while none are kept, so they are taken along here.
+        if (paykitLegacyBackupStore.load() == null) capturePaykitLegacyBackup(stored)
+        paykitLegacyBackupStore.exclusively {
+            val kept = checkNotNull(paykitLegacyBackupStore.load())
+            paykitLegacyBackupStore.save(kept.withUsdtPayments(payments))
+        }
+    }
+
+    // 3.2 uploaded its USDT payments with every recovery record too, so those can be ahead of its wallet backup.
+    private fun PaykitLegacyBackup.withUsdtPayments(recovered: List<JsonObject>) =
+        recovered.fold(this) { backup, usdt ->
+            val payments = backup.paymentState ?: PaykitPaymentStateBackup()
+            backup.copy(paymentState = payments.mergedWith(PaykitPaymentStateBackup(usdt = usdt)))
+        }
 
     // Read before the v0.1 fields are locked: a send that settles its proof takes that lock while it holds its own.
     private suspend fun sendUnderWay() = onchainSendAttemptStore.current()?.takeIf { it.blocksNextSend }
@@ -2215,6 +2234,8 @@ class BackupRepo @Inject constructor(
         val legacyPayments = usdtRecoveryBackup.restore(legacy?.usdtWallet) {
             usdtRepo.get().restoreBackup(it).getOrThrow()
         }
+        // Before the recovery counts as finished, so one that can't keep them runs again.
+        keepRecoveredUsdtPayments(legacyPayments, legacy)
         keychain.delete(recoveryKey)
         val restoredAt = currentTimeMillis()
         cacheStore.updateBackupStatus(BackupCategory.USDT_RECOVERY) {
@@ -2347,12 +2368,7 @@ class BackupRepo @Inject constructor(
             parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
         ).getOrThrow()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        // 3.2 uploaded its USDT payments with every recovery record too, so those can be ahead of its wallet backup.
-        val legacy = legacyUsdtPayments.fold(PaykitLegacyBackup.from(parsed)) { backup, usdt ->
-            val payments = backup.paymentState ?: PaykitPaymentStateBackup()
-            backup.copy(paymentState = payments.mergedWith(PaykitPaymentStateBackup(usdt = usdt)))
-        }
-        paykitLegacyBackupStore.save(legacy)
+        paykitLegacyBackupStore.save(PaykitLegacyBackup.from(parsed).withUsdtPayments(legacyUsdtPayments))
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
