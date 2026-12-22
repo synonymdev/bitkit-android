@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -39,6 +40,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -446,8 +448,7 @@ internal fun PaymentRequestCard(
             }
         }
         request.payable?.let { payable ->
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            PaymentRequestActions(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Colors.Gray5)
@@ -460,8 +461,7 @@ internal fun PaymentRequestCard(
                     enabled = !request.isBusy,
                     icon = { ButtonIcon(R.drawable.ic_x) },
                     size = ButtonSize.Small,
-                    testTag = "PaymentRequestDismiss-${request.tagId}",
-                    modifier = Modifier.weight(1f)
+                    testTag = "PaymentRequestDismiss-${request.tagId}"
                 )
                 PrimaryButton(
                     text = stringResource(R.string.wallet__payment_request_pay),
@@ -469,10 +469,28 @@ internal fun PaymentRequestCard(
                     enabled = !request.isBusy,
                     icon = { ButtonIcon(R.drawable.ic_coins) },
                     size = ButtonSize.Small,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("PaymentRequestPay-${request.tagId}")
+                    modifier = Modifier.testTag("PaymentRequestPay-${request.tagId}")
                 )
+            }
+        }
+    }
+}
+
+/** The buttons at one width side by side, or below each other when a label would break in its share of the line. */
+@Composable
+internal fun PaymentRequestActions(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val gap = 16.dp.roundToPx()
+        val share = (constraints.maxWidth - gap * (measurables.size - 1)) / measurables.size
+        val isStacked = measurables.any { it.maxIntrinsicWidth(Constraints.Infinity) > share }
+        val width = if (isStacked) constraints.maxWidth else share
+        val buttons = measurables.map { it.measure(Constraints(minWidth = width, maxWidth = width)) }
+        val stackedHeight = buttons.sumOf { it.height } + gap * (buttons.size - 1)
+        layout(constraints.maxWidth, if (isStacked) stackedHeight else buttons.maxOf { it.height }) {
+            var offset = 0
+            buttons.forEach {
+                if (isStacked) it.placeRelative(0, offset) else it.placeRelative(offset, 0)
+                offset += gap + if (isStacked) it.height else it.width
             }
         }
     }

@@ -265,10 +265,7 @@ private fun Counterparty(request: PaymentRequestItem, contact: PubkyProfile) {
 
 @Composable
 private fun Actions(isDismissing: Boolean, onDismiss: () -> Unit, onPay: () -> Unit) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.padding(16.dp)
-    ) {
+    PaymentRequestActions(modifier = Modifier.padding(16.dp)) {
         SecondaryButton(
             text = stringResource(R.string.wallet__payment_request_dismiss),
             onClick = onDismiss,
@@ -281,8 +278,7 @@ private fun Actions(isDismissing: Boolean, onDismiss: () -> Unit, onPay: () -> U
                     modifier = Modifier.size(16.dp)
                 )
             },
-            testTag = "PaymentRequestDetailsDismiss",
-            modifier = Modifier.weight(1f)
+            testTag = "PaymentRequestDetailsDismiss"
         )
         PrimaryButton(
             text = stringResource(R.string.wallet__payment_request_pay),
@@ -295,9 +291,7 @@ private fun Actions(isDismissing: Boolean, onDismiss: () -> Unit, onPay: () -> U
                     modifier = Modifier.size(16.dp)
                 )
             },
-            modifier = Modifier
-                .weight(1f)
-                .testTag("PaymentRequestDetailsPay")
+            modifier = Modifier.testTag("PaymentRequestDetailsPay")
         )
     }
 }
