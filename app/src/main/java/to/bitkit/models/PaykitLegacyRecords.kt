@@ -17,6 +17,8 @@ import java.time.format.DateTimeFormatter
 
 /** Reads the stores Paykit v0.1 kept on this phone, giving each the shape its wallet backup had. */
 object PaykitLegacyRecords {
+    private const val USED_LIST_VERSIONS = "consumedPrivatePaymentListVersions"
+    private const val USED_LIST_OWNERS = "consumedPrivatePaymentListOwners"
     private val proofKinds = mapOf(
         "Lightning" to "bitcoin-bolt11-preimage",
         "Onchain" to "bitcoin-onchain-txid",
@@ -80,6 +82,37 @@ object PaykitLegacyRecords {
             .filterValues { it.jsonArray.isNotEmpty() }
         return PaykitPaymentStateBackup(sentReceipts = JsonObject(receipts).takeIf { it.isNotEmpty() })
     }
+
+    /** The private payment lists the phone marked as used, in the fields its SDK backup state had for them. */
+    fun usedPaymentLists(stored: JsonObject): String {
+        val contacts = stored["contacts"].orEmptyObject()
+        fun marks(field: String) = JsonObject(
+            contacts.mapValues { (_, cache) -> cache.jsonObject[field] ?: JsonNull }.filterValues { it !is JsonNull },
+        )
+        return JsonObject(
+            mapOf(
+                USED_LIST_VERSIONS to marks("consumedPrivatePaymentListVersion"),
+                USED_LIST_OWNERS to marks("consumedPrivatePaymentListOwner"),
+            ),
+        ).toString()
+    }
+
+    /**
+     * The v0.1 SDK backup [state] with each contact's payment list that [other] marks as used later, or a restored 3.2
+     * would pay to a used address again. A state this build can't read stays as it is.
+     */
+    fun withUsedPaymentLists(state: String, other: String?): String = runCatching {
+        val (backup, marks) = listOf(state, other ?: return state).map { json.parseToJsonElement(it).jsonObject }
+        val versions = backup[USED_LIST_VERSIONS].orEmptyObject()
+        val later = marks[USED_LIST_VERSIONS].orEmptyObject().filter { (contact, version) ->
+            versions[contact]?.let { version.jsonPrimitive.long > it.jsonPrimitive.long } != false
+        }
+        if (later.isEmpty()) return state
+        val owners = backup[USED_LIST_OWNERS].orEmptyObject() - later.keys +
+            marks[USED_LIST_OWNERS].orEmptyObject().filterKeys { it in later }
+        val lists = mapOf(USED_LIST_VERSIONS to JsonObject(versions + later), USED_LIST_OWNERS to JsonObject(owners))
+        JsonObject(backup + lists).toString()
+    }.getOrDefault(state)
 
     private fun allowance(state: JsonObject): JsonObject {
         val groups = state.records("groups").map { group ->

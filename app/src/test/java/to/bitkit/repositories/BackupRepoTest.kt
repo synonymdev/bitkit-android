@@ -7019,6 +7019,41 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(List(2) { listOf<JsonElement>(accepted) }, uploads.map { it.paykitPaymentState?.pendingProofs })
     }
 
+    @Test
+    fun `the payment lists this phone used stay used in every upload`() = test {
+        fun sdkState(state: String, versions: String, owners: String) =
+            """{"sdkState":"$state","consumedPrivatePaymentListVersions":$versions,""" +
+                """"consumedPrivatePaymentListOwners":$owners}"""
+        val uploaded = sdkState("uploaded", """{"alice":4,"bob":7}""", """{"alice":"a4","bob":"b7"}""")
+        val stored = WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitSdkBackupState = uploaded)
+        val storedBytes = json.encodeToString(stored).toByteArray()
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }
+            .thenReturn(Result.success(VssItem(BackupCategory.WALLET.name, storedBytes, 1)))
+        stubLegacyRecords()
+        File(tempFolder.root, "datastore").mkdirs()
+        // 3.2 used alice's and carol's lists after its last upload, and none of dave's.
+        File(tempFolder.root, "datastore/private_paykit_cache.json").writeText(
+            """{"contacts":{"alice":{"consumedPrivatePaymentListVersion":5},"carol":{"remoteEndpoints":[],""" +
+                """"consumedPrivatePaymentListVersion":1,"consumedPrivatePaymentListOwner":"c1"},"dave":{}}}""",
+        )
+        val used = """{"alice":5,"bob":7,"carol":1}"""
+        val owners = """{"bob":"b7","carol":"c1"}"""
+
+        // The first upload after the update still finds 3.2's own copy.
+        storeWalletCopy(storedBytes)
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        assertEquals(sdkState("uploaded", used, owners), uploadedWallet().paykitSdkBackupState)
+        val kept = checkNotNull(paykitLegacyBackupStore.load())
+        clearInvocations(vssBackupClient)
+
+        val later = sdkState("later", """{"alice":6,"bob":7}""", """{"alice":"a6"}""")
+        val uploads = uploadsOver(PaykitPaymentStateBackup(), kept, later)
+
+        val expected = sdkState("later", """{"alice":6,"bob":7,"carol":1}""", """{"alice":"a6","carol":"c1"}""")
+        assertEquals(listOf(expected, expected), uploads.map { it.paykitSdkBackupState })
+    }
+
     // Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
     @Test
     fun `the v0 1 SDK state another phone backs up later replaces this phone's`() = test {
@@ -7080,10 +7115,12 @@ class BackupRepoTest : BaseUnitTest() {
         }
     }
 
-    private suspend fun uploadedPaymentState(): PaykitPaymentStateBackup? {
+    private suspend fun uploadedPaymentState(): PaykitPaymentStateBackup? = uploadedWallet().paykitPaymentState
+
+    private suspend fun uploadedWallet(): WalletBackupV1 {
         val data = argumentCaptor<ByteArray>()
         verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), data.capture())
-        return json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString()).paykitPaymentState
+        return json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString())
     }
 
     private fun usdtState(vararg receipts: String) =
