@@ -275,20 +275,30 @@ class PaykitSpendingOnchain(
                 }
             }
 
-            PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.Pending
+            PaykitRailOnchainSend.Route.SWAP -> swapStatus(send)
             PaykitRailOnchainSend.Route.SAVINGS -> savings(send)
         }
         if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
         return status
     }
 
-    // Only a swap bitkit-core failed ends it; an error reading it leaves it pending.
-    private suspend fun swapStatus(swapId: String): PaykitRailOnchainStatus = swaps.claimTxid(swapId).fold(
-        onSuccess = { txid -> txid?.let { PaykitRailOnchainStatus.Sent(it) } ?: PaykitRailOnchainStatus.Pending },
-        onFailure = {
-            if (it is PubkySwapFailedException) PaykitRailOnchainStatus.Failed else PaykitRailOnchainStatus.Pending
-        },
-    )
+    // A swap bitkit-core failed ends it, and so does one whose hold payment failed: the provider never funds it, so it
+    // ends now rather than at the swap's lockup timeout, and its background claim stops. An error reading either leaves
+    // it pending.
+    private suspend fun swapStatus(send: PaykitRailOnchainSend): PaykitRailOnchainStatus {
+        val swapId = send.swapId ?: return PaykitRailOnchainStatus.Pending
+        val txid = swaps.claimTxid(swapId).getOrElse {
+            return when (it) {
+                is PubkySwapFailedException -> PaykitRailOnchainStatus.Failed
+                else -> PaykitRailOnchainStatus.Pending
+            }
+        }
+        if (txid != null) return PaykitRailOnchainStatus.Sent(txid)
+        val holdHash = send.holdHash ?: return PaykitRailOnchainStatus.Pending
+        if (!swaps.isHoldPaymentFailed(holdHash)) return PaykitRailOnchainStatus.Pending
+        swaps.dropFailedSwap(swapId)
+        return PaykitRailOnchainStatus.Failed
+    }
 
     /** Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't. */
     fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = persist(
