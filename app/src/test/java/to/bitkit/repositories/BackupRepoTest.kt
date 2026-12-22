@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.put
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -5984,8 +5984,7 @@ class BackupRepoTest : BaseUnitTest() {
                 paykitSdkBackupState = "their-paykit-state",
                 usdtWallet = "their-usdt-export",
                 paykitPaymentState = PaykitPaymentStateBackup(
-                    subscriptions = mapOf("subscription" to buildJsonObject {}),
-                    usdt = buildJsonObject { putJsonArray("attempts") {} },
+                    pendingProofs = listOf(buildJsonObject { put("requestId", "theirs") }),
                 ),
             )
         ).toByteArray()
@@ -6903,6 +6902,42 @@ class BackupRepoTest : BaseUnitTest() {
         val state = checkNotNull(uploadedPaymentState())
         assertNull(state.allowances)
         assertEquals(json.parseToJsonElement("""{"payer":["accepted"]}"""), state.acceptedOneTimeRequests)
+    }
+
+    @Test
+    fun `what another phone on v0 1 records later stays in every upload`() = test {
+        val ours = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["mine"]},"allowances":{"alice":{"endedAllowanceIds":["bob:1"]}}}""",
+        )
+        val theirs = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["theirs"]},"pendingProofs":["their proof"],""" +
+                """"allowances":{"alice":{"endedAllowanceIds":["bob:2"]}}}""",
+        )
+        val stored = json.encodeToString(
+            WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitPaymentState = theirs),
+        ).toByteArray()
+        stubLegacyRecords()
+        paykitLegacyBackupStore.save(PaykitLegacyBackup(paykitSdkBackupState = "mine", paymentState = ours))
+        storeWalletCopy(stored)
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        // The merged copy is now seen, so the client asks only for this phone's copy.
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.WALLET.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                val value = it.getArgument<suspend () -> ByteArray>(3)()
+                vssBackupClient.putObject(BackupCategory.WALLET.name, value)
+                    .map { item -> MergedCopy.of(value, item.version) }
+            }
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val uploads = data.allValues.map { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
+        val expected = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["theirs","mine"]},""" +
+                """"allowances":{"alice":{"endedAllowanceIds":["bob:2","bob:1"]}}}""",
+        )
+        assertEquals(listOf(expected, expected), uploads.map { it.paykitPaymentState })
+        assertEquals(listOf("mine", "mine"), uploads.map { it.paykitSdkBackupState })
     }
 
     private suspend fun stubLegacyUsdtPayments(local: String) =

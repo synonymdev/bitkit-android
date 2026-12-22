@@ -1276,8 +1276,9 @@ class BackupRepo @Inject constructor(
 
     /**
      * Applies the fields the client's WALLET rules merge from another device's stored copy: transfers, reserved address
-     * indexes and public address exclusions, and watch-only account indexes. The rest, such as the Paykit v0.1 fields,
-     * the USDT export and the active on-chain send with its proof, stays this device's.
+     * indexes and public address exclusions, and watch-only account indexes. The Paykit v0.1 records only that copy
+     * holds join this device's too. The rest, such as the Paykit v0.1 SDK state, the USDT export and the active
+     * on-chain send with its proof, stays this device's.
      * A field or entry this build can't read is skipped, so it never gets the stored copy written over unmerged.
      */
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
@@ -1315,6 +1316,19 @@ class BackupRepo @Inject constructor(
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
+        mergeStoredPaykitRecords(dataBytes)
+    }
+
+    // Another device may still run Paykit v0.1 and go on adding to its records. They join the copy this device keeps,
+    // or its next upload would drop them again.
+    private suspend fun mergeStoredPaykitRecords(dataBytes: ByteArray) {
+        val legacy = paykitLegacyBackupStore.load() ?: return
+        val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject[PAYKIT_PAYMENT_STATE]
+        val records = JsonObject((stored as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT - PENDING_PROOFS)
+            .readAs<PaykitPaymentStateBackup>() ?: return
+        val own = legacy.paymentState ?: PaykitPaymentStateBackup()
+        val merged = own.mergedWith(records)
+        if (merged != own) paykitLegacyBackupStore.save(legacy.copy(paymentState = merged))
     }
 
     /**
