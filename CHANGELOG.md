@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Force Transfer step rows grow with a two-line label and Cancel and Continue stack when their labels would not fit side by side, at large font sizes. #2357
 - A wallet created or restored right after a reset no longer risks using the previous wallet's backup storage. #2361
 - Tags added on two devices with the same wallet no longer move onto an earlier payment to a reused address. #2373
-- Localized Jade QR mode, Bitcoin account selection, USDT payments from Spending, and the French watch restore prompt. #2383
+- Localized Jade QR mode, Bitcoin account selection, and USDT payments from Spending. #2383
 - Fixed the Pubky profile and contacts failing to load on some 32-bit ARM Android devices. #2389
 - The on-chain send review no longer waits for the wallet to finish syncing before Swipe to Pay is ready. #2392
 - A wallet used on two phones keeps both phones' transfers, Paykit spends and receipts in its backup, instead of the last phone's copy replacing the other. #2404
