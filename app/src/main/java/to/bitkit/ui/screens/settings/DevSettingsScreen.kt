@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.models.Toast
@@ -40,6 +41,7 @@ fun DevSettingsScreen(
     val activity = activityListViewModel ?: return
     val settings = settingsViewModel ?: return
     val context = LocalContext.current
+    val isWatchLinkMainnetOverride by settings.isWatchLinkMainnetOverride.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
 
@@ -65,6 +67,17 @@ fun DevSettingsScreen(
                 onClick = { settings.setDisableAllToasts(!disableAllToasts) },
                 switchTestTag = "DisableAllToastsToggle",
             )
+
+            // Off mainnet the watch link is always on.
+            if (Env.network == Network.BITCOIN) {
+                SectionHeader("WATCH")
+                SettingsSwitchRow(
+                    title = "Enable Watch on Mainnet",
+                    isChecked = isWatchLinkMainnetOverride,
+                    onClick = { settings.setWatchLinkMainnetOverride(!isWatchLinkMainnetOverride) },
+                    switchTestTag = "WatchLinkMainnetToggle",
+                )
+            }
 
             SectionHeader("RECOVERY")
             SettingsButtonRow("Legacy Close Recovery") { navController.navigateTo(Routes.LegacyRnRecovery) }

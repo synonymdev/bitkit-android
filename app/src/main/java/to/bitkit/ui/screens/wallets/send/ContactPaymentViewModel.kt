@@ -10,10 +10,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -37,12 +35,12 @@ import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
-import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPublicEndpoint
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestDisplay
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -71,12 +69,6 @@ class ContactPaymentViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(ContactPaymentUiState())
     val uiState: StateFlow<ContactPaymentUiState> = _uiState.asStateFlow()
-
-    private val _effects = MutableSharedFlow<ContactPaymentEffect>(extraBufferCapacity = 1)
-    val effects = _effects.asSharedFlow()
-
-    /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
-    private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
 
     /** What the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
     private var reviewed: ContactPaymentUiState? = null
@@ -182,19 +174,19 @@ class ContactPaymentViewModel @Inject constructor(
     /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
         val state = _uiState.value
-        if (state.isPaying || state.step != ContactPaymentStep.REVIEW || state.publicKey == null) return
+        if (state.isPaying || state.isFinished) return
+        if (state.step != ContactPaymentStep.REVIEW || state.publicKey == null) return
         if (state.option == PaymentRequestPayOption.SAVINGS && state.savingsFeeSats == null) {
             return quoteUnquotedSavingsFee(state)
         }
         if (state.plan == null) return
-        confirmed.clear()
         // Busy from the tap, so neither a second tap nor Back runs beside the payment check.
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
             if (!settings.requiresPaymentAuth) {
                 reviewed = state
-                return@launch payWithConfirmed()
+                return@launch payReviewed()
             }
             // Checked before the PIN too, so a fee that rose is shown before the user authorizes it.
             reviewed = withSavingsFee(state) ?: run {
@@ -275,7 +267,7 @@ class ContactPaymentViewModel @Inject constructor(
     fun onAuthorized() {
         if (_uiState.value.authorization == null) return
         _uiState.update { it.copy(authorization = null) }
-        payWithConfirmed()
+        payReviewed()
     }
 
     // Only while the check is open, so a late cancel never frees Pay during the payment it authorized.
@@ -284,38 +276,23 @@ class ContactPaymentViewModel @Inject constructor(
         _uiState.update { it.copy(authorization = null, isPaying = false) }
     }
 
-    fun confirmPay() {
-        if (_uiState.value.isPaying) return
-        val confirmation = _uiState.value.confirmation ?: return
-        confirmed += confirmation
-        _uiState.update { it.copy(confirmation = null) }
-        payWithConfirmed()
-    }
-
-    fun dismissConfirmation() {
-        confirmed.clear()
-        _uiState.update { it.copy(confirmation = null) }
-    }
-
-    private fun payWithConfirmed() {
+    private fun payReviewed() {
         val reviewedState = reviewed ?: return
         val publicKey = reviewedState.publicKey ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
-            // Checked again right before paying, as the PIN or a confirmation can keep the review open for a while.
+            // Checked again right before paying, as the PIN can keep the review open for a while.
             val state = withSavingsFee(reviewedState) ?: run {
-                confirmed.clear()
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
             val plan = state.plan ?: return@launch _uiState.update { it.copy(isPaying = false) }
             reviewed = state
             runSuspendCatching {
-                requests.payContact(publicKey, plan, state.publicEndpoint, confirmed.map { it.refusal })
+                requests.payContact(publicKey, plan, state.publicEndpoint)
             }.onSuccess {
                 onPayResult(it, publicKey, isPublic = state.publicEndpoint != null)
             }.onFailure {
-                confirmed.clear()
                 Logger.error("Failed to pay a contact", it, context = TAG)
                 ToastEventBus.send(it)
             }
@@ -333,30 +310,36 @@ class ContactPaymentViewModel @Inject constructor(
                     description = context.getString(R.string.wallet__payment_request_on_its_way),
                 )
             }
-            _effects.emit(ContactPaymentEffect.Close)
+            finish()
         }
 
-        is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
+        is PaykitPayResult.MayBePaid -> {
+            toast(Toast.ToastType.WARNING, R.string.wallet__payment_request_needs_check)
+            finish()
+        }
 
         is PaykitPayResult.Pending -> {
-            confirmed.clear()
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
                 title = contacts.value.contactFor(publicKey).name,
                 description = context.getString(R.string.wallet__payment_request_on_its_way),
             )
-            _effects.emit(ContactPaymentEffect.Close)
+            finish()
         }
 
         is PaykitPayResult.Refused -> {
-            confirmed.clear()
             if (!isPublic && ContactPaymentRefusal.offersPublicEndpoints(result.code)) {
                 offerPublicEndpoints(publicKey, isClockBehind = result.code == ContactPaymentRefusal.CLOCK_BEHIND)
             } else {
-                toast(Toast.ToastType.ERROR, R.string.wallet__contact_pay_refused)
+                toast(
+                    Toast.ToastType.ERROR,
+                    PaymentRequestDisplay.refusalRes(result.code, otherwise = R.string.wallet__contact_pay_refused),
+                )
             }
         }
     }
+
+    private fun finish() = _uiState.update { it.copy(isFinished = true) }
 
     private suspend fun offerPublicEndpoints(publicKey: String, isClockBehind: Boolean) {
         runSuspendCatching { ContactPaymentRefusal.payable(requests.publicEndpoints(publicKey)) }
@@ -413,7 +396,8 @@ data class ContactPaymentUiState(
     val publicEndpoints: ImmutableList<PaykitPublicEndpoint> = persistentListOf(),
     val isClockBehind: Boolean = false,
     val isPaying: Boolean = false,
-    val confirmation: PaykitPaymentConfirmation? = null,
+    /** Paid or handed over: the sheet closes, also one a recreated screen shows again meanwhile. */
+    val isFinished: Boolean = false,
     /** While the payment check is open: whether it offers biometrics. */
     val authorization: Boolean? = null,
 ) {
@@ -448,10 +432,6 @@ data class ContactPaymentUiState(
     /** The on-chain fee shown for review, the most the savings payment may pay; none until it is quoted. */
     val estimatedFeeSats: ULong?
         get() = savingsFeeSats
-}
-
-sealed interface ContactPaymentEffect {
-    data object Close : ContactPaymentEffect
 }
 
 /** How a refused contact payment goes on, and which of the contact's public endpoints this wallet can pay. */

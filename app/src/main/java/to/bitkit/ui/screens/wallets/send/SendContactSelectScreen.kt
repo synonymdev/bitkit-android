@@ -24,7 +24,6 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PubkyContactRow
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
@@ -43,16 +42,6 @@ fun SendContactSelectScreen(
         onBack = onBack,
         onContactClick = onContactClick,
     )
-
-    if (uiState.showSignerTakeover) {
-        AppAlertDialog(
-            title = stringResource(R.string.contacts__signer_takeover_title),
-            text = stringResource(R.string.contacts__signer_takeover_text),
-            confirmText = stringResource(R.string.contacts__signer_takeover_confirm),
-            onConfirm = { viewModel.answerSignerTakeover(true) },
-            onDismiss = { viewModel.answerSignerTakeover(false) },
-        )
-    }
 }
 
 @Composable

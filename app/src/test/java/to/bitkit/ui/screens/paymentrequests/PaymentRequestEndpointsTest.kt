@@ -8,7 +8,6 @@ import org.junit.Test
 import to.bitkit.R
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
-import to.bitkit.services.paykit.PaykitPaymentConfirmation
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.hours
@@ -68,22 +67,14 @@ class PaymentRequestEndpointsTest {
     }
 
     @Test
-    fun `the confirmation text names the doubt in the iOS order`() {
+    fun `a held request reads as waiting, and one that may be paid asks for a new one`() {
         assertEquals(
-            R.string.wallet__payment_request_still_pending,
-            PaymentRequestDisplay.confirmationRes(PaykitPaymentConfirmation.Reason.MayBePaid(1, 1, 1)),
+            R.string.wallet__payment_request_waiting,
+            PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.HELD),
         )
         assertEquals(
-            R.string.wallet__payment_request_other_wallet_failed,
-            PaymentRequestDisplay.confirmationRes(PaykitPaymentConfirmation.Reason.MayBePaid(1, 0, 0)),
-        )
-        assertEquals(
-            R.string.wallet__payment_request_may_be_paid,
-            PaymentRequestDisplay.confirmationRes(PaykitPaymentConfirmation.Reason.MayBePaid(0, 0, 1)),
-        )
-        assertEquals(
-            R.string.wallet__payment_request_blocked,
-            PaymentRequestDisplay.confirmationRes(PaykitPaymentConfirmation.Reason.Blocked),
+            R.string.wallet__payment_request_status_pending_ask_new,
+            PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.MAY_BE_PAID),
         )
     }
 

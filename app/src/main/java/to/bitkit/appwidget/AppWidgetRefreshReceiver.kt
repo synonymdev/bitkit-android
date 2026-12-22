@@ -3,6 +3,7 @@ package to.bitkit.appwidget
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import to.bitkit.utils.Logger
 import to.bitkit.utils.logBatterySettings
 
@@ -19,23 +20,36 @@ class AppWidgetRefreshReceiver : BroadcastReceiver() {
                 AppWidgetRefreshReason.PACKAGE_REPLACED,
             )
 
-            AppWidgetRefreshScheduler.CATCH_UP_ALARM_ACTION -> {
+            AppWidgetRefreshScheduler.CATCH_UP_ALARM_ACTION -> runHoldingBroadcast(context) {
                 Logger.debug(
                     "Received widget refresh alarm (${context.logBatterySettings()})",
                     context = TAG,
                 )
-                context.appWidgetRefreshScheduler.handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
+                handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
             }
         }
     }
 
     private fun scheduleAfterSystemEvent(context: Context, reason: AppWidgetRefreshReason) {
-        Logger.debug(
-            "Received widget refresh event for '${reason.name}' (${context.logBatterySettings()})",
-            context = TAG,
-        )
-        context.appWidgetRefreshScheduler.ensureScheduled(reason)
-        context.appWidgetRefreshScheduler.requestCatchUp(reason)
+        runHoldingBroadcast(context) {
+            Logger.debug(
+                "Received widget refresh event for '${reason.name}' (${context.logBatterySettings()})",
+                context = TAG,
+            )
+            ensureScheduled(reason)
+            requestCatchUp(reason)
+        }
+    }
+
+    private fun runHoldingBroadcast(context: Context, block: AppWidgetRefreshScheduler.() -> Unit) {
+        // Null outside a system delivery, as in unit tests; skipped where Glance finds goAsync broken (Vivo below 15)
+        val isGoAsyncBroken = Build.MANUFACTURER.equals("vivo", ignoreCase = true) &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM
+        val pending: PendingResult? = if (isGoAsyncBroken) null else goAsync()
+        context.appWidgetRefreshScheduler.runInBackground(block).invokeOnCompletion {
+            runCatching { pending?.finish() }
+                .onFailure { Logger.warn("Failed to finish widget refresh broadcast", it, context = TAG) }
+        }
     }
 
     private companion object {

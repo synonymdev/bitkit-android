@@ -29,8 +29,11 @@ internal object Env {
         null
     }
 
-    /** Mainnet stays off on the watch until two live Spark instances on one seed are safe (#2152). */
-    const val IS_MAINNET_ENABLED = false
+    /**
+     * Mainnet on the watch: off unless the build sets WEAR_MAINNET, which only the Play testing track's release does
+     * while two live Spark instances on one seed are not cleared for everyone (#2152).
+     */
+    const val IS_MAINNET_ENABLED = BuildConfig.IS_MAINNET_ENABLED
 
     const val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
 

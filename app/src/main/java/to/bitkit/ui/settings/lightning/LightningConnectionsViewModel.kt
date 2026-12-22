@@ -50,6 +50,7 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
+import to.bitkit.utils.jsonLogOf
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -147,7 +148,7 @@ class LightningConnectionsViewModel @Inject constructor(
             lightningRepo.nodeEvents.collect { event ->
                 if (event is Event.ChannelPending || event is Event.ChannelReady || event is Event.ChannelClosed) {
                     Logger.debug(
-                        "Received channel event '${event::class.simpleName}', triggering refresh",
+                        "Received channel event '${jsonLogOf(event)}', triggering refresh",
                         context = TAG,
                     )
                     refreshObservedState()

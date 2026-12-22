@@ -324,7 +324,7 @@ class SendPendingViewModel @Inject constructor(
                 .collect { resolution ->
                     pendingPaymentRepo.consumeResolution(paymentHash)
                     Logger.info(
-                        "Received payment resolution '${resolution::class.simpleName}' for '$paymentHash'",
+                        "Received payment resolution '${resolution.logName}' for '$paymentHash'",
                         context = TAG,
                     )
                     _uiState.update { it.copy(resolution = resolution) }

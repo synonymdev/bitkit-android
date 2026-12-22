@@ -1,6 +1,8 @@
 package to.bitkit.ui.utils
 
 import android.net.Uri
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,6 +23,16 @@ import kotlin.test.assertTrue
 @Config(sdk = [34])
 @RunWith(RobolectricTestRunner::class)
 class SheetDeepLinksTest : BaseUnitTest() {
+    @Serializable
+    @SerialName("example.routes.PriceEdit")
+    internal data object RenamedRoute
+
+    @Test
+    fun `route ids survive a different runtime class name`() {
+        assertEquals("price-edit", ScreenDeepLinks.kebabId(RenamedRoute::class))
+        assertEquals(RenamedRoute, ScreenDeepLinks.matchStart("price-edit", RenamedRoute, listOf(RenamedRoute)))
+    }
+
     private companion object {
         const val KEBAB_SEGMENT = "[a-z0-9]+(-[a-z0-9]+)*"
         val KEBAB_PATH = Regex("$KEBAB_SEGMENT(/$KEBAB_SEGMENT)?")
@@ -128,7 +140,7 @@ class SheetDeepLinksTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sheet ids are derived from the Sheet class names`() {
+    fun `public sheet ids stay stable`() {
         val expected = setOf(
             "send",
             "receive",
@@ -149,7 +161,7 @@ class SheetDeepLinksTest : BaseUnitTest() {
 
         fun check(starts: List<KClass<*>>, lookup: (String) -> Any?) {
             starts.forEach { route ->
-                val id = ScreenDeepLinks.kebabId(route) ?: return@forEach
+                val id = requireNotNull(ScreenDeepLinks.kebabId(route))
                 if (lookup(id) == null) unreachable += id
             }
         }

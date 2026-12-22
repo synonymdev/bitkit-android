@@ -170,7 +170,7 @@ Example for dev: `app/build/outputs/bitkit/devRelease/bitkit-dev-release-{versio
 
 ### Build for Release
 
-For a store release, follow [the release command](.agents/commands/release.md) and manually run the [Release workflow](.github/workflows/release.yml) on the candidate tag. The workflow publishes a signed AAB, APKs and native symbols as one artifact.
+For a store release, follow [the release command](.agents/commands/release.md) and manually run the [Release workflow](.github/workflows/release.yml) on the candidate tag. The workflow publishes a signed AAB, APKs, native symbols and the R8 mapping file as one artifact.
 
 To build the mainnet flavor locally, run:
 
@@ -185,6 +185,7 @@ Release artifacts:
 - APK: `app/build/outputs/bitkit/mainnetRelease/bitkit-mainnet-release-{versionCode}-{abi}.apk`
 - AAB: `app/build/outputs/bitkit/mainnetRelease/bitkit-mainnet-release-{versionCode}.aab`
 - Native debug symbols: `app/build/outputs/native-debug-symbols/mainnetRelease/native-debug-symbols-{versionCode}.zip`
+- R8 mapping: `app/build/outputs/mapping/mainnetRelease/mapping.txt`, packaged by the release workflows as `mapping-{versionCode}.txt`
 
 For a store or GitHub release, use the native debug symbols archive that the Release workflow packaged with that exact APK and AAB. Keep the build-numbered filename, e.g. `native-debug-symbols-182.zip`, so it matches the APK/AAB build number. Native Rust dependencies publish stripped release AARs for app size and separate `native-debug-symbols` classifier artifacts for crash symbolication; `just release` merges those upstream symbol artifacts into the final archive and refuses placeholder symbols from stripped packaged `.so` files.
 
@@ -194,13 +195,24 @@ Keep the release-built `native-debug-symbols-{versionCode}.zip` in GitHub releas
 
 For GitHub releases, attach `native-debug-symbols-{versionCode}.zip` alongside the APK so native crashes from GitHub-distributed builds can be symbolicated later.
 
+Release builds are minified with R8, so Java and Kotlin stack traces from them are obfuscated. Play takes the mapping from the AAB. For GitHub releases and internal builds, attach `mapping-{versionCode}.txt` from the same workflow artifact, and retrace a stack trace with it: `retrace mapping-{versionCode}.txt stacktrace.txt` (R8 Retrace, in the Android SDK's `cmdline-tools`).
+
 #### Android App Bundle (AAB)
 
 `just release` builds both the mainnet APK and Play Store AAB. AGP writes the AAB to `app/build/outputs/bundle/mainnetRelease/`, and the release-named copy lands in `app/build/outputs/bitkit/mainnetRelease/`.
 
 ### Build for E2E Testing
 
-Pass `E2E=true` and build any flavor. By default, E2E uses a local Electrum override.
+The Appium workflows, `just e2e` and the shared APK helper set `E2E=true E2E_MINIFY=true` by default.
+This applies release R8 optimization, obfuscation, keep rules and resource shrinking to the phone debug build.
+It retains the debug sources, fixtures, signing key, x86_64 support and debuggable manifest for `adb run-as`.
+Use only on test devices. Ordinary debug builds omit R8. For troubleshooting, use `E2E_MINIFY=false just e2e`
+or choose `debug_apk` on a manual workflow run. Save `app/build/outputs/mapping/devDebug/mapping.txt`
+with its APK before rebuilding. CI uploads it separately. Migration only rebuilds the destination app.
+
+The separate Android instrumentation suite runs in-process and calls app internals through Hilt.
+It keeps the normal debug build. Setting `E2E=true` alone selects the test backend without shrinking.
+By default, E2E uses a local Electrum override.
 
 ```sh
 just e2e
@@ -215,11 +227,11 @@ Set `E2E_BACKEND=network` to use the network Electrum based on the build flavor:
 
 ```sh
 # regtest (dev flavor)
-just e2e network :app:assembleDevRelease
+just e2e network :app:assembleDevDebug
 # testnet (tnet flavor)
-just e2e network :app:assembleTnetRelease
+just e2e network :app:assembleTnetDebug
 # mainnet
-just e2e network :app:assembleMainnetRelease
+just e2e network :app:assembleMainnetDebug
 ```
 
 ## Contributing

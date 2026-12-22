@@ -27,12 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import to.bitkit.R
+import to.bitkit.security.WipeReason
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.ResetWalletDialog
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Sheet
-import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
@@ -51,12 +52,13 @@ fun ResetAndRestoreScreen(
 
     Content(
         showConfirmDialog = showDialog,
+        isChannelMigrationPending = app::isChannelMigrationPending,
         isWiping = isWiping,
         onClickBackup = { app.showSheet(Sheet.Backup()) },
         onClickReset = { showDialog = true },
         onResetConfirm = {
             showDialog = false
-            wallet.wipeWallet()
+            wallet.wipeWallet(WipeReason.USER_RESET)
         },
         onResetDismiss = { showDialog = false },
         onBack = { navController.popBackStack() },
@@ -66,6 +68,7 @@ fun ResetAndRestoreScreen(
 @Composable
 private fun Content(
     showConfirmDialog: Boolean,
+    isChannelMigrationPending: suspend () -> Boolean,
     isWiping: Boolean,
     onClickBackup: () -> Unit,
     onClickReset: () -> Unit,
@@ -130,10 +133,8 @@ private fun Content(
         }
 
         if (showConfirmDialog) {
-            AppAlertDialog(
-                title = stringResource(R.string.security__reset_dialog_title),
-                text = stringResource(R.string.security__reset_dialog_desc),
-                confirmText = stringResource(R.string.security__reset_confirm),
+            ResetWalletDialog(
+                isChannelMigrationPending = isChannelMigrationPending,
                 onConfirm = onResetConfirm,
                 onDismiss = onResetDismiss,
                 modifier = Modifier.testTag(ResetAndRestoreTestTags.RESET_DIALOG)
@@ -155,6 +156,7 @@ private fun Preview() {
     AppThemeSurface {
         Content(
             showConfirmDialog = false,
+            isChannelMigrationPending = { false },
             isWiping = false,
             onClickBackup = {},
             onClickReset = {},
@@ -171,6 +173,7 @@ private fun PreviewDialog() {
     AppThemeSurface {
         Content(
             showConfirmDialog = true,
+            isChannelMigrationPending = { false },
             isWiping = false,
             onClickBackup = {},
             onClickReset = {},

@@ -29,6 +29,8 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LogsRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeReason
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -54,6 +56,7 @@ class DevSettingsViewModel @Inject constructor(
     private val logsRepo: LogsRepo,
     private val cacheStore: CacheStore,
     private val appDb: AppDb,
+    private val wipeCoordinator: WipeCoordinator,
     private val wakeRepo: WakeRepo,
 ) : ViewModel() {
     private val _legacyRnRecoveryState = MutableStateFlow(LegacyRnRecoveryUiState())
@@ -204,7 +207,7 @@ class DevSettingsViewModel @Inject constructor(
     }
 
     fun wipeWallet() = viewModelScope.launch {
-        walletRepo.wipeWallet()
+        wipeCoordinator.begin(WipeReason.DEV).onFailure { ToastEventBus.send(it) }
     }
 
     fun resetCacheStore() = viewModelScope.launch {

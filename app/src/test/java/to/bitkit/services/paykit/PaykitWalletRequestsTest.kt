@@ -26,6 +26,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -33,6 +34,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
@@ -45,11 +48,13 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.reset
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -60,9 +65,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletRequestsTest {
@@ -106,6 +113,8 @@ class PaykitWalletRequestsTest {
         contactPay: PaykitContactPayWallet? = null,
         canPayWithoutRequest: Boolean = false,
         effects: PaykitOutcomeEffects? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        clock: Clock = Clock.System,
         openWallet: () -> NativeWallet? = { wallet },
     ) = PaykitWalletRequests(
         wallet = openWallet,
@@ -122,10 +131,27 @@ class PaykitWalletRequestsTest {
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = ioDispatcher,
+        clock = clock,
         contactPay = { contactPay },
         canPayWithoutRequest = canPayWithoutRequest,
     )
+
+    private fun request(
+        seed: Byte,
+        status: OneTimeRequestStatus,
+        held: PaymentRefusal? = null,
+        expiresAtMs: ULong? = null,
+        label: String? = null,
+    ) = mock<OneTimeRequest> {
+        on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
+        on { amount } doReturn PaykitBitcoin.amount(1uL)
+        on { paymentReference } doReturn "Dinner"
+        on { this.status } doReturn status
+        on { this.held } doReturn held
+        on { proposalExpiresAtMs } doReturn expiresAtMs
+        on { this.label } doReturn label
+    }
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
         on { code() } doReturn code
@@ -313,37 +339,100 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a may-be-paid refusal asks the user, counting other apps' failures`() = runTest {
-        val doubt = mock<PriorPaymentDoubt> {
-            on { otherAppFailed } doReturn listOf("other")
-            on { pendingAtMethod } doReturn emptyList()
-            on { unknown } doReturn emptyList()
-            on { orphaned } doReturn emptyList()
-            on { restored } doReturn emptyList()
-        }
-        val refusal = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubt) }
+    fun `a request that may already be paid is never paid again`() = runTest {
+        val doubt = RefusalKind.MayBePaid(mock<PriorPaymentDoubt>())
+        val refusal = mock<PaymentRefusal> { on { kind() } doReturn doubt }
         val error = WalletException.NeedsUser(failure("may_be_paid", refusal))
         whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-        assertIs<PaykitPayResult.NeedsConfirmation>(result)
-        assertEquals(PaykitPaymentConfirmation.Reason.MayBePaid(1, 0, 0), result.confirmation.reason)
-        assertEquals(refusal, result.confirmation.refusal)
+        assertEquals(PaykitPayResult.MayBePaid, result)
     }
 
     @Test
-    fun `an attempt-failed refusal asks about the refusal it wraps`() {
-        val inner = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.Blocked>() }
+    fun `an attempt that failed since the payment may already be out is not paid again`() = runTest {
+        val doubt = RefusalKind.MayBePaid(mock<PriorPaymentDoubt>())
+        val inner = mock<PaymentRefusal> { on { kind() } doReturn doubt }
         val outer = mock<PaymentRefusal> {
             on { kind() } doReturn RefusalKind.AttemptFailed
             on { attemptedFailure() } doReturn inner
         }
+        val error = WalletException.NeedsUser(failure("attempt_failed", outer))
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
 
-        val confirmation = PaykitPaymentConfirmation.from(outer)
+        val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
-        assertEquals(PaykitPaymentConfirmation.Reason.Blocked, confirmation?.reason)
-        assertEquals(inner, confirmation?.refusal)
+        assertEquals(PaykitPayResult.MayBePaid, result)
+    }
+
+    @Test
+    fun `paying confirms the refusal a restore left and nothing else`() = runTest {
+        val held = mock<PaymentRefusal>()
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payRequest(any(), any()))
+            .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan, held)
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan)
+
+        val options = argumentCaptor<PaymentOptions>()
+        verify(wallet, times(2)).payRequest(any(), options.capture())
+        assertEquals(listOf(listOf(held), emptyList()), options.allValues.map { it.confirmedRefusals })
+        assertTrue(options.allValues.none { it.publicEndpointsConfirmed || it.unconfirmedIdentityConfirmed })
+    }
+
+    @Test
+    fun `the open request of a blocked payee is left out, and a held one keeps what the restore left open`() = runTest {
+        val refusal = mock<PaymentRefusal>()
+        val held = request(1, OneTimeRequestStatus.HELD, refusal)
+        val open = request(2, OneTimeRequestStatus.OPEN)
+        val blocked = request(3, OneTimeRequestStatus.BLOCKED)
+        whenever(wallet.requests()).thenReturn(listOf(blocked, held, open))
+
+        val incoming = sut.incomingRequests()
+
+        assertEquals(
+            listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.PAYABLE),
+            incoming.map { it.status },
+        )
+        assertEquals(listOf(refusal, null), incoming.map { it.held })
+        assertTrue(incoming.all { it.isPayable })
+    }
+
+    @Test
+    fun `a listed request reads expired from the moment it expires, and the lists are told then`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL)
+        val later = request(2, OneTimeRequestStatus.HELD, expiresAtMs = 90_000uL)
+        whenever(wallet.requests()).thenReturn(listOf(expiring, later))
+        val changes = changesSeen()
+
+        assertTrue(sut.incomingRequests().all { it.isPayable })
+        advanceTimeBy(60.seconds)
+        assertTrue(changes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, changes.size)
+        val status = sut.incomingRequests().map { it.status }
+        assertEquals(listOf(PaykitIncomingRequest.Status.EXPIRED, PaykitIncomingRequest.Status.HELD), status)
+
+        sut.onReset()
+        advanceTimeBy(60.seconds)
+        assertEquals(2, changes.size)
+    }
+
+    @Test
+    fun `a shop's request is told from a contact's by the label it sells under`() = runTest {
+        val shop = request(1, OneTimeRequestStatus.OPEN, label = "shop-1")
+        val contact = request(2, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(listOf(shop, contact))
+
+        assertEquals(listOf(true, false), sut.incomingRequests().map { it.isMerchantRequest })
     }
 
     @Test
@@ -372,7 +461,7 @@ class PaykitWalletRequestsTest {
     fun `the order is saved before the request goes out and gets its hash after`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(
@@ -390,11 +479,46 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request's address names its payer before it goes out, after a restart and until a wipe`() = runTest {
+        fun payers(of: PaykitWalletRequests) = of.receivedPaymentContacts().contactsForAddresses(listOf("bc1"))
+        assertTrue(payers(sut).isEmpty())
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            assertEquals(setOf(PAYER), payers(sut))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+
+        sut.sendRequest(PAYER, 1uL, "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
+
+        assertEquals(setOf(PAYER), payers(createSut(openWallet = { null })))
+        assertTrue(sut.hasRequestAddress("bc1"))
+        assertFalse(sut.hasRequestAddress("bc2"))
+
+        assertTrue(File(folder.root, "sent.json").delete())
+        sut.onReset()
+        assertTrue(payers(sut).isEmpty())
+    }
+
+    @Test
+    fun `an address of a request that never went out names nobody`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenAnswer {
+            assertTrue(sut.hasRequestAddress("bc1"))
+            throw WalletException.Closed()
+        }
+
+        assertFailsWith<WalletException.Closed> {
+            val endpoint = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
+            sut.sendRequest(PAYER, 1uL, "", null, listOf(endpoint))
+        }
+
+        assertFalse(sut.hasRequestAddress("bc1"))
+    }
+
+    @Test
     fun `a usdt request asks the usdt amount at this wallet's usdt address`() = runTest {
         var draft: RequestDraft? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             draft = it.getArgument<RequestDraft>(1)
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendUsdtRequest(PAYER, 1_500_000uL, "coffee", null)
@@ -413,7 +537,7 @@ class PaykitWalletRequestsTest {
     fun `a send the feed followed meanwhile keeps what the feed found`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             orders.save(orders.load().map { it.copy(status = PaykitSentRequest.Status.PAID, requestHash = "followed") })
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(PAYER, 1_000uL, "coffee", null, emptyList())
@@ -427,7 +551,7 @@ class PaykitWalletRequestsTest {
         var reference: String? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             reference = it.getArgument<RequestDraft>(1).paymentReference
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         val sent = sut.sendRequest(PAYER, 1_000uL, "", null, emptyList())
@@ -447,6 +571,24 @@ class PaykitWalletRequestsTest {
 
         assertFailsWith<WalletException.NotSent> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
 
+        assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
+    fun `a contact that takes no request from this identity is said so and leaves no order`() = runTest {
+        whenever(wallet.sendRequest(any(), any()))
+            .thenThrow(WalletException.NotSent(failure("dispatch_not_admitted")))
+        assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
+            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        }
+        assertTrue(orders.load().isEmpty())
+
+        reset(wallet)
+        whenever(wallet.sendRequest(any(), any()))
+            .thenThrow(WalletException.NeedsUser(failure("counterparty_blocked")))
+        assertFailsWith<PaykitRequestsError.RecipientUnavailable> {
+            sut.sendRequest(PAYER, 1uL, "", null, emptyList())
+        }
         assertTrue(orders.load().isEmpty())
     }
 
@@ -545,7 +687,7 @@ class PaykitWalletRequestsTest {
         var calls = 0
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
         }
 
         sut.sendRequest(PAYER, 1uL, "", null, emptyList())
@@ -575,6 +717,53 @@ class PaykitWalletRequestsTest {
         sut.followOrders(wallet)
 
         assertFalse(File(folder.root, "sent.json").exists())
+    }
+
+    @Test
+    fun `a request Paykit still holds queued is not shown as waiting for payment`() = runTest {
+        val queued = MessageDelivery.Queued(1uL, null)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            // The feed reads this wallet's own record before the send returns.
+            sut.followOrders(wallet)
+            SentRequest("msg", queued, RequestId(PAYER_BYTES, HASH))
+        }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+
+        whenever(wallet.messageDelivery("msg")).thenReturn(queued)
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+
+        whenever(wallet.messageDelivery("msg")).thenThrow(WalletException.Closed())
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+
+        reset(wallet)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.messageDelivery("msg")).thenReturn(MessageDelivery.Accepted(2uL))
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+        verify(wallet).messageDelivery("msg")
+
+        sut.followOrders(wallet)
+        verify(wallet).messageDelivery("msg")
+    }
+
+    @Test
+    fun `a request that couldn't be delivered stays failed until the payer answers it`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+        whenever(wallet.sendRequest(any(), any())).thenReturn(
+            SentRequest("msg", MessageDelivery.Failed("unknown", 1uL), RequestId(PAYER_BYTES, HASH)),
+        )
+
+        assertEquals(PaykitSentRequest.Status.FAILED, sut.sendRequest(PAYER, 1uL, "", null, emptyList()).status)
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.FAILED, orders.load().single().status)
+
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status)
     }
 
     @Test
@@ -652,6 +841,25 @@ class PaykitWalletRequestsTest {
             PaykitSentRequest.Status.DECLINED,
             PaykitWalletRequests.status(PayeeStatus.REJECTED, PaykitSentRequest.Status.REQUESTED),
         )
+    }
+
+    @Test
+    fun `a payment's note is the one of the request it paid`() = runTest {
+        val request = mock<OneTimeRequest> {
+            on { id } doReturn RequestId(PAYER_BYTES, HASH)
+            on { amount } doReturn PaykitBitcoin.amount(1uL)
+            on { paymentReference } doReturn "Dinner"
+            on { status } doReturn OneTimeRequestStatus.PAID
+        }
+        whenever(wallet.requests()).thenReturn(listOf(request))
+        fun payment(payee: ByteArray, hash: ByteArray?) = mock<PaymentEntry> {
+            on { this.payee } doReturn payee
+            on { requestHash } doReturn hash
+        }
+
+        assertEquals("Dinner", sut.paidNote(payment(PAYER_BYTES, HASH)))
+        assertEquals("", sut.paidNote(payment(ByteArray(32) { 5 }, HASH)))
+        assertEquals("", sut.paidNote(payment(PAYER_BYTES, null)))
     }
 
     @Test

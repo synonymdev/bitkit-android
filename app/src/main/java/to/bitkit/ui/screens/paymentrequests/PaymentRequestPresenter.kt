@@ -87,7 +87,7 @@ class PaymentRequestPresenter internal constructor(
             }
             synchronized(lock) {
                 if (generation != started) return
-                _payableCount.update { incoming.count { it.canAct } }
+                _payableCount.update { incoming.count { it.isPayable } }
             }
             // Until the feed was read, the store may still hold requests paid or withdrawn since.
             if (!isSynced) return
