@@ -515,7 +515,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `the coins whose fee was shown pay at the first tap, whatever a new selection would pick`() = test {
         val (shown, _) = stubCoins()
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -535,14 +535,14 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
                 savingsFeeCapSats = 153uL,
                 coins = listOf(shown.outpoint),
             ),
-            emptyList(),
+            null,
         )
     }
 
     @Test
     fun `a coin spent since the review shows the new fee, and the next tap pays it from the new coins`() = test {
         val (spent, left) = stubCoins()
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -557,7 +557,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         sut.pay()
         advanceUntilIdle()
 
-        verify(requests, never()).pay(any(), any(), any())
+        verify(requests, never()).pay(any(), any(), anyOrNull())
         assertEquals(221uL, sut.uiState.value.estimatedFeeSats)
         assertFalse(sut.uiState.value.isPaying)
 
@@ -569,14 +569,14 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
                 savingsFeeCapSats == 221uL && coins == listOf(left.outpoint, received.outpoint) &&
                     spent.outpoint !in coins.orEmpty()
             },
-            any(),
+            anyOrNull(),
         )
     }
 
     @Test
     fun `a coin spent since the review is replaced without a question while the fee is no higher`() = test {
         val (_, left) = stubCoins()
-        whenever(requests.pay(any(), any(), any()))
+        whenever(requests.pay(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(request)
@@ -593,7 +593,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         verify(requests).pay(
             eq(request.id),
             argThat { savingsFeeCapSats == 153uL && coins == listOf(left.outpoint) },
-            any(),
+            anyOrNull(),
         )
     }
 

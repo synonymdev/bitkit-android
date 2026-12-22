@@ -229,7 +229,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.calculateTotalFeeAtRate(OUTPUT, 200_000uL, 7uL, listOf(first, second)))
             .thenReturn(Result.success(1_547uL))
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(first, second)))
-        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+        whenever(requests.payContact(any(), any(), anyOrNull()))
             .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
         val sut = createSut()
         sut.load(PUBLIC_KEY)
@@ -243,7 +243,6 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
             eq(PUBLIC_KEY),
             argThat { savingsFeeCapSats == 1_071uL && coins == listOf(first.outpoint) },
             anyOrNull(),
-            any(),
         )
     }
 
