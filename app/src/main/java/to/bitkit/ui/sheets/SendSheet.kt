@@ -170,9 +170,9 @@ internal fun canSendWithoutWaiting(
 ): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
 
 /**
- * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
- * payment waits for a usable one. With no channels at all there is nothing to sync into, so validation reports the
- * missing capacity instead.
+ * A Lightning payment Spark can pay goes ahead without the node, unless it is made through Paykit, which pays nothing
+ * before the node runs. Otherwise the node must run, and with channels a payment waits for a usable one. With no
+ * channels at all there is nothing to sync into, so validation reports the missing capacity instead.
  */
 internal fun waitsForNode(
     isNodeRunning: Boolean,
@@ -180,6 +180,7 @@ internal fun waitsForNode(
     hasUsableChannels: Boolean,
     sparkCanPay: Boolean,
     destination: NavDestination? = null,
+    isPaykitPayment: Boolean = false,
 ): Boolean {
     if (destination?.hasRoute<SendRoute.Pending>() == true ||
         destination?.hasRoute<SendRoute.Success>() == true ||
@@ -187,7 +188,7 @@ internal fun waitsForNode(
     ) {
         return false
     }
-    if (sparkCanPay) return false
+    if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
 }
@@ -386,6 +387,7 @@ fun SendSheet(
         hasUsableChannels = lightningState.channels.any { it.isUsable },
         sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         destination = entry?.destination,
+        isPaykitPayment = sendUiState.contactPaymentId != null,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {

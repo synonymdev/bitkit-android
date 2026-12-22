@@ -73,6 +73,20 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
+    fun `a paykit payment spark can pay waits for the node, but for no channel`() {
+        fun waits(isNodeRunning: Boolean) = waitsForNode(
+            isNodeRunning = isNodeRunning,
+            hasAnyChannels = true,
+            hasUsableChannels = false,
+            sparkCanPay = true,
+            isPaykitPayment = true,
+        )
+
+        assertTrue(waits(isNodeRunning = false))
+        assertFalse(waits(isNodeRunning = true))
+    }
+
+    @Test
     fun `a scanned invoice a ready funded spark can pay skips the wait for a stopped node`() {
         val sparkCanPay = sparkCanPayInvoice(SendMethod.LIGHTNING, 1_000uL, funded)
 
