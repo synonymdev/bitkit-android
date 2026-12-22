@@ -710,6 +710,37 @@ class ActivityRepo @Inject constructor(
         }
     }
 
+    /** Shows [note], a paid request's, on the payment [paymentHash], whose invoice may have had no room for it. */
+    suspend fun setRequestNote(paymentHash: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(paymentHash, note)
+            if (coreService.activity.setStoredNoteIfEmpty(paymentHash, WalletScope.default, note)) {
+                notifyActivitiesChanged()
+            }
+        }.onFailure {
+            Logger.warn("Failed to show the note of a paid request", it, context = TAG)
+        }
+    }
+
+    /**
+     * Shows [publicKey] on the activity of [paymentId], a payment made through Paykit. Spark can record its row only
+     * after Paykit reports the payment, so the contact of a payment without a row yet is kept for it. A contact the
+     * user set or removed stays as it is.
+     */
+    suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            // Kept before the link, so a row recorded between the two has its contact either way.
+            when (val activity = getActivityByPaymentId(paymentId)) {
+                null -> cacheStore.addPaykitPaymentContact(paymentId, publicKey)
+                else -> if (activity.contact() != null || isContactDetached(activity)) return@runSuspendCatching
+            }
+            setContact(publicKey, forPaymentId = paymentId).getOrThrow()
+        }
+    }
+
+    private suspend fun isContactDetached(activity: Activity): Boolean =
+        cacheStore.data.first().isContactDetached(activity.rawId(), activity.walletId())
+
     suspend fun clearPendingLightningMessage(paymentHash: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             cacheStore.removePendingLightningMessage(paymentHash)

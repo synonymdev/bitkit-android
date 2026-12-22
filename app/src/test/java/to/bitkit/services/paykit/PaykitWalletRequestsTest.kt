@@ -4,6 +4,8 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -600,6 +602,25 @@ class PaykitWalletRequestsTest {
             PaykitSentRequest.Status.DECLINED,
             PaykitWalletRequests.status(PayeeStatus.REJECTED, PaykitSentRequest.Status.REQUESTED),
         )
+    }
+
+    @Test
+    fun `a payment's note is the one of the request it paid`() = runTest {
+        val request = mock<OneTimeRequest> {
+            on { id } doReturn RequestId(PAYER_BYTES, HASH)
+            on { amount } doReturn PaykitBitcoin.amount(1uL)
+            on { paymentReference } doReturn "Dinner"
+            on { status } doReturn OneTimeRequestStatus.PAID
+        }
+        whenever(wallet.requests()).thenReturn(listOf(request))
+        fun payment(payee: ByteArray, hash: ByteArray?) = mock<PaymentEntry> {
+            on { this.payee } doReturn payee
+            on { requestHash } doReturn hash
+        }
+
+        assertEquals("Dinner", sut.paidNote(payment(PAYER_BYTES, HASH)))
+        assertEquals("", sut.paidNote(payment(ByteArray(32) { 5 }, HASH)))
+        assertEquals("", sut.paidNote(payment(PAYER_BYTES, null)))
     }
 
     @Test

@@ -372,11 +372,11 @@ internal fun LightningActivity.withSwapHold(hold: PaykitSwapHold?, description: 
 }
 
 /**
- * Shows the [note] of the sent payment request a received payment pays, when its invoice had room for no description.
- * A message the row already has, such as one kept from an earlier sync, stays.
+ * Shows the [note] of the payment request a payment pays, when its invoice had room for no description. A message the
+ * row already has, such as one kept from an earlier sync, stays.
  */
 internal fun LightningActivity.withRequestNote(note: String?): LightningActivity {
-    if (note.isNullOrEmpty() || txType != PaymentType.RECEIVED || message.isNotEmpty()) return this
+    if (note.isNullOrEmpty() || message.isNotEmpty()) return this
     return copy(message = note)
 }
 

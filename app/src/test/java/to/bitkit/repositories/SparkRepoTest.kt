@@ -3437,6 +3437,47 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit send recorded after its outcome takes the contact and note kept for it`() = test {
+        cacheData.value = AppCacheData(
+            paykitPaymentContacts = mapOf("hash" to "pubky-contact"),
+            paykitRequestNotes = mapOf("hash" to "a long note"),
+        )
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        val row = (activity.firstValue as Activity.Lightning).v1
+        assertEquals("pubky-contact", row.contact)
+        assertEquals("a long note", row.message)
+    }
+
+    @Test
+    fun `a paykit send keeps the contact the user set, or none once detached`() = test {
+        cacheData.value = AppCacheData(paykitPaymentContacts = mapOf("hash" to "pubky-contact"))
+        val stored = storedSend(PaymentState.SUCCEEDED).copy(contact = "other-contact")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(stored)))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val activity = argumentCaptor<Activity>()
+
+        createSut().start(0).getOrThrow()
+        verify(activityRepo).upsertActivity(activity.capture())
+        assertEquals("other-contact", (activity.lastValue as Activity.Lightning).v1.contact)
+
+        cacheData.update {
+            it.copy(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "hash")))
+        }
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.thenReturn(Result.success(null))
+        createSut().start(0).getOrThrow()
+        verify(activityRepo, times(2)).upsertActivity(activity.capture())
+        assertNull((activity.lastValue as Activity.Lightning).v1.contact)
+    }
+
+    @Test
     fun `a receive whose contact the user detached stays without one`() = test {
         cacheData.value = AppCacheData(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "hash")))
         whenever { contactResolver.contactPublicKeyForPrivateInvoicePaymentHash("hash") }.thenReturn("pubky-contact")

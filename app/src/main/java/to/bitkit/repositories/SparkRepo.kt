@@ -2994,7 +2994,7 @@ class SparkRepo @Inject constructor(
             // A note stored on the activity, such as an LNURL comment, outlives the invoice's description.
             message = existing?.message?.takeIf { it.isNotEmpty() } ?: lightning.description.orEmpty(),
             preimage = lightning.htlcDetails.preimage,
-            contact = existing?.contact ?: receivedContact(payment, id),
+            contact = existing?.contact ?: paykitContact(payment, id),
             seenAt = existing?.seenAt,
         ).withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
             .withRequestNote(cacheStore.data.first().paykitRequestNotes[id.lowercase()])
@@ -3090,9 +3090,12 @@ class SparkRepo @Inject constructor(
         return true
     }
 
-    private suspend fun receivedContact(payment: Payment, paymentHash: String): String? {
-        if (payment.paymentType != SparkPaymentType.RECEIVE || payment.status == PaymentStatus.FAILED) return null
-        if (cacheStore.data.first().isContactDetached(paymentHash, WalletScope.default)) return null
+    private suspend fun paykitContact(payment: Payment, paymentHash: String): String? {
+        val cache = cacheStore.data.first()
+        if (payment.status == PaymentStatus.FAILED || cache.isContactDetached(paymentHash, WalletScope.default)) {
+            return null
+        }
+        if (payment.paymentType == SparkPaymentType.SEND) return cache.paykitPaymentContacts[paymentHash.lowercase()]
         return runSuspendCatching { contactResolver.get().contactPublicKeyForPrivateInvoicePaymentHash(paymentHash) }
             .onFailure { Logger.warn("Failed to resolve contact of Spark receive '$paymentHash'", it, context = TAG) }
             .getOrNull()

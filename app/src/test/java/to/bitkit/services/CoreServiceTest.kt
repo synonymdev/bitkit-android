@@ -337,14 +337,14 @@ class CoreServiceTest {
     }
 
     @Test
-    fun `a received payment of an invoice with no description takes its request's note, and keeps one it has`() {
+    fun `a payment of an invoice with no description takes its request's note, and keeps one it has`() {
         val received = failedSend(message = "").copy(txType = PaymentType.RECEIVED, status = PaymentState.SUCCEEDED)
         val noted = received.withRequestNote("Dinner")
 
         assertEquals("Dinner", noted.message)
         assertEquals("Dinner", noted.withPaymentUpdate(payment(), bolt11(), PaymentState.SUCCEEDED, null).message)
         assertEquals("Dinner", noted.withRequestNote("Other").message)
-        assertEquals("", failedSend(message = "").withRequestNote("Dinner").message)
+        assertEquals("Dinner", failedSend(message = "").withRequestNote("Dinner").message)
     }
 
     @Test

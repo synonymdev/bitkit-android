@@ -1,18 +1,9 @@
 package to.bitkit.services.paykit
 
-import com.synonym.bitkitcore.Activity
-import com.synonym.bitkitcore.LightningActivity
-import com.synonym.bitkitcore.OnchainActivity
-import com.synonym.bitkitcore.PaymentState
-import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -20,28 +11,15 @@ import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
-import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
-import to.bitkit.ext.create
-import to.bitkit.models.WalletScope
-import to.bitkit.repositories.ActivityRepo
+import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitPaymentOutcomesTest {
-    companion object {
-        private const val WALLET = "wallet"
-        private const val PAYEE = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    }
-
     @get:Rule
     val folder = TemporaryFolder()
 
@@ -65,61 +43,6 @@ class PaykitPaymentOutcomesTest {
             },
             acknowledge = { acknowledged += it },
         )
-    }
-
-    @Test
-    fun `a paid payment whose activity is recorded later is still linked to its contact`() = runTest {
-        WalletScope.pushTestOverride(WALLET).use {
-            val changes = MutableStateFlow(0L)
-            var recorded: Activity? = null
-            val activityRepo = mock<ActivityRepo> {
-                on { activitiesChanged } doReturn changes
-                onBlocking { setContact(any(), any(), any(), any()) } doReturn Result.success(Unit)
-                onBlocking { getActivityByPaymentId(any(), any()) } doSuspendableAnswer { recorded }
-            }
-
-            val linking = launch { activityRepo.setContactOnceRecorded(PAYEE, "hash") }
-            runCurrent()
-            verify(activityRepo, never()).setContact(PAYEE, "hash", syncLdkPayments = false)
-            recorded = Activity.Lightning(
-                LightningActivity.create(
-                    id = "hash",
-                    txType = PaymentType.SENT,
-                    status = PaymentState.SUCCEEDED,
-                    value = 1uL,
-                    invoice = "",
-                    timestamp = 0uL,
-                )
-            )
-            changes.value = 1L
-            linking.join()
-
-            verify(activityRepo).setContact(PAYEE, "hash", syncLdkPayments = false)
-        }
-    }
-
-    @Test
-    fun `an on-chain payment found by its txid is linked without waiting`() = runTest {
-        WalletScope.pushTestOverride(WALLET).use {
-            val activityRepo = mock<ActivityRepo>()
-            whenever(activityRepo.setContact(any(), any(), any(), any())).thenReturn(Result.success(Unit))
-            val onchain = OnchainActivity.create(
-                id = "ldk-payment-id",
-                txType = PaymentType.SENT,
-                txId = "txid",
-                value = 1uL,
-                fee = 1uL,
-                address = "address",
-                timestamp = 0uL,
-            )
-            whenever(activityRepo.getActivityByPaymentId("txid")).thenReturn(Activity.Onchain(onchain))
-
-            activityRepo.setContactOnceRecorded(PAYEE, "txid")
-
-            assertEquals(0L, testScheduler.currentTime)
-            verify(activityRepo).setContact(PAYEE, "txid")
-            verify(activityRepo, never()).setContact(PAYEE, "txid", syncLdkPayments = false)
-        }
     }
 
     @Test
@@ -269,6 +192,44 @@ class PaykitPaymentOutcomesTest {
         effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
         val hold: PaykitAppOutcomeEffects.Activity = PaykitAppOutcomeEffects.Activity.Wallet("holdhash")
         assertEquals(listOf(hold), linked)
+    }
+
+    @Test
+    fun `a paid request's note is shown on its lightning payment, also when the payee can't be linked`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        var note = "a long note"
+        val shown = mutableListOf<Pair<String, String>>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> throw AppError("no activity") },
+            notify = {},
+            requestNote = { note },
+            showNote = { paymentHash, text -> shown += paymentHash to text },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            paymentHash = "abcd",
+        )
+        val payment = mock<PaymentEntry> { on { payee } doReturn ByteArray(32) { 2 } }
+
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
+        assertEquals(listOf("abcd" to "a long note"), shown)
+
+        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment, attempt)
+        note = ""
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
+        val onchain = attempt.copy(rail = PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, onchain)
+        assertEquals(1, shown.size)
     }
 
     @Test

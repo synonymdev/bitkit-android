@@ -1814,6 +1814,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     pendingLightningMessages = emptyMap(),
     paykitSwapHolds = emptyMap(),
     paykitRequestNotes = emptyMap(),
+    paykitPaymentContacts = emptyMap(),
     pendingSparkWithdrawal = null,
     pendingUsdtSpendingSend = null,
     heldUsdtSends = emptyMap(),

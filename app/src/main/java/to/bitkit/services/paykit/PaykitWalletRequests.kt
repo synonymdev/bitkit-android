@@ -165,6 +165,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** The note of the request [payment] paid, empty when it has none. */
+    suspend fun paidNote(payment: PaymentEntry): String {
+        val requestHash = payment.requestHash ?: return ""
+        return incomingRequests().firstOrNull {
+            it.id.requestHash.contentEquals(requestHash) && it.id.payee.contentEquals(payment.payee)
+        }?.note.orEmpty()
+    }
+
     /** Pays the request, staging [plan] for the method. [confirmed] carries the refusals the user said yes to. */
     suspend fun pay(
         id: RequestId,

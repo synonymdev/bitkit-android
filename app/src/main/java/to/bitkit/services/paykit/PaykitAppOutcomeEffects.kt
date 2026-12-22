@@ -8,10 +8,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -27,8 +25,6 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
@@ -40,12 +36,11 @@ class PaykitAppOutcomeEffects internal constructor(
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
     private val notify: suspend (Notice) -> Unit,
     private val swapHoldHash: (attemptId: String) -> String? = { null },
+    private val requestNote: suspend (PaymentEntry) -> String = { "" },
+    private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
-
-        /** How long a paid payment's contact waits for its activity row, which Spark can record after the outcome. */
-        val ACTIVITY_WAIT = 10.seconds
 
         /** The activity an attempt made, once its rail gave one. */
         fun activity(attempt: PaykitMethodAttempt): Activity? = when (attempt.rail) {
@@ -70,11 +65,12 @@ class PaykitAppOutcomeEffects internal constructor(
         checks: PaykitPaymentChecks,
         usdtContacts: PaykitUsdtContacts,
         rails: Lazy<PaykitLivePaymentRails>,
+        requests: Lazy<PaykitWalletRequests>,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
             when (activity) {
-                is Activity.Wallet -> activityRepo.setContactOnceRecorded(publicKey, activity.id)
+                is Activity.Wallet -> activityRepo.setPaymentContact(publicKey, activity.id).getOrThrow()
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
@@ -106,6 +102,8 @@ class PaykitAppOutcomeEffects internal constructor(
             )
         },
         swapHoldHash = { rails.get().swapHoldHash(it) },
+        requestNote = { requests.get().paidNote(it) },
+        showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
     )
 
     override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
@@ -114,6 +112,7 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitOutcomeRank.PAID -> {
                 checks.clear(attemptId)
                 link(payment, attempt)
+                addNote(payment, attempt)
                 notify(Notice.PAID)
             }
 
@@ -147,6 +146,17 @@ class PaykitAppOutcomeEffects internal constructor(
             Logger.warn("Failed to link a Paykit payment to its contact", it, context = TAG)
         }
     }
+
+    // A note too long for the invoice's description reaches the payer only with the request.
+    private suspend fun addNote(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+        val paymentHash = attempt?.takeIf { it.rail == PaykitMethodAttempt.Rail.LIGHTNING }?.paymentHash ?: return
+        payment ?: return
+        runSuspendCatching {
+            requestNote(payment).takeIf { it.isNotEmpty() }?.let { showNote(paymentHash, it) }
+        }.onFailure {
+            Logger.warn("Failed to read the note of a paid request", it, context = TAG)
+        }
+    }
 }
 
 /**
@@ -174,23 +184,6 @@ data class PaykitPaymentCheck(
 
     /** Whether this check is kept for [id], a payment hash, txid or USDT transfer ID. */
     fun isFor(id: String): Boolean = activityId.equals(id, ignoreCase = true) || usdtTransferId == id
-}
-
-/**
- * Links [paymentId]'s activity to [publicKey]. A Spark payment's row can be recorded only after Paykit reports the
- * payment, so a link that finds no row waits up to [wait] for it and links it then.
- */
-internal suspend fun ActivityRepo.setContactOnceRecorded(
-    publicKey: String,
-    paymentId: String,
-    wait: Duration = PaykitAppOutcomeEffects.ACTIVITY_WAIT,
-) {
-    setContact(publicKey, forPaymentId = paymentId).getOrThrow()
-    if (getActivityByPaymentId(paymentId) != null) return
-    withTimeoutOrNull(wait) {
-        activitiesChanged.first { runSuspendCatching { getActivityByPaymentId(paymentId) }.getOrNull() != null }
-    } ?: return
-    setContact(publicKey, forPaymentId = paymentId, syncLdkPayments = false).getOrThrow()
 }
 
 /** The payments to check, in a file next to the Paykit store so it goes with the store. */
