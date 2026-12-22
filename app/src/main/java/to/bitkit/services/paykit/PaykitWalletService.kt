@@ -270,6 +270,10 @@ class PaykitWalletService @Inject constructor(
     // Moved on first by every stop (shutdown, sign-out, wipe), so a start that began before it never opens after it.
     private val generation = AtomicLong(0L)
 
+    // Moved on by every stop as it begins, so no payment of the wallet it closes goes out after it. Unlike the
+    // generation it stays while a reset fails before it closed the wallet, which then goes on paying.
+    private val closes = AtomicLong(0L)
+
     // Set while a wallet reset removes the identity's state, so no start signs in or opens before it is all gone.
     @Volatile
     private var isTearingDown = false
@@ -611,6 +615,7 @@ class PaykitWalletService @Inject constructor(
     // waits for it.
     private suspend fun <T> stop(block: suspend () -> T): T {
         generation.incrementAndGet()
+        closes.incrementAndGet()
         return scope.async { mutex.withLock { block() } }.await()
     }
 
@@ -661,19 +666,25 @@ class PaykitWalletService @Inject constructor(
         return state
     }
 
-    // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
-    private fun paymentMethod() = PaykitWalletPaymentMethod(
-        rails = rails.get(),
-        usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
-        journal = requests.get().journal,
-        scope = scope,
-        isUsdtEnabled = requests.get().isUsdtEnabled,
-        onUsdtReceived = { attemptId, received ->
-            requests.get().onUsdtReceived(attemptId, received)
-                ?.let { payer -> usdtContacts.get().set(received.transfer, payer) }
-        },
-        onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
-    )
+    /** The payment method of the wallet opened next, which lets that one pay until a stop. */
+    @VisibleForTesting
+    internal fun paymentMethod(): PaykitWalletPaymentMethod {
+        val closesBefore = closes.get()
+        return PaykitWalletPaymentMethod(
+            rails = rails.get(),
+            // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
+            usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
+            journal = requests.get().journal,
+            scope = scope,
+            isUsdtEnabled = requests.get().isUsdtEnabled,
+            onUsdtReceived = { attemptId, received ->
+                requests.get().onUsdtReceived(attemptId, received)
+                    ?.let { payer -> usdtContacts.get().set(received.transfer, payer) }
+            },
+            onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
+            isWalletOpen = { closes.get() == closesBefore },
+        )
+    }
 
     private fun host(method: PaymentMethod) = WalletHost(
         store,
