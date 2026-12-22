@@ -6190,6 +6190,24 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
     }
 
+    // Two phones, one wallet: the new one took signing over, then the old one writes the shared backup again.
+    @Test
+    fun `an old phone's wallet backup keeps the signer id of the phone that signs now`() = test {
+        val old = """{"signerIds": {"mine": {"id": "01", "at": 1}}}"""
+        val new = """{"signerIds": {"mine": {"id": "02", "at": 2}}}"""
+        paykitWalletBackupStore.update { json.decodeFromString(old) }
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"createdAt": 1, "transfers": [], "paykitWallet": $old}""".toByteArray())
+        storeWalletCopy("""{"createdAt": 1, "transfers": [], "paykitWallet": $new}""".toByteArray())
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        assertEquals(json.parseToJsonElement(new), upload["paykitWallet"])
+    }
+
     @Test
     fun `a restored Paykit wallet goes into the next wallet backup`() = test {
         val stored = json.decodeFromString<PaykitWalletBackup>("""{"signerIds": {"a": "01"}, "laterPart": 1}""")
