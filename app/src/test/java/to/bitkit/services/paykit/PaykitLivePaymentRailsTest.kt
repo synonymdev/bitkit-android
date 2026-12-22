@@ -366,6 +366,35 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `only the payments a request's amount needs paid it`() = runTest {
+        fun part(txid: String, height: UInt, sats: Long) = Triple(txid, height, sats)
+        val cases = listOf(
+            // The largest of a block first.
+            listOf(part("aa", 2u, 1_000L), part("bb", 2u, 4_000L), part("cc", 2u, 6_000L)) to listOf("cc", "bb"),
+            // The smallest that covers what an earlier block left open.
+            listOf(part("aa", 2u, 2_222L), part("bb", 2u, 4_000L), part("cc", 1u, 6_000L)) to listOf("cc", "bb"),
+            // The smallest that covers it all.
+            listOf(part("aa", 2u, 12_222L), part("bb", 2u, 10_000L)) to listOf("bb"),
+            // The lowest ID of equal ones.
+            listOf(part("bb", 2u, 10_000L), part("aa", 2u, 10_000L)) to listOf("aa"),
+            // Nor an earlier one it doesn't need.
+            listOf(part("aa", 1u, 1_000L), part("bb", 1u, 6_000L), part("cc", 2u, 4_000L)) to listOf("bb", "cc"),
+        )
+        for ((parts, paidBy) in cases) {
+            for (listed in listOf(parts, parts.reversed())) {
+                val payments = listed.map { (txid, height, _) ->
+                    payment(confirmed(height, timestamp = height.toULong()), PaymentDirection.INBOUND, txid)
+                }
+                val repo = mock<LightningRepo> { onBlocking { listPaymentsOrNull() } doReturn payments }
+                val paid = listed.map { (txid, _, sats) -> txid to listOf(output(SCRIPT, sats)) }
+                val sut = rails(repo, service = transactions(*paid.toTypedArray()))
+
+                assertEquals(PaykitOnchainReceived(2_000L, paidBy), sut.receivedOnchain(SCRIPT, 10_000uL))
+            }
+        }
+    }
+
+    @Test
     fun `an address was paid when the node, spark or the activity shows a payment to it`() = runTest {
         val repo = mock<LightningRepo>()
         val spark = mock<SparkRepo>()
