@@ -22,6 +22,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitRingSignInResult
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -88,12 +89,31 @@ class RingSignInRepo @Inject constructor(
      */
     suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
-            signInMutex.withLock {
-                resuming?.cancelAndJoin()
-                val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
-                if ((isOpen || isManagedByRing()) && askRing(pubky)) paykitWalletService.launchStart()
+            requestWallet()
+            Unit
+        }
+    }
+
+    /**
+     * Has the wallet of the signed-in Ring identity open, for a step that needs it now. It asks Ring as
+     * [retryPaykitWallet] does and waits for the wallet too. False when the user cancelled in Ring.
+     */
+    suspend fun openPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (paykitWalletService.nativeWallet == null) {
+                if (!requestWallet { it.join() }) return@runSuspendCatching false
+                if (paykitWalletService.nativeWallet == null) throw PaykitWalletClosedError()
             }
+            true
+        }
+    }
+
+    private suspend fun requestWallet(onStart: suspend (Job) -> Unit = {}): Boolean {
+        val pubky = paykitWalletService.ringPubky() ?: return true
+        return signInMutex.withLock {
+            resuming?.cancelAndJoin()
+            if (!paykitWalletService.ringSignIn.isOpenFor(pubky) && !isManagedByRing()) return@withLock true
+            askRing(pubky).also { if (it) onStart(paykitWalletService.launchStart()) }
         }
     }
 
