@@ -252,9 +252,18 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
     /** Reads the file again once the store it lives in was deleted, so no other wallet's contacts stay on screen. */
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
 
-    fun set(transferId: String, publicKey: String) = synchronized(lock) {
-        val changed = file.load() + (transferId to publicKey)
-        file.save(changed)
+    fun set(transferId: String, publicKey: String) = change { it + (transferId to publicKey) }
+
+    /** The contacts for the wallet's backup, by transfer ID; throws when they can't be read. */
+    fun backup(): Map<String, String> = synchronized(lock) { file.load() }
+
+    /** Adds a backup's [contacts]. A transfer this wallet already has a contact for keeps it. */
+    fun restore(contacts: Map<String, String>) = change { contacts + it }
+
+    private fun change(change: (Map<String, String>) -> Map<String, String>) = synchronized(lock) {
+        val current = file.load()
+        val changed = change(current)
+        if (changed != current) file.save(changed)
         state.update { changed }
     }
 }

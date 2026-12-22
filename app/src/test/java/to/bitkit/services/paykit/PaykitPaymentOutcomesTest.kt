@@ -233,6 +233,27 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `a restore adds a backup's usdt contacts and keeps the ones this wallet has`() = runTest {
+        fun contacts() = PaykitUsdtContacts(
+            PaykitJsonFile(
+                File(folder.root, "usdt-contacts.json"),
+                MapSerializer(String.serializer(), String.serializer()),
+            ) { emptyMap() },
+        )
+        val sut = contacts()
+        sut.set("transfer-1", "newer")
+
+        sut.restore(mapOf("transfer-1" to "older", "transfer-2" to "restored"))
+
+        val expected = mapOf("transfer-1" to "newer", "transfer-2" to "restored")
+        assertEquals(expected, sut.backup())
+        assertEquals(expected, sut.contacts.take(1).toList().single())
+        assertEquals(expected, contacts().backup())
+        sut.restore(emptyMap())
+        assertEquals(expected, sut.backup())
+    }
+
+    @Test
     fun `checks and usdt contacts kept on screen go once their store is deleted`() = runTest {
         val checksFile = File(folder.root, "payment-checks.json")
         val checks = PaykitPaymentChecks(
