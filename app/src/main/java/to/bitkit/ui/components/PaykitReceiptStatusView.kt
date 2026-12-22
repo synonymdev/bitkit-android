@@ -1,7 +1,7 @@
 package to.bitkit.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,35 +29,26 @@ fun PaykitReceiptStatusView(
             }
         ),
         color = if (status == PaykitReceiptStatus.FAILED) Colors.Red else Colors.White64,
-        maxLines = 1,
         modifier = modifier.testTag("PaykitReceiptStatus")
     )
 }
 
-/** An activity row's subtitle followed by the receipt line of its received payment, when it has one. */
+/** An activity row's subtitle followed, or where that is too wide continued below, by its payment's receipt line. */
 @Composable
 fun ActivitySubtitleWithReceipt(
     subtitle: String,
     receiptStatus: PaykitReceiptStatus?,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        itemVerticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
     ) {
-        CaptionB(
-            text = subtitle,
-            color = Colors.White64,
-            maxLines = 1,
-            modifier = Modifier.weight(1f, fill = false)
-        )
+        CaptionB(text = subtitle, color = Colors.White64, maxLines = 1)
         if (receiptStatus != null) {
             CaptionB(text = "·", color = Colors.White64, maxLines = 1)
-            PaykitReceiptStatusView(
-                status = receiptStatus,
-                modifier = Modifier.weight(1f, fill = false)
-            )
+            PaykitReceiptStatusView(status = receiptStatus)
         }
     }
 }

@@ -887,6 +887,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals("app", resumed?.appId)
     }
 
+    @Test
+    fun `a payment paykit began without asking the payment method is looked up after the next feed read`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var stage = PaymentStage.FINISHED
+        val payment = mock<PaymentEntry> { on { this.stage } doAnswer { stage } }
+        val lookups = mutableListOf<Long>()
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            if (reads == 4) awaitCancellation()
+            if (reads++ > 0) delay(1.minutes)
+            report()
+        }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            lookups += testScheduler.currentTime / 1_000
+            if (stage == PaymentStage.ATTEMPTED) stage = PaymentStage.ABANDONED
+            emptyList()
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(90.seconds)
+        assertEquals(listOf(0L), lookups)
+        stage = PaymentStage.ATTEMPTED
+        advanceTimeBy(1.hours)
+
+        assertEquals(listOf(0L, 120), lookups)
+        service.shutdown()
+    }
+
     private class MemoryStateStore(private var state: PaykitEnrollmentState?) : PaykitEnrollmentStateStore {
         override fun load() = state
 

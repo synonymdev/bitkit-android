@@ -755,9 +755,15 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Resumes the payments of an open wallet; a resume that failed is tried again at the next read. */
-    private suspend fun resumePaymentsOnce(wallet: NativeWallet) {
-        if (resumedWallet.value !== wallet) resumePayments(wallet)
+    /**
+     * Resumes the payments of an open wallet; a resume that failed is tried again at the next read. Later it does so
+     * only for a payment Paykit left unfinished without asking the payment method: no lookup knows of it, and until it
+     * is resumed Paykit refuses to pay that request again.
+     */
+    private suspend fun resumePaymentsAfterRead(wallet: NativeWallet) {
+        val hasResumed = resumedWallet.value === wallet
+        if (hasResumed && (requests.get().openPayments().value.isNotEmpty() || !hasUnfinishedPayments(wallet))) return
+        resumePayments(wallet)
     }
 
     /** Lets Paykit ask how its open payments ended and handles what it learned. */
@@ -781,7 +787,7 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
-        if (isListed && (report.stopped || !report.more)) resumePaymentsOnce(wallet)
+        if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
