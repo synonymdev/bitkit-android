@@ -25,6 +25,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -38,12 +39,14 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
+    private val ringSignInRepo = mock<RingSignInRepo>()
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
             { pubkyRepo },
             { connectivityRepo },
             { paykitWalletService },
+            { ringSignInRepo },
             testDispatcher,
         )
 
@@ -62,6 +65,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("pubky", pubkyRepo),
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
+            lazy("ring", ringSignInRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -69,7 +73,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "ring"), resolved.toSet())
+        verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)

@@ -1,0 +1,135 @@
+package to.bitkit.repositories
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
+import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyProfile
+import to.bitkit.services.paykit.PaykitRingSignInResult
+import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Signs in with an identity Pubky Ring holds. Bitkit manages it with the key Ring shares, unless Ring manages it: then
+ * Ring has to approve Bitkit, and until it has, no identity is signed in here.
+ */
+@Singleton
+class RingSignInRepo @Inject constructor(
+    private val pubkyRepo: PubkyRepo,
+    private val lightningRepo: LightningRepo,
+    private val paykitWalletService: PaykitWalletService,
+    private val sharedPubkyClient: SharedPubkyClient,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) {
+    companion object {
+        private const val TAG = "RingSignInRepo"
+        private val START_TIMEOUT = 20.seconds
+    }
+
+    private val scope = appScope(ioDispatcher, TAG)
+
+    @Volatile
+    private var resuming: Job? = null
+
+    private val _isWaitingForRing = MutableStateFlow(false)
+
+    /** Whether [signIn] opened Ring and waits for its approval. */
+    val isWaitingForRing: StateFlow<Boolean> = _isWaitingForRing.asStateFlow()
+
+    /**
+     * Signs in with [pubky], as [PubkyRepo.adoptRingIdentity] does, and answers whether it has a profile, or null when
+     * the user cancelled in Ring. A caller that stops waiting for Ring leaves the request open: signing in with [pubky]
+     * again goes on with it.
+     */
+    suspend fun signIn(
+        pubky: String,
+        knownProfile: () -> PubkyProfile? = { null },
+    ): Result<Boolean?> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            resuming?.cancelAndJoin()
+            val ringSignIn = paykitWalletService.ringSignIn
+            if (!ringSignIn.isOpenFor(pubky)) {
+                ringSignIn.cancel()
+                val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
+                if (!leaveToRing()) return@runSuspendCatching hasProfile
+            }
+            openRing(pubky).getOrThrow()
+            _isWaitingForRing.update { true }
+            try {
+                awaitRing(pubky, knownProfile)
+            } finally {
+                _isWaitingForRing.update { false }
+            }
+        }
+    }
+
+    /** Opens Ring for the sign-in with [pubky], with the same request while it is open. */
+    suspend fun openRing(pubky: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val link = pubkyRepo.ringSignInLink(pubky).getOrThrow() ?: return@runSuspendCatching
+            sharedPubkyClient.openRing(link).onFailure { paykitWalletService.ringSignIn.cancel() }.getOrThrow()
+        }
+    }
+
+    /** Goes on with the sign-in that waited for Ring when Android ended Bitkit. */
+    fun resume() {
+        resuming = scope.launch {
+            runSuspendCatching { goOn() }
+                .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
+        }
+    }
+
+    private suspend fun goOn() {
+        val ringSignIn = paykitWalletService.ringSignIn
+        val pubky = ringSignIn.identity() ?: return
+        pubkyRepo.awaitInitialization()
+        // The identity signed in meanwhile replaced it, or is the approved one, whose wallet installs the app.
+        if (pubkyRepo.identityExists.filterNotNull().first()) {
+            if (!ringSignIn.isApprovedFor(pubky)) ringSignIn.cancel()
+            return
+        }
+        awaitRing(pubky)
+    }
+
+    // Whole once started, so a caller that stops never leaves an identity signed in that Ring still has to approve.
+    // No answer in time, or a wallet that can't open now, counts as no: it opens later.
+    private suspend fun leaveToRing(): Boolean = withContext(NonCancellable) {
+        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withContext false
+        val signIn = pubkyRepo.currentSignIn()
+        val isRingManaged = withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
+        if (isRingManaged && signIn != null) pubkyRepo.abandonRingIdentity(signIn).getOrThrow()
+        isRingManaged
+    }
+
+    private suspend fun awaitRing(pubky: String, knownProfile: () -> PubkyProfile? = { null }): Boolean? =
+        when (paykitWalletService.ringSignIn.await()) {
+            is PaykitRingSignInResult.Approved -> {
+                val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
+                paykitWalletService.launchStart()
+                hasProfile
+            }
+
+            PaykitRingSignInResult.Cancelled -> null
+            PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()
+        }
+}
+
+/** Ring didn't approve the sign-in. */
+class RingSignInError : AppError()

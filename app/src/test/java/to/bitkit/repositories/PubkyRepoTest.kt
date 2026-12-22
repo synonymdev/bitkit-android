@@ -2092,6 +2092,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an adoption that ring has to approve first is undone, but never a later sign-in`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val adopted = checkNotNull(sut.currentSignIn())
+
+        assertTrue(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).isSuccess)
+        assertEquals(adopted, sut.currentSignIn())
+
+        assertTrue(sut.abandonRingIdentity(adopted).isSuccess)
+        assertNull(sut.currentSignIn())
+        verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+    }
+
+    @Test
     fun `adoptRingIdentity revokes a session installed by a failed attempt`() = test {
         val ringPubky = VALID_SELF_KEY.removePrefix("pubky")
         var session: String? = null

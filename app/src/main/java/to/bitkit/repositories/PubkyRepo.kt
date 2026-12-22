@@ -951,6 +951,17 @@ class PubkyRepo @Inject constructor(
 
     suspend fun ringIdentities(): Result<ImmutableList<String>> = sharedPubkyClient.listRingIdentities()
 
+    /**
+     * The link to open Pubky Ring with, so it approves Bitkit for [pubky], or null once it has. A sign-in still open
+     * for [pubky] keeps its link.
+     */
+    suspend fun ringSignInLink(pubky: String): Result<String?> = identityChange {
+        withContext(ioDispatcher) {
+            val dispatchOrigin = checkNotNull(Env.paykitDispatchOrigin) { "No Paykit Dispatch" }
+            paykitWalletService.ringSignIn.begin(pubky, dispatchOrigin)
+        }
+    }
+
     /** Hands the [link] Pubky Ring returned with to the sign-in that waits for it. */
     suspend fun onRingReturn(link: String) {
         withContext(ioDispatcher) {
@@ -1076,6 +1087,11 @@ class PubkyRepo @Inject constructor(
                 isAdoptingRingIdentity = false
             }
         }
+    }
+
+    /** Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. */
+    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Unit> = identityChange {
+        withInitializedLock { if (isCurrent(signIn)) abandonAdoption() }
     }
 
     private suspend fun abandonAdoption() = withContext(NonCancellable + ioDispatcher) {
