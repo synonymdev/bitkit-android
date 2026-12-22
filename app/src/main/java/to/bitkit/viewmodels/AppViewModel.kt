@@ -231,6 +231,7 @@ import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitSavingsFee
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
@@ -332,6 +333,7 @@ class AppViewModel @Inject constructor(
     private val paymentRequestPresenter: PaymentRequestPresenter,
     private val paykitRequests: PaykitWalletRequests,
     private val paykitRails: PaykitLivePaymentRails,
+    private val paykitSavingsRetry: PaykitSavingsRetry,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -5795,6 +5797,7 @@ class AppViewModel @Inject constructor(
             )
             // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
             sparkExitRepo.authorizePayAgain(attempt)
+            paykitSavingsRetry.authorize(attempt)
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {

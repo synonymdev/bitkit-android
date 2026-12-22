@@ -211,6 +211,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
@@ -329,6 +330,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
     private val paykitRails = mock<PaykitLivePaymentRails>()
+    private val paykitSavingsRetry = mock<PaykitSavingsRetry>()
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val testPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
@@ -854,6 +856,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paymentRequestPresenter = paymentRequestPresenter,
         paykitRequests = paykitRequests,
         paykitRails = paykitRails,
+        paykitSavingsRetry = paykitSavingsRetry,
     )
 
     private suspend fun emitNodeEvent(

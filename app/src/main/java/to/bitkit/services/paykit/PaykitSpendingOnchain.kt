@@ -412,6 +412,23 @@ class PaykitSpendingOnchain(
             .onFailure { Logger.warn("Failed to save Paykit savings send '$attemptId'", it, context = TAG) }
     }
 
+    /** The attempt whose savings send is the wallet's send of one of [txids]; null for any other send. */
+    fun savingsAttemptId(txids: Collection<String>): String? = runCatching { sends.savingsAttemptId(txids) }
+        .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
+        .getOrNull()
+
+    /** Saves every transaction of a savings send before it goes out again, or throws and it must not. */
+    fun noteRetried(attemptId: String, txids: List<String>) {
+        val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
+        persist(attemptId, send.copy(retriedTxids = txids))
+    }
+
+    /** Saves that a savings send's coins go back to the wallet through [releaseTxid], or throws and they stay held. */
+    fun noteReleased(attemptId: String, releaseTxid: String?) {
+        val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
+        persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid))
+    }
+
     /** Whether [txid] is a Spark withdrawal or swap claim saved for an attempt, which the wallet itself never holds. */
     fun isSent(txid: String): Boolean = runCatching { sends.hasTxid(txid) }
         .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
@@ -443,8 +460,14 @@ data class PaykitRailOnchainSend(
     val txid: String? = null,
     /** A savings or signed transaction once broadcast, or whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
+    /** Every transaction of a savings send the user sent again. They spend the same coins, so one at most confirms. */
+    val retriedTxids: List<String> = emptyList(),
     /** Refused by the rail before anything went out: the one proof that the send never happened. */
     val notSent: Boolean = false,
+    /** The user canceled a savings send that never reached the network, and its coins go back to the wallet. */
+    val released: Boolean = false,
+    /** The transaction that takes them back; null when another one had spent one of them already. */
+    val releaseTxid: String? = null,
 ) {
     @Serializable
     enum class Route { SPARK, SWAP, SAVINGS, SIGNED }
@@ -459,6 +482,14 @@ class PaykitRailOnchainSends(private val file: PaykitJsonFile<Map<String, Paykit
     private val lock = Any()
 
     fun send(attemptId: String): PaykitRailOnchainSend? = synchronized(lock) { file.load()[attemptId] }
+
+    /** The attempt whose savings send went out, or may have, as one of [txids]. */
+    fun savingsAttemptId(txids: Collection<String>): String? = synchronized(lock) {
+        file.load().entries.firstOrNull { (_, send) ->
+            send.route == PaykitRailOnchainSend.Route.SAVINGS &&
+                txids.any { it.equals(send.candidateTxid, ignoreCase = true) }
+        }?.key
+    }
 
     fun hasTxid(txid: String): Boolean =
         synchronized(lock) { file.load().values.any { it.txid.equals(txid, ignoreCase = true) } }

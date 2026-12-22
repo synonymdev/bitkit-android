@@ -205,14 +205,20 @@ class PaykitLivePaymentRailsTest {
         }
     }
 
+    private val savings = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, ADDRESS, 1_000uL, startedAtMs = 0L)
+
     @Test
     fun `a savings send the journal holds is settled by its evidence`() {
         val pending = attempt(txid = TXID, candidates = listOf(TXID))
 
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, pending, null))
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, pending, null),
+        )
         assertEquals(
             PaykitRailOnchainStatus.Sent(REPLACEMENT),
             PaykitLivePaymentRails.savingsStatus(
+                savings,
                 TXID,
                 attempt(REPLACEMENT, listOf(TXID, REPLACEMENT), evidence = OnchainSendEvidence.Accepted),
                 null,
@@ -224,20 +230,55 @@ class PaykitLivePaymentRailsTest {
     fun `a released savings send stays pending until its txid confirms, even once the wallet no longer knows it`() {
         val other = attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT))
 
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, other, null))
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, null, emptyList()))
+        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(savings, TXID, other, null))
         assertEquals(
             PaykitRailOnchainStatus.Pending,
-            PaykitLivePaymentRails.savingsStatus(TXID, null, listOf(payment(ConfirmationStatus.Unconfirmed))),
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, null, emptyList()),
+        )
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, null, listOf(payment(ConfirmationStatus.Unconfirmed))),
         )
         assertEquals(
             PaykitRailOnchainStatus.Sent(TXID),
             PaykitLivePaymentRails.savingsStatus(
+                savings,
                 TXID,
                 null,
                 listOf(payment(ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL))),
             ),
         )
+    }
+
+    @Test
+    fun `a savings send that went out again is paid by whichever try confirms`() {
+        val retried = savings.copy(retriedTxids = listOf(TXID, REPLACEMENT))
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL)
+
+        assertEquals(
+            PaykitRailOnchainStatus.Sent(REPLACEMENT),
+            PaykitLivePaymentRails.savingsStatus(retried, TXID, null, listOf(payment(confirmed, txid = REPLACEMENT))),
+        )
+    }
+
+    @Test
+    fun `a canceled savings send is unpaid only once its coins' way back confirmed`() {
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL)
+        val canceled = savings.copy(released = true, releaseTxid = REPLACEMENT)
+        val held = attempt(txid = TXID, candidates = listOf(TXID))
+        fun status(send: PaykitRailOnchainSend, current: OnchainSendAttempt?, vararg payments: PaymentDetails) =
+            PaykitLivePaymentRails.savingsStatus(send, TXID, current, payments.toList())
+
+        assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, null))
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            status(canceled, null, payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT)),
+        )
+        // The wallet still holds it, so the cancellation didn't finish.
+        assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, held, payment(confirmed, txid = REPLACEMENT)))
+        assertEquals(PaykitRailOnchainStatus.Failed, status(canceled, null, payment(confirmed, txid = REPLACEMENT)))
+        // A try that confirmed after all paid it, whatever was canceled.
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(canceled, null, payment(confirmed, txid = TXID)))
     }
 
     @Test
