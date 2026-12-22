@@ -330,4 +330,24 @@ class PaykitBackedUpRecordsTest {
             assertEquals(whole - part, json(saved.load()).toMap(), name)
         }
     }
+
+    @Test
+    fun `a damaged file keeps only its own part from being restored`() = runTest {
+        enroll(IDENTITY)
+        saved.update { PaykitWalletBackup(sample) }
+        val contacts = File(folder.root, "contacts.json").apply { writeText("not json") }
+
+        sut.restore(wallet)
+
+        assertEquals(setOf("11".repeat(32), sample.transfer()), receipts.backup().toSet())
+        assertEquals(sampleOrders(), orders.load())
+        contacts.delete()
+        File(folder.root, "receipts.json").writeText("not json")
+        orders.save(emptyList())
+
+        sut.restore(wallet)
+
+        assertEquals(sample.getValue("usdtContacts").jsonObject.keys, usdtContacts.backup().keys)
+        assertEquals(sampleOrders(), orders.load())
+    }
 }

@@ -156,8 +156,8 @@ class PaykitBackedUpRecords @Inject constructor(
     /** Adds what the wallet backup brought to the records of the opened [wallet]; what is there already stays. */
     fun restore(wallet: NativeWallet) {
         val backup = saved.load()
-        usdtContacts.get().restore(backup.usdtContacts)
-        receipts.get().restore(backup.receipts)
+        decoded("USDT contacts") { usdtContacts.get().restore(backup.usdtContacts) }
+        decoded("receipts") { receipts.get().restore(backup.receipts) }
         val sent = identity()?.let(backup::sentRequests).orEmpty().mapNotNull { (id, request) -> order(id, request) }
         requests.get().restore(sent, wallet)
     }
@@ -174,12 +174,12 @@ class PaykitBackedUpRecords @Inject constructor(
     private fun identity(): ByteArray? =
         decoded("enrollment") { enrollment.load() }?.identity?.let(PubkyPublicKeyFormat::toBytes)
 
-    // Null when what [read] found can't be decoded, which no later try changes: the wallet backup goes without that
-    // part alone. Any other error is thrown, as the next try may read it.
+    // Null when what [read] found can't be decoded, which no later try changes: a backup or a restore goes without
+    // that part alone. Any other error is thrown, as the next try may read it.
     private fun <T> decoded(part: String, read: () -> T): T? = try {
         read()
     } catch (e: SerializationException) {
-        Logger.warn("Left out the Paykit $part from the wallet backup: '${describe(e)}'", context = TAG)
+        Logger.warn("Failed to decode the Paykit $part for the wallet backup: '${describe(e)}'", context = TAG)
         null
     }
 
