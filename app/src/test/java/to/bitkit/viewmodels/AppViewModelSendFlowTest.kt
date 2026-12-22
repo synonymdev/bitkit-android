@@ -285,8 +285,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val pubkyBackupStateVersion = MutableStateFlow(0L)
+    private val requestChanges = MutableSharedFlow<Unit>()
     private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
-        on { changes } doReturn MutableSharedFlow()
+        on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
     }
     private val isRestoringPubkySession = MutableStateFlow(false)
@@ -2339,6 +2340,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(bolt11, sut.sendUiState.value.addressInput)
         verify(pubkyRepo, never()).hasSecretKey()
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `received payments get their payers each time the payment requests change`() = test {
+        advanceUntilIdle()
+        verify(activityRepo, never()).backfillPaykitContacts()
+
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        verify(activityRepo).backfillPaykitContacts()
     }
 
     @Test

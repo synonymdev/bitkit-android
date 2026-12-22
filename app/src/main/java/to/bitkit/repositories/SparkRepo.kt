@@ -110,6 +110,7 @@ class SparkRepo @Inject constructor(
     private val clock: Clock,
     private val coreService: Provider<CoreService>,
     private val settingsStore: SettingsStore,
+    private val contactResolver: Provider<PrivatePaykitContactResolver>,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
 ) {
@@ -2993,7 +2994,7 @@ class SparkRepo @Inject constructor(
             // A note stored on the activity, such as an LNURL comment, outlives the invoice's description.
             message = existing?.message?.takeIf { it.isNotEmpty() } ?: lightning.description.orEmpty(),
             preimage = lightning.htlcDetails.preimage,
-            contact = existing?.contact,
+            contact = existing?.contact ?: receivedContact(payment, id),
             seenAt = existing?.seenAt,
         ).withSwapHold(cacheStore.data.first().paykitSwapHolds[id.lowercase()], lightning.description)
             .withRequestNote(cacheStore.data.first().paykitRequestNotes[id.lowercase()])
@@ -3087,6 +3088,14 @@ class SparkRepo @Inject constructor(
             }
         }
         return true
+    }
+
+    private suspend fun receivedContact(payment: Payment, paymentHash: String): String? {
+        if (payment.paymentType != SparkPaymentType.RECEIVE || payment.status == PaymentStatus.FAILED) return null
+        if (cacheStore.data.first().isContactDetached(paymentHash, WalletScope.default)) return null
+        return runSuspendCatching { contactResolver.get().contactPublicKeyForPrivateInvoicePaymentHash(paymentHash) }
+            .onFailure { Logger.warn("Failed to resolve contact of Spark receive '$paymentHash'", it, context = TAG) }
+            .getOrNull()
     }
 
     private fun Payment.toNodeEvent(): Event? {

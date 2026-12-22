@@ -111,6 +111,12 @@ class ActivityRepo @Inject constructor(
         Logger.debug("Activity state reset", context = TAG)
     }
 
+    suspend fun backfillPaykitContacts(): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            if (coreService.activity.backfillPaykitContacts()) notifyActivitiesChanged()
+        }.onFailure { Logger.warn("Failed to backfill Paykit activity contacts", it, context = TAG) }
+    }
+
     suspend fun syncActivities(requireFresh: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
         var ownsSync = false
         val sync = syncMutex.withLock {

@@ -2402,6 +2402,8 @@ class AppViewModel @Inject constructor(
         // Every change presents a new payable request when nothing else is on screen, as master does after each
         // refresh. Each check runs to its end before the next change is read.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
+        // A payment recorded before its request was known gets its payer, as on master after each refresh.
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { activityRepo.backfillPaykitContacts() } }
         // Unlocking presents, like coming to the foreground.
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
         // A closing sheet presents the next request, as on master, once it has slid out: none opens into it before.

@@ -41,6 +41,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -134,6 +135,9 @@ class PaykitWalletRequests internal constructor(
     )
 
     private val ordersLock = Any()
+
+    // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
+    private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
 
     // Conflated: a signal sent while one waits for a collector busy reloading is folded into it, never lost.
@@ -393,6 +397,15 @@ class PaykitWalletRequests internal constructor(
             ?: order.copy(requestHash = requestHash, status = PaykitSentRequest.Status.REQUESTED)
     }
 
+    /** Whom each sent request gave its address and invoice, which tell the payer of a received payment. */
+    internal fun receivedPaymentContacts(): PaykitReceivedPaymentContacts = synchronized(ordersLock) {
+        receivedContacts ?: PaykitReceivedPaymentContacts.from(orders.load()).also { receivedContacts = it }
+    }
+
+    /** Whether a sent request asks for savings at [address], which is then one of this wallet's own. */
+    internal fun hasRequestAddress(address: String): Boolean =
+        receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
+
     suspend fun sentRequests(): List<PaykitSentRequest> = withContext(ioDispatcher) {
         synchronized(ordersLock) { orders.load() }.sortedByDescending { it.createdAtMs }
     }
@@ -549,7 +562,12 @@ class PaykitWalletRequests internal constructor(
         val current = orders.load()
         val changed = change(current)
         // Only while [wallet] is still the open one, checked under the lock the store's deletion takes.
-        (changed != current).also { if (it) orders.save(changed) { wallet() === wallet } }
+        (changed != current).also { if (it) save(changed) { wallet() === wallet } }
+    }
+
+    private fun save(changed: List<PaykitSentRequest>, canWrite: () -> Boolean) {
+        orders.save(changed, canWrite)
+        receivedContacts = null
     }
 
     // A shutdown clears the open wallet before it closes the one sending, so the unsent order is dropped while its file
@@ -558,7 +576,7 @@ class PaykitWalletRequests internal constructor(
         val current = orders.load()
         val changed = current.filterNot { it.id == order.id }
         (changed != current).also { isDropped ->
-            if (isDropped) orders.save(changed) { orders.load().any { it.id == order.id } }
+            if (isDropped) save(changed) { orders.load().any { it.id == order.id } }
         }
     }
 
@@ -590,6 +608,7 @@ class PaykitWalletRequests internal constructor(
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
+        synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
     }
 }

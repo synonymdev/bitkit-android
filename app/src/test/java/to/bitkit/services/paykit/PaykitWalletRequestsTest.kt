@@ -303,6 +303,41 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request's address names its payer before it goes out, after a restart and until a wipe`() = runTest {
+        fun payers(of: PaykitWalletRequests) = of.receivedPaymentContacts().contactsForAddresses(listOf("bc1"))
+        assertTrue(payers(sut).isEmpty())
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            assertEquals(setOf(PAYER), payers(sut))
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+
+        sut.sendRequest(PAYER, 1uL, "", null, listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")))
+
+        assertEquals(setOf(PAYER), payers(createSut(openWallet = { null })))
+        assertTrue(sut.hasRequestAddress("bc1"))
+        assertFalse(sut.hasRequestAddress("bc2"))
+
+        assertTrue(File(folder.root, "sent.json").delete())
+        sut.onReset()
+        assertTrue(payers(sut).isEmpty())
+    }
+
+    @Test
+    fun `an address of a request that never went out names nobody`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenAnswer {
+            assertTrue(sut.hasRequestAddress("bc1"))
+            throw WalletException.Closed()
+        }
+
+        assertFailsWith<WalletException.Closed> {
+            val endpoint = ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), "bc1")
+            sut.sendRequest(PAYER, 1uL, "", null, listOf(endpoint))
+        }
+
+        assertFalse(sut.hasRequestAddress("bc1"))
+    }
+
+    @Test
     fun `a usdt request asks the usdt amount at this wallet's usdt address`() = runTest {
         var draft: RequestDraft? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {

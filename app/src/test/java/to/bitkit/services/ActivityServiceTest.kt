@@ -68,6 +68,7 @@ class ActivityServiceTest : BaseUnitTest() {
             cacheStore = cacheStore,
             lightningService = lightningService,
             settingsStore = mock(),
+            privatePaykitContactResolver = { mock() },
         )
     }
 

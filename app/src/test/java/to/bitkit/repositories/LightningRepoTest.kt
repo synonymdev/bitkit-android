@@ -3796,6 +3796,7 @@ class LightningRepoTest : BaseUnitTest() {
             clock = Clock.System,
             coreService = { coreService },
             settingsStore = settingsStore,
+            contactResolver = { mock() },
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
         )
