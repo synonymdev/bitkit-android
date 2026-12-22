@@ -64,8 +64,14 @@ class AppUpdaterServiceTest {
     fun `failed requests and missing minimum do not prevent a later check`() = runTest {
         val engine = MockEngine.create {
             addHandler { respond("unavailable", HttpStatusCode.ServiceUnavailable) }
-            addHandler { respond("""{"platforms":{"android":{"version":"3.3.0","buildNumber":200,"critical":true}}}""") }
-            addHandler { respond("""{"platforms":{"android":{"version":"3.3.0","buildNumber":200,"minimumSupportedBuild":200}}}""") }
+            addHandler {
+                respond("""{"platforms":{"android":{"version":"3.3.0","buildNumber":200,"critical":true}}}""")
+            }
+            addHandler {
+                respond(
+                    """{"platforms":{"android":{"version":"3.3.0","buildNumber":200,"minimumSupportedBuild":200}}}"""
+                )
+            }
         }
         HttpClient(engine).use { client ->
             val service = AppUpdaterService(client)
