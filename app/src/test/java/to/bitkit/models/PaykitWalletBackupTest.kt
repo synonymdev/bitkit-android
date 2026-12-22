@@ -91,6 +91,26 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `another phone's records are added one by one and only when missing`() {
+        val own = Json.decodeFromString<PaykitWalletBackup>(
+            """{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"""
+        )
+        val stored = Json.decodeFromString<PaykitWalletBackup>(
+            """{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"""
+        )
+
+        val merged = own + stored
+
+        assertEquals(
+            """{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],""" +
+                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}""",
+            Json.encodeToString(merged),
+        )
+        assertEquals(merged, merged + stored)
+    }
+
+    @Test
     fun `only a backup without parts is empty`() {
         assertTrue(PaykitWalletBackup().isEmpty)
         assertFalse(PaykitWalletBackup().withSignerId(identity, byteArrayOf(1)).isEmpty)
