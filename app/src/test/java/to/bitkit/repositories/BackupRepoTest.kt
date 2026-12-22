@@ -44,6 +44,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -6451,6 +6452,52 @@ class BackupRepoTest : BaseUnitTest() {
         ordered.verify(onchainSendAttemptStore).restoreActive(attempt)
         ordered.verify(paykitLegacyBackupStore)
             .save(PaykitLegacyBackup(paymentState = state.copy(activeOnchainAttempt = null)))
+    }
+
+    @Test
+    fun `a started on-chain proof goes up only with its send`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        val started = state.pendingProofs.single().jsonObject
+        fun proof(id: String, vararg fields: Pair<String, JsonElement>): JsonObject {
+            val request = started.getValue("requestId").jsonObject + ("paymentRequestId" to JsonPrimitive(id))
+            return JsonObject(started + fields + ("requestId" to JsonObject(request)))
+        }
+        val others = listOf(
+            proof("lightning", "kind" to JsonPrimitive("bitcoin-bolt11-preimage")),
+            proof("accepted", "onchainAcceptanceVerified" to JsonPrimitive(true)),
+            proof("hardware", "onchainWalletId" to JsonPrimitive("trezor")),
+            // 3.2 settles it from Spark's own payments.
+            proof("spark", "sparkWithdrawal" to JsonPrimitive(true)),
+            proof("unstarted", "paymentStarted" to JsonPrimitive(false)),
+        )
+        whenever(paykitLegacyBackupStore.load()).thenReturn(
+            PaykitLegacyBackup(
+                paymentState = state.copy(activeOnchainAttempt = null, pendingProofs = others + started),
+            ),
+        )
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        val send = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        val uploads = listOf(
+            send to others + started,
+            // The send went through or was released, or another one took its place.
+            null to others,
+            send.copy(requestId = null, payerIdentity = null) to others,
+        )
+
+        for ((active, _) in uploads) {
+            whenever(onchainSendAttemptStore.backupSnapshot(0)).thenReturn(active)
+            sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        }
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(3)) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val proofs = data.allValues.map {
+            json.decodeFromString<WalletBackupV1>(it.decodeToString()).paykitPaymentState?.pendingProofs
+        }
+        assertEquals(uploads.map { it.second }, proofs)
+        // The phone's own store keeps the proof.
+        verifyBlocking(paykitLegacyBackupStore, never()) { save(any()) }
     }
 
     @Test

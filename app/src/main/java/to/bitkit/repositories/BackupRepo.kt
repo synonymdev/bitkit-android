@@ -1962,7 +1962,8 @@ class BackupRepo @Inject constructor(
         }
         // A 3.2.0 restore rejects a request payment's guard without its proof, so the snapshot waits, as for the
         // signed receipt above, until the payment resolves; the guard alone is never dropped.
-        check(active?.hasMatchingLegacyProof(legacy.paymentState?.pendingProofs.orEmpty(), json) != false) {
+        val proofs = legacy.paymentState?.pendingProofs.orEmpty()
+        check(active?.hasMatchingLegacyProof(proofs, json) != false) {
             "Waiting for the Paykit proof of an unresolved payment before wallet backup"
         }
         val payload = WalletBackupV1(
@@ -1975,8 +1976,10 @@ class BackupRepo @Inject constructor(
             watchOnlyAccounts = watchOnlyAccountSnapshot.accounts,
             watchOnlyAccountAllocationState = watchOnlyAccountSnapshot.allocationState,
             usdtWallet = usdtRepo.get().backupSnapshot(),
-            paykitPaymentState = (legacy.paymentState ?: PaykitPaymentStateBackup())
-                .copy(activeOnchainAttempt = active),
+            paykitPaymentState = (legacy.paymentState ?: PaykitPaymentStateBackup()).copy(
+                pendingProofs = ActiveOnchainAttemptBackup.legacyProofsWithSend(proofs, active, json),
+                activeOnchainAttempt = active,
+            ),
         )
         if (reservationRepo.backupStateVersion.value != reservationVersion) throw WalletBackupSnapshotChanged()
         return json.encodeToString(payload).toByteArray()
