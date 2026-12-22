@@ -867,7 +867,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payments()).thenReturn(listOf(payment))
         for (error in listOf(null, unknown, WalletException.Closed())) {
             folder.root.listFiles()?.forEach { it.delete() }
-            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = {})
+            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = { _, _ -> })
             val paying = createSut(effects = effects)
             whenever(payer.payRequest(any(), any())).thenAnswer {
                 journal().begin(lightningAttempt())
@@ -909,7 +909,7 @@ class PaykitWalletRequestsTest {
             },
         ).forEach { (reason, happens) ->
             folder.root.listFiles()?.forEach { it.delete() }
-            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = {})
+            val effects = PaykitAppOutcomeEffects(checks(), linkContact = { _, _ -> }, notify = { _, _ -> })
             whenever(payer.payRequest(any(), any())).doSuspendableAnswer {
                 happens()
                 PaymentResult(PaymentDecision.Error(unknown), emptyList())
