@@ -60,7 +60,7 @@ class PaykitOrderPayments(
         if (order.sats == 0uL) return null
         val script = order.address?.let { PaykitBitcoin.script(it) } ?: return null
         return rails().receivedOnchain(script, order.sats)
-            ?.takeUnless { order.isPastDeadline(it.seenAtMs) }
             ?.confirmedAtMs
+            ?.takeUnless { order.isPastDeadline(it) }
     }
 }
