@@ -10,6 +10,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.vssclient.VssItem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -80,12 +81,14 @@ import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.isWebLink
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthRequest
@@ -145,6 +148,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val imageLoader = mock<ImageLoader>()
     private val imageCacheEpoch = PubkyImageCacheEpoch()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
+    private val vssBackupClient = mock<VssBackupClient>()
     private val pubkyStore = mock<PubkyStore>()
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
@@ -197,6 +201,7 @@ class PubkyRepoTest : BaseUnitTest() {
             adoptedSource = null
             Unit
         }
+        whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(Result.success(null))
         sut = createSut()
     }
 
@@ -216,6 +221,7 @@ class PubkyRepoTest : BaseUnitTest() {
         paykitWalletService = paykitWalletService,
         clock = clock,
         profileRemovalStore = profileRemovalStore,
+        vssBackupClient = vssBackupClient,
     )
 
     private fun stubAdoptedRingSource() {
@@ -3903,6 +3909,28 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = bob).isSuccess)
 
         assertEquals(mapOf(VALID_SELF_KEY to emptySet()), store.data.deletedContacts)
+    }
+
+    @Test
+    fun `the Shop import leaves out a seller deleted on another device and waits until that is known`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        store.data = store.data.copy(deletedContacts = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A)))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.failure(AppError("offline")))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isFailure)
+        verify(paykitWalletService, never()).importContacts(any())
+
+        assertTrue(sut.importShopContacts().isSuccess)
+        verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
+        val both = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        assertEquals(both, sut.snapshotDeletedContacts().getOrThrow())
     }
 
     @Test

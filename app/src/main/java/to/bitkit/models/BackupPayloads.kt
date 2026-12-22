@@ -105,6 +105,11 @@ data class MetadataBackupV1(
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
     /** Pubky Ring identities' contacts, keyed by identity, as `PubkyStoreData.ringContacts`. Null with none. */
     val pubkyRingContacts: Map<String, List<RingContact>>? = null,
+    /**
+     * The contacts each identity deleted, keyed by its pubky, so the Shop import brings none back on another device.
+     * Null in envelopes written before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val pubkyDeletedContacts: Map<String, Set<String>>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
     /**

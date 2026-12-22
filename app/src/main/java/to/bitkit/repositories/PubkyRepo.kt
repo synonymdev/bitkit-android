@@ -47,6 +47,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import to.bitkit.async.appScope
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
@@ -57,10 +58,12 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
+import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.isPubkyConcurrentUpdate
@@ -70,6 +73,7 @@ import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
+import to.bitkit.models.BackupCategory
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
 import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
@@ -119,6 +123,10 @@ class PubkySignIn internal constructor(val publicKey: String, internal val gener
 
     override fun hashCode(): Int = 31 * publicKey.hashCode() + generation.hashCode()
 }
+
+/** The deleted contacts alone of a stored `MetadataBackupV1`. */
+@Serializable
+private data class StoredDeletedContacts(val pubkyDeletedContacts: Map<String, Set<String>>? = null)
 
 sealed class PubkyContactError(message: String) : AppError(message) {
     data object AlreadyExists : PubkyContactError("Contact already exists")
@@ -203,6 +211,7 @@ class PubkyRepo @Inject constructor(
     private val paykitWalletService: PaykitWalletService,
     private val clock: Clock,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val vssBackupClient: VssBackupClient,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -2077,13 +2086,27 @@ class PubkyRepo @Inject constructor(
     // region Contact management
 
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
+        // Before a seller is added, what the user deleted on another device must be known: without it none is added.
+        val known = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+        if (withoutDeleted(signIn, keys).any { it !in known }) readStoredDeletedContacts()
         contactWriteMutex.withLock {
             requireContactWritable(signIn)
-            // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
-            val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
-            val sellers = keys.filter { it !in deleted }
+            val sellers = withoutDeleted(signIn, keys)
             if (keepsRingContacts()) addRingContacts(signIn, sellers) else paykitWalletService.importContacts(sellers)
         }
+    }
+
+    // The purchase marker stays with the Shop, so a seller the user deleted would come back with each import.
+    private suspend fun withoutDeleted(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
+        val deleted = pubkyStore.data.first().deletedContacts[ringKey(signIn.publicKey)].orEmpty()
+        return publicKeys.filter { it !in deleted }
+    }
+
+    /** Adds the contacts another device on the same wallet deleted, as its stored metadata backup has them now. */
+    private suspend fun readStoredDeletedContacts() {
+        val stored = vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow() ?: return
+        val deleted = json.decodeFromString<StoredDeletedContacts>(stored.value.decodeToString()).pubkyDeletedContacts
+        addDeletedContacts(deleted).getOrThrow()
     }
 
     private suspend fun addRingContacts(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
@@ -2918,6 +2941,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    suspend fun snapshotDeletedContacts(): Result<Map<String, Set<String>>?> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            pubkyStore.data.first().deletedContacts.filterValues { it.isNotEmpty() }.takeUnless { it.isEmpty() }
+        }
+    }
+
     suspend fun restoreSessionBackupState(backup: PubkySessionBackupV1?): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
             val signIn = withInitializedLock {
@@ -3010,6 +3039,24 @@ class PubkyRepo @Inject constructor(
             // A Ring identity signed in now shows the restored contacts: a load under way reads them again.
             synchronized(contactsLock) { contactsRevision++ }
             if (currentSignIn() != null) loadContactRecords()
+        }
+    }
+
+    /**
+     * Adds the contacts a backup or another device has as deleted, per identity. One the user added back since stays a
+     * contact: the list only keeps the Shop import from adding it.
+     */
+    suspend fun addDeletedContacts(backup: Map<String, Set<String>>?): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            if (backup.isNullOrEmpty()) return@withContext
+            pubkyStore.update { data ->
+                val identities = data.deletedContacts.keys + backup.keys
+                data.copy(
+                    deletedContacts = identities.associateWith {
+                        data.deletedContacts[it].orEmpty() + backup[it].orEmpty()
+                    },
+                )
+            }
         }
     }
 
