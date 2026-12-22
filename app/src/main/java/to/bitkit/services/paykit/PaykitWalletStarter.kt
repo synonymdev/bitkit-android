@@ -60,7 +60,7 @@ class PaykitWalletStarter @Inject constructor(
         scope.launch {
             if (launched.compareAndSet(false, true)) walletService.get().allowSignerRestore()
             foregrounds.emit(Unit)
-            appsRepo.get().resumeApprovalsIfDue()
+            appsRepo.get().resumeIfDue()
         }
     }
 
@@ -102,6 +102,6 @@ class PaykitWalletStarter @Inject constructor(
 
     private suspend fun open(paykitWalletService: PaykitWalletService) {
         paykitWalletService.start()
-        appsRepo.get().resumeApprovals()
+        appsRepo.get().resume()
     }
 }

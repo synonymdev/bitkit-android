@@ -49,6 +49,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -362,6 +363,18 @@ class PaykitWalletService @Inject constructor(
             ?.takeIf { it.isFor(ringPubky) }?.appId != null
     }
 
+    /**
+     * Whether this device has the key that signs for the identity's apps: payments on, a Dispatch set and Bitkit's own
+     * key or the one Pubky Ring shares. Unlike [canOpen] it doesn't need the wallet set up here first, and it doesn't
+     * tell whether another app signs for the identity: only a call that signs does.
+     */
+    suspend fun hasSignerKey(): Boolean =
+        hasSignerKey(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun hasSignerKey(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) { paymentsAvailable && dispatchOrigin != null && identityKey() != null }
+
     private val startsUnderway = MutableStateFlow(0)
 
     /** How many starts are opening the wallet; while any is, its contacts are not read yet. */
@@ -519,11 +532,18 @@ class PaykitWalletService @Inject constructor(
         val secretKeyHex = identityKey()?.secretKeyHex ?: throw PaykitWalletClosedError()
         val identitySecret = secretKeyHex.fromHex()
         try {
-            block(PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex)))
+            block(
+                PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex)) { path ->
+                    pubkyService.endAppGrants(path, secretKeyHex)
+                }
+            )
         } finally {
             identitySecret.fill(0)
         }
     }
+
+    /** The App ID of this device's own app, as hex. */
+    suspend fun appId(): String = (nativeWallet ?: throw PaykitWalletClosedError()).appId().toHex()
 
     /** Signs a statement of Bitkit's own protocol with this app's key, whichever app holds the identity's. */
     suspend fun signStatement(label: String, fields: List<ByteArray>): SignedStatement =

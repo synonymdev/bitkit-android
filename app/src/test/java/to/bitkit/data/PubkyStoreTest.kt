@@ -49,4 +49,14 @@ class PubkyStoreTest {
 
         assertEquals(mapOf("pubkyalice" to setOf("pubkybob")), data.deletedContacts)
     }
+
+    @Test
+    fun `the names and finished disconnects of apps are stored under their json keys`() = runTest {
+        val stored = """{"appNames":{"07":"shop.example"},"disconnectedApps":["08"]}"""
+
+        val data = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+
+        assertEquals(mapOf("07" to "shop.example"), data.appNames)
+        assertEquals(setOf("08"), data.disconnectedApps)
+    }
 }

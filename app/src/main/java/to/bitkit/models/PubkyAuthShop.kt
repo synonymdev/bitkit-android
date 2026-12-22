@@ -23,10 +23,15 @@ data class PubkyAuthShop(
          * approved in Pubky Ring.
          */
         fun from(request: AppRequestView): PubkyAuthShop? {
-            val label = request.scopes.filterIsInstance<AppScope.RequestLabel>().singleOrNull()?.label ?: return null
-            val rights = setOf(AppScope.RequestLabel(label), AppScope.Settlements, AppScope.Contacts)
-            if (request.scopes.size != rights.size || request.scopes.toSet() != rights) return null
+            val label = labelOf(request.scopes) ?: return null
             return PubkyAuthShop(request.appId.toHex(), label, request.requestHash.toHex())
+        }
+
+        /** The label a shop with [scopes] requests payments under, or null unless they are exactly a shop's rights. */
+        fun labelOf(scopes: List<AppScope>): String? {
+            val label = scopes.filterIsInstance<AppScope.RequestLabel>().singleOrNull()?.label ?: return null
+            val rights = setOf(AppScope.RequestLabel(label), AppScope.Settlements, AppScope.Contacts)
+            return label.takeIf { scopes.size == rights.size && scopes.toSet() == rights }
         }
     }
 }

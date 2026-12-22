@@ -4,6 +4,8 @@ import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.AppStandingView
+import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
@@ -21,6 +23,7 @@ import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
+import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
@@ -304,6 +307,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertEquals(canOpen, sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
         }
+    }
+
+    @Test
+    fun `the signer's key is here while ring shares it, before any app is installed and never with payments off`() =
+        test {
+            stubRingIdentity()
+            assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+            assertTrue(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+            assertFalse(sut.hasSignerKey(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+            assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = null))
+
+            whenever(sharedPubkyClient.ringCredential(RING_PUBKY))
+                .thenReturn(Result.failure(AppError("not installed")))
+            assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+        }
+
+    @Test
+    fun `the signer's key of bitkit's own identity is here, and one that can't be read counts as none`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        assertTrue(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
     }
 
     @Test
@@ -1131,7 +1158,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runningWallet()
         sut.walletHost = mock()
 
-        repeat(2) { assertEquals("signed", sut.withSigner { "signed" }) }
+        assertEquals("signed", sut.withSigner { "signed" })
+        sut.withSigner { it.endGrants("/pub/app") }
+        verifyBlocking(pubkyService) { endAppGrants("/pub/app", RING_KEY) }
         verifyBlocking(sharedPubkyClient, times(2)) { ringCredential(RING_PUBKY) }
         verifyBlocking(keychain, never()) { upsertString(any(), any()) }
 
@@ -1171,6 +1200,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(List(3) { RING_KEY }, keys)
         assertTrue(secrets.all { secret -> secret.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun `paykit gets the key ring shares to list and to disconnect an app`() = test {
+        stubRingIdentity()
+        runningWallet()
+        val keys = mutableListOf<String>()
+        val host = mock<WalletHost>()
+        whenever { host.apps(any()) }.doSuspendableAnswer {
+            keys += it.getArgument<ByteArray>(0).toHex()
+            emptyList<AppSummaryView>()
+        }
+        whenever { host.revokeApp(any(), any()) }.doSuspendableAnswer {
+            keys += it.getArgument<ByteArray>(0).toHex()
+            RevokedApp(AppStandingView.Removed, "/pub/app")
+        }
+        sut.walletHost = host
+
+        sut.withSigner { it.apps() }
+        sut.withSigner { it.revokeApp(byteArrayOf(1)) }
+
+        assertEquals(List(2) { RING_KEY }, keys)
     }
 
     @Test

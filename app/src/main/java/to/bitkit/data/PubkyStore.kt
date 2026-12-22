@@ -30,8 +30,8 @@ class PubkyStore @Inject constructor(
 
     /**
      * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, the
-     * Ring identities' contacts, so signing in again with one shows them, and which contacts the user deleted, so no
-     * import brings them back.
+     * Ring identities' contacts, so signing in again with one shows them, which contacts the user deleted, so no import
+     * brings them back, and what is known of the identities' apps.
      */
     suspend fun reset() {
         store.updateData {
@@ -41,6 +41,8 @@ class PubkyStore @Inject constructor(
                 ringContacts = it.ringContacts,
                 deletedContacts = it.deletedContacts,
                 legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
+                appNames = it.appNames,
+                disconnectedApps = it.disconnectedApps,
             )
         }
     }
@@ -77,6 +79,13 @@ data class PubkyStoreData(
      * until the user adds them again.
      */
     val deletedContacts: Map<String, Set<String>> = emptyMap(),
+    /** What each app the user approved on this phone calls itself, by its App ID. */
+    val appNames: Map<String, String> = emptyMap(),
+    /**
+     * App IDs of the disconnected apps with nothing left to end. Paykit lists a removed app for good, so without this
+     * its access would be ended again at every start.
+     */
+    val disconnectedApps: Set<String> = emptySet(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)

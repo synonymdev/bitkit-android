@@ -54,6 +54,7 @@ import kotlin.test.assertTrue
 
 class ConnectShopUseCaseTest : BaseUnitTest() {
     companion object {
+        private const val CLIENT_ID = "paykit.test"
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         private const val USDT_ADDRESS = "0x00112233445566778899aabbccddeeff00112233"
@@ -76,7 +77,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { paykitAppsRepo.open(LINK) }.thenReturn(Result.success(SELLER))
+        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID) }.thenReturn(Result.success(SELLER))
         whenever { paykitAppsRepo.approve(LINK, SHOP) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
         whenever { walletService.signStatement(any(), any()) }.doSuspendableAnswer {
             SignedStatement(ByteArray(64) { 2 }, CERTIFICATE)
@@ -92,7 +93,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         assertEquals(AppApprovalOutcome.COMPLETED, sut(request(), ShopChoice("paykit server")).getOrThrow())
 
         inOrder(paykitAppsRepo, accountRepo, pubkyService) {
-            verifyBlocking(paykitAppsRepo) { open(LINK) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID) }
             verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, null) }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(pubkyService) { deliverCompanionMessage(eq(LINK), eq("watch-only-account-v1"), any()) }
@@ -114,7 +115,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky prepares nothing`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, sut(request(), ShopChoice("paykit server")).exceptionOrNull())
 
@@ -356,7 +357,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private fun request(claim: PubkyAuthClaim? = PubkyAuthClaim.WatchOnlyAccount) = PubkyAuthRequest(
         rawUrl = LINK,
-        clientId = "paykit.test",
+        clientId = CLIENT_ID,
         relay = "",
         capabilities = "",
         permissions = emptyList(),

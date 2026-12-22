@@ -2,14 +2,19 @@ package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.AppStandingView
+import com.synonym.paykit.AppSummaryView
 import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.RevokedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -18,17 +23,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.async.appScope
+import to.bitkit.data.PubkyStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAuthorizedApp
 import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.WatchOnlyAccountShop
+import to.bitkit.models.isRevoked
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -42,6 +52,7 @@ class PaykitAppsRepo @Inject constructor(
     private val pubkyService: PubkyService,
     private val pubkyRepo: PubkyRepo,
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
+    private val pubkyStore: PubkyStore,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -66,6 +77,9 @@ class PaykitAppsRepo @Inject constructor(
     @Volatile
     private var resumedAt: Long? = null
 
+    // Counts the calls that may have left something open, so a resume they overtook doesn't hide it.
+    private val leftOpen = AtomicInteger()
+
     private val _outcomes = MutableStateFlow<Map<String, AppApprovalOutcome>>(emptyMap())
 
     /** The last known outcome of each approval by App ID, since the app started. */
@@ -77,15 +91,16 @@ class PaykitAppsRepo @Inject constructor(
     val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
 
     /**
-     * Checks that the app behind [authUrl] can be approved here, does everything slow that has to be ready first, and
-     * returns the pubky that approves it.
+     * Checks that [shop], which calls itself [clientId] in its link [authUrl], can be approved here, does everything
+     * slow that has to be ready first, and returns the pubky that approves it.
      */
-    suspend fun open(authUrl: String): Result<String> = runSuspendCatching {
+    suspend fun open(authUrl: String, shop: PubkyAuthShop, clientId: String): Result<String> = runSuspendCatching {
         withContext(ioDispatcher) {
             val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
             // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
             walletService.startSigner()
             withSigner { it.reviewApp(authUrl) }.close()
+            saveName(shop.appId, clientId)
             pubkyService.republishIdentityIfNeeded()
             publicKey
         }
@@ -99,7 +114,7 @@ class PaykitAppsRepo @Inject constructor(
                 approveOnce(authUrl, shop.appId)
             } finally {
                 // Whatever this approval left open goes on at the next return, though a resume may just have ended.
-                resumedAt = null
+                resumeAtNextReturn()
             }
             if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(shop.appId)
             _outcomes.update { it + (shop.appId to outcome) }
@@ -122,7 +137,7 @@ class PaykitAppsRepo @Inject constructor(
 
     private suspend fun resumeAfterFailedSave(appId: String): AppApprovalOutcome? {
         val resumed = runSuspendCatching { callSigner { it.resumeAppApprovals() } }.getOrElse {
-            logResumeFailure(it)
+            logFailure("resume app approvals", it)
             return null
         }
         val (own, others) = resumed.approvals.partition { it.appId.toHex() == appId }
@@ -131,14 +146,53 @@ class PaykitAppsRepo @Inject constructor(
         return own.firstOrNull()?.outcome
     }
 
-    /** Finishes the approvals a restart or a lost connection cut short, with no screen waiting for it. */
-    fun resumeApprovals() {
-        scope.launch { resumeApprovalsOnce() }
+    /**
+     * Whether the identity's apps are offered here: payments are on, and Bitkit has the identity's key or can read the
+     * one Pubky Ring shares. Where another app signs for the identity, [loadApps] tells.
+     */
+    suspend fun canListApps(): Boolean = walletService.hasSignerKey()
+
+    /** The identity's apps, this device's own first. A disconnected app stays until all of its access has ended. */
+    suspend fun loadApps(): Result<List<PaykitAuthorizedApp>> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            walletService.startSigner()
+            val apps = withSigner { it.apps() }
+            val ownAppId = walletService.appId()
+            val records = pubkyStore.data.first()
+            val nowMs = clock.nowMs()
+            apps.map { app ->
+                val appId = app.appId.toHex()
+                val isThisDevice = appId == ownAppId
+                val clientId = if (isThisDevice) PubkyService.clientId else records.appNames[appId]
+                PaykitAuthorizedApp.from(app, clientId, isThisDevice, nowMs)
+            }
+                .filter { it.appId !in records.disconnectedApps }
+                .sortedByDescending { it.status == PaykitAuthorizedApp.Status.THIS_DEVICE }
+        }
+    }.onFailure { logFailure("load apps", it) }
+
+    /**
+     * Ends the access of the app [appId] for good, and tells whether nothing of it is left. It fails only while the app
+     * is still connected: what is left after that is done by [resume].
+     */
+    suspend fun disconnect(appId: String): Result<Boolean> = runSuspendCatching {
+        // The user confirmed it, so a closed screen doesn't cut it short.
+        withContext(ioDispatcher + NonCancellable) {
+            walletService.startSigner()
+            endAccess(appId).also { if (!it) resumeAtNextReturn() }
+        }
+    }.onFailure { logFailure("disconnect app", it) }
+
+    /**
+     * Finishes the approvals and disconnects a restart or a lost connection cut short, with no screen waiting for it.
+     */
+    fun resume() {
+        scope.launch { resumeOnce() }
     }
 
-    /** As [resumeApprovals], for the user's return to the app: at most once an hour unless something is still open. */
-    fun resumeApprovalsIfDue() {
-        if (isResumeDue()) resumeApprovals()
+    /** As [resume], for the user's return to the app: at most once an hour unless something is still open. */
+    fun resumeIfDue() {
+        if (isResumeDue()) resume()
     }
 
     @VisibleForTesting
@@ -148,33 +202,90 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     @VisibleForTesting
-    internal suspend fun resumeApprovalsOnce() {
+    internal suspend fun resumeOnce() {
         if (!resuming.tryLock()) return
         try {
             resumedAt = null
+            val leftOpenBefore = leftOpen.get()
             val startedAt = clock.nowMs()
-            val resumed = runSuspendCatching {
-                withSigner {
-                    pubkyService.republishIdentityIfNeeded()
-                    it.resumeAppApprovals()
-                }
-            }.getOrElse {
-                logResumeFailure(it)
-                return
-            }
-            report(resumed)
-            val isFinished = resumed.periodicWorkError == null &&
-                resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
-            if (isFinished) resumedAt = startedAt
+            val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
+            val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
+            if (areApprovalsFinished && areDisconnectsFinished) resumedAt = startedAt
+            if (leftOpen.get() != leftOpenBefore) resumedAt = null
         } finally {
             resuming.unlock()
         }
     }
 
-    // With the wallet closed, or another device signing for this pubky, there is nothing here to go on with.
-    private fun logResumeFailure(error: Throwable) {
-        if (error is PaykitWalletClosedError || error is WalletException.NotSigner) return
-        Logger.warn("Failed to resume app approvals: '${PaykitWalletService.describe(error)}'", context = TAG)
+    private fun resumeAtNextReturn() {
+        leftOpen.incrementAndGet()
+        resumedAt = null
+    }
+
+    private suspend fun attempt(name: String, block: suspend () -> Boolean): Boolean =
+        runSuspendCatching { block() }.getOrElse {
+            // With the wallet closed, or another device signing for this pubky, there is nothing here to go on with.
+            if (it !is PaykitWalletClosedError && it !is WalletException.NotSigner) logFailure(name, it)
+            false
+        }
+
+    private fun logFailure(name: String, error: Throwable) = when (error) {
+        is WalletException -> Logger.warn("Failed to $name: '${PaykitWalletService.describe(error)}'", context = TAG)
+        else -> Logger.warn("Failed to $name", error, context = TAG)
+    }
+
+    private suspend fun finishApprovals(): Boolean {
+        val resumed = withSigner {
+            pubkyService.republishIdentityIfNeeded()
+            it.resumeAppApprovals()
+        }
+        report(resumed)
+        return resumed.periodicWorkError == null &&
+            resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
+    }
+
+    // After a restore too, when this device doesn't know which of them it had finished.
+    private suspend fun finishDisconnects(): Boolean {
+        val finished = pubkyStore.data.first().disconnectedApps
+        return withSigner { it.apps() }
+            .filter { it.isRevoked() && it.appId.toHex() !in finished }
+            .map { app -> attempt("finish disconnecting an app") { endAccess(app.appId.toHex()) } }
+            .all { it }
+    }
+
+    // Each step can be repeated, so a disconnect that was cut short starts over.
+    private suspend fun endAccess(appId: String): Boolean {
+        val revoked = revoke(appId)
+        runSuspendCatching { withSigner { it.endGrants(revoked.appRecordPath) } }.onFailure {
+            logFailure("end the grants of a disconnected app", it)
+            return false
+        }
+        // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
+        if (revoked.standing !is AppStandingView.Removed) return false
+        pubkyStore.update { it.copy(disconnectedApps = it.disconnectedApps + appId) }
+        return true
+    }
+
+    private suspend fun revoke(appId: String): RevokedApp = runSuspendCatching {
+        withSigner { it.revokeApp(appId.fromHex()) }
+    }.getOrElse { error ->
+        // Paykit can keep the revocation and still fail. Unless it is this device's to make, nothing is kept.
+        val isOurs = error !is WalletException.NotSigner && error !is WalletException.SignerRestoreRequired
+        val app = if (isOurs) findRevoked(appId) else null
+        if (app == null) throw error
+        logFailure("finish removing an app", error)
+        RevokedApp(AppStandingView.Revoking(atDispatch = false), app.appRecordPath)
+    }
+
+    private suspend fun findRevoked(appId: String): AppSummaryView? =
+        runSuspendCatching { withSigner { it.apps() } }
+            .getOrNull()
+            ?.find { it.appId.toHex() == appId && it.isRevoked() }
+
+    // Without it the app is listed by its App ID alone, so failing to keep it stops nothing.
+    private suspend fun saveName(appId: String, clientId: String) {
+        runSuspendCatching { pubkyStore.update { it.copy(appNames = it.appNames + (appId to clientId)) } }
+            .onFailure { Logger.warn("Failed to save an app's name", it, context = TAG) }
     }
 
     // The shop has joined either way, and its next link goes on with an account whose setup didn't finish.

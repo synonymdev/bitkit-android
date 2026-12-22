@@ -22,6 +22,7 @@ import com.synonym.bitkitcore.pubkyImportGrantSession
 import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import com.synonym.bitkitcore.pubkyRepublishIdentity
 import com.synonym.bitkitcore.pubkyRevokeGrantSession
+import com.synonym.bitkitcore.pubkyRevokeGrantsForPath
 import com.synonym.bitkitcore.pubkySecretKeyFromMnemonic
 import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
@@ -368,6 +369,12 @@ class PubkyService @Inject constructor(
             claimType = claimType,
             message = message,
         )
+
+    /** Ends every homeserver grant of the identity whose rights name [path]: those of the app it is the record of. */
+    suspend fun endAppGrants(path: String, secretKeyHex: String): Unit = pubkyCall {
+        val ended = pubkyRevokeGrantsForPath(secretKeyHex = secretKeyHex, path = path)
+        Logger.info("Ended '$ended' grants of a disconnected app", context = TAG)
+    }
 
     internal fun validatedApprovalClientId(authUrl: String, approvedClientId: String): String {
         val details = parsePubkyAuthUrl(authUrl)
