@@ -46,7 +46,7 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
         whenever(service.wallet()).thenReturn(wallet)
         doReturn(transfer).whenever(wallet).verifyPaymentProof(any(), any())
 
-        assertEquals(PaykitUsdtVerified(PAYEE, 1_000_000uL, 9L), sut.verify(PAYEE, "attempt", PROOF))
+        assertEquals(PaykitUsdtVerified("transfer", PAYEE, 1_000_000uL, 9L), sut.verify(PAYEE, "attempt", PROOF))
     }
 
     @Test

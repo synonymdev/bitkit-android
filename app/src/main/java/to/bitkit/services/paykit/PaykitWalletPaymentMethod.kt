@@ -274,6 +274,11 @@ class PaykitWalletPaymentMethod(
     private val lightningWait: Duration = LightningRepo.SEND_LN_TIMEOUT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
+    /**
+     * Told of each USDT transfer to this wallet that [verify] finds signed for an attempt, also one below the amount
+     * asked for, and again each time Paykit asks again.
+     */
+    private val onUsdtReceived: (attemptId: String, PaykitUsdtReceived) -> Unit = { _, _ -> },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
@@ -834,9 +839,13 @@ class PaykitWalletPaymentMethod(
         val payload = proof.payload
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
         val verified = received { usdt.verify(own, proof.attemptId, parsed) } ?: return null
+        if (verified.recipient.lowercase() != own) return null
+        val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
+        val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
+        runCatching { onUsdtReceived(proof.attemptId, received) }
+            .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
         // At least the amount, also for a payment without a request: nothing here tells whose amount it is.
-        if (verified.recipient.lowercase() != own || verified.units < units) return null
-        return (verified.timestampSeconds * MS_PER_SECOND).toULong()
+        return receivedAtMs.toULong().takeIf { verified.units >= units }
     }
 
     override fun settlementId(endpoint: String, proofJson: ByteArray): ByteArray? =

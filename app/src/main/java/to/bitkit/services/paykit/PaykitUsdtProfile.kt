@@ -117,8 +117,21 @@ data class PaykitUsdtTransfer(val status: Status, val timestampSeconds: Long) {
     enum class Status { PENDING, CONFIRMED, FAILED }
 }
 
-/** A payment core verified against a binding. */
-data class PaykitUsdtVerified(val recipient: String, val units: ULong, val timestampSeconds: Long)
+/** A payment core verified against a binding. [transferId] is the transfer's ID in the wallet's history. */
+data class PaykitUsdtVerified(
+    val transferId: String,
+    val recipient: String,
+    val units: ULong,
+    val timestampSeconds: Long,
+)
+
+/** A USDT transfer this wallet received for a Paykit attempt. */
+data class PaykitUsdtReceived(
+    /** Its ID in the wallet's history: the transaction's hash and the transfer's log index, in lower case. */
+    val transfer: String,
+    val units: ULong,
+    val receivedAtMs: Long,
+)
 
 /** The USDT wallet as the Paykit payment method uses it. */
 interface PaykitUsdtRail {

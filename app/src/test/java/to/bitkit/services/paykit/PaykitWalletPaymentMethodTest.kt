@@ -90,6 +90,7 @@ class PaykitWalletPaymentMethodTest {
     private fun method(
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
+        onUsdtReceived: (String, PaykitUsdtReceived) -> Unit = { _, _ -> },
         isUsdtEnabled: () -> Boolean = { true },
     ) = PaykitWalletPaymentMethod(
         rails = rails,
@@ -99,6 +100,7 @@ class PaykitWalletPaymentMethodTest {
         lightningWait = 50.milliseconds,
         lightningPoll = 10.milliseconds,
         isUsdtEnabled = { isUsdtEnabled() },
+        onUsdtReceived = onUsdtReceived,
     )
 
     private fun payment(
@@ -1306,6 +1308,38 @@ class PaykitWalletPaymentMethodTest {
         }
 
     @Test
+    fun `every usdt transfer verified for an attempt is reported, whatever Paykit is answered`() = runTest {
+        val usdt = FakeUsdt()
+        val received = mutableListOf<Pair<String, PaykitUsdtReceived>>()
+        val sut = method(usdt, onUsdtReceived = { attemptId, transfer -> received += attemptId to transfer })
+        val amount = PaykitUsdtProfile.amount(1_000_000uL)
+        val proof = MethodProof(PaykitUsdtProfile.IDENTIFIER, null, amount, "a", usdt.proof.json)
+
+        usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_OWN, 999_999uL, 9L)
+        assertNull(sut.verify(proof))
+        assertEquals(listOf("a" to PaykitUsdtReceived("0xab:17", 999_999uL, 9_000L)), received)
+
+        usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_ADDRESS, 1_000_000uL, 9L)
+        assertNull(sut.verify(proof))
+        assertEquals(1, received.size)
+
+        usdt.verified = PaykitUsdtVerified("0xAB:17", USDT_OWN, 1_000_000uL, 9L)
+        assertEquals(9_000uL, sut.verify(proof))
+        assertEquals("a" to PaykitUsdtReceived("0xab:17", 1_000_000uL, 9_000L), received.last())
+    }
+
+    @Test
+    fun `a report of a received usdt transfer that fails changes no answer`() = runTest {
+        val usdt = FakeUsdt()
+        val sut = method(usdt, onUsdtReceived = { _, _ -> error("full disk") })
+        fun proof(units: ULong) =
+            MethodProof(PaykitUsdtProfile.IDENTIFIER, null, PaykitUsdtProfile.amount(units), "a", usdt.proof.json)
+
+        assertEquals(9_000uL, sut.verify(proof(1_000_000uL)))
+        assertNull(sut.verify(proof(1_000_001uL)))
+    }
+
+    @Test
     fun `a usdt payment transfers exactly the amount it reports`() = runTest {
         val usdt = FakeUsdt()
         rails.plan = usdtPlan(feeCap = 100uL)
@@ -1353,7 +1387,7 @@ class PaykitWalletPaymentMethodTest {
         var onTransfer: suspend () -> Unit = {}
         val proof = PaykitUsdtProfile.Proof("42161", USDT_HASH, "1", "0xsig")
         var quotedUnits: ULong? = null
-        var verified: PaykitUsdtVerified? = PaykitUsdtVerified(USDT_OWN, 1_000_000uL, 9L)
+        var verified: PaykitUsdtVerified? = PaykitUsdtVerified("0xAB:17", USDT_OWN, 1_000_000uL, 9L)
         var readError: Throwable? = null
 
         override fun spendableUnits() = spendable
