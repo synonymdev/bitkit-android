@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -23,6 +24,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInRepo
@@ -36,6 +38,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val online = MutableStateFlow(ConnectivityState.CONNECTED)
     private val paykitWalletService = mock<PaykitWalletService>()
+    private val appsRepo = mock<PaykitAppsRepo>()
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
@@ -47,6 +50,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { connectivityRepo },
             { paykitWalletService },
             { ringSignInRepo },
+            { appsRepo },
             testDispatcher,
         )
 
@@ -66,6 +70,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
             lazy("ring", ringSignInRepo),
+            lazy("apps", appsRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -180,6 +185,28 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         online.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(7)) { start() }
+    }
+
+    @Test
+    fun `app approvals resume once the wallet has started and, if due, when the app comes back`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verify(appsRepo, never()).resumeApprovals()
+
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        inOrder(paykitWalletService, appsRepo) {
+            verifyBlocking(paykitWalletService) { start() }
+            verify(appsRepo).resumeApprovals()
+        }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        sut.onForeground()
+        advanceUntilIdle()
+        verify(appsRepo, times(1)).resumeApprovals()
+        verify(appsRepo).resumeApprovalsIfDue()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 
     @Test

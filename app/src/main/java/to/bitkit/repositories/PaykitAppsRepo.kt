@@ -1,0 +1,195 @@
+package to.bitkit.repositories
+
+import androidx.annotation.VisibleForTesting
+import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import to.bitkit.async.appScope
+import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.nowMs
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyAuthShop
+import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitSigner
+import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
+
+/** The apps the user lets join their identity, as a shop does to request payments. */
+@Singleton
+class PaykitAppsRepo @Inject constructor(
+    private val walletService: PaykitWalletService,
+    private val pubkyService: PubkyService,
+    private val pubkyRepo: PubkyRepo,
+    private val clock: Clock,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) {
+    companion object {
+        private const val TAG = "PaykitAppsRepo"
+        private val IN_USE_DELAY = 1.seconds
+
+        /** Paykit waits five seconds itself before each `InUse`, so this outlasts its longest call. */
+        private const val IN_USE_RETRIES = 20
+
+        /** How long after a resume that left nothing open the user's return to the app starts none. */
+        private val RESUME_INTERVAL = 1.hours
+    }
+
+    private val scope = appScope(ioDispatcher, TAG)
+    private val resuming = Mutex()
+
+    // Held for one use of the signer, so that no resume comes between the steps of an approval.
+    private val signerTurn = Mutex()
+
+    // The time of the last resume that left nothing open, or null when the next return to the app has to resume.
+    @Volatile
+    private var resumedAt: Long? = null
+
+    private val _outcomes = MutableStateFlow<Map<String, AppApprovalOutcome>>(emptyMap())
+
+    /** The last known outcome of each approval by App ID, since the app started. */
+    val outcomes = _outcomes.asStateFlow()
+
+    private val _resumedOutcomes = Channel<AppApprovalOutcome>(Channel.BUFFERED)
+
+    /** How approvals ended that were still open when the user last saw them, each once. */
+    val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
+
+    /** Lets [shop] join the identity. Its link [authUrl] was reviewed and accepted by the user. */
+    suspend fun approve(authUrl: String, shop: PubkyAuthShop): Result<AppApprovalOutcome> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
+            // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
+            walletService.startSigner()
+            pubkyService.republishIdentityIfNeeded()
+            _outcomes.update { it - shop.appId }
+            val outcome = try {
+                approveOnce(authUrl, shop.appId)
+            } finally {
+                // Whatever this approval left open goes on at the next return, though a resume may just have ended.
+                resumedAt = null
+            }
+            _outcomes.update { it + (shop.appId to outcome) }
+            outcome
+        }
+    }.onFailure { Logger.warn("Failed to approve app: '${PaykitWalletService.describe(it)}'", context = TAG) }
+
+    // The user's yes goes to Paykit once, on a review of its own. If saving it failed, Paykit may have kept it all the
+    // same, which only a resume tells. With nothing kept the approval failed, and the user decides about another one.
+    private suspend fun approveOnce(authUrl: String, appId: String): AppApprovalOutcome = signerTurn.withLock {
+        callSigner { it.reviewApp(authUrl) }.use { app ->
+            try {
+                walletService.withSigner { it.approveApp(app) }
+            } catch (e: WalletException.Storage) {
+                Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
+                resumeAfterFailedSave(appId) ?: throw e
+            }
+        }
+    }
+
+    private suspend fun resumeAfterFailedSave(appId: String): AppApprovalOutcome? {
+        val resumed = runSuspendCatching { callSigner { it.resumeAppApprovals() } }.getOrElse {
+            logResumeFailure(it)
+            return null
+        }
+        val (own, others) = resumed.approvals.partition { it.appId.toHex() == appId }
+        // The sheet tells how this one ended.
+        report(resumed.copy(approvals = others))
+        return own.firstOrNull()?.outcome
+    }
+
+    /** Finishes the approvals a restart or a lost connection cut short, with no screen waiting for it. */
+    fun resumeApprovals() {
+        scope.launch { resumeApprovalsOnce() }
+    }
+
+    /** As [resumeApprovals], for the user's return to the app: at most once an hour unless something is still open. */
+    fun resumeApprovalsIfDue() {
+        if (isResumeDue()) resumeApprovals()
+    }
+
+    @VisibleForTesting
+    internal fun isResumeDue(): Boolean {
+        val last = resumedAt ?: return true
+        return clock.nowMs() !in last..<last + RESUME_INTERVAL.inWholeMilliseconds
+    }
+
+    @VisibleForTesting
+    internal suspend fun resumeApprovalsOnce() {
+        if (!resuming.tryLock()) return
+        try {
+            resumedAt = null
+            val startedAt = clock.nowMs()
+            val resumed = runSuspendCatching {
+                withSigner {
+                    pubkyService.republishIdentityIfNeeded()
+                    it.resumeAppApprovals()
+                }
+            }.getOrElse {
+                logResumeFailure(it)
+                return
+            }
+            report(resumed)
+            val isFinished = resumed.periodicWorkError == null &&
+                resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
+            if (isFinished) resumedAt = startedAt
+        } finally {
+            resuming.unlock()
+        }
+    }
+
+    // With the wallet closed, or another device signing for this pubky, there is nothing here to go on with.
+    private fun logResumeFailure(error: Throwable) {
+        if (error is PaykitWalletClosedError || error is WalletException.NotSigner) return
+        Logger.warn("Failed to resume app approvals: '${PaykitWalletService.describe(error)}'", context = TAG)
+    }
+
+    private fun report(resumed: ResumedAppApprovals) {
+        resumed.periodicWorkError?.let {
+            Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
+        resumed.approvals.forEach { approval ->
+            val appId = approval.appId.toHex()
+            val outcome = approval.outcome
+            val previous = _outcomes.getAndUpdate { it + (appId to outcome) }[appId]
+            // Paykit names an unconfirmed approval again at every resume, for an hour.
+            if (outcome != previous && outcome != AppApprovalOutcome.PENDING) _resumedOutcomes.trySend(outcome)
+        }
+    }
+
+    private suspend fun <T> withSigner(block: suspend (PaykitSigner) -> T): T =
+        signerTurn.withLock { callSigner(block) }
+
+    // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again. An
+    // approval is the exception, because its review can't be used again.
+    private suspend fun <T> callSigner(block: suspend (PaykitSigner) -> T): T {
+        repeat(IN_USE_RETRIES) {
+            try {
+                return walletService.withSigner(block)
+            } catch (e: WalletException.Storage) {
+                if (e.failure !is StorageException.InUse) throw e
+            }
+            delay(IN_USE_DELAY)
+        }
+        return walletService.withSigner(block)
+    }
+}

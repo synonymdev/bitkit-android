@@ -18,6 +18,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +37,7 @@ class PaykitWalletStarter @Inject constructor(
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
     private val ringSignInRepo: Lazy<RingSignInRepo>,
+    private val appsRepo: Lazy<PaykitAppsRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -50,11 +52,15 @@ class PaykitWalletStarter @Inject constructor(
 
     fun start() = start(scope)
 
-    /** The user opened the app: a wallet that failed to open tries again. Only the launch may restore the signer. */
+    /**
+     * The user opened the app: a wallet that failed to open tries again, and app approvals left open go on. Only the
+     * launch may restore the signer.
+     */
     fun onForeground() {
         scope.launch {
             if (launched.compareAndSet(false, true)) walletService.get().allowSignerRestore()
             foregrounds.emit(Unit)
+            appsRepo.get().resumeApprovalsIfDue()
         }
     }
 
@@ -83,14 +89,19 @@ class PaykitWalletStarter @Inject constructor(
                     return@collectLatest
                 }
                 wasReady = true
-                paykitWalletService.start()
+                open(paykitWalletService)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns or the app comes back, a few times; a newer sign-in or node start takes over.
                 val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
                 merge(reconnects.map {}, foregrounds)
                     .filter { paykitWalletService.nativeWallet == null }
                     .take(START_RETRIES)
-                    .collect { paykitWalletService.start() }
+                    .collect { open(paykitWalletService) }
             }
+    }
+
+    private suspend fun open(paykitWalletService: PaykitWalletService) {
+        paykitWalletService.start()
+        appsRepo.get().resumeApprovals()
     }
 }

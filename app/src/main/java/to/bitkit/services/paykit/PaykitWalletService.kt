@@ -299,6 +299,12 @@ class PaykitWalletService @Inject constructor(
     // Doubles while the records stay unlisted, up to the usual retry delay.
     private var listingDelay = LISTING_DELAY
 
+    // The host whose calls sign as the identity. It opened the wallet too, unless Ring has just approved Bitkit's app:
+    // Paykit refuses the calls then, because Ring signs.
+    @Volatile
+    @VisibleForTesting
+    internal var walletHost: WalletHost? = null
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -314,10 +320,20 @@ class PaykitWalletService @Inject constructor(
      * Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. True when it stays closed
      * because Pubky Ring manages the identity, so Bitkit has to sign in through Ring.
      */
-    suspend fun start(): Boolean = withContext(ioDispatcher) {
-        if (!PaykitFeatureFlags.arePaymentsAvailable) return@withContext false
-        val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withContext false
-        start(dispatchOrigin)
+    suspend fun start(): Boolean = tryStart() == OtherSigner.RING
+
+    /**
+     * As [start], for a caller about to sign. Throws [WalletException.NotSigner] when the wallet stays closed because
+     * another app or device signs for the identity, whether that is one of Pubky Ring's or Bitkit's own.
+     */
+    suspend fun startSigner() {
+        if (tryStart() != null) throw WalletException.NotSigner()
+    }
+
+    private suspend fun tryStart(): OtherSigner? = withContext(ioDispatcher) {
+        if (!PaykitFeatureFlags.arePaymentsAvailable) return@withContext null
+        val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withContext null
+        tryStart(dispatchOrigin)
     }
 
     /**
@@ -360,7 +376,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     @VisibleForTesting
-    internal suspend fun start(dispatchOrigin: String): Boolean = withContext(ioDispatcher) {
+    internal suspend fun start(dispatchOrigin: String): Boolean = tryStart(dispatchOrigin) == OtherSigner.RING
+
+    /** Who signs for the identity when that keeps the wallet closed, or null. */
+    @VisibleForTesting
+    internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
         try {
             startLocked(dispatchOrigin)
@@ -369,30 +389,34 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun startLocked(dispatchOrigin: String): Boolean {
+    private suspend fun startLocked(dispatchOrigin: String): OtherSigner? {
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || isTearingDown) return false
-        val key = identityKey() ?: return false
+        if (isRunning || isTearingDown) return null
+        val key = identityKey() ?: return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
         ensureSession(key, isCurrent).onFailure {
             Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-            return false
+            return null
         }
         return mutex.withLock {
             // A stop, sign-out or switch since this start began wins: the wallet stays closed.
-            if (!isCurrent() || nativeWallet != null) return@withLock false
-            if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock false
+            if (!isCurrent() || nativeWallet != null) return@withLock null
+            if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                return@withLock key.ringPubky != null && isManagedElsewhere(it)
+                return@withLock when {
+                    !isManagedElsewhere(it) -> null
+                    key.ringPubky != null -> OtherSigner.RING
+                    else -> OtherSigner.UNKNOWN
+                }
             }
             // A reset that began during the open finds the wallet closed, never running.
             runIfCurrent(wallet, isCurrent())
-            false
+            null
         }
     }
 
@@ -483,6 +507,30 @@ class PaykitWalletService @Inject constructor(
                 .onFailure { Logger.warn("Failed to shut down stale Paykit wallet: '${describe(it)}'", context = TAG) }
         }
     }
+
+    /**
+     * Runs [block] with the signer of the open wallet's identity, whose key is read for this call and cleared
+     * afterwards. Fails with [PaykitWalletClosedError] while the wallet is closed or the key can't be read, as when
+     * Pubky Ring shares it no longer.
+     */
+    suspend fun <T> withSigner(block: suspend (PaykitSigner) -> T): T = withContext(ioDispatcher) {
+        val host = walletHost.takeIf { nativeWallet != null } ?: throw PaykitWalletClosedError()
+        val secretKeyHex = identityKey()?.secretKeyHex ?: throw PaykitWalletClosedError()
+        val identitySecret = secretKeyHex.fromHex()
+        try {
+            block(PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex)))
+        } finally {
+            identitySecret.fill(0)
+        }
+    }
+
+    // Signed out, wiped or switched meanwhile, the key is gone: the app would join an identity the user has left.
+    @VisibleForTesting
+    internal fun grantApprover(secretKeyHex: String) = PaykitGrantApprover(
+        scope = scope,
+        secretKeyHex = { secretKeyHex.takeIf { it == identityKey()?.secretKeyHex } },
+        approve = pubkyService::approveAppGrant,
+    )
 
     /** A node start opens the wallet; an identity that becomes active after that (create, restore) opens it here. */
     fun startIfNodeRunning() {
@@ -657,6 +705,7 @@ class PaykitWalletService @Inject constructor(
         feed?.cancel()
         val wallet = nativeWallet
         nativeWallet = null
+        walletHost = null
         _openToken.update { 0L }
         if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
         // Open lists drop what the closed wallet showed.
@@ -753,6 +802,7 @@ class PaykitWalletService @Inject constructor(
         val state = resumableEnrollment(stateStore, identity)
 
         val host = host(paymentMethod(), state)
+        walletHost = host
         val installed = state?.appId?.let { host.load(it.fromHex()) } ?: ringSignIn.install(identity)
         if (installed != null) {
             scope.launch { ringSignIn.finish() }
@@ -890,6 +940,9 @@ class PaykitWalletService @Inject constructor(
         }
     }
 }
+
+/** Who signs for the signed-in identity when Bitkit doesn't: Pubky Ring, or for Bitkit's own key another device. */
+internal enum class OtherSigner { RING, UNKNOWN }
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")

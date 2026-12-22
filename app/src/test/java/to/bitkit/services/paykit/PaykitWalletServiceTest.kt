@@ -3,7 +3,9 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
+import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.FeedWake
+import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.MethodException
@@ -17,11 +19,14 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -60,6 +65,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
@@ -407,6 +413,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
             whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
             assertFalse(sut.start(DISPATCH_ORIGIN), "$error for bitkit's own identity")
+        }
+    }
+
+    @Test
+    fun `a wallet another signer keeps closed says so for bitkit's own identity too`() = test {
+        val answers = listOf(
+            WalletException.NotSigner() to true,
+            WalletException.SignerRestoreRequired() to true,
+            WalletException.EnrollmentUnavailable() to false,
+            AppError("offline") to false,
+        )
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
+        var answer: Exception? = null
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw checkNotNull(answer) }
+        for ((error, isManagedElsewhere) in answers) {
+            answer = error
+            stubRingIdentity()
+            assertEquals(OtherSigner.RING.takeIf { isManagedElsewhere }, sut.tryStart(DISPATCH_ORIGIN), "$error")
+
+            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+            assertEquals(OtherSigner.UNKNOWN.takeIf { isManagedElsewhere }, sut.tryStart(DISPATCH_ORIGIN), "$error")
         }
     }
 
@@ -1081,6 +1109,93 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(5.seconds)
 
         verify(requests).handleOutcomes(listOf(outcome), wallet)
+    }
+
+    @Test
+    fun `the signer is there only while the wallet is open`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { } }
+
+        runningWallet()
+        sut.walletHost = mock()
+        assertEquals("signed", sut.withSigner { "signed" })
+
+        sut.shutdown()
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { } }
+        assertNull(sut.walletHost)
+    }
+
+    @Test
+    fun `a Ring identity signs with the key ring shares, read each time, and not at all once ring is gone`() = test {
+        stubRingIdentity()
+        runningWallet()
+        sut.walletHost = mock()
+
+        repeat(2) { assertEquals("signed", sut.withSigner { "signed" }) }
+        verifyBlocking(sharedPubkyClient, times(2)) { ringCredential(RING_PUBKY) }
+        verifyBlocking(keychain, never()) { upsertString(any(), any()) }
+
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not installed")))
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { error("signed without a key") } }
+    }
+
+    @Test
+    fun `paykit gets the key ring shares for a review, an approval and a resume, wiped after each`() = test {
+        stubRingIdentity()
+        runningWallet()
+        val secrets = mutableListOf<ByteArray>()
+        val keys = mutableListOf<String>()
+        fun use(secret: ByteArray) {
+            secrets += secret
+            keys += secret.toHex()
+        }
+        val review = mock<ReviewedApp>()
+        whenever { review.approve(any(), any()) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            AppApprovalOutcome.COMPLETED
+        }
+        val host = mock<WalletHost>()
+        whenever { host.reviewApp(any(), eq("link")) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            review
+        }
+        whenever { host.resumeAppApprovals(any(), any()) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            ResumedAppApprovals(emptyList(), null)
+        }
+        sut.walletHost = host
+
+        val reviewed = sut.withSigner { it.reviewApp("link") }
+        assertEquals(AppApprovalOutcome.COMPLETED, sut.withSigner { it.approveApp(reviewed) })
+        sut.withSigner { it.resumeAppApprovals() }
+
+        assertEquals(List(3) { RING_KEY }, keys)
+        assertTrue(secrets.all { secret -> secret.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun `the grant of an app is made with ring's key, and not once ring is gone`() = test {
+        stubRingIdentity()
+        val grants = sut.grantApprover(RING_KEY)
+        grants.approveGrant("link", "shop.test", "caps")
+
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not installed")))
+        assertFailsWith<GrantException.NotSent> { grants.approveGrant("link", "shop.test", "caps") }
+
+        verifyBlocking(pubkyService, times(1)) { approveAppGrant(any(), any(), any(), any()) }
+        verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", RING_KEY) }
+    }
+
+    @Test
+    fun `a grant is made only for the identity that approved it`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, "bb", null)
+        val grants = sut.grantApprover(SECRET_KEY)
+
+        grants.approveGrant("link", "shop.test", "caps")
+        repeat(2) { assertFailsWith<GrantException.NotSent> { grants.approveGrant("link", "shop.test", "caps") } }
+
+        verifyBlocking(pubkyService, times(1)) { approveAppGrant(any(), any(), any(), any()) }
+        verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", SECRET_KEY) }
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
