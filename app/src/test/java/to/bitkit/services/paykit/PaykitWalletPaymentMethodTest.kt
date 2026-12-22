@@ -161,7 +161,7 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertEquals(listOf(3u), selected.payable)
-        assertEquals(listOf(0u, 1u, 2u), selected.failures.map { it.id })
+        assertTrue(selected.failures.isEmpty())
     }
 
     @Test
@@ -181,18 +181,101 @@ class PaykitWalletPaymentMethodTest {
         val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
 
         assertTrue(selected.payable.isEmpty())
-        assertEquals(listOf(0u, 1u), selected.failures.map { it.id })
+        assertEquals(listOf(0u), selected.failures.map { it.id })
     }
 
     @Test
-    fun `selection fails unknown endpoints and amounts it can't read`() {
+    fun `an endpoint this payment never goes to is no failure, so that Paykit can judge the others`() {
         rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+        val sats = PaykitBitcoin.amount(1_000uL)
+        val invoice = candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)
+        val usdt = EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        val address = candidate(0u, onchain)
+        fun left(plan: PaykitPaymentPlan, endpoint: EndpointCandidate, amount: Amount, rail: PaykitUsdtRail? = null) =
+            method(rail).run {
+                rails.plan = plan
+                selectEndpoints(listOf(endpoint), amount)
+            }
 
-        val unknown = sut.selectEndpoints(listOf(candidate(0u, "btc-lightning-bolt12")), PaykitBitcoin.amount(1_000uL))
-        val foreign = sut.selectEndpoints(listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)), Amount("usdt", "1"))
+        val lightning = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        val usdtPlan = usdtPlan(feeCap = 100uL)
+        val units = PaykitUsdtProfile.amount(1_000_000uL)
+        rails.invoiceRefusals["expired"] = PaykitPaymentFailure.INVOICE_EXPIRED
+        val cases = mapOf(
+            "unsupported" to left(lightning, candidate(0u, "btc-lightning-bolt12"), sats),
+            "bitcoin for usdt" to left(usdtPlan, invoice, units, FakeUsdt()),
+            "usdt for bitcoin" to left(lightning, usdt, sats, FakeUsdt()),
+            "fraction of a millisat" to left(lightning, invoice, Amount(PaykitBitcoin.ASSET, "0.000000000001")),
+            "usdt is off" to left(usdtPlan, usdt, units),
+            "no usdt address" to left(usdtPlan, usdt.copy(payload = "no address"), units, FakeUsdt()),
+            "no address" to left(savings, address.copy(payload = "no address"), sats),
+            "expired invoice" to left(lightning, invoice.copy(payload = "expired"), sats),
+            "savings chosen" to left(savings, invoice, sats),
+            "lightning chosen" to left(lightning, address, sats),
+            "bitcoin chosen" to left(lightning, usdt, Amount("usd", "1"), FakeUsdt()),
+            "usdt chosen" to left(usdtPlan, invoice, Amount("usd", "1"), FakeUsdt()),
+            "signed for another" to left(signedPlan(signedTransaction(OTHER_SCRIPT to 1_000uL)), address, sats),
+        )
 
-        assertTrue(unknown.payable.isEmpty())
-        assertTrue(foreign.payable.isEmpty())
+        cases.forEach { (case, selected) ->
+            assertTrue(selected.payable.isEmpty(), case)
+            assertTrue(selected.failures.isEmpty(), case)
+        }
+    }
+
+    @Test
+    fun `what this wallet can't pay at the moment is a failure, so that the payee isn't asked for another way`() {
+        val sats = PaykitBitcoin.amount(1_000uL)
+        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+        val invoice = candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)
+        val usdt = EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        val spending = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+        fun failed(plan: PaykitPaymentPlan?, endpoint: EndpointCandidate, amount: Amount, usdtUnits: ULong? = null) =
+            method(FakeUsdt(spendable = usdtUnits)).run {
+                rails.plan = plan
+                selectEndpoints(listOf(endpoint), amount)
+            }
+
+        rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 999uL, spendingOnchain = 1_299uL)
+        val units = PaykitUsdtProfile.amount(1_000_000uL)
+        val cases = mapOf(
+            "lightning too low" to failed(spending, invoice, sats),
+            "savings too low" to failed(savings, candidate(0u, onchain), sats),
+            "spending too low for the fee" to failed(spending, candidate(0u, onchain), sats),
+            "usdt too low" to failed(usdtPlan(feeCap = 100uL), usdt, units, usdtUnits = 1_000_099uL),
+            "usdt not known" to failed(usdtPlan(feeCap = 100uL), usdt, units),
+            "no plan" to failed(null, invoice, sats),
+            "a plan for another amount" to failed(savings.copy(amountSats = 999uL), candidate(0u, onchain), sats),
+        )
+
+        cases.forEach { (case, selected) ->
+            assertTrue(selected.payable.isEmpty(), case)
+            assertEquals(listOf(0u), selected.failures.map { it.id }, case)
+        }
+    }
+
+    @Test
+    fun `a request in dollars is paid the way and the amount its review showed`() = runTest {
+        rails.spendable = PaykitSpendable(lightning = 1_000uL, onchain = 0uL)
+        rails.plan = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        val usdt = EndpointCandidate(1u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        val candidates = listOf(EndpointCandidate(0u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), usdt)
+        val sut = method(FakeUsdt(spendable = 1_000_100uL))
+
+        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).payable)
+        // Paykit prices the endpoint then, and any other amount than the reviewed one isn't paid.
+        assertFailsWith<MethodException.NotSubmitted> {
+            sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, sats = 1_001uL, attemptId = "other"))
+        }
+        assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        rails.spendable = PaykitSpendable(lightning = 999uL, onchain = 0uL)
+        assertEquals(listOf(0u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).failures.map { it.id })
+
+        rails.plan = usdtPlan(feeCap = 100uL)
+        assertEquals(listOf(1u), sut.selectEndpoints(candidates, Amount("usd", "1.00")).payable)
     }
 
     @Test
@@ -323,29 +406,6 @@ class PaykitWalletPaymentMethodTest {
         assertTrue(sut.selectEndpoints(listOf(invoice), PaykitBitcoin.amount(1uL)).payable.isEmpty())
         assertFailsWith<MethodException.NotSubmitted> {
             sut.transfer(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, PaykitBitcoin.amount(1uL))
-        }
-    }
-
-    @Test
-    fun `a preview of one endpoint answers that one alone, and always names all the wallet pays`() {
-        val candidates = listOf(
-            EndpointCandidate(0u, onchain, ADDRESS),
-            EndpointCandidate(1u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
-            EndpointCandidate(2u, "eur-sepa-iban", "DE00"),
-        )
-        val endpoints = listOf(
-            PaykitPreview.Endpoint(onchain, ADDRESS),
-            PaykitPreview.Endpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
-        )
-
-        for ((id, endpoint) in endpoints.withIndex()) {
-            rails.preview = PaykitPreview(only = endpoint)
-            rails.offered.clear()
-
-            val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
-
-            assertEquals(listOf(id.toUInt()), selected.payable)
-            assertEquals(endpoints, rails.offered)
         }
     }
 
@@ -1719,7 +1779,6 @@ class PaykitWalletPaymentMethodTest {
     private class FakeRails : PaykitPaymentRails {
         var spendable = PaykitSpendable(0uL, 0uL)
         var preview: PaykitPreview? = null
-        val offered = mutableListOf<PaykitPreview.Endpoint>()
         var estimate: ULong? = null
         var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
         var hash: String? = HASH
@@ -1762,10 +1821,6 @@ class PaykitWalletPaymentMethodTest {
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
         override fun preview() = preview
-        override fun offers(endpoints: List<PaykitPreview.Endpoint>) {
-            offered += endpoints
-        }
-
         override fun estimatedSats(amount: Amount) = estimate
         override fun began(attemptId: String) {
             begun += attemptId

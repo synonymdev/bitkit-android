@@ -1145,7 +1145,6 @@
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Odłącz</string>
     <string name="wallet__contact_pay_clock_behind">Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.</string>
-    <string name="wallet__contact_pay_public_title">Adres publiczny</string>
     <string name="wallet__contact_pay_refused">Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.</string>
     <string name="wallet__drawer__wallet">Portfel</string>
     <string name="wallet__drawer__activity">Aktywność</string>

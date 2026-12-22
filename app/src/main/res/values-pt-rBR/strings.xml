@@ -1227,7 +1227,6 @@
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_title">Impulsionar Transação</string>
     <string name="wallet__contact_pay_clock_behind">O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.</string>
-    <string name="wallet__contact_pay_public_title">Endereço público</string>
     <string name="wallet__contact_pay_refused">Este pagamento não pode ser feito agora. Nada foi enviado.</string>
     <string name="wallet__details_transfer_subtitle">Transferência chegando:</string>
     <string name="wallet__drawer__activity">Atividade</string>

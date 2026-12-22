@@ -1239,7 +1239,6 @@
     <string name="wallet__boost_swipe">Ускорить</string>
     <string name="wallet__boost_title">Ускорить Транзакцию</string>
     <string name="wallet__contact_pay_clock_behind">Часы вашего устройства отстают. Исправьте их и попробуйте снова.</string>
-    <string name="wallet__contact_pay_public_title">Публичный адрес</string>
     <string name="wallet__contact_pay_refused">Этот платёж сейчас невозможен. Ничего не отправлено.</string>
     <string name="wallet__details_transfer_subtitle">Входящий перевод: </string>
     <string name="wallet__drawer__activity">Активность</string>

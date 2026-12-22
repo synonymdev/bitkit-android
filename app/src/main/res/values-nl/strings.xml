@@ -1223,7 +1223,6 @@
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
     <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
-    <string name="wallet__contact_pay_public_title">Openbaar adres</string>
     <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
     <string name="wallet__drawer__activity">Activiteit</string>

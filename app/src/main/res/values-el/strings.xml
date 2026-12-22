@@ -1210,7 +1210,6 @@
     <string name="wallet__boost_swipe">Σύρε για ενίσχυση</string>
     <string name="wallet__boost_title">Ενίσχυση συναλλαγής</string>
     <string name="wallet__contact_pay_clock_behind">Το ρολόι της συσκευής σας πάει πίσω. Διορθώστε το και δοκιμάστε ξανά.</string>
-    <string name="wallet__contact_pay_public_title">Δημόσια διεύθυνση</string>
     <string name="wallet__contact_pay_refused">Αυτή η πληρωμή δεν μπορεί να γίνει αυτή τη στιγμή. Δεν στάλθηκε τίποτα.</string>
     <string name="wallet__details_transfer_subtitle">Εισερχόμενη μεταφορά: </string>
     <string name="wallet__drawer__activity">Δραστηριότητα</string>

@@ -23,14 +23,15 @@ data class PaykitDestination(
     val amount: Amount,
     /** One of a contact's public endpoints, which anyone can see and pay. */
     val isPublic: Boolean = false,
-    /** The refusals the user accepts by paying this way after its review; empty for most. */
+    /** What the user accepts by paying this way after its review, as Paykit named it; empty for most. */
     val confirmations: List<PaymentRefusal> = emptyList(),
 ) {
     companion object {
+        /** [shown] for the review. Paying that way accepts [confirmed] too, which every way of the payment needs. */
         fun of(
             shown: ShownDestination,
             isPublic: Boolean,
-            confirmations: List<PaymentRefusal>,
+            confirmed: List<PaymentRefusal> = emptyList(),
         ) = PaykitDestination(
             appId = shown.appId.toHex(),
             endpoint = shown.identifier,
@@ -38,12 +39,12 @@ data class PaykitDestination(
             payloadHash = shown.payloadHash.toHex(),
             amount = shown.amount,
             isPublic = isPublic,
-            confirmations = confirmations,
+            confirmations = confirmed + shown.confirmations,
         )
 
-        /** Whether the review itself shows what [refusal] is about, so that paying after it accepts it. */
+        /** Whether the review shows what [refusal] is about, by the exact amount. A blocked payee it doesn't show. */
         fun isShownInReview(refusal: PaymentRefusal): Boolean = when (refusal.kind()) {
-            is RefusalKind.PricedByRate, is RefusalKind.HeldAfterRestore -> true
+            is RefusalKind.PricedByRate, is RefusalKind.Transfer -> true
             else -> false
         }
     }
@@ -55,14 +56,6 @@ data class PaykitDestination(
 
     /** What it costs in USDT atomic units; null for another asset. */
     val usdtUnits: ULong? get() = PaykitUsdtProfile.units(amount)
-
-    /** Whether Paykit priced it in the asset it pays. Bitkit never picks a rate for a request that agreed on none. */
-    val isPriced: Boolean
-        get() = when (rail) {
-            PaykitMethodAttempt.Rail.LIGHTNING, PaykitMethodAttempt.Rail.ONCHAIN -> sats != null
-            PaykitMethodAttempt.Rail.USDT -> usdtUnits != null
-            null -> false
-        }
 
     /** Names exactly this way and what it costs, so Paykit pays that or nothing. */
     val paymentOptions: PaymentOptions

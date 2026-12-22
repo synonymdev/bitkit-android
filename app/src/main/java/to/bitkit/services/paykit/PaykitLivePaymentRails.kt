@@ -236,8 +236,6 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override fun preview(): PaykitPreview? = stage.plans.preview
 
-    override fun offers(endpoints: List<PaykitPreview.Endpoint>) = stage.plans.offers(endpoints)
-
     override fun estimatedSats(amount: Amount): ULong? = amount.value.toBigDecimalOrNull()?.let {
         currencyRepo.get().convertFiatToSats(it, amount.asset.uppercase()).getOrNull()
     }

@@ -32,11 +32,10 @@ a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With th
 every release build today, Contact Detail shows no Pay and they do not apply.
 
 `save-during-endpoint-discovery.xml` checks that Add Contact saves while the peer's public endpoint lookup
-is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest` and
-`canPayPublicEndpoints`).
+is slow, and offers Pay only once a payable endpoint is found (with `canPayWithoutRequest`).
 
-A contact that shared no private details is paid at its public endpoints only with
-`PaykitFeatureFlags.canPayPublicEndpoints` set to true too, which is off in every build today.
+A contact that shared no private details is paid at its public endpoints, and its review looks the
+same.
 
 `delete-newly-saved-contact.xml` checks deletion directly from the saved contact and adding that
 contact again. Deleted contact screens must not remain in Back history.
