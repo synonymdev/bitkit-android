@@ -1300,7 +1300,6 @@
     <string name="wallet__payment_request_status_expired">Vypršelo</string>
     <string name="wallet__payment_request_status_paid">Zaplaceno</string>
     <string name="wallet__payment_request_status_pending">Čekající</string>
-    <string name="wallet__payment_request_status_pending_ask_new">Čekající. Požádejte o nový požadavek.</string>
     <string name="wallet__payment_request_status_proof_submitted">Doklad odeslán</string>
     <string name="wallet__payment_request_status_rejected">Odmítnuto</string>
     <string name="wallet__payment_request_status_unavailable">Nedostupné</string>

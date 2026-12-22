@@ -67,13 +67,13 @@ class PaymentRequestEndpointsTest {
     }
 
     @Test
-    fun `a held request reads as waiting, and one that may be paid asks for a new one`() {
+    fun `a held request reads as waiting, and one that may be paid says so`() {
         assertEquals(
             R.string.wallet__payment_request_waiting,
             PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.HELD),
         )
         assertEquals(
-            R.string.wallet__payment_request_status_pending_ask_new,
+            R.string.wallet__payment_request_needs_check,
             PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.MAY_BE_PAID),
         )
     }
