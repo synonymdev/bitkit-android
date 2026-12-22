@@ -110,6 +110,7 @@ class PaykitPaymentOutcomesTest {
             PaykitOutcomeRank.NEEDS_CHECK,
             PaykitOutcomeRank.of(PaymentOutcome.RecordDivergent("a", byteArrayOf(1))),
         )
+        assertEquals(PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.of(PaymentOutcome.PaidOutcomeUnwritten("a")))
         assertEquals(PaykitOutcomeRank.FAILED, PaykitOutcomeRank.of(PaymentOutcome.Failed("a", "r")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.PaidUnreported("a")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.RecordHeld("a")))
@@ -158,6 +159,26 @@ class PaykitPaymentOutcomesTest {
             listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK, PaykitAppOutcomeEffects.Notice.FAILED),
             notices,
         )
+    }
+
+    @Test
+    fun `a payment whose outcome isn't written stays a check until it is`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(checks, linkContact = { _, _ -> }, notify = { notices += it })
+        val outcomes = PaykitPaymentOutcomes(ledger, apply = { effects.apply(it, null, null) }, acknowledge = {})
+
+        outcomes.handle(listOf(PaymentOutcome.Uncertain("a1"), PaymentOutcome.PaidOutcomeUnwritten("a1")))
+        assertEquals(listOf("a1"), checks.all().map { it.attemptId })
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK), notices)
+
+        outcomes.handle(listOf(PaymentOutcome.Paid("a1", "message")))
+        assertTrue(checks.all().isEmpty())
+        assertEquals(PaykitAppOutcomeEffects.Notice.PAID, notices.last())
     }
 
     @Test

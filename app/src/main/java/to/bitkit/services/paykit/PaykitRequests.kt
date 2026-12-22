@@ -266,11 +266,12 @@ enum class PaykitOutcomeRank {
 
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
-            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.PaidOutcomeUnwritten,
-            is PaymentOutcome.RecordHeld,
-            -> PAID
+            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld -> PAID
 
-            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
+            // An unwritten outcome is reported again once a later resume wrote it.
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent, is PaymentOutcome.PaidOutcomeUnwritten,
+            -> NEEDS_CHECK
+
             is PaymentOutcome.Failed -> FAILED
             is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }
