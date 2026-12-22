@@ -1079,12 +1079,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
         val held = listOf(open, request(CAROL_BYTES, OneTimeRequestStatus.PAID))
         whenever(wallet.requests()).thenReturn(held)
-        var loaded: ByteArray? = null
+        var loaded: String? = null
 
-        val requests = sut.openForWake { appId -> wallet.also { loaded = appId } }
+        val requests = sut.openForWake { enrollment -> wallet.also { loaded = enrollment.appId } }
 
         assertEquals(listOf(BOB), requests?.map { it.payee })
-        assertContentEquals(byteArrayOf(1, 2), loaded)
+        assertEquals("0102", loaded)
         verifyBlocking(wallet) { shutdown() }
         verifyBlocking(wallet, never()) { resumePayments() }
         verifyBlocking(wallet, never()) { acknowledgeEvents(any()) }

@@ -69,6 +69,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertEquals(IDENTITY.removePrefix("pubky"), link["spk"])
         assertEquals("session-1", assertIs<PaykitRingSignInResult.Approved>(waiting.await()).sessionSecret)
         assertEquals("wallet", sut.install(IDENTITY))
+        assertEquals("session-1", steps.completedWith)
+        assertEquals("session-1", enrollmentStore.state?.ringSession)
         assertEquals(steps.appId.toHex(), enrollmentStore.state?.appId)
         assertEquals(PaykitEnrollmentState.SCOPES, enrollmentStore.state?.scopes)
         assertTrue(PubkyPublicKeyFormat.matches(checkNotNull(enrollmentStore.state?.identity), IDENTITY))
@@ -199,6 +201,17 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         assertIs<PaykitRingSignInResult.Approved>(sut.await())
         assertEquals(1, steps.begun)
+    }
+
+    @Test
+    fun `a sign-in goes on only for its own identity and while it is open`() = test {
+        assertFalse(sut.isOpenFor(IDENTITY))
+        sut.begin(IDENTITY, ORIGIN)
+
+        assertTrue(sut.isOpenFor(IDENTITY))
+        assertFalse(sut.isOpenFor(OTHER_IDENTITY))
+        advanceTimeBy(1.hours + 1.seconds)
+        assertFalse(sut.isOpenFor(IDENTITY))
     }
 
     @Test
@@ -439,7 +452,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
     private fun signIn() = PaykitRingSignIn(
         scope = scope,
-        steps = steps,
+        steps = { approved -> steps.also { it.approved = approved } },
         relay = relay,
         signInStore = signInStore,
         enrollmentStore = enrollmentStore,
@@ -595,6 +608,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val completed = mutableListOf<String>()
         val closed = mutableListOf<String>()
         var begun = 0
+        var approved: PaykitEnrollmentState? = null
+        var completedWith: String? = null
         var acceptError: WalletException? = null
 
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
@@ -633,6 +648,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun complete(reference: ByteArray): String {
             completed += reference.toHex()
+            completedWith = approved?.ringSessionOf(IDENTITY)
+            assertNull(approved?.ringSessionOf(OTHER_IDENTITY))
             return "wallet"
         }
 

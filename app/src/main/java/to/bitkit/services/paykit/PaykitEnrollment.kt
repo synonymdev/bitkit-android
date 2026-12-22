@@ -24,7 +24,8 @@ import java.security.SecureRandom
  * What self-enrollment keeps across a kill: the reference and the auth values every retry must repeat, and, once
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
- * anew. It names the identity it enrolls, so it is never used for another one.
+ * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -34,6 +35,7 @@ class PaykitEnrollmentState(
     val appId: String? = null,
     val scopes: String? = null,
     val identity: String? = null,
+    val ringSession: String? = null,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -53,7 +55,14 @@ class PaykitEnrollmentState(
     }
 
     fun installed(appId: ByteArray) =
-        PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), scopes, identity)
+        PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), scopes, identity, ringSession)
+
+    fun withRingSession(sessionSecret: String) =
+        PaykitEnrollmentState(reference, clientKey, authSecret, appId, scopes, identity, sessionSecret)
+
+    /** The session Ring granted for [publicKey], or null: it is never used for another identity. */
+    fun ringSessionOf(publicKey: String): String? =
+        ringSession?.takeIf { identity != null && PubkyPublicKeyFormat.matches(identity, publicKey) }
 }
 
 interface PaykitEnrollmentStateStore {

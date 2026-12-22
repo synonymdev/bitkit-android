@@ -96,8 +96,8 @@ sealed interface PaykitRingSignInResult {
 }
 
 /**
- * Signs in with an identity whose key Pubky Ring holds. One link asks Ring for a homeserver session and for the approval
- * of Bitkit's Paykit app, which Bitkit then installs. Bitkit never signs for such an identity and never sees its key.
+ * Signs in with an identity Pubky Ring manages. One link asks Ring for a homeserver session and for the approval of
+ * Bitkit's Paykit app, which Bitkit then installs. Bitkit never signs for such an identity.
  *
  * The relay decides, not the link Ring returns with: Android may end Bitkit meanwhile, and Ring may return nothing. So
  * each step is saved before the next one, and [await] goes on from there.
@@ -105,7 +105,7 @@ sealed interface PaykitRingSignInResult {
 @Suppress("LongParameterList", "TooManyFunctions")
 class PaykitRingSignIn<W>(
     private val scope: CoroutineScope,
-    private val steps: PaykitEnrollmentSteps<W>,
+    private val steps: (approved: PaykitEnrollmentState?) -> PaykitEnrollmentSteps<W>,
     private val relay: PaykitRingRelay,
     private val signInStore: PaykitRingSignInStateStore,
     private val enrollmentStore: PaykitEnrollmentStateStore,
@@ -142,13 +142,13 @@ class PaykitRingSignIn<W>(
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
         cancel()
         val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
-        val info = paykit { steps.begin(reference) }
+        val info = paykit { steps(null).begin(reference) }
         val grant = relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
         // The relay hands a grant out once, and Bitkit Core listens from the start. Nobody has the link yet, so it
         // stops here and listens again once Ring has answered and what it receives can be saved.
         relay.cancelGrant(grant.requestId)
         val request = paykit {
-            steps.prepare(reference, clientId, grant.clientKey, grant.capabilities, grant.authSecret)
+            steps(null).prepare(reference, clientId, grant.clientKey, grant.capabilities, grant.authSecret)
         }
         val state = PaykitRingSignInState(
             identity = identity,
@@ -201,11 +201,15 @@ class PaykitRingSignIn<W>(
         signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled) }
     }
 
+    /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
+    fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true
+
     /** Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. */
     suspend fun install(identity: String): W? {
-        val state = signInStore.load()?.takeIf { it.isFor(identity) && it.sessionSecret != null } ?: return null
+        val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
+        val approved = state.enrollment.withRingSession(state.sessionSecret ?: return null)
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
-        return steps.install(state.enrollment, state.appId.fromHex(), enrollmentStore)
+        return steps(approved).install(approved, state.appId.fromHex(), enrollmentStore)
     }
 
     /**
@@ -254,7 +258,7 @@ class PaykitRingSignIn<W>(
         val state = if (open.claim != null) open else saveApproval(open) ?: return PaykitRingSignInResult.Cancelled
         val claim = checkNotNull(state.claim).fromHex()
         val identity = checkNotNull(PubkyPublicKeyFormat.toBytes(state.identity))
-        paykit { steps.accept(state.enrollment.reference.fromHex(), identity, claim) }
+        paykit { steps(null).accept(state.enrollment.reference.fromHex(), identity, claim) }
 
         val session = awaitGrant(state)
         val isExpected = PubkyPublicKeyFormat.matches(session.publicKey, state.identity)
