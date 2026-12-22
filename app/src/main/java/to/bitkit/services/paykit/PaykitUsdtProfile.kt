@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.models.PaykitUsdt
+import kotlin.time.Instant
 
 /**
  * USDT on Arbitrum as Paykit v0.2 names it: the endpoint, the amount in atomic units (6 digits), and Bitkit's proof
@@ -148,9 +149,10 @@ interface PaykitUsdtRail {
 
     /**
      * Sends the quoted transfer, whose ID is the quote's. [beforeSubmit] runs right before it leaves; when it throws,
-     * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
+     * nothing is sent and this throws the same. It is never submitted after [deadline], also not when the wallet tries
+     * a stored one again. Throws [PaykitRailNotSent] only when nothing went out.
      */
-    suspend fun send(quoteId: String, beforeSubmit: () -> Unit)
+    suspend fun send(quoteId: String, deadline: Instant, beforeSubmit: () -> Unit)
 
     /** The transfer stored under [id], after checking its execution; null when the wallet never stored it. */
     suspend fun transfer(id: String): PaykitUsdtTransfer?

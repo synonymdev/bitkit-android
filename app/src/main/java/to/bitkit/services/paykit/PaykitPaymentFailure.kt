@@ -57,7 +57,7 @@ enum class PaykitPaymentFailure(
             is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
             is SparkError.WithdrawalFeeChanged, is OnchainSendChangedError -> FEE_CHANGED
             is UsdtException.InsufficientBalance -> USDT_BALANCE_TOO_LOW
-            is UsdtException.QuoteExpired -> USDT_QUOTE_EXPIRED
+            is UsdtException.QuoteExpired, is UsdtException.SubmissionDeadlineExpired -> USDT_QUOTE_EXPIRED
             is UsdtException.PendingTransfer -> USDT_PENDING
             else -> BALANCE_TOO_LOW.takeIf { error.asNodeException() is NodeException.InsufficientFunds }
         }

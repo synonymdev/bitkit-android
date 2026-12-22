@@ -373,12 +373,17 @@ class UsdtRepo @Inject constructor(
 
     /**
      * Sends the transfer core quoted under [quoteId], for a payment reviewed elsewhere (Paykit). [beforeSend] runs once
-     * the wallet's earlier work is done, right before the transfer is sent; nothing is sent when it throws.
+     * the wallet's earlier work is done, right before the transfer is sent; nothing is sent when it throws. Core never
+     * submits the transfer after [submissionDeadline], also not when it tries a stored one again.
      */
-    suspend fun sendQuoted(quoteId: String, beforeSend: () -> Unit = {}) = paymentOperation {
+    suspend fun sendQuoted(
+        quoteId: String,
+        submissionDeadline: Instant,
+        beforeSend: () -> Unit = {},
+    ) = paymentOperation {
         beforeSend()
         runSuspendCatching {
-            this.send(quoteId).also { transfer ->
+            this.send(quoteId, submissionDeadline).also { transfer ->
                 _state.update {
                     it.copy(
                         transfers = (listOf(transfer) + it.transfers.filter { saved -> saved.id != transfer.id })
