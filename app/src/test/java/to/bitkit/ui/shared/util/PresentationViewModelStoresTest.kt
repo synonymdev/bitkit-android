@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ui.components.Sheet
-import to.bitkit.ui.contactPaymentStoreKey
 import to.bitkit.ui.keepsPresentationStore
 import to.bitkit.ui.receiveStoreKey
 import to.bitkit.ui.sheets.WIDGETS_STORE_KEY_PREFIX
@@ -76,12 +75,10 @@ class PresentationViewModelStoresTest {
     @Test
     fun `only the sheet showing a presentation keeps its store`() {
         val receive = Sheet.Receive()
-        val payment = Sheet.ContactPayment(publicKey = "pubkyalice")
 
         assertTrue(keepsPresentationStore(receive, receiveStoreKey(receive)))
         assertFalse(keepsPresentationStore(Sheet.Receive(), receiveStoreKey(receive)))
-        assertTrue(keepsPresentationStore(payment, contactPaymentStoreKey(payment)))
-        assertFalse(keepsPresentationStore(receive, contactPaymentStoreKey(payment)))
+        assertFalse(keepsPresentationStore(Sheet.Send(), receiveStoreKey(receive)))
         assertFalse(keepsPresentationStore(null, receiveStoreKey(receive)))
         assertTrue(keepsPresentationStore(Sheet.Widgets(), "${WIDGETS_STORE_KEY_PREFIX}sheet"))
         assertFalse(keepsPresentationStore(Sheet.Widgets(), receiveStoreKey(receive)))

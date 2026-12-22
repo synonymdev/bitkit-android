@@ -1,22 +1,27 @@
 <journey name="paykit swap route">
   <description>
-    Proves that paying a Paykit v0.2 request whose only endpoint is on-chain from Spending, on a wallet whose spending
-    balance is in Lightning channels and not on Spark, goes through a Pubky Swaps route without the user picking a
-    swap: the sheet shows the swap's own fee for review, the swap debits at most the amount plus that fee, and the
-    payee's address receives the exact amount on chain.
+    Proves that paying a contact whose only payment endpoint is on-chain, from a wallet whose spending balance is in
+    Lightning channels and not on Spark, routes through a Pubky Swaps provider without the user picking a swap: the
+    review names the route and shows its fee, the swap debits at most the amount plus that fee, and the contact
+    receives the exact amount on chain. A Payment Request is never paid through a swap.
 
     Preconditions: as paykit-spark-route.xml, but the payer has no Spark balance; instead it has a spending balance
-    from an LNURL channel with bitkit-docker's LND above 25 000 sats. Both builds set PUBKY_SWAPS_ROUTES=true and the
-    payer's PUBKY_SWAPS_PROVIDERS names a provider running against bitkit-docker's LND and funded.
+    from an LNURL channel with bitkit-docker's LND above 25 000 sats. The payee has no channels and no Spark balance, so
+    it shares only on-chain endpoints. The payer's build has `PaykitFeatureFlags.canPayWithoutRequest` set to true and
+    PUBKY_SWAPS_ROUTES=true, and its PUBKY_SWAPS_PROVIDERS names a provider running against bitkit-docker's LND and
+    funded.
   </description>
   <actions>
-    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue; turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
-    <action>Open the incoming request sheet (tag "PaymentRequestSheet"), or open it from the Home bell (tag "PaymentRequestsBell")</action>
-    <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows the swap's fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay")</action>
+    <action>Tap Send (tag "Send"), then Contact (tag "RecipientContact"), and tap the payee (tag "SendContact_" followed by its pubky)</action>
+    <action>Verify the amount screen (tag "send_amount_screen") offers SPENDING as the source</action>
+    <action>Enter 20000 and tap Continue (tag "ContinueAmount")</action>
+    <action>Verify the Confirm screen (tag "SendConfirm") is visible, then tap Show Details (tag "SendConfirmToggleDetails")</action>
+    <action>Verify From is Spending, the recipient (tag "ReviewContactRecipient") is the payee, and ROUTE (tag "ReviewSwapRoute") reads "Pubky Swaps" followed by the provider</action>
+    <action>Swipe to pay (tag "GRAB") and complete any PIN check</action>
     <action>Once the provider logs "HTLC funded; awaiting client claim", mine one block on bitkit-docker's bitcoind</action>
-    <action>Verify the provider logs "client claimed; hold invoice settled", and bitcoind shows the claim transaction paying exactly 0.0002 BTC to the request's address</action>
-    <action>Verify the payer shows the "paid" toast, its spending balance dropped by at most 20 000 plus the fee shown, and the request reads as paid on the payee's Payment Requests screen (tag "PaymentRequestsScreen") once the claim confirms</action>
+    <action>Verify the success screen (tag "SendSuccess") is visible</action>
+    <action>Verify the provider logs "client claimed; hold invoice settled", and bitcoind shows the claim transaction with an output of exactly 0.0002 BTC</action>
+    <action>Verify the payer's spending balance dropped by at most 20 000 plus the fee shown, and, once the claim confirms, the payee's savings shows 20 000 received</action>
   </actions>
 </journey>

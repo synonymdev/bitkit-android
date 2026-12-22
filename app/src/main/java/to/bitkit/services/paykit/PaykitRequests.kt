@@ -1,20 +1,25 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
-import com.synonym.paykit.PaymentOptions
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
-import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import kotlin.time.Duration.Companion.hours
 
 /** A one-time request a contact sent this identity, as Paykit holds it. */
 data class PaykitIncomingRequest(
@@ -23,6 +28,9 @@ data class PaykitIncomingRequest(
     val amount: Amount,
     /** The payee's note, carried as the request's payment reference. */
     val note: String,
+    /** When the payee made it, by its own clock. */
+    val createdAtMs: Long,
+    /** By when it must be paid; null when it doesn't say. */
     val expiresAtMs: Long?,
     val status: Status,
     /** Paid only by hand, never automatically. */
@@ -34,6 +42,10 @@ data class PaykitIncomingRequest(
     val held: PaymentRefusal? = null,
     /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
     val isMerchantRequest: Boolean = false,
+    /** The balance this wallet paid it from, which can be spending also for an address; null while it didn't. */
+    val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
+    val stopReason: String? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -56,11 +68,23 @@ data class PaykitIncomingRequest(
     companion object {
         fun key(id: RequestId): String = "${id.payee.toHex()}:${id.requestHash.toHex()}"
 
-        /** The request as it is at [nowMs]: Paykit itself calls it expired only once it hears of a later time. */
-        fun from(request: OneTimeRequest, payee: String, nowMs: Long): PaykitIncomingRequest {
+        /**
+         * The request as it is at [nowMs]: Paykit itself calls it expired only once it hears of a later time. One
+         * [isBeingPaid] is shown so, whatever its expiry, while Paykit still reads it open.
+         */
+        fun from(
+            request: OneTimeRequest,
+            payee: String,
+            nowMs: Long,
+            isBeingPaid: Boolean = false,
+        ): PaykitIncomingRequest {
             val listed = from(request, payee)
-            val isExpired = listed.isPayable && listed.expiresAtMs?.let { it <= nowMs } == true
-            return if (isExpired) listed.copy(status = Status.EXPIRED) else listed
+            return when {
+                !listed.isPayable -> listed
+                isBeingPaid -> listed.copy(status = Status.BEING_PAID)
+                listed.expiresAtMs?.let { it <= nowMs } == true -> listed.copy(status = Status.EXPIRED)
+                else -> listed
+            }
         }
 
         private fun from(request: OneTimeRequest, payee: String) = PaykitIncomingRequest(
@@ -68,11 +92,13 @@ data class PaykitIncomingRequest(
             payee = payee,
             amount = request.amount,
             note = PaykitPaymentReference.note(request.paymentReference),
-            expiresAtMs = request.proposalExpiresAtMs?.toLong(),
+            createdAtMs = request.createdAtMs.toLong(),
+            expiresAtMs = request.payableUntilMs,
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
             held = request.held,
             isMerchantRequest = request.label != null,
+            stopReason = PaykitStopReason.of(request.stopReason),
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -104,11 +130,35 @@ data class PaykitIncomingRequest(
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
 
+    /** Whether it can't be paid any more, or not by this wallet. */
+    val isOver: Boolean
+        get() = when (status) {
+            Status.PAYABLE, Status.HELD, Status.BEING_PAID, Status.MAY_BE_PAID -> false
+            Status.HANDLED_ELSEWHERE, Status.PAID, Status.DECLINED, Status.CANCELLED, Status.EXPIRED,
+            Status.UNAVAILABLE,
+            -> true
+        }
+
     /** Whether the user can pay or dismiss it. */
     val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.HELD
 
     /** The request's identity, as both payee and request hash name it. */
     val key: String get() = key(id)
+}
+
+/** By when it can be paid: the end of its proposal or its payment deadline, whichever comes first. */
+val OneTimeRequest.payableUntilMs: Long?
+    get() = listOfNotNull(proposalExpiresAtMs, paymentDeadlineMs).minOrNull()?.toLong()
+
+/** What the payment method answers while Paykit only shows where a payment would go. */
+data class PaykitPreview(
+    /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
+    val judgesAmount: Boolean = true,
+    /** The only endpoint the method answers, so Paykit shows that one; null for every one the wallet pays. */
+    val only: Endpoint? = null,
+) {
+    /** An endpoint as Paykit offers it to the method. */
+    data class Endpoint(val identifier: String, val payload: String)
 }
 
 /** What paying a request came to. */
@@ -126,27 +176,48 @@ sealed interface PaykitPayResult {
     data class Refused(val code: String) : PaykitPayResult
 }
 
-/** A public endpoint a payee's app publishes, as the payer reads it. */
-class PaykitPublicEndpoint(val appId: ByteArray, val identifier: String, val payload: String) {
-    override fun equals(other: Any?): Boolean = other is PaykitPublicEndpoint &&
-        appId.contentEquals(other.appId) && identifier == other.identifier && payload == other.payload
+/** What paying came to, with the attempt that paid: Paykit's own answer doesn't always name it. */
+data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodAttempt?)
 
-    override fun hashCode(): Int = (appId.contentHashCode() * 31 + identifier.hashCode()) * 31 + payload.hashCode()
+/** Why the other side ended a request, in its own words. */
+object PaykitStopReason {
+    /** The most code points of it that are kept, as many as a note has. */
+    private const val MAX_LENGTH = 256
 
-    /** The endpoint's identity as a list key: the same endpoint from two of the payee's apps are two endpoints. */
-    val key: String get() = "${appId.toHex()}:$identifier:$payload"
+    /** [text] on one line without control characters; null when it says nothing. */
+    fun of(text: String?): String? {
+        text ?: return null
+        val end = text.offsetByCodePoints(0, minOf(text.codePointCount(0, text.length), MAX_LENGTH))
+        return text.take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
+    }
 }
 
-/**
- * The wallet calls for paying without a request (pubky/paykit-rs#956). `NativeWallet` takes them on in the Paykit
- * release that has them; until then nothing provides them.
- */
-interface PaykitContactPayWallet {
-    suspend fun payWithoutRequest(payee: ByteArray, amount: Amount, options: PaymentOptions): PaymentResult
-    suspend fun payeePublicEndpoints(
-        payee: ByteArray,
-        unconfirmedIdentityConfirmed: Boolean,
-    ): List<PaykitPublicEndpoint>
+/** Where one read of the feed ended. */
+enum class PaykitFeedReadEnd {
+    /** At the end of the feed, with every record listed and everything this wallet kept sent. */
+    COMPLETE,
+
+    /** The next read goes on. */
+    MORE,
+
+    /** Something still waits, so what the wallet's records lack may yet come. */
+    INCOMPLETE,
+    ;
+
+    companion object {
+        fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
+            val keepsBatches = report.events.any {
+                (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.KeptBatchesWaiting
+            }
+            return when {
+                // Entries a refused certificate holds back aren't in the records either.
+                report.stopped || report.certificateRefused != null -> INCOMPLETE
+                report.more -> MORE
+                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                else -> COMPLETE
+            }
+        }
+    }
 }
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
@@ -154,6 +225,7 @@ interface PaykitContactPayWallet {
 data class PaykitSentRequest(
     val id: String,
     val payer: String,
+    /** The sats asked for, at the request's own rate when its amount is in dollars; 0 when it accepts no bitcoin. */
     val sats: ULong,
     val note: String,
     val createdAtMs: Long,
@@ -163,13 +235,78 @@ data class PaykitSentRequest(
     val requestHash: String? = null,
     val record: String? = null,
     val status: Status = Status.SENDING,
-    /** A USDT request's amount in atomic units; [sats] is then 0. */
-    val usdtUnits: ULong? = null,
+    /** The cents a request in dollars asks for, null for one in bitcoin. */
+    val usdCents: ULong? = null,
     /** The message that carries the request, whose delivery moves it on from [Status.SENDING]. */
     val msgId: String? = null,
+    /** Where its bitcoin payment arrived, null while none is known. */
+    val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** When all of a bitcoin payment had arrived: its block's time, or when it settled over Lightning. */
+    val paidAtMs: Long? = null,
+    /** The USDT units asked for at the request's own rate, null when it accepts no USDT. */
+    val usdtUnits: ULong? = null,
+    /** The payer's attempt that the payment proof names, null while there is no proof. */
+    val attemptId: String? = null,
+    /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
+    val usdtReceived: PaykitUsdtReceived? = null,
+    /** What the payer said when it rejected or canceled the request: its own words, as any text. */
+    val stopReason: String? = null,
 ) {
+    companion object {
+        /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
+        private val DOLLAR_PAYMENT_GRACE = 24.hours
+    }
+
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }
+
+    /** What a USDT transfer for a request is to it: only a [VERIFIED] one pays it. */
+    enum class UsdtResult { BEFORE_REQUEST, UNDERPAID, AFTER_EXPIRY, VERIFIED }
+
+    /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
+    val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
+
+    /** Whether its send ended, or the app was closed, before anything said that the request went out. */
+    val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
+
+    /** The request as it went out, which [record] shows. */
+    fun linkedTo(record: PayeeRequest) = copy(
+        requestHash = record.requestHash?.toHex(),
+        record = record.record.toHex(),
+        status = if (status == Status.SENDING) Status.REQUESTED else status,
+    )
+
+    /** The request that never went out; one paid all the same, at an address it alone names, stays paid. */
+    fun neverSent() = copy(status = if (status == Status.SENDING) Status.FAILED else status)
+
+    /** The amount as it was asked for. */
+    val amount: PaykitAmount
+        get() = usdCents?.let { PaykitAmount(PaykitAsset.USD, it) } ?: PaykitAmount(PaykitAsset.BTC, sats)
+
+    /**
+     * By when a payment must have arrived. A request in bitcoin has no such time: Paykit credits no payment after it,
+     * and an on-chain one is dated by its block.
+     */
+    val paymentDeadlineMs: Long?
+        get() = expiresAtMs?.takeIf { usdCents != null }?.let { it + DOLLAR_PAYMENT_GRACE.inWholeMilliseconds }
+
+    fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
+
+    /** Whether its proof, and no bitcoin, paid it. */
+    val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
+
+    /** What [usdtReceived] is to this request, null when none arrived. */
+    val usdtResult: UsdtResult?
+        get() {
+            val received = usdtReceived ?: return null
+            val tolerance = PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs.toLong()
+            return when {
+                received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
+                usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
+                isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
+                else -> UsdtResult.VERIFIED
+            }
+        }
 }
 
 /** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */
@@ -180,17 +317,56 @@ class PaykitPaymentPlans {
     var current: PaykitPaymentPlan? = null
         private set
 
+    /** The attempt that pays [current], null before the payment method began one. */
+    @Volatile
+    var attemptId: String? = null
+        private set
+
+    fun began(attemptId: String) {
+        this.attemptId = attemptId
+    }
+
+    /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
+    @Volatile
+    var preview: PaykitPreview? = null
+        private set
+
+    /** The endpoints the wallet pays of those Paykit offers the method during a preview, its first choice first. */
+    @Volatile
+    var offered: List<PaykitPreview.Endpoint> = emptyList()
+        private set
+
+    @Synchronized
+    fun offers(endpoints: List<PaykitPreview.Endpoint>) {
+        offered = (offered + endpoints).distinct()
+    }
+
+    /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
+    suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
+        withContext(NonCancellable) {
+            offered = emptyList()
+            this@PaykitPaymentPlans.preview = preview
+            try {
+                body()
+            } finally {
+                this@PaykitPaymentPlans.preview = null
+            }
+        }
+    }
+
     /**
      * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
      * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
      */
     suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
+            attemptId = null
             current = plan
             try {
                 body()
             } finally {
                 current = null
+                attemptId = null
             }
         }
     }
@@ -254,11 +430,12 @@ enum class PaykitOutcomeRank {
 
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
-            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.PaidOutcomeUnwritten,
-            is PaymentOutcome.RecordHeld,
-            -> PAID
+            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld -> PAID
 
-            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
+            // An unwritten outcome is reported again once a later resume wrote it.
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent, is PaymentOutcome.PaidOutcomeUnwritten,
+            -> NEEDS_CHECK
+
             is PaymentOutcome.Failed -> FAILED
             is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }

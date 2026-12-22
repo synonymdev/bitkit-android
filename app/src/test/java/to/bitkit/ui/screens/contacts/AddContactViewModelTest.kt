@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.withContext
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -84,6 +85,8 @@ class AddContactViewModelTest : BaseUnitTest() {
 
         assertEquals(profile, sut.uiState.value.fetchedProfile)
         assertNull(sut.uiState.value.error)
+        // A blocked contact's link opens here too: only a save lifts the block.
+        verify(pubkyRepo, never()).addContact(any(), anyOrNull())
     }
 
     @Test

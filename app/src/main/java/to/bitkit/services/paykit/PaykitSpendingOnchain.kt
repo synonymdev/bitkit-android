@@ -6,8 +6,10 @@ import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import kotlinx.serialization.Serializable
 import to.bitkit.data.PaykitSwapHold
+import to.bitkit.ext.debitSat
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
+import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -17,6 +19,21 @@ import to.bitkit.services.SparkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import kotlin.time.Clock
+
+/** What paying an address from spending costs, or why spending can't pay it. */
+sealed interface PaykitSpendingQuote {
+    /** The most it costs, and the public key of the provider when a Pubky Swap carries it. */
+    data class Fee(val sats: ULong, val swapProvider: String?) : PaykitSpendingQuote
+
+    /** Spending doesn't hold the amount and its fee. */
+    data object BalanceShort : PaykitSpendingQuote
+
+    /** Spark takes one withdrawal to a contact at a time, and an earlier one is still settling. */
+    data object WithdrawalSettling : PaykitSpendingQuote
+
+    /** Nothing carries the payment from spending to the address now. */
+    data object NoRoute : PaykitSpendingQuote
+}
 
 /** The Lightning side a swap route needs: the spending balance, and its hold invoice paid. */
 interface PaykitHoldPayer {
@@ -31,16 +48,22 @@ interface PaykitHoldPayer {
     suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold)
 
     /**
-     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null. Throws
-     * [PaykitRailNotSent] only when nothing went out.
+     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null, and sets
+     * [tags] on its activity. [beforeSubmit] runs right before the payment leaves; when it throws, nothing is sent and
+     * this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
      */
-    suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?)
+    suspend fun payHold(
+        bolt11: String,
+        maxRoutingFeeSats: ULong?,
+        tags: List<String> = emptyList(),
+        beforeSubmit: () -> Unit,
+    )
 }
 
 /**
  * An on-chain payment from the spending balance: a Spark withdrawal when Spark is ready and covers the amount, else a
- * Pubky Swaps route paying the address from the provider's lockup. Each attempt's route is saved before anything goes
- * out, so its txid is found after a restart.
+ * Pubky Swaps route paying the address from the provider's lockup. [quote] picks the way the user reviews, and [send]
+ * takes that way or none. Each attempt's route is saved before anything goes out, so its txid is found after a restart.
  */
 class PaykitSpendingOnchain(
     private val sparkRepo: SparkRepo,
@@ -75,26 +98,51 @@ class PaykitSpendingOnchain(
     }
 
     /**
-     * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (an output as large as any
-     * payee's, since the payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark
-     * covers the amount and that fee, else the Pubky Swap's own fee plus the most its Lightning funding may pay in
-     * routing fees; null when neither quotes it.
+     * What an on-chain payment of [sats] to [address] of [contact] from spending costs now, or why it can't: Spark's
+     * withdrawal fee when Spark covers the amount and that fee, else the Pubky Swap's own fee plus the most its
+     * Lightning funding may pay in routing fees, unless not [allowsSwap]. Only asks for quotes: it reserves and commits
+     * nothing.
      */
-    suspend fun quoteFee(address: String, sats: ULong): ULong? {
-        if (sparkRepo.state.value.canSend(sats)) {
-            sparkRepo.withdrawalFeeSats(address, sats)
-                .onSuccess { fee -> if (sparkRepo.canWithdraw(sats.safe() + fee.safe())) return fee }
-                .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
+    suspend fun quote(
+        address: String,
+        sats: ULong,
+        contact: String? = null,
+        allowsSwap: Boolean = true,
+    ): PaykitSpendingQuote {
+        val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return PaykitSpendingQuote.NoRoute
+        val endpoint = PaykitEndpoint(identifier, address)
+        val withdrawal = sparkRepo.withdrawalRouteLeg(endpoint, sats)
+            .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
+        withdrawal.getOrNull()?.let {
+            return PaykitSpendingQuote.Fee(it.debitSat.safe() - sats.safe(), swapProvider = null)
         }
-        val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return null
-        if (!swaps.isEnabled) return null
-        val quote = swapQuote(PaykitEndpoint(identifier, address), sats) ?: return null
-        return (quote.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(quote.debitSat).safe()
+        val error = withdrawal.exceptionOrNull()
+        val asksSwap = allowsSwap && swaps.isEnabled && !isSettlingHere(address, contact)
+        val swap = if (asksSwap) swapQuote(endpoint, sats) else null
+        swap?.let { return PaykitSpendingQuote.Fee(reviewedFeeSats(it, sats), it.providerPubky) }
+        val isShort = error is SparkError.WithdrawalOverBalance ||
+            sats > holds.lightningSpendableSats() && !sparkRepo.canWithdraw(sats)
+        return when {
+            isShort -> PaykitSpendingQuote.BalanceShort
+            error is SparkError.WithdrawalPending -> PaykitSpendingQuote.WithdrawalSettling
+            else -> PaykitSpendingQuote.NoRoute
+        }
     }
 
+    // While an earlier withdrawal to the payee may still arrive, a swap could pay them a second time.
+    private suspend fun isSettlingHere(address: String, contact: String?): Boolean =
+        sparkRepo.isWithdrawalSettling(address, contact)
+
+    // The swap's own fee plus the most its hold payment may pay in routing fees.
+    private fun reviewedFeeSats(quote: PubkySwapRouteQuote, sats: ULong): ULong =
+        (quote.debitSat.safe() - sats.safe()).safe() + holdRoutingAllowanceSats(quote.debitSat).safe()
+
     /**
-     * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
-     * shows. Throws [PaykitRailNotSent] only when nothing went out.
+     * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid: by a swap of [swapProvider], or
+     * by a Spark withdrawal without one, as the user reviewed it and never another way. [note] is what a swap's row
+     * shows, [tags] are those of the activity and [contact] is whom it pays. No swap goes out while an earlier
+     * withdrawal to them may still arrive. [beforeSubmit] runs right before money leaves; when it throws,
+     * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun send(
@@ -103,34 +151,58 @@ class PaykitSpendingOnchain(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        tags: List<String> = emptyList(),
+        contact: String? = null,
+        swapProvider: String? = null,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
-        // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
-        val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
-        if (sparkRepo.state.value.canSend(sats)) {
-            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, onTxid) }
-                .onSuccess { return it }
-                // Only a withdrawal Spark never sent falls back to a swap, so the payee is never paid twice.
-                .onFailure { if (it !is PaykitRailNotSent || !swaps.isEnabled) throw it }
+        if (swapProvider == null) {
+            if (!sparkRepo.canWithdraw(sats)) {
+                throw PaykitRailNotSent("no spark route", PaykitPaymentFailure.ROUTE_CHANGED)
+            }
+            // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
+            val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
+            return sendThroughSpark(address, sats, maxDebitSats, attemptId, tags, contact, beforeSubmit, onTxid)
         }
-        return sendThroughSwap(address, sats, maxFeeSats, attemptId, note, onTxid)
+        if (isSettlingHere(address, contact)) {
+            throw PaykitRailNotSent("spark withdrawal settling", PaykitPaymentFailure.WITHDRAWAL_SETTLING)
+        }
+        // Asked here too, so no provider commits a swap for a payment that can't be made any more.
+        beforeSubmit()
+        return sendThroughSwap(address, sats, swapProvider, maxFeeSats, attemptId, note, tags, beforeSubmit, onTxid)
     }
 
+    @Suppress("LongParameterList")
     private suspend fun sendThroughSpark(
         address: String,
         sats: ULong,
         maxDebitSats: ULong?,
         attemptId: String,
+        tags: List<String>,
+        contact: String?,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         val earlierTxids = runSuspendCatching { sparkRepo.withdrawalTxidsTo(address) }.getOrElse {
             throw PaykitRailNotSent("spark withdrawals unreadable")
         }
         persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SPARK, address, sats, now(), earlierTxids))
-        val sent = sparkRepo.withdraw(address, sats, contact = null, maxDebitSats = maxDebitSats).getOrElse {
+        var refusal: Throwable? = null
+        val sent = sparkRepo.withdraw(
+            address = address,
+            amountSats = sats,
+            contact = contact,
+            maxDebitSats = maxDebitSats,
+            tags = tags,
+            recheckBeforeSend = {
+                refusal = runCatching(beforeSubmit).exceptionOrNull()
+                refusal == null
+            },
+        ).getOrElse {
             if (isWithdrawalUnsent(it)) {
                 noteNotSent(attemptId)
-                throw PaykitRailNotSent("spark withdrawal refused")
+                throw refusal ?: PaykitRailNotSent("spark withdrawal refused", PaykitPaymentFailure.of(it))
             }
             when (val outcome = sparkRepo.withdrawalOutcome(address, sats, earlierTxids)) {
                 is SparkWithdrawalOutcome.Sent -> outcome.txid
@@ -154,26 +226,33 @@ class PaykitSpendingOnchain(
     private suspend fun sendThroughSwap(
         address: String,
         sats: ULong,
+        provider: String,
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        tags: List<String>,
+        beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         val identifier = PaykitBitcoin.onchainIdentifier(address)
-        if (!swaps.isEnabled || identifier == null) throw PaykitRailNotSent("no spending route")
-        val (payment, swapFeeSats) = commitSwap(PaykitEndpoint(identifier, address), sats, maxFeeSats)
+        if (!swaps.isEnabled || identifier == null) {
+            throw PaykitRailNotSent("no swap route", PaykitPaymentFailure.ROUTE_CHANGED)
+        }
+        // Saved before a provider is asked, and given its swap right before the hold invoice is paid. Only that payment
+        // makes the provider fund the swap, so a send stopped before it, also after the commit, sent nothing.
+        val record = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, address, sats, now())
+        persist(attemptId, record)
+        val (payment, swapFeeSats) = runSuspendCatching {
+            commitSwap(PaykitEndpoint(identifier, address), sats, provider, maxFeeSats)
+        }.getOrElse {
+            noteNotSent(attemptId)
+            throw it
+        }
         val holdHash = holds.paymentHash(payment.invoice)
         val matches = payment.deliveredSat == sats && payment.destinationAddress == address && holdHash != null
-        val record = PaykitRailOnchainSend(
-            route = PaykitRailOnchainSend.Route.SWAP,
-            address = address,
-            sats = sats,
-            startedAtMs = now(),
-            swapId = payment.swapId,
-            holdHash = holdHash,
-        )
-        if (!matches || runCatching { sends.save(attemptId, record) }.isFailure) {
+        if (!matches) {
             swaps.dropFailedSwap(payment.swapId)
+            noteNotSent(attemptId)
             throw PaykitRailNotSent("swap pays another amount or address")
         }
         swaps.watchHold(payment.swapId, requireNotNull(holdHash))
@@ -185,11 +264,16 @@ class PaykitSpendingOnchain(
         // ends the swap.
         // The hold's routing fee gets what the reviewed fee leaves after the swap's own.
         val maxRoutingFeeSats = maxFeeSats?.let { it.safe() - swapFeeSats.safe() }
-        runSuspendCatching { holds.payHold(payment.invoice, maxRoutingFeeSats) }.onFailure {
+        runSuspendCatching {
+            holds.payHold(payment.invoice, maxRoutingFeeSats, tags) {
+                beforeSubmit()
+                persist(attemptId, record.copy(swapId = payment.swapId, holdHash = holdHash))
+            }
+        }.onFailure {
             if (it !is PaykitRailNotSent) return@onFailure
             swaps.dropFailedSwap(payment.swapId)
             noteNotSent(attemptId)
-            throw PaykitRailNotSent("swap hold invoice refused")
+            throw PaykitRailNotSent("swap hold invoice refused", it.failure)
         }
         // The claim can take minutes, so the payment answers in doubt and a later look-up reads the claim's txid.
         swaps.claimInBackground(payment.swapId) { txid ->
@@ -201,8 +285,12 @@ class PaykitSpendingOnchain(
         throw PaykitRailInDoubt()
     }
 
-    private suspend fun swapQuote(endpoint: PaykitEndpoint, sats: ULong): PubkySwapRouteQuote? {
-        val route = swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL).getOrElse {
+    private suspend fun swapQuote(
+        endpoint: PaykitEndpoint,
+        sats: ULong,
+        provider: String? = null,
+    ): PubkySwapRouteQuote? {
+        val route = swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL, provider).getOrElse {
             Logger.warn("No Pubky Swaps route for a Paykit on-chain payment", it, context = TAG)
             return null
         }
@@ -222,16 +310,15 @@ class PaykitSpendingOnchain(
     private suspend fun commitSwap(
         endpoint: PaykitEndpoint,
         sats: ULong,
+        provider: String,
         maxFeeSats: ULong?,
     ): Pair<PubkySwapRoutePayment, ULong> {
+        val quote = swapQuote(endpoint, sats, provider)
+            ?: throw PaykitRailNotSent("no swap route", PaykitPaymentFailure.ROUTE_CHANGED)
         // A swap whose fee and funding allowance would cost more than the fee the user reviewed is refused.
-        val quote = swapQuote(endpoint, sats)
-            ?.takeIf {
-                val swapFee = it.debitSat.safe() - sats.safe()
-                val reviewedFee = swapFee.safe() + holdRoutingAllowanceSats(it.debitSat).safe()
-                maxFeeSats == null || reviewedFee <= maxFeeSats
-            }
-            ?: throw PaykitRailNotSent("no swap route")
+        if (maxFeeSats != null && reviewedFeeSats(quote, sats) > maxFeeSats) {
+            throw PaykitRailNotSent("swap fee above the reviewed fee", PaykitPaymentFailure.FEE_CHANGED)
+        }
         val payment = swaps.commit(quote.quoteId).getOrElse {
             Logger.warn("Failed to commit Pubky Swaps route for a Paykit payment", it, context = TAG)
             throw PaykitRailNotSent("no swap route")
@@ -250,16 +337,22 @@ class PaykitSpendingOnchain(
     /** The hold invoice hash of a swap saved under [attemptId], whose Lightning payment is its activity. */
     fun holdHash(attemptId: String): String? = sends.send(attemptId)?.holdHash
 
+    /** What is kept of the send saved under [attemptId], null for none or an unreadable one. */
+    fun record(attemptId: String): PaykitRailOnchainSend? = runCatching { sends.send(attemptId) }
+        .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
+        .getOrNull()
+
     /**
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail
-     * refused it before anything went out, failed while the rail reads it as ended unpaid (Spark sent nothing, the
-     * swap failed), else pending. A missing or unreadable record is pending too: a restore onto a fresh store loses
-     * records of sends that went out, and only a positive mark proves one never did. [savings] reads a send from
-     * savings. It saves only a txid it found: only the send itself marks a send never sent.
+     * refused it before anything went out or that it never got to paying the swap, failed while the rail reads it as
+     * ended unpaid (Spark sent nothing, the swap failed), else pending. A missing or unreadable record is pending too:
+     * a restore onto a fresh store loses records of sends that went out, and only the record itself proves that one
+     * never did. [other] reads a send that didn't go out from spending. It saves only a txid it found: only the send
+     * itself marks a send never sent.
      */
     suspend fun status(
         attemptId: String,
-        savings: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
+        other: suspend (PaykitRailOnchainSend) -> PaykitRailOnchainStatus = { PaykitRailOnchainStatus.Pending },
     ): PaykitRailOnchainStatus {
         val send = runCatching { sends.send(attemptId) }
             .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
@@ -275,8 +368,8 @@ class PaykitSpendingOnchain(
                 }
             }
 
-            PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.Pending
-            PaykitRailOnchainSend.Route.SAVINGS -> savings(send)
+            PaykitRailOnchainSend.Route.SWAP -> send.swapId?.let { swapStatus(it) } ?: PaykitRailOnchainStatus.NeverSent
+            PaykitRailOnchainSend.Route.SAVINGS, PaykitRailOnchainSend.Route.SIGNED -> other(send)
         }
         if (status is PaykitRailOnchainStatus.Sent) sends.update(attemptId) { it.copy(txid = status.txid) }
         return status
@@ -297,24 +390,45 @@ class PaykitSpendingOnchain(
     )
 
     /**
-     * Saves the txid of the transaction a savings send prepared, before it goes out, so a restart finds it. Throws
-     * [PaykitRailNotSent] when it can't, and the send stops unsent.
+     * Saves the send of the transaction [txid] a hardware wallet signed, before it goes out. Returns whether that
+     * transaction may have gone out for the attempt already. Throws [PaykitRailInDoubt] when the attempt was made with
+     * another one, as it is only ever made with one, and [PaykitRailNotSent] when it can't save.
      */
-    fun noteSavingsPrepared(attemptId: String, txid: String) {
+    fun beginSignedSend(attemptId: String, address: String, sats: ULong, txid: String): Boolean {
+        val earlier = runCatching { sends.send(attemptId) }.getOrElse { throw PaykitRailInDoubt() }
+        if (earlier == null) {
+            persist(attemptId, PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SIGNED, address, sats, now()))
+            return false
+        }
+        val candidate = earlier.candidateTxid ?: txid
+        val isSameSend = earlier.route == PaykitRailOnchainSend.Route.SIGNED &&
+            candidate.equals(txid, ignoreCase = true)
+        if (!isSameSend) throw PaykitRailInDoubt()
+        return earlier.candidateTxid != null && !earlier.notSent
+    }
+
+    /**
+     * Saves the txid of the transaction a send from savings or a hardware wallet prepared, before it goes out, so a
+     * restart finds it. Throws [PaykitRailNotSent] when it can't, and the send stops unsent.
+     */
+    fun notePrepared(attemptId: String, txid: String) {
         val send = runCatching { sends.send(attemptId) }.getOrNull()
             ?: throw PaykitRailNotSent("send record unavailable")
-        persist(attemptId, send.copy(candidateTxid = txid))
+        persist(attemptId, send.copy(candidateTxid = txid, notSent = false))
     }
 
     /** Notes the transaction a savings send broadcast. */
     fun noteSavingsBroadcast(attemptId: String, txid: String) =
         sends.update(attemptId) { it.copy(candidateTxid = txid) }
 
+    /** Notes the transaction a send went out with. */
+    fun noteSent(attemptId: String, txid: String) = sends.update(attemptId) { it.copy(txid = txid) }
+
     /** Notes that the rail refused a send before anything went out. */
     fun noteNotSent(attemptId: String) = sends.update(attemptId) { it.copy(notSent = true) }
 
     /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
-    fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String?) {
+    fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String) {
         val send = PaykitRailOnchainSend(
             route = PaykitRailOnchainSend.Route.SAVINGS,
             address = address,
@@ -324,6 +438,22 @@ class PaykitSpendingOnchain(
         )
         runCatching { sends.save(attemptId, send) }
             .onFailure { Logger.warn("Failed to save Paykit savings send '$attemptId'", it, context = TAG) }
+    }
+
+    /** Saves every transaction of a savings send before it goes out again, or throws and it must not. */
+    fun noteRetried(attemptId: String, txids: List<String>) {
+        val send = sends.send(attemptId) ?: throw PaykitRailNotSent("send record unavailable")
+        persist(attemptId, send.copy(retriedTxids = txids))
+    }
+
+    /**
+     * Saves that a savings send's [inputs] go back to the wallet by [releaseTxid], or throws and they stay held. After
+     * a restore the wallet's own send is all there is, so there is nothing to save then.
+     */
+    fun noteReleased(attemptId: String, releaseTxid: String?, inputs: List<OnchainSendInput>) {
+        val send = sends.send(attemptId) ?: return
+        val releasedInputs = inputs.map { it.copy(txid = it.txid.lowercase()) }
+        persist(attemptId, send.copy(released = true, releaseTxid = releaseTxid, releasedInputs = releasedInputs))
     }
 
     /** Whether [txid] is a Spark withdrawal or swap claim saved for an attempt, which the wallet itself never holds. */
@@ -350,17 +480,26 @@ data class PaykitRailOnchainSend(
     val startedAtMs: Long,
     /** The withdrawals to [address] Spark knew before this one, so its own is told apart. */
     val earlierTxids: Set<String> = emptySet(),
+    /** The swap whose hold invoice was handed to the wallet to pay; null while nothing was. */
     val swapId: String? = null,
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
     val holdHash: String? = null,
     val txid: String? = null,
-    /** A savings transaction once broadcast, or whose broadcast outcome was unknown or refused. */
+    /** A savings or signed transaction once broadcast, or whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
+    /** Every transaction of a savings send the user sent again. They spend the same coins, so one at most confirms. */
+    val retriedTxids: List<String> = emptyList(),
     /** Refused by the rail before anything went out: the one proof that the send never happened. */
     val notSent: Boolean = false,
+    /** The user canceled a savings send that never reached the network, and its coins go back to the wallet. */
+    val released: Boolean = false,
+    /** The transaction that takes them back; null when another one had spent one of them already. */
+    val releaseTxid: String? = null,
+    /** The coins of a canceled savings send: once one is spent by another confirmed transaction, no try can confirm. */
+    val releasedInputs: List<OnchainSendInput> = emptyList(),
 ) {
     @Serializable
-    enum class Route { SPARK, SWAP, SAVINGS }
+    enum class Route { SPARK, SWAP, SAVINGS, SIGNED }
 }
 
 /** The attempts' on-chain sends, by attempt ID. Every write reaches the file before it returns. */

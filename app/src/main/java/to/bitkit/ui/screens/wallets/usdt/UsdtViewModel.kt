@@ -56,6 +56,9 @@ import to.bitkit.repositories.paykitRate
 import to.bitkit.repositories.satsToUsdt
 import to.bitkit.repositories.usdtToSats
 import to.bitkit.utils.Logger
+import to.bitkit.viewmodels.PaykitPaymentChangedError
+import to.bitkit.viewmodels.PaykitPaymentRefusedError
+import to.bitkit.viewmodels.PaykitRefusal
 import to.bitkit.viewmodels.SanityWarning
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
@@ -114,6 +117,12 @@ class UsdtViewModel @Inject constructor(
         SharingStarted.WhileSubscribed(5000),
         SettingsData(hideBalance = true)
     )
+    var sendPayment: (suspend (UsdtQuote) -> Unit)? = null
+        set(value) {
+            if (value != null) requiresPaymentContext = true
+            field = value
+        }
+    private var requiresPaymentContext = false
     private val _state = MutableStateFlow(UsdtSendState())
     private var maximumQuote: UsdtQuote? = null
     private var preparedQuote: PreparedQuote? = null
@@ -476,10 +485,11 @@ class UsdtViewModel @Inject constructor(
     )
 
     /**
-     * Whether Spending can pay [recipient] on [destination]: only while Spark can send and a route pays that network.
+     * Whether Spending can pay [recipient] on [destination]: never for a Paykit payment, which settles with a proof an
+     * Orchestra delivery can't give, and only while Spark can send and a route pays that network.
      */
     private suspend fun canPayFromSpending(recipient: String, destination: UsdtDestination): Boolean {
-        if (!sparkRepo.canPayUsdt()) return false
+        if (requiresPaymentContext || !sparkRepo.canPayUsdt()) return false
         return spendingRoute(recipient, destination) != null
     }
 
@@ -517,7 +527,7 @@ class UsdtViewModel @Inject constructor(
                 }
                 val route = result.getOrNull() ?: return@launch
                 spendingRoute = SpendingRoute(recipient, destination, route)
-                if (generation == quoteGeneration && !_state.value.submitted &&
+                if (generation == quoteGeneration && !_state.value.submitted && !requiresPaymentContext &&
                     sparkRepo.canPayUsdt()
                 ) {
                     _state.update { it.copy(canPayFromSpending = true) }
@@ -724,13 +734,22 @@ class UsdtViewModel @Inject constructor(
         runSuspendCatching {
             // A payment from Spending whose outcome is unknown may already pay this recipient.
             sparkRepo.heldUsdtSend(quote.recipient)?.let { throw it }
-            repo.send(quote).getOrThrow()
+            val payment = sendPayment
+            if (requiresPaymentContext && payment == null) {
+                throw PaykitPaymentRefusedError(PaykitRefusal.UNAVAILABLE.description(isRequest = true))
+            }
+            if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
         }
             .onSuccess {
                 _state.update { it.copy(submitted = true) }
             }
             .onFailure { error ->
                 Logger.warn("Failed to send USDT with '${error.javaClass.simpleName}'", context = TAG)
+                if (error is PaykitPaymentChangedError) {
+                    // The review shows where the payment goes now, which needs its own quote and swipe.
+                    _state.update { it.reset() }
+                    return@launch
+                }
                 val transfer = wallet.value.transfers.firstOrNull { it.id == quote.id }
                 val recorded = transfer != null
                 submissionFailureGeneration = repo.recoveryGeneration
@@ -842,6 +861,7 @@ internal val UsdtSpendingPayment.isSettled: Boolean
 internal fun Throwable.messageResource(): Int = when (this) {
     is UsdtSpendingError -> messageResource()
     is PaykitAmountError -> messageResource()
+    is PaykitPaymentRefusedError -> description
     is UsdtSelfSendError -> R.string.usdt__error_self_send
     is UsdtException.NotConfigured -> R.string.usdt__error_configuration
     is UsdtException.InvalidAmount -> R.string.usdt__error_amount

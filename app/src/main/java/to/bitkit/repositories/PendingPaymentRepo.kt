@@ -23,8 +23,23 @@ class PendingPaymentRepo @Inject constructor() {
     val resolution = _resolution.asSharedFlow()
     private val lastResolutions = MutableStateFlow<Map<String, PendingPaymentResolution>>(emptyMap())
 
-    fun track(paymentHash: String) {
+    /** The Paykit attempts followed since launch, by ID. */
+    private val attempts = MutableStateFlow<Map<String, FollowedAttempt>>(emptyMap())
+    private val _endedByPaykit = MutableSharedFlow<PendingPaymentResolution>()
+
+    /** The ends of followed payments that Paykit reported before the payment's own event did. */
+    val endedByPaykit = _endedByPaykit.asSharedFlow()
+
+    fun track(paymentHash: String) = track(paymentHash, attemptId = null)
+
+    /** Follows a payment to its end, for the Paykit attempt [attemptId] when it is one. */
+    fun track(paymentHash: String, attemptId: String?) {
         lastResolutions.update { it - paymentHash }
+        attempts.update { all ->
+            // One that ended keeps how, for a notice of it that comes later.
+            val others = all.filterValues { it.paymentHash != paymentHash || it.isPaid != null }
+            if (attemptId == null) others else others + (attemptId to FollowedAttempt(paymentHash))
+        }
         _state.update { it.copy(pendingPayments = it.pendingPayments + paymentHash) }
     }
 
@@ -33,8 +48,35 @@ class PendingPaymentRepo @Inject constructor() {
     suspend fun resolve(resolution: PendingPaymentResolution) {
         _state.update { it.copy(pendingPayments = it.pendingPayments - resolution.paymentHash) }
         lastResolutions.update { it + (resolution.paymentHash to resolution) }
+        val isPaid = resolution is PendingPaymentResolution.Success
+        attempts.update { all ->
+            all.mapValues { (_, it) ->
+                if (it.paymentHash == resolution.paymentHash && it.isPaid == null) it.copy(isPaid = isPaid) else it
+            }
+        }
         _resolution.emit(resolution)
     }
+
+    /**
+     * Whether the app itself tells the user that the Paykit attempt [attemptId] ended as [isPaid] says, so Paykit's
+     * notice would tell it twice. An attempt still pending here ends with this.
+     */
+    suspend fun tellsEnd(attemptId: String, isPaid: Boolean): Boolean {
+        val attempt = attempts.value[attemptId] ?: return false
+        if (attempt.isPaid != null) return attempt.isPaid == isPaid
+        val resolution = if (isPaid) {
+            PendingPaymentResolution.Success(attempt.paymentHash)
+        } else {
+            PendingPaymentResolution.Failure(attempt.paymentHash)
+        }
+        resolve(resolution)
+        _endedByPaykit.emit(resolution)
+        return true
+    }
+
+    /** Whether the user was told that a followed Paykit payment ended as [isPaid] says. */
+    fun isEndTold(paymentHash: String, isPaid: Boolean): Boolean =
+        attempts.value.values.any { it.paymentHash == paymentHash && it.isPaid == isPaid }
 
     fun consumeResolution(paymentHash: String): PendingPaymentResolution? {
         val taken = lastResolutions.value[paymentHash] ?: return null
@@ -46,6 +88,9 @@ class PendingPaymentRepo @Inject constructor() {
 
     fun isActive(hash: String): Boolean = _state.value.activeHash == hash
 }
+
+/** The payment of a Paykit attempt and how it ended, null while it is open. */
+private data class FollowedAttempt(val paymentHash: String, val isPaid: Boolean? = null)
 
 data class PendingPaymentsState(
     val pendingPayments: Set<String> = emptySet(),

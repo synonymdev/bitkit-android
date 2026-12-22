@@ -42,7 +42,6 @@ import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.viewmodels.SendUiState
-import kotlin.time.Instant
 
 private const val SEND_SIGN_VISUAL_TOP_RATIO = 0.54f
 
@@ -50,14 +49,10 @@ private const val SEND_SIGN_VISUAL_TOP_RATIO = 0.54f
 fun HwSendSignScreen(
     walletId: String,
     sendUiState: SendUiState,
-    paymentIdentity: String?,
     satsPerVByte: ULong,
     viewModel: HwSendViewModel,
-    prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean,
-    authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean,
-    onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit,
+    payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment,
     beginPaymentSubmission: () -> (() -> Unit),
-    paymentDeadlineAt: Instant?,
     onBack: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,9 +66,7 @@ fun HwSendSignScreen(
         amountSats = sendUiState.amount,
         satsPerVByte = satsPerVByte,
         tags = sendUiState.selectedTags,
-        paymentRequestId = sendUiState.incomingPaymentRequestId,
-        paymentIdentity = paymentIdentity,
-        paymentDeadlineAt = paymentDeadlineAt,
+        paymentRequestId = sendUiState.contactPaymentId,
     )
 
     val offersRetry by produceState(false, request, uiState.isSigning, uiState.hasPendingBroadcast) {
@@ -94,13 +87,7 @@ fun HwSendSignScreen(
     BackHandler(onBack = onBackRequest)
 
     val signAndBroadcast = {
-        viewModel.signAndBroadcast(
-            request,
-            prepareContactPayment,
-            authorizeContactPayment,
-            onPaymentDeadlineExpired,
-            beginPaymentSubmission,
-        )
+        viewModel.signAndBroadcast(request, payRequest, beginPaymentSubmission)
     }
 
     HwSendSignContent(

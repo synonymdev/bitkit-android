@@ -108,6 +108,8 @@ data class OnchainSendAttempt(
     val releaseApproved: Boolean = false,
     // The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     val releaseTxid: String? = null,
+    // The Paykit v0.2 payment this send is, null for any other send.
+    val paykitAttemptId: String? = null,
 ) {
     val winningFeeRateSatsPerVByte: ULong
         get() = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
@@ -270,6 +272,7 @@ class OnchainSendAttemptStore @Inject constructor(
         beforeSendAttempt: suspend () -> Unit,
         payerIdentity: String? = null,
         contactPublicKey: String? = null,
+        paykitAttemptId: String? = null,
     ): OnchainSendAttempt = withContext(ioDispatcher) {
         mutex.withLock {
             val walletIndex = lightningService.currentWalletIndex
@@ -307,6 +310,7 @@ class OnchainSendAttemptStore @Inject constructor(
                     channelId = channelId,
                     contact = contactPublicKey?.let(::JsonPrimitive),
                 ),
+                paykitAttemptId = paykitAttemptId,
             )
             persist(attempt)
             inFlightPreparations += attempt.attemptId

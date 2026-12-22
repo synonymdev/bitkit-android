@@ -110,6 +110,7 @@ class PaykitPaymentOutcomesTest {
             PaykitOutcomeRank.NEEDS_CHECK,
             PaykitOutcomeRank.of(PaymentOutcome.RecordDivergent("a", byteArrayOf(1))),
         )
+        assertEquals(PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.of(PaymentOutcome.PaidOutcomeUnwritten("a")))
         assertEquals(PaykitOutcomeRank.FAILED, PaykitOutcomeRank.of(PaymentOutcome.Failed("a", "r")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.PaidUnreported("a")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.RecordHeld("a")))
@@ -136,8 +137,12 @@ class PaykitPaymentOutcomesTest {
                 emptyList()
             },
         )
-        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
-        val effects = PaykitAppOutcomeEffects(checks, linkContact = { _, _ -> }, notify = { notices += it })
+        val notices = mutableListOf<Pair<PaykitAppOutcomeEffects.Notice, PaykitPaymentFailure?>>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, attempt -> notices += notice to attempt?.failure },
+        )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
             endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
@@ -152,12 +157,40 @@ class PaykitPaymentOutcomesTest {
         assertEquals("a1", checks.all().single { it.isFor("ABCD") }.attemptId)
         assertEquals(listOf(checks.all()), checks.checks.take(1).toList())
 
-        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = null, attempt = attempt)
+        val failed = attempt.copy(failure = PaykitPaymentFailure.ROUTE_NOT_FOUND)
+        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = null, attempt = failed)
         assertTrue(checks.all().isEmpty())
         assertEquals(
-            listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK, PaykitAppOutcomeEffects.Notice.FAILED),
+            listOf(
+                PaykitAppOutcomeEffects.Notice.NEEDS_CHECK to null,
+                PaykitAppOutcomeEffects.Notice.FAILED to PaykitPaymentFailure.ROUTE_NOT_FOUND,
+            ),
             notices,
         )
+    }
+
+    @Test
+    fun `a payment whose outcome isn't written stays a check until it is`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> notices += notice },
+        )
+        val outcomes = PaykitPaymentOutcomes(ledger, apply = { effects.apply(it, null, null) }, acknowledge = {})
+
+        outcomes.handle(listOf(PaymentOutcome.Uncertain("a1"), PaymentOutcome.PaidOutcomeUnwritten("a1")))
+        assertEquals(listOf("a1"), checks.all().map { it.attemptId })
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK), notices)
+
+        outcomes.handle(listOf(PaymentOutcome.Paid("a1", "message")))
+        assertTrue(checks.all().isEmpty())
+        assertEquals(PaykitAppOutcomeEffects.Notice.PAID, notices.last())
     }
 
     @Test
@@ -171,7 +204,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, activity -> linked += activity },
-            notify = {},
+            notify = { _, _ -> },
             swapHoldHash = { if (it == "a1") "holdhash" else null },
         )
         val attempt = PaykitMethodAttempt(
@@ -206,7 +239,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, _ -> throw AppError("no activity") },
-            notify = {},
+            notify = { _, _ -> },
             requestNote = { note },
             showNote = { paymentHash, text -> shown += paymentHash to text },
         )

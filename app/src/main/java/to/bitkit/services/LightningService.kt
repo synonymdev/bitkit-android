@@ -1363,7 +1363,7 @@ class LightningService internal constructor(
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
-        isAuthorizedAtSubmission: () -> Boolean,
+        isAuthorizedAtSubmission: suspend () -> Boolean,
     ): PaymentId {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 

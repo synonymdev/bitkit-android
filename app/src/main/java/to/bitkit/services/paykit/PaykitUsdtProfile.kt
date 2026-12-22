@@ -2,6 +2,7 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.EndpointSupport
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.models.PaykitUsdt
+import kotlin.time.Instant
 
 /**
  * USDT on Arbitrum as Paykit v0.2 names it: the endpoint, the amount in atomic units (6 digits), and Bitkit's proof
@@ -16,6 +18,9 @@ import to.bitkit.models.PaykitUsdt
  */
 object PaykitUsdtProfile {
     const val ASSET = "usdt"
+
+    /** The currency one USDT is worth about one of. */
+    const val PEG = "usd"
     const val IDENTIFIER = "usdt-arbitrum-address"
     const val FRACTION_DIGITS = 6
 
@@ -114,8 +119,22 @@ data class PaykitUsdtTransfer(val status: Status, val timestampSeconds: Long) {
     enum class Status { PENDING, CONFIRMED, FAILED }
 }
 
-/** A payment core verified against a binding. */
-data class PaykitUsdtVerified(val recipient: String, val units: ULong, val timestampSeconds: Long)
+/** A payment core verified against a binding. [transferId] is the transfer's ID in the wallet's history. */
+data class PaykitUsdtVerified(
+    val transferId: String,
+    val recipient: String,
+    val units: ULong,
+    val timestampSeconds: Long,
+)
+
+/** A USDT transfer this wallet received for a Paykit attempt. */
+@Serializable
+data class PaykitUsdtReceived(
+    /** Its ID in the wallet's history: the transaction's hash and the transfer's log index, in lower case. */
+    val transfer: String,
+    val units: ULong,
+    val receivedAtMs: Long,
+)
 
 /** The USDT wallet as the Paykit payment method uses it. */
 interface PaykitUsdtRail {
@@ -127,13 +146,24 @@ interface PaykitUsdtRail {
 
     suspend fun quote(recipient: String, units: ULong): PaykitUsdtQuote
 
-    /** Sends the quoted transfer, whose ID is the quote's. Throws [PaykitRailNotSent] only when nothing went out. */
-    suspend fun send(quoteId: String)
+    /** The quote the wallet gave under [quoteId] since the app started, or null for one it doesn't know. */
+    suspend fun quoted(quoteId: String): PaykitUsdtQuote?
+
+    /**
+     * Sends the quoted transfer, whose ID is the quote's. [beforeSubmit] runs right before it leaves; when it throws,
+     * nothing is sent and this throws the same. It is never submitted after [deadline], also not when the wallet tries
+     * a stored one again. Throws [PaykitRailNotSent] only when nothing went out.
+     */
+    suspend fun send(quoteId: String, deadline: Instant, beforeSubmit: () -> Unit)
 
     /** The transfer stored under [id], after checking its execution; null when the wallet never stored it. */
     suspend fun transfer(id: String): PaykitUsdtTransfer?
 
     suspend fun proof(transferId: String, payee: String, attemptId: String): PaykitUsdtProfile.Proof?
 
+    /**
+     * The transfer [proof] names, signed for this payment; null for a wrong proof or a transfer not on the chain yet.
+     * Throws when the chain can't tell.
+     */
     suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof): PaykitUsdtVerified?
 }

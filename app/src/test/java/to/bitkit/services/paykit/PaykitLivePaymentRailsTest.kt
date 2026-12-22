@@ -1,109 +1,424 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.AccountUtxo
+import com.synonym.bitkitcore.BroadcastException
+import com.synonym.bitkitcore.DecodingException
+import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.NetworkType
+import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.Scanner
+import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
+import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.NodeStatus
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.RouteHintHop
+import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
+import org.lightningdevkit.ldknode.TxInput
 import org.lightningdevkit.ldknode.TxOutput
+import org.mockito.kotlin.KInvocationOnMock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.async.appScope
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
+import to.bitkit.ext.toHex
+import to.bitkit.models.WalletScope
+import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.repositories.OnchainSendNotDispatchedError
+import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendPendingError
+import to.bitkit.repositories.PaymentPendingException
+import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
-import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
+import to.bitkit.services.OnchainService
+import to.bitkit.utils.AppError
+import to.bitkit.utils.LdkError
+import to.bitkit.utils.ServiceError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 class PaykitLivePaymentRailsTest {
     companion object {
         private val TXID = "cc".repeat(32)
         private val REPLACEMENT = "dd".repeat(32)
+        private val OTHER = "ee".repeat(32)
         private val HASH = "aa".repeat(32)
         private const val ATTEMPT = "attempt"
         private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
 
         /** The position of `onPrepared` among `LightningRepo.sendOnChain`'s arguments. */
         private const val ON_PREPARED = 20
+
+        /** The position of `onBeforeSend` among `LightningRepo.payInvoiceRecheckedAtSubmission`'s arguments. */
+        private const val ON_BEFORE_SEND = 4
         private val SAVINGS_SEND =
             PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, startedAtMs = 0L)
+
+        private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        private val SIGNED = signedTransaction(SCRIPT to 1_000uL, "0014" + "ff".repeat(20) to 5_000uL)
+        private val COIN = OnchainSendInput(HASH, 1u)
     }
 
-    private fun lnurl(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
+    private fun lnurl(minSendable: ULong, maxSendable: ULong, commentAllowed: UInt? = null) = LnurlPayData(
         uri = "lnurl1payee",
         callback = "https://example.com/pay",
         minSendable = minSendable,
         maxSendable = maxSendable,
         metadataStr = "[]",
-        commentAllowed = null,
+        commentAllowed = commentAllowed,
         allowsNostr = false,
         nostrPubkey = null,
     )
 
     @Test
     fun `an lnurl accepts exactly the routed millisats within its limits`() {
-        val data = lnurl(minSendable = 1_000uL, maxSendable = 2_000_000uL)
+        val limits = PaykitLnurlLimits(minMsats = 1_000uL, maxMsats = 2_000_000uL)
 
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 1_000uL))
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 2_000_000uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 999uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 2_000_001uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(lnurl(0uL, 1_000uL), 0uL))
+        assertNull(limits.refusal(1_000uL))
+        assertNull(limits.refusal(2_000_000uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, limits.refusal(999uL))
+        assertEquals(PaykitPaymentFailure.ABOVE_MAXIMUM, limits.refusal(2_000_001uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, PaykitLnurlLimits(0uL, 1_000uL).refusal(0uL))
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, PaykitLnurlLimits(0uL, 0uL).refusal(1_000uL))
     }
 
     @Test
     fun `an lnurl fixed to a fraction of a sat takes no whole-sat amount around it`() {
-        val data = lnurl(minSendable = 500_500uL, maxSendable = 500_500uL)
+        val limits = PaykitLnurlLimits(minMsats = 500_500uL, maxMsats = 500_500uL)
 
-        assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 500_500uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 500_000uL))
-        assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 501_000uL))
+        assertNull(limits.refusal(500_500uL))
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM, limits.refusal(500_000uL))
+        assertEquals(PaykitPaymentFailure.ABOVE_MAXIMUM, limits.refusal(501_000uL))
+        assertEquals(501uL, limits.minimumSats)
     }
+
+    @Test
+    fun `an lnurl whose limits don't take the amount is asked for no invoice`() = runTest {
+        val repo = mock<LightningRepo>()
+        val core = mock<CoreService>()
+        whenever(core.decode("lnurl1pay")).thenReturn(Scanner.LnurlPay(lnurl(5_000uL, 2_000_000uL)))
+        val rails = rails(repo, core = core)
+
+        val refused = assertFailsWith<PaykitRailNotSent> { rails.invoice("lnurl1pay", 1_000uL) }
+
+        assertEquals(PaykitPaymentFailure.BELOW_MINIMUM to 5uL, refused.failure to refused.minimumSats)
+        verify(repo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `an endpoint that is no lnurl to pay is unusable, one that couldn't be asked isn't`() = runTest {
+        val core = mock<CoreService>()
+        whenever(core.decode("broken")).thenAnswer { throw DecodingException.InvalidFormat() }
+        whenever(core.decode("offline")).thenAnswer { throw DecodingException.RequestFailed() }
+        val rails = rails(mock(), core = core)
+
+        val broken = assertFailsWith<PaykitRailNotSent> { rails.invoice("broken", 1_000uL) }
+        assertFailsWith<DecodingException.RequestFailed> { rails.invoice("offline", 1_000uL) }
+
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, broken.failure)
+    }
+
+    @Test
+    fun `an invoice that can't be paid says why before anything is asked`() {
+        val repo = mock<LightningRepo>()
+        whenever(repo.canRouteWithoutHints("payee")).thenReturn(true)
+        val rails = rails(repo)
+
+        assertNull(rails.refusal(bolt11(), 1_000uL))
+        assertNull(rails.refusal(bolt11(msats = 1_000uL), 1_000uL))
+        assertNull(rails.refusal(bolt11(msats = 1_000uL), null))
+        assertEquals(PaykitPaymentFailure.INVOICE_MISMATCH, rails.refusal(bolt11(msats = 1_001uL), 1_000uL))
+        assertEquals(PaykitPaymentFailure.INVOICE_EXPIRED, rails.refusal(bolt11(isExpired = true), 1_000uL))
+        assertEquals(
+            PaykitPaymentFailure.ENDPOINT_UNUSABLE,
+            rails.refusal(bolt11(network = Network.BITCOIN), 1_000uL),
+        )
+    }
+
+    @Test
+    fun `an invoice without route hints needs a payee the wallet can reach`() {
+        val repo = mock<LightningRepo>()
+        whenever(repo.canRouteWithoutHints("payee")).thenReturn(false)
+        val rails = rails(repo)
+
+        assertEquals(PaykitPaymentFailure.ENDPOINT_UNUSABLE, rails.refusal(bolt11(), 1_000uL))
+        assertNull(rails.refusal(bolt11(hints = listOf(listOf(mock()))), 1_000uL))
+        verify(repo, times(1)).canRouteWithoutHints(any())
+    }
+
+    private fun bolt11(
+        msats: ULong? = null,
+        isExpired: Boolean = false,
+        network: Network = Env.network,
+        hints: List<List<RouteHintHop>> = emptyList(),
+    ) = mock<Bolt11Invoice> {
+        on { amountMilliSatoshis() } doReturn msats
+        on { isExpired() } doReturn isExpired
+        on { network() } doReturn network
+        on { routeHints() } doReturn hints
+        on { recoverPayeePubKey() } doReturn "payee"
+    }
+
+    @Test
+    fun `an lnurl gets as much of a comment as it takes`() {
+        val data = lnurl(1_000uL, 2_000_000uL, commentAllowed = 5u)
+
+        assertEquals("Thank", PaykitLivePaymentRails.acceptedComment(data, "Thanks a lot"))
+        assertNull(PaykitLivePaymentRails.acceptedComment(data, "     "))
+        assertNull(PaykitLivePaymentRails.acceptedComment(data, null))
+        assertNull(PaykitLivePaymentRails.acceptedComment(lnurl(1_000uL, 2_000_000uL), "Thanks a lot"))
+    }
+
+    @Test
+    fun `a comment shows on the payment unless its invoice says something itself`() = runTest {
+        val activity = mock<ActivityRepo>()
+        val sut = rails(mock(), activity = activity)
+
+        sut.keepComment(invoice(description = "Coffee"), "Thanks")
+        sut.labelled("010203", emptyList()) { it() }
+        verifyBlocking(activity, never()) { savePendingLightningMessage(any(), any()) }
+
+        sut.keepComment(invoice(description = ""), "Thanks")
+        sut.labelled("010203", emptyList()) { setLabels ->
+            setLabels()
+            verifyBlocking(activity) { savePendingLightningMessage("010203", "Thanks") }
+        }
+    }
+
+    private fun invoice(description: String) = LightningInvoice(
+        bolt11 = "bolt11",
+        paymentHash = byteArrayOf(1, 2, 3),
+        amountSatoshis = 1_000uL,
+        timestampSeconds = 0uL,
+        expirySeconds = 86_400uL,
+        isExpired = false,
+        description = description,
+        networkType = NetworkType.REGTEST,
+        payeeNodeId = null,
+    )
+
+    @Test
+    fun `the tags and the comment of a payment are taken back only when nothing went out`() = runTest {
+        WalletScope.pushTestOverride("wallet0").use {
+            val activity = mock<ActivityRepo>()
+            val metadata = mock<PreActivityMetadataRepo>()
+            val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(HASH to "Thanks"))
+            val tags = listOf("coffee")
+            val invoice = invoice(description = "")
+
+            sut.labelled(HASH, tags) { setLabels ->
+                setLabels()
+                verifyBlocking(metadata) {
+                    savePreActivityMetadata(
+                        id = eq(HASH),
+                        paymentHash = eq(HASH),
+                        txId = anyOrNull(),
+                        address = eq(""),
+                        isReceive = eq(false),
+                        tags = eq(tags),
+                        feeRate = anyOrNull(),
+                        isTransfer = any(),
+                        channelId = anyOrNull(),
+                        walletId = any(),
+                    )
+                }
+            }
+            verifyBlocking(activity) { setLightningMessageIfEmpty(HASH, "Thanks") }
+
+            assertFailsWith<PaymentPendingException> {
+                sut.labelled(HASH, tags) { setLabels ->
+                    setLabels()
+                    throw PaymentPendingException(HASH)
+                }
+            }
+            verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+            verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+
+            sut.keepComment(invoice, "Thanks")
+            val hash = invoice.paymentHash.toHex()
+            assertFailsWith<PaykitRailNotSent> {
+                sut.labelled(hash, tags) { setLabels ->
+                    setLabels()
+                    throw PaykitRailNotSent("refused")
+                }
+            }
+            verifyBlocking(metadata) { deletePreActivityMetadata(hash) }
+            verifyBlocking(activity) { clearPendingLightningMessage(hash) }
+        }
+    }
+
+    @Test
+    fun `a refused retry leaves the tags and the comment of the payment still pending`() = runTest {
+        WalletScope.pushTestOverride("wallet0").use {
+            val invoice = invoice(description = "")
+            val hash = invoice.paymentHash.toHex()
+            val activity = mock<ActivityRepo>()
+            val metadata = mock<PreActivityMetadataRepo>()
+            val earlier = mock<PreActivityMetadata>()
+            whenever(metadata.getPreActivityMetadata(hash)).thenReturn(Result.success(earlier))
+            val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(hash to "Rent"))
+
+            sut.keepComment(invoice, "Food")
+            assertFailsWith<PaykitRailNotSent> {
+                sut.labelled(hash, listOf("food")) { setLabels ->
+                    setLabels()
+                    throw PaykitRailNotSent("already paid")
+                }
+            }
+
+            verifyBlocking(metadata) { addPreActivityMetadata(earlier) }
+            verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+            val comments = argumentCaptor<String>()
+            verifyBlocking(activity, times(2)) { savePendingLightningMessage(eq(hash), comments.capture()) }
+            assertEquals(listOf("Food", "Rent"), comments.allValues)
+            verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+        }
+    }
+
+    @Test
+    fun `a refused retry without tags or a comment leaves those of the payment still pending`() = runTest {
+        val activity = mock<ActivityRepo>()
+        val metadata = mock<PreActivityMetadataRepo>()
+        val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(HASH to "Rent"))
+
+        assertFailsWith<PaykitRailNotSent> {
+            sut.labelled(HASH, emptyList()) { setLabels ->
+                setLabels()
+                throw PaykitRailNotSent("already paid")
+            }
+        }
+
+        verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+        verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+    }
+
+    @Test
+    fun `a payment gets its tags and its comment only once its last check passed`() = runTest {
+        WalletScope.pushTestOverride("wallet0").use {
+            val invoice = invoice(description = "")
+            val hash = invoice.paymentHash.toHex()
+            val repo = mock<LightningRepo>()
+            val steps = mutableListOf<String>()
+            val activity = mock<ActivityRepo> {
+                onBlocking { savePendingLightningMessage(any(), any()) } doAnswer {
+                    steps += "comment"
+                    Result.success(Unit)
+                }
+            }
+            val metadata = mock<PreActivityMetadataRepo>()
+            whenever(metadata.getPreActivityMetadata(any(), any())).thenReturn(Result.success(null))
+            whenever(
+                metadata.savePreActivityMetadata(
+                    any(), anyOrNull(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+                )
+            ).doSuspendableAnswer {
+                steps += "tags"
+                Result.success(Unit)
+            }
+            val sut = rails(repo, activity = activity, metadata = metadata)
+            suspend fun pay(check: () -> Unit) {
+                sut.keepComment(invoice, "Food")
+                sut.labelled(hash, listOf("food")) {
+                    sut.submit(hash, "bolt11", null, "refused", onAdmitted = it, beforeSubmit = check)
+                }
+            }
+
+            // The wallet stops it for an earlier payment of the invoice, whose activity would take them.
+            stubPayInvoice(repo, Result.failure(PaymentPendingException(hash)), checks = 1)
+            assertFailsWith<PaykitRailNotSent> { pay {} }
+            stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()))
+            assertFailsWith<PaykitRailNotSent> { pay { throw PaykitRailNotSent("closed") } }
+            assertEquals(emptyList(), steps)
+            verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+            verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+
+            // Spark asks once more before it repeats a try.
+            stubPayInvoice(repo, checks = 3)
+            pay { steps += "check" }
+            assertEquals(listOf("check", "comment", "tags", "check", "check"), steps)
+        }
+    }
+
+    private val savings = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, ADDRESS, 1_000uL, startedAtMs = 0L)
 
     @Test
     fun `a savings send the journal holds is settled by its evidence`() {
         val pending = attempt(txid = TXID, candidates = listOf(TXID))
 
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, pending, null))
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, pending, null),
+        )
         assertEquals(
             PaykitRailOnchainStatus.Sent(REPLACEMENT),
             PaykitLivePaymentRails.savingsStatus(
+                savings,
                 TXID,
                 attempt(REPLACEMENT, listOf(TXID, REPLACEMENT), evidence = OnchainSendEvidence.Accepted),
                 null,
@@ -115,20 +430,162 @@ class PaykitLivePaymentRailsTest {
     fun `a released savings send stays pending until its txid confirms, even once the wallet no longer knows it`() {
         val other = attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT))
 
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, other, null))
-        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, null, emptyList()))
+        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(savings, TXID, other, null))
         assertEquals(
             PaykitRailOnchainStatus.Pending,
-            PaykitLivePaymentRails.savingsStatus(TXID, null, listOf(payment(ConfirmationStatus.Unconfirmed))),
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, null, emptyList()),
+        )
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            PaykitLivePaymentRails.savingsStatus(savings, TXID, null, listOf(payment(ConfirmationStatus.Unconfirmed))),
         )
         assertEquals(
             PaykitRailOnchainStatus.Sent(TXID),
             PaykitLivePaymentRails.savingsStatus(
+                savings,
                 TXID,
                 null,
                 listOf(payment(ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL))),
             ),
         )
+    }
+
+    @Test
+    fun `a savings send that went out again is paid by whichever try confirms`() {
+        val retried = savings.copy(retriedTxids = listOf(TXID, REPLACEMENT))
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL)
+
+        assertEquals(
+            PaykitRailOnchainStatus.Sent(REPLACEMENT),
+            PaykitLivePaymentRails.savingsStatus(retried, TXID, null, listOf(payment(confirmed, txid = REPLACEMENT))),
+        )
+    }
+
+    @Test
+    fun `a canceled savings send is unpaid only once its coins' way back confirmed`() {
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 1uL)
+        val canceled = savings.copy(released = true, releaseTxid = REPLACEMENT)
+        val held = attempt(txid = TXID, candidates = listOf(TXID))
+        fun status(send: PaykitRailOnchainSend, current: OnchainSendAttempt?, vararg payments: PaymentDetails) =
+            PaykitLivePaymentRails.savingsStatus(send, TXID, current, payments.toList())
+
+        assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, null))
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            status(canceled, null, payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT)),
+        )
+        // The wallet still holds it, so the cancellation didn't finish.
+        assertEquals(PaykitRailOnchainStatus.Pending, status(canceled, held, payment(confirmed, txid = REPLACEMENT)))
+        assertEquals(PaykitRailOnchainStatus.Failed, status(canceled, null, payment(confirmed, txid = REPLACEMENT)))
+        // A try that confirmed after all paid it, whatever was canceled.
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(canceled, null, payment(confirmed, txid = TXID)))
+    }
+
+    @Test
+    fun `an interrupted savings payment ends paid by its retry, or unpaid once its cancellation confirmed`() = runTest {
+        for (isCanceled in listOf(false, true)) {
+            val repo = mock<LightningRepo>()
+            // The wallet lost sight of the transaction right as it went out.
+            stubPreparedSend(repo) {
+                it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
+                Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID))
+            }
+            val sut = rails(repo, store = sendsStore())
+            val request = openRequest()
+            val journal = journalOf(request)
+            val requests = mock<PaykitWalletRequests>()
+            whenever(requests.journal).thenReturn(journal)
+            whenever(requests.incomingRequests()).thenReturn(listOf(request))
+            val scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest")
+            val method = PaykitWalletPaymentMethod(sut, usdt = null, journal = journal, scope = scope)
+            val retry = PaykitSavingsRetry(requests, sut, repo, Clock.System)
+            suspend fun outcome(held: OnchainSendAttempt?, vararg payments: PaymentDetails): MethodOutcome? {
+                whenever(repo.currentOnchainSendAttempt()).thenReturn(held)
+                whenever(repo.listPaymentsOrNull()).thenReturn(payments.toList())
+                return method.payment(ATTEMPT)
+            }
+
+            assertFailsWith<PaykitRailInDoubt> {
+                sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+            }
+            val refused = attempt(TXID, listOf(TXID), OnchainSendEvidence.Rejected).copy(address = ADDRESS)
+            assertEquals(MethodOutcome.Pending, outcome(refused))
+            assertTrue(retry.isOffered(refused))
+
+            val confirmed = confirmed(height = 1u, timestamp = 1uL)
+            if (isCanceled) {
+                val canceled = refused.copy(releaseApproved = true, releaseTxid = REPLACEMENT)
+                retry.noteReleased(canceled)
+
+                assertFalse(retry.isOffered(canceled))
+                assertEquals(MethodOutcome.Pending, outcome(canceled))
+                val unconfirmed = payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT)
+                assertEquals(MethodOutcome.Pending, outcome(null, unconfirmed))
+                assertEquals(MethodOutcome.Failed, outcome(null, payment(confirmed, txid = REPLACEMENT)))
+            } else {
+                val again = refused.copy(txid = REPLACEMENT, candidateTxids = listOf(TXID, REPLACEMENT))
+                retry.authorize(again)
+
+                assertEquals(MethodOutcome.Pending, outcome(again))
+                assertIs<MethodOutcome.Paid>(outcome(null, payment(confirmed, txid = REPLACEMENT)))
+                assertEquals(REPLACEMENT, journal.attempt(ATTEMPT)?.txid)
+            }
+            assertFalse(retry.isOffered(refused), "an ended payment never goes out again")
+        }
+    }
+
+    @Test
+    fun `a savings payment restored without its request never goes out again, but can be canceled`() = runTest {
+        val sut = rails(mock(), store = sendsStore())
+        val requests = mock<PaykitWalletRequests>()
+        val journalFile = File.createTempFile("journal", ".json").apply { delete() }
+        val journal = PaykitJsonFile(journalFile, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() }
+        whenever(requests.journal).thenReturn(PaykitMethodJournal(journal))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val retry = PaykitSavingsRetry(requests, sut, mock(), Clock.System)
+        val restored = attempt(TXID, listOf(TXID), OnchainSendEvidence.Rejected).copy(restoredFromBackup = true)
+
+        assertTrue(retry.isPaykitSend(restored))
+        assertFalse(retry.isOffered(restored))
+        assertFailsWith<OnchainSendBlockedError> { retry.authorize(restored) }
+        assertFailsWith<OnchainSendBlockedError> { retry.submissionCheck(restored) }
+        retry.noteReleased(restored.copy(releaseApproved = true, releaseTxid = REPLACEMENT))
+    }
+
+    @Test
+    fun `a savings payment canceled after a coin of it was spent stays pending until that spend confirmed`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spend = TransactionDetails(
+            amountSats = 0L,
+            inputs = listOf(TxInput(HASH, 1u, "", emptyList(), 0u)),
+            outputs = emptyList(),
+        )
+        val other = TransactionDetails(
+            amountSats = 0L,
+            inputs = listOf(TxInput(HASH, 2u, "", emptyList(), 0u)),
+            outputs = emptyList(),
+        )
+        val service = mock<LightningService> {
+            onBlocking { getTransactionDetails(eq(REPLACEMENT), any()) } doReturn spend
+            onBlocking { getTransactionDetails(eq(OTHER), any()) } doReturn other
+        }
+        val sut = rails(repo, service = service, store = sendsStore(savings.copy(candidateTxid = TXID)))
+        val confirmed = confirmed(height = 1u, timestamp = 1uL)
+        suspend fun status(vararg payments: PaymentDetails): PaykitRailOnchainStatus {
+            whenever(repo.listPaymentsOrNull()).thenReturn(payments.toList())
+            return sut.onchainSend(ATTEMPT)
+        }
+
+        // The wallet let go of it with nothing to take its coins back, as one was no longer spendable.
+        sut.noteSavingsReleased(ATTEMPT, releaseTxid = null, inputs = listOf(COIN))
+
+        assertEquals(PaykitRailOnchainStatus.Pending, status())
+        assertEquals(
+            PaykitRailOnchainStatus.Pending,
+            status(payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT), payment(confirmed, txid = OTHER)),
+        )
+        assertEquals(PaykitRailOnchainStatus.Failed, status(payment(confirmed, txid = REPLACEMENT)))
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(payment(confirmed)))
     }
 
     @Test
@@ -158,20 +615,62 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a spending fee quote sizes the payee's output as the largest kind, without taking an address`() = runTest {
-        val wallet = mock<WalletRepo>()
-        val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 50_000uL))
-        val spark = mock<SparkRepo> { on { state } doReturn sparkState }
-        whenever(spark.canWithdraw(any())).thenReturn(true)
-        whenever(spark.withdrawalFeeSats(any(), any())).thenReturn(Result.success(300uL))
+    fun `a lightning send passes on the most it may pay in routing fees`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubPayInvoice(repo)
 
-        val sut = rails(mock(), spark = spark, store = sendsStore(), wallet = wallet)
+        rails(repo).submit(HASH, "bolt11", sats = null, reason = "refused", maxRoutingFeeMsat = 10_000uL)
 
-        assertEquals(300uL, sut.spendingOnchainFeeSats(25_000uL))
+        verifyBlocking(repo) {
+            payInvoiceRecheckedAtSubmission(eq("bolt11"), anyOrNull(), anyOrNull(), eq(10_000uL), any())
+        }
+    }
 
-        verify(spark).withdrawalFeeSats(PaykitSavingsFee.placeholderAddress(Env.network), 25_000uL)
-        verify(wallet, never()).getOnchainAddress()
-        verifyBlocking(wallet, never()) { newAddress() }
+    @Test
+    fun `an invoice an earlier send paid is not this send's, also when the node refuses the repeat`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(PaymentStatus.SUCCEEDED)))
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = rails(repo)
+        var submissions = 0
+
+        // The wallet answers with the earlier payment, without ever asking whether this one may leave.
+        stubPayInvoice(repo, checks = 0)
+        val paid = assertFailsWith<PaykitRailNotSent> { sut.submit(HASH, "bolt11", null, "refused") { submissions++ } }
+        assertEquals(PaykitPaymentFailure.ALREADY_PAID, paid.failure)
+        assertEquals(0, submissions)
+
+        stubPayInvoice(repo, Result.failure(LdkError(NodeException.DuplicatePayment("duplicate"))))
+        val refused = assertFailsWith<PaykitRailNotSent> { sut.submit(HASH, "bolt11", null, "refused") }
+        assertEquals(PaykitPaymentFailure.ALREADY_PAID, refused.failure)
+    }
+
+    @Test
+    fun `a send that stops before it leaves sent nothing, whatever an earlier send of its invoice did`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.Unavailable)
+        val sut = rails(repo)
+
+        stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH)), checks = 1)
+        assertFailsWith<PaykitRailNotSent> { sut.submit(HASH, "bolt11", null, "refused") }
+
+        // Once it may have left, a rail that can't list its payments leaves it open.
+        stubPayInvoice(repo, Result.failure(PaymentPendingException(HASH)))
+        assertFailsWith<PaymentPendingException> { sut.submit(HASH, "bolt11", null, "refused") }
+    }
+
+    @Test
+    fun `a lightning send refused right before it leaves is stopped and fails with that refusal`() = runTest {
+        val repo = mock<LightningRepo>()
+        val answers = stubPayInvoice(repo, Result.failure(ServiceError.PaymentStoppedAtSubmission()))
+
+        val refusal = assertFailsWith<PaykitRailNotSent> {
+            rails(repo).submit(HASH, "bolt11", null, "refused") { throw PaykitRailNotSent("closed") }
+        }
+
+        assertEquals("closed", refusal.reason)
+        assertEquals(listOf(true, false), answers)
     }
 
     @Test
@@ -185,6 +684,22 @@ class PaykitLivePaymentRailsTest {
 
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         assertEquals(PaykitRailPayment.Status.FAILED, sut.lightningPayment(HASH)?.status)
+    }
+
+    @Test
+    fun `a failed lightning payment carries the reason the node gave`() = runTest {
+        val repo = mock<LightningRepo>()
+        val events = MutableSharedFlow<Event>()
+        stubPayInvoice(repo)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(PaymentStatus.FAILED)))
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        val sut = rails(repo, events = events)
+
+        sut.submit(HASH, "bolt11", sats = null, reason = "refused")
+        assertNull(sut.lightningPayment(HASH)?.failure)
+        events.emit(Event.PaymentFailed(HASH, HASH, PaymentFailureReason.RETRIES_EXHAUSTED))
+
+        assertEquals(PaykitPaymentFailure.RETRIES_EXHAUSTED, sut.lightningPayment(HASH)?.failure)
     }
 
     @Test
@@ -234,11 +749,157 @@ class PaykitLivePaymentRailsTest {
             )
             val sut = rails(repo, service = service)
 
-            assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 600uL))
-            assertEquals(9_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+            assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 600uL)?.confirmedAtMs)
+            assertEquals(9_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
             assertNull(sut.receivedOnchain(SCRIPT, 1_001uL))
             assertNull(sut.receivedOnchain("0014ee", 1uL))
         }
+
+    @Test
+    fun `a request's payment is the one that reached the amount, not a later one to the same address`() = runTest {
+        val repo = mock<LightningRepo>()
+        val first = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+        val second = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(second, first))
+        val paid = listOf(output(SCRIPT, 1_000L))
+        val sut = rails(repo, service = transactions(TXID to paid, REPLACEMENT to paid))
+
+        assertEquals(listOf(TXID), sut.receivedOnchain(SCRIPT, 1_000uL)?.txids)
+        assertEquals(listOf(TXID, REPLACEMENT), sut.receivedOnchain(SCRIPT, 1_001uL)?.txids)
+    }
+
+    @Test
+    fun `a payment that covers the request paid it alone, whatever its own or an earlier block brought`() = runTest {
+        for (partHeight in listOf(1u, 2u)) {
+            val part = payment(confirmed(height = partHeight, timestamp = 7uL), PaymentDirection.INBOUND)
+            val whole = payment(confirmed(height = 2u, timestamp = 7uL), PaymentDirection.INBOUND, REPLACEMENT)
+            for (listed in listOf(listOf(part, whole), listOf(whole, part))) {
+                val repo = mock<LightningRepo>()
+                whenever(repo.listPaymentsOrNull()).thenReturn(listed)
+                val service = transactions(
+                    TXID to listOf(output(SCRIPT, 2_222L)),
+                    REPLACEMENT to listOf(output(SCRIPT, 10_000L)),
+                )
+                val sut = rails(repo, service = service)
+
+                assertEquals(listOf(REPLACEMENT), sut.receivedOnchain(SCRIPT, 10_000uL)?.txids)
+                assertEquals(setOf(TXID, REPLACEMENT), sut.receivedOnchain(SCRIPT, 12_222uL)?.txids?.toSet())
+            }
+        }
+    }
+
+    @Test
+    fun `an address was paid when the node, spark or the activity shows a payment to it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val service = transactions(TXID to listOf(output("0014ff", 5_000L), output(SCRIPT, 1_000L)))
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(spark.mayLackPayments()).thenReturn(false)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, history = history)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        // Received there, or no longer in the mempool or a block.
+        whenever(repo.listPaymentsOrNull()).thenReturn(
+            listOf(
+                payment(ConfirmationStatus.Unconfirmed, PaymentDirection.INBOUND),
+                payment(ConfirmationStatus.Unconfirmed, PaymentDirection.OUTBOUND, REPLACEMENT),
+            )
+        )
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+    }
+
+    @Test
+    fun `whether an address was paid can't be told before the node and spark read their history`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val service = mock<LightningService>()
+        var syncedAt: ULong? = 1uL
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doAnswer { syncedAt } }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(null)
+        whenever(spark.mayLackPayments()).thenReturn(false)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, history = history)
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        syncedAt = null
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+
+        syncedAt = 1uL
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+    }
+
+    @Test
+    fun `a restored wallet whose spark lists nothing counts an address as paid once anyone paid it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val onchain = mock<OnchainService>()
+        val service = mock<LightningService>()
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        // Spark synced, which it reports also when it couldn't read what the wallet paid before the restore.
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(spark.mayLackPayments()).thenReturn(true)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, onchain = onchain, history = history)
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(onchain.isUsed(eq(ADDRESS), any(), anyOrNull())).thenThrow(IllegalStateException("offline"))
+        assertFailsWith<IllegalStateException> { sut.hasPaid(ADDRESS) }
+
+        whenever(spark.mayLackPayments()).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an electrum server that never answers ends the lookup before paykit stops waiting`() = runTest {
+        val repo = mock<LightningRepo> { onBlocking { listPaymentsOrNull() } doReturn emptyList() }
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        val service = mock<LightningService> { on { this.status } doReturn status }
+        val spark = mock<SparkRepo> {
+            onBlocking { hasWithdrawnTo(ADDRESS) } doReturn false
+            onBlocking { mayLackPayments() } doReturn true
+        }
+        val history = mock<ActivityService> { onBlocking { hasSentOnchainTo(ADDRESS) } doReturn false }
+        val onchain = mock<OnchainService> {
+            onBlocking { isUsed(eq(ADDRESS), any(), anyOrNull()) } doSuspendableAnswer { awaitCancellation() }
+        }
+
+        assertFailsWith<PaykitRailUnavailable> {
+            rails(repo, spark, service, onchain = onchain, history = history).hasPaid(ADDRESS)
+        }
+
+        assertEquals(10.seconds.inWholeMilliseconds, testScheduler.currentTime)
+    }
 
     @Test
     fun `an on-chain receive counts only when confirmed and not sent by this wallet`() = runTest {
@@ -269,7 +930,7 @@ class PaykitLivePaymentRailsTest {
         )
         val sut = rails(repo, service = service)
 
-        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
         // The address's balance is 0 by now, so it is never what the check asks for.
         verifyBlocking(repo, never()) { getAddressBalance(any()) }
     }
@@ -283,7 +944,7 @@ class PaykitLivePaymentRailsTest {
         val outputs = listOf(output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, Long.MAX_VALUE), output(SCRIPT, 2L))
         val sut = rails(repo, service = transactions(TXID to outputs))
 
-        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 1_000uL)?.confirmedAtMs)
     }
 
     @Test
@@ -300,26 +961,66 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a savings send with no txid noted stays pending without reading the wallet`() = runTest {
+    fun `a lightning receive not found is missing only while both rails can list theirs`() = runTest {
         val repo = mock<LightningRepo>()
-        val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
+        val spark = mock<SparkRepo>()
+        val sut = rails(repo, spark)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.receivedLightning()).thenReturn(emptyMap())
+        assertNull(sut.receivedLightning(HASH, 1_000uL))
 
-        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
-        verifyBlocking(repo, never()) { currentOnchainSendAttempt() }
+        whenever(spark.receivedLightning()).thenReturn(null)
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedLightning(HASH, 1_000uL) }
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        whenever(spark.receivedLightning()).thenReturn(emptyMap())
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedLightning(HASH, 1_000uL) }
+
+        whenever(spark.receivedLightning()).thenReturn(mapOf(HASH to SparkReceivedLightning(1uL, 9uL)))
+        assertEquals(9_000L, sut.receivedLightning(HASH, 1_000uL))
     }
 
     @Test
-    fun `a savings send stopped after its record was saved stays pending with or without a txid`() = runTest {
+    fun `an on-chain receive the wallet can't read leaves too small a sum open, not missing`() = runTest {
         val repo = mock<LightningRepo>()
-        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
-        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
-        val dispatched = rails(repo, store = sendsStore(SAVINGS_SEND))
+        val read = payment(confirmed(height = 1u, timestamp = 7uL), PaymentDirection.INBOUND)
+        val unread = payment(confirmed(height = 2u, timestamp = 9uL), PaymentDirection.INBOUND, REPLACEMENT)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(read, unread))
+        val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 400L))))
 
-        // Dispatched, then the process died before the wallet noted any txid, and another send took its slot.
-        assertEquals(PaykitRailOnchainStatus.Pending, dispatched.onchainSend(ATTEMPT))
+        assertEquals(7_000L, sut.receivedOnchain(SCRIPT, 400uL)?.confirmedAtMs)
+        assertFailsWith<PaykitRailUnavailable> { sut.receivedOnchain(SCRIPT, 401uL) }
+    }
+
+    @Test
+    fun `a savings send stopped before a transaction was signed sent nothing`() = runTest {
+        val repo = mock<LightningRepo>()
+        val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
+
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
         whenever(repo.currentOnchainSendAttempt())
             .thenReturn(attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT)).copy(address = "bcrt1qother"))
-        assertEquals(PaykitRailOnchainStatus.Pending, dispatched.onchainSend(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+
+        // Unless the wallet's own guard can't tell, or holds a send to the same address.
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(attempt(txid = null, candidates = emptyList()))
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        whenever(repo.currentOnchainSendAttempt()).thenAnswer { throw IllegalStateException("unreadable") }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a hardware payment stopped before its transaction was handed over sent nothing`() = runTest {
+        val send = SAVINGS_SEND.copy(route = PaykitRailOnchainSend.Route.SIGNED)
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, rails(mock(), store = sendsStore(send)).onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send whose transaction was signed stays pending until the wallet knows how it ended`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
 
         // Broadcast with its txid noted, and still unconfirmed.
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
@@ -333,11 +1034,179 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a savings send spends only the coins the user picked and carries its tags`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubSendOnChain(repo)
+        val savings = PaykitSavingsChoice(coins = listOf(COIN), tags = listOf("lunch"))
+
+        rails(repo, store = sendsStore())
+            .sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+
+        verifySendOnChain(repo, listOf(SpendableUtxo(OutPoint(HASH, 1u), 0uL)), isMaxAmount = false, listOf("lunch"))
+    }
+
+    @Test
+    fun `the wallet and its activity catch up after a savings send that went out`() = runTest {
+        val repo = mock<LightningRepo>()
+        val activity = mock<ActivityRepo>()
+        whenever(repo.sync()).thenReturn(Result.success(Unit))
+        whenever(activity.syncActivities()).thenReturn(Result.success(Unit))
+        val sut = rails(repo, store = sendsStore(), activity = activity)
+
+        stubSendOnChain(repo, Result.success(OnchainSendOutcome.Unknown(TXID)))
+        assertFailsWith<PaykitRailInDoubt> { sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, "doubt", "") {} }
+        verifyBlocking(repo, never()) { sync() }
+
+        stubSendOnChain(repo)
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+        verifyBlocking(repo) { sync() }
+        verifyBlocking(activity) { syncActivities() }
+    }
+
+    @Test
+    fun `a send of everything sweeps the wallet only while every coin was picked`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubSendOnChain(repo)
+        val sut = rails(repo, store = sendsStore())
+        val picked = listOf(SpendableUtxo(OutPoint(HASH, 1u), 0uL))
+        val received = SpendableUtxo(OutPoint(TXID, 0u), 700uL)
+        val savings = PaykitSavingsChoice(coins = listOf(COIN), sendMax = true)
+
+        whenever(repo.listSpendableOutputs())
+            .thenReturn(Result.success(listOf(SpendableUtxo(OutPoint(HASH, 1u), 9_000uL), received)))
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+        verifySendOnChain(repo, picked, isMaxAmount = false)
+
+        whenever(repo.listSpendableOutputs())
+            .thenReturn(Result.success(listOf(SpendableUtxo(OutPoint(HASH, 1u), 9_000uL))))
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", savings) {}
+        verifySendOnChain(repo, picked, isMaxAmount = true)
+
+        sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", PaykitSavingsChoice(sendMax = true)) {}
+        verifySendOnChain(repo, null, isMaxAmount = true)
+    }
+
+    @Test
+    fun `a signed transaction is broadcast as it is, and only when it pays the address the exact amount`() = runTest {
+        val trezor = broadcaster(Result.success(SIGNED.txid))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 999uL, SIGNED, ATTEMPT) }
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED.copy(txid = TXID), ATTEMPT) }
+        verifyBlocking(trezor, never()) { broadcastRawTxAtBoundary(any(), anyOrNull(), any()) }
+
+        assertEquals(SIGNED.txid, sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT))
+        verifyBlocking(trezor) { broadcastRawTxAtBoundary(eq(SIGNED.bytes), anyOrNull(), any()) }
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction no server got was never sent`() = runTest {
+        val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
+        val sut = rails(mock(), store = sendsStore(), trezor = broadcaster(Result.failure(unreached)))
+
+        assertFailsWith<PaykitRailNotSent> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction in doubt stays pending until the chain shows it`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val onchain = mock<OnchainService>()
+        val chain = mock<SparkPayoutChain>()
+        val sut = rails(
+            mock(),
+            store = sendsStore(),
+            trezor = broadcaster(Result.failure(unanswered)),
+            onchain = onchain,
+            chain = chain,
+        )
+        whenever(onchain.unspentOutputs(any(), any(), anyOrNull())).thenThrow(IllegalStateException("offline"))
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+
+        whenever(chain.isMined(SIGNED.txid)).thenReturn(true)
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `an unspent output of a signed transaction at the payee's address shows it went out`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val onchain = mock<OnchainService>()
+        val output = mock<AccountUtxo> { on { txid } doReturn SIGNED.txid }
+        whenever(onchain.unspentOutputs(eq(ADDRESS), any(), anyOrNull())).thenReturn(listOf(output))
+        val trezor = broadcaster(Result.failure(unanswered))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain)
+
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `an attempt broadcasts the same signed transaction again but never another one`() = runTest {
+        val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")
+        val unreached = BroadcastException.ElectrumException("Failed to connect to Electrum: refused")
+        val trezor = broadcaster(Result.failure(unanswered))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        val other = signedTransaction(SCRIPT to 1_000uL)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, other, ATTEMPT) }
+        verifyBlocking(trezor, never()) { broadcastRawTxAtBoundary(eq(other.bytes), anyOrNull(), any()) }
+
+        // The first broadcast may have gone out, so one that reached no server proves nothing.
+        stubBroadcast(trezor, Result.failure(unreached))
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        verifyBlocking(trezor, times(2)) { broadcastRawTxAtBoundary(eq(SIGNED.bytes), anyOrNull(), any()) }
+    }
+
+    @Test
     fun `an attempt without a send record stays pending, and only a refusal mark makes it never sent`() = runTest {
         assertEquals(PaykitRailOnchainStatus.Pending, rails(mock(), store = sendsStore()).onchainSend(ATTEMPT))
 
         val refused = rails(mock(), store = sendsStore(SAVINGS_SEND.copy(notSent = true)))
         assertEquals(PaykitRailOnchainStatus.NeverSent, refused.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send refused right before it leaves keeps no transaction and says why`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        val repo = mock<LightningRepo>()
+        stubPreparedSend(repo) {
+            val stopped = assertFailsWith<PaykitRailNotSent> {
+                it.getArgument<suspend () -> Unit>(ON_PREPARED - 1)()
+            }
+            Result.failure(OnchainSendNotDispatchedError(stopped))
+        }
+        val sut = rails(repo, store = sendsStore())
+
+        val error = assertFailsWith<PaykitRailNotSent> {
+            sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "", beforeSubmit = { throw refusal }) {}
+        }
+
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a signed transaction refused right before it goes out isn't broadcast`() = runTest {
+        val refusal = PaykitRailNotSent("request ended", PaykitPaymentFailure.REQUEST_EXPIRED)
+        val trezor = mock<TrezorRepo>()
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            Result.failure(assertFailsWith<PaykitRailNotSent> { it.getArgument<suspend () -> Unit>(2)() })
+        }
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor)
+
+        val error = assertFailsWith<PaykitRailNotSent> {
+            sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) { throw refusal }
+        }
+
+        assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
     }
 
     @Test
@@ -354,6 +1223,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).doSuspendableAnswer {
             it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
@@ -387,6 +1257,7 @@ class PaykitLivePaymentRailsTest {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).doSuspendableAnswer {
             prepared.complete(Unit)
@@ -399,6 +1270,38 @@ class PaykitLivePaymentRailsTest {
 
         prepared.await()
         send.cancelAndJoin()
+    }
+
+    private fun openRequest() = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32)),
+        payee = "pubky",
+        amount = PaykitBitcoin.amount(1_000uL),
+        note = "",
+        createdAtMs = 0L,
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.BEING_PAID,
+        manualOnly = false,
+    )
+
+    private fun journalOf(request: PaykitIncomingRequest): PaykitMethodJournal {
+        val file = File.createTempFile("method-journal", ".json").apply {
+            delete()
+            deleteOnExit()
+        }
+        val attempts = PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() }
+        return PaykitMethodJournal(attempts).also {
+            it.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT,
+                    endpoint = PaykitBitcoin.onchainIdentifiers(Env.network).first(),
+                    payload = ADDRESS,
+                    amountValue = request.amount.value,
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0L,
+                    paysFor = request.key,
+                ),
+            )
+        }
     }
 
     private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {
@@ -429,18 +1332,121 @@ class PaykitLivePaymentRailsTest {
         service: LightningService = mock(),
         store: PaykitWalletStore = mock(),
         wallet: WalletRepo = mock(),
-    ) =
-        PaykitLivePaymentRails(
+        trezor: TrezorRepo = mock(),
+        onchain: OnchainService = mock(),
+        chain: SparkPayoutChain = mock(),
+        activity: ActivityRepo = mock(),
+        history: ActivityService = mock(),
+        core: CoreService = mock(),
+        metadata: PreActivityMetadataRepo = mock(),
+        comments: Map<String, String> = emptyMap(),
+        events: Flow<Event> = emptyFlow(),
+    ): PaykitLivePaymentRails {
+        whenever(repo.nodeEvents).thenReturn(events)
+        whenever(core.onchain).thenReturn(onchain)
+        whenever(core.activity).thenReturn(history)
+        return PaykitLivePaymentRails(
             lightningRepo = { repo },
             lightningService = { service },
             sparkRepo = { spark },
             walletRepo = { wallet },
-            coreService = { mock<CoreService>() },
+            coreService = { core },
             swaps = { mock<PubkySwapsRouteRepo>() },
+            trezorRepo = { trezor },
+            currencyRepo = { mock<CurrencyRepo>() },
+            chain = chain,
+            settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) },
             store = store,
             stage = PaykitPaymentPlanStage(),
-            cacheStore = mock<CacheStore>(),
+            cacheStore = mock<CacheStore> {
+                on { data } doReturn flowOf(AppCacheData(pendingLightningMessages = comments))
+            },
+            activityRepo = { activity },
+            preActivityMetadataRepo = { metadata },
+            bgDispatcher = Dispatchers.Unconfined,
         )
+    }
+
+    /** Pays after asking [checks] times whether the send may leave; returns what the send answered each time. */
+    private suspend fun stubPayInvoice(
+        repo: LightningRepo,
+        result: Result<String> = Result.success(HASH),
+        checks: Int = 2,
+    ): List<Boolean> {
+        val answers = mutableListOf<Boolean>()
+        whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .doSuspendableAnswer {
+                repeat(checks) { _ -> answers += it.getArgument<suspend () -> Boolean>(ON_BEFORE_SEND)() }
+                result
+            }
+        return answers
+    }
+
+    private suspend fun broadcaster(result: Result<String>) = mock<TrezorRepo>().also { stubBroadcast(it, result) }
+
+    private suspend fun stubBroadcast(trezor: TrezorRepo, result: Result<String>) {
+        whenever(trezor.broadcastRawTxAtBoundary(any(), anyOrNull(), any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2)()
+            result
+        }
+    }
+
+    private suspend fun stubPreparedSend(
+        repo: LightningRepo,
+        answer: suspend (KInvocationOnMock) -> Result<OnchainSendOutcome>,
+    ) {
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
+            ),
+        ).doSuspendableAnswer(answer)
+    }
+
+    private suspend fun stubSendOnChain(
+        repo: LightningRepo,
+        result: Result<OnchainSendOutcome> = Result.success(OnchainSendOutcome.Accepted(TXID)),
+    ) {
+        whenever(
+            repo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
+            ),
+        ).thenReturn(result)
+    }
+
+    private fun verifySendOnChain(
+        repo: LightningRepo,
+        utxos: List<SpendableUtxo>?,
+        isMaxAmount: Boolean,
+        tags: List<String> = emptyList(),
+    ) = verifyBlocking(repo) {
+        sendOnChain(
+            any(), any(), anyOrNull(), eq(utxos), anyOrNull(), any(), anyOrNull(),
+            eq(isMaxAmount), eq(tags), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+            onPrepared = any(),
+            paykitAttemptId = eq(ATTEMPT),
+        )
+    }
 
     private fun attempt(
         txid: String?,
@@ -461,6 +1467,7 @@ class PaykitLivePaymentRailsTest {
         evidence = evidence,
         txid = txid,
         candidateTxids = candidates,
+        paykitAttemptId = ATTEMPT,
     )
 
     private fun bolt11Payment(status: PaymentStatus) = PaymentDetails(

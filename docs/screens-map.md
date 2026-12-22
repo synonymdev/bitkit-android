@@ -72,6 +72,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | CreatePaymentRequestScreen.kt | Payment Request (from Receive > Contacts OR Contact profile OR Payment Requests) › Request payment enter amount / Payment Request (from Edit invoice) › Request payment details |
+| IncomingPaymentRequestDetailsScreen.kt | Subscriptions › Payment Request Details |
 | PaymentRequestsScreen.kt | Payment Requests › Payment Requests |
 
 ## ui/screens/profile
@@ -80,6 +81,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | CreateProfileScreen.kt | Profile › Profile Create |
 | EditProfileScreen.kt | Profile › Profile Edit |
+| PayContactsScreen.kt | Profile › Pay Contacts Setup |
 | ProfileIntroScreen.kt | Profile › Profile Intro |
 | ProfileScreen.kt | Profile › Profile active |
 | PubkyChoiceScreen.kt | Profile › Profile Create or use existing |

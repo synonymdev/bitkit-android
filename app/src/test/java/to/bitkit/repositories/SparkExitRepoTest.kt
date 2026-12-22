@@ -1477,6 +1477,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         verify(sparkRepo, never()).setExiting(true, true)
     }
@@ -1621,6 +1622,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1651,6 +1653,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1677,6 +1680,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1720,6 +1724,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals(1, sent.size)
         val paid = assertNotNull(store.load())
@@ -1761,6 +1766,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1805,6 +1811,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1830,6 +1837,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -1975,6 +1983,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -2312,6 +2321,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
         assertEquals("again", assertNotNull(store.load()).fundingPaymentTxid)
         assertFalse(sut.state.value.isSavingsPaymentRefused)
@@ -2561,6 +2571,7 @@ class SparkExitRepoTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { answer() }
         whenever(lightning.completeAcceptedOrdinaryFollowup(any())).thenReturn(Unit)
@@ -2761,6 +2772,7 @@ class SparkExitRepoTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 

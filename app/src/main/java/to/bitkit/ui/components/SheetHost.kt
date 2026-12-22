@@ -60,6 +60,12 @@ sealed interface Sheet {
     data class Send(
         val route: SendRoute = SendRoute.Recipient,
         val hardwareWalletId: String? = null,
+
+        /** The contact's request it pays. */
+        val request: PaykitIncomingRequest? = null,
+
+        /** Whether it still waits for where and how [request] is paid. */
+        val isPreparing: Boolean = false,
     ) : Sheet
     data class Receive(
         val route: ReceiveRoute = ReceiveRoute.QR,
@@ -67,16 +73,9 @@ sealed interface Sheet {
         val hardwareWalletId: String? = null,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
-    data class PaymentRequest(
-        val request: PaykitIncomingRequest,
-        val presentationId: String = UUID.randomUUID().toString(),
-    ) : Sheet
 
-    /** Paying a contact without a request. */
-    data class ContactPayment(
-        val publicKey: String,
-        val presentationId: String = UUID.randomUUID().toString(),
-    ) : Sheet
+    /** The payment requests that wait for the user. */
+    data object PaymentRequests : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet
     data object ChangePin : Sheet
     data object DisablePin : Sheet

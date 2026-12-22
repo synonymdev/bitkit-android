@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.paymentrequests
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,22 +19,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.synonym.paykit.Amount
 import com.synonym.paykit.RequestId
@@ -41,14 +51,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import to.bitkit.R
-import to.bitkit.ext.toHex
-import to.bitkit.models.PaykitAmount
+import to.bitkit.ext.UiDateStyle
 import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
+import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
@@ -59,31 +69,135 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.usdtExactAmount
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
+import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
+import to.bitkit.ui.shared.modifiers.clickableAlpha
+import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.shared.util.outerGlow
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import to.bitkit.ui.utils.uiDateText
 import to.bitkit.ui.utils.withAccent
+import kotlin.time.Duration.Companion.milliseconds
 
+/** The requests the sheet shows at once; the list shows the rest. */
+private const val SHEET_REQUEST_COUNT = 3
+
+/** The requests the user can answer now, opened from the bell. */
 @Composable
-fun PaymentRequestsScreen(
-    viewModel: PaymentRequestsViewModel,
-    onBack: () -> Unit,
+fun PaymentRequestsSheet(
+    onNotNow: () -> Unit,
+    onSeeAll: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
-    onRequestPayment: () -> Unit,
+    onDetails: (String) -> Unit,
+    viewModel: PaymentRequestsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val pending = uiState.items.filter { it.payable != null }.toImmutableList()
+
+    val isAnswered = uiState.hasLoaded && uiState.isIdentityChecked && pending.isEmpty()
+    LaunchedEffect(isAnswered) { if (isAnswered) onNotNow() }
+
+    PaymentRequestsSheetContent(
+        requests = pending,
+        contacts = contacts.toImmutableList(),
+        onNotNow = onNotNow,
+        onSeeAll = onSeeAll,
+        onPay = onPay,
+        onDismiss = viewModel::decline,
+        onDetails = onDetails,
+    )
+}
+
+@Composable
+internal fun PaymentRequestsSheetContent(
+    requests: ImmutableList<PaymentRequestItem>,
+    contacts: ImmutableList<PubkyProfile>,
+    onNotNow: () -> Unit,
+    onSeeAll: () -> Unit,
+    onPay: (PaykitIncomingRequest) -> Unit,
+    onDismiss: (PaykitIncomingRequest) -> Unit,
+    onDetails: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .sheetHeight()
+            .gradientBackground()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .testTag("PaymentRequestsSheet")
+    ) {
+        SheetTopBar(titleText = stringResource(R.string.wallet__payment_requests))
+        BodyM(
+            text = stringResource(R.string.wallet__payment_requests_review),
+            color = Colors.White64,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+        VerticalSpacer(24.dp)
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            items(requests.take(SHEET_REQUEST_COUNT), key = { it.key }) { request ->
+                PaymentRequestCard(
+                    request = request,
+                    contact = contacts.contactFor(request.counterparty),
+                    onClick = { onDetails(request.key) },
+                    onPay = onPay,
+                    onDismiss = onDismiss,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SecondaryButton(
+                text = stringResource(R.string.wallet__payment_requests_not_now),
+                onClick = onNotNow,
+                modifier = Modifier.weight(1f)
+            )
+            PrimaryButton(
+                text = stringResource(R.string.wallet__payment_requests_see_all),
+                onClick = onSeeAll,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("PaymentRequestsSeeAll")
+            )
+        }
+        VerticalSpacer(16.dp)
+    }
+}
+
+@Composable
+fun PaymentRequestsScreen(
+    onBack: () -> Unit,
+    onPay: (PaykitIncomingRequest) -> Unit,
+    onRequestPayment: () -> Unit,
+    onAddContact: () -> Unit,
+    onDetails: (String) -> Unit,
+    showsNavigationBar: Boolean = true,
+    topPadding: Dp = 0.dp,
+    viewModel: PaymentRequestsViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val hasNoContacts by viewModel.hasNoContacts.collectAsStateWithLifecycle()
 
     PaymentRequestsContent(
         uiState = uiState,
         contacts = contacts.toImmutableList(),
         onBack = onBack,
         onPay = onPay,
-        onDecline = viewModel::decline,
-        onRequestPayment = onRequestPayment,
+        onDismiss = viewModel::decline,
+        onRequestPayment = if (hasNoContacts) onAddContact else onRequestPayment,
+        onDetails = onDetails,
+        showsNavigationBar = showsNavigationBar,
+        topPadding = topPadding,
     )
 }
 
@@ -93,129 +207,138 @@ internal fun PaymentRequestsContent(
     contacts: ImmutableList<PubkyProfile>,
     onBack: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
-    onDecline: (PaykitIncomingRequest) -> Unit,
+    onDismiss: (PaykitIncomingRequest) -> Unit,
     onRequestPayment: () -> Unit,
+    onDetails: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showsNavigationBar: Boolean = true,
+    topPadding: Dp = 0.dp,
 ) {
-    val (activeIncoming, pastIncoming) = uiState.incoming.partition {
-        PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
-    }
-    val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it) }
-    val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it) }
-    Column(
+    val items = uiState.items
+    val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
+    val density = LocalDensity.current
+    var footerHeight by remember { mutableStateOf(0.dp) }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .gradientBackground()
-            .navigationBarsPadding()
+            .then(if (showsNavigationBar) Modifier.gradientBackground() else Modifier)
             .testTag("PaymentRequestsScreen")
     ) {
-        AppTopBar(
-            titleText = stringResource(R.string.wallet__payment_requests),
-            onBackClick = onBack,
-            actions = { DrawerNavIcon() },
-        )
-        if (!uiState.isIdentityChecked) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
-                    .testTag("PaymentRequestsLoading")
-            ) {
-                GradientCircularProgressIndicator()
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showsNavigationBar) {
+                AppTopBar(
+                    titleText = stringResource(R.string.wallet__payment_requests),
+                    onBackClick = onBack,
+                    actions = { DrawerNavIcon() },
+                )
             }
-        } else if (uiState.hasLoaded && uiState.incoming.isEmpty() && uiState.sent.isEmpty()) {
-            EmptyState(modifier = Modifier.weight(1f))
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(top = 24.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 16.dp),
-            ) {
-                if (activeIncoming.isNotEmpty() || activeSent.isNotEmpty()) {
-                    item { SectionTitle(stringResource(R.string.wallet__payment_requests_section)) }
-                    incomingCards(activeIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(activeSent, contacts)
-                }
-                if (pastIncoming.isNotEmpty() || pastSent.isNotEmpty()) {
-                    item { SectionTitle(stringResource(R.string.wallet__payment_requests_earlier)) }
-                    incomingCards(pastIncoming, uiState, contacts, onPay, onDecline)
-                    sentCards(pastSent, contacts)
+            when {
+                !uiState.isIdentityChecked -> LoadingState(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = topPadding)
+                )
+
+                uiState.hasLoaded && items.isEmpty() -> EmptyState(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = topPadding, bottom = footerHeight)
+                )
+
+                else -> LazyColumn(
+                    contentPadding = PaddingValues(
+                        top = topPadding + 24.dp,
+                        bottom = footerHeight + 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp)
+                ) {
+                    if (sections.active.isNotEmpty()) {
+                        item { SectionTitle(R.string.wallet__payment_requests_section) }
+                        items(sections.active, key = { it.key }) { request ->
+                            PaymentRequestCard(
+                                request = request,
+                                contact = contacts.contactFor(request.counterparty),
+                                onClick = { onDetails(request.key) },
+                                onPay = onPay,
+                                onDismiss = onDismiss,
+                            )
+                        }
+                    }
+                    sections.history.forEach { (period, requests) ->
+                        item(key = "history-${period.name}") { SectionTitle(period.titleRes) }
+                        items(requests, key = { it.key }) { request ->
+                            PaymentRequestCard(
+                                request = request,
+                                contact = contacts.contactFor(request.counterparty),
+                                subtitle = stringResource(request.statusRes)
+                                    .takeUnless { request.isPaid || request.isUnconfirmed },
+                                onClick = { onDetails(request.key) },
+                                onPay = onPay,
+                                onDismiss = onDismiss,
+                            )
+                        }
+                    }
+                    item { VerticalSpacer(8.dp) }
                 }
             }
         }
-        when {
-            !uiState.isIdentityChecked -> Unit
-            uiState.isUnavailable -> BodyM(
-                text = stringResource(R.string.contacts__ring_pay_unavailable),
-                color = Colors.White64,
-                modifier = Modifier
-                    .padding(16.dp)
-                    .testTag("PaymentRequestsUnavailable"),
-            )
 
-            else -> PrimaryButton(
-                text = stringResource(R.string.wallet__payment_request_request_payment),
-                onClick = onRequestPayment,
+        if (uiState.isIdentityChecked) {
+            Footer(
+                isUnavailable = uiState.isUnavailable,
+                onRequestPayment = onRequestPayment,
                 modifier = Modifier
-                    .padding(16.dp)
-                    .testTag("PaymentRequestRequestPayment")
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
             )
         }
-    }
-}
-
-private fun LazyListScope.incomingCards(
-    requests: List<PaykitIncomingRequest>,
-    uiState: PaymentRequestsUiState,
-    contacts: ImmutableList<PubkyProfile>,
-    onPay: (PaykitIncomingRequest) -> Unit,
-    onDecline: (PaykitIncomingRequest) -> Unit,
-) {
-    items(requests, key = { it.key }) { request ->
-        val needsCheck = uiState.needsCheck(request)
-        // A payment that may already have gone out is never offered again.
-        val isPayable = request.isPayable && !needsCheck
-        PaymentRequestCard(
-            contact = contacts.contactFor(request.payee),
-            amount = request.amount.toPaykitAmount(),
-            note = request.note,
-            status = stringResource(
-                if (needsCheck) {
-                    R.string.wallet__payment_request_needs_check
-                } else {
-                    PaymentRequestDisplay.statusRes(request.status)
-                }
-            ),
-            testTagId = request.id.requestHash.toHex(),
-            isBusy = request.key in uiState.busyKeys,
-            onPay = { onPay(request) }.takeIf { isPayable && !uiState.isUnavailable },
-            onDecline = { onDecline(request) }.takeIf { isPayable && !uiState.isUnavailable },
-        )
-    }
-}
-
-private fun LazyListScope.sentCards(
-    requests: List<PaykitSentRequest>,
-    contacts: ImmutableList<PubkyProfile>,
-) {
-    items(requests, key = { it.id }) { request ->
-        PaymentRequestCard(
-            contact = contacts.contactFor(request.payer),
-            amount = request.paykitAmount,
-            note = request.note,
-            status = stringResource(PaymentRequestDisplay.statusRes(request)),
-            testTagId = request.id,
-        )
     }
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Caption13Up(text = text, color = Colors.White64)
+private fun Footer(isUnavailable: Boolean, onRequestPayment: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(16.dp)
+    ) {
+        if (isUnavailable) {
+            BodyM(
+                text = stringResource(R.string.contacts__ring_pay_unavailable),
+                color = Colors.White64,
+                modifier = Modifier.testTag("PaymentRequestsUnavailable")
+            )
+        } else {
+            PrimaryButton(
+                text = stringResource(R.string.wallet__payment_request_request_payment),
+                onClick = onRequestPayment,
+                modifier = Modifier.testTag("PaymentRequestCreate")
+            )
+        }
+    }
+}
+
+@Composable
+private fun LoadingState(modifier: Modifier = Modifier) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
+            .testTag("PaymentRequestsLoading")
+    ) {
+        GradientCircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun SectionTitle(@StringRes titleRes: Int) {
+    Caption13Up(text = stringResource(titleRes), color = Colors.White64)
 }
 
 @Composable
@@ -228,7 +351,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(256.dp)
                 .align(Alignment.CenterHorizontally)
-                .testTag("PaymentRequestsEmptyIllustration"),
+                .testTag("PaymentRequestsEmptyIllustration")
         )
         FillHeight()
         Display(
@@ -244,26 +367,33 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     }
 }
 
+/** How the USDT that arrived for a sent request counts and how much it was, null when none did. */
+@Composable
+internal fun paymentRequestUsdtStatus(request: PaymentRequestItem): String? {
+    val units = request.receivedUsdtUnits ?: return null
+    val status = request.amountStatusRes ?: return null
+    return "${stringResource(status)} · ${usdtExactAmount(units)} USDT"
+}
+
+/** [amountStatus] takes the place of the amount's value in the other currency. */
 @Composable
 internal fun PaymentRequestCard(
+    request: PaymentRequestItem,
     contact: PubkyProfile,
-    amount: PaykitAmount?,
-    note: String,
-    status: String?,
-    testTagId: String,
     modifier: Modifier = Modifier,
-    isBusy: Boolean = false,
-    onPay: (() -> Unit)? = null,
-    onDecline: (() -> Unit)? = null,
+    subtitle: String? = null,
+    amountStatus: String? = paymentRequestUsdtStatus(request) ?: request.amountStatusRes?.let { stringResource(it) },
+    onClick: (() -> Unit)? = null,
+    onPay: (PaykitIncomingRequest) -> Unit = {},
+    onDismiss: (PaykitIncomingRequest) -> Unit = {},
 ) {
-    val isHighlighted = onPay != null
     Card(
         colors = CardDefaults.cardColors(containerColor = Colors.Gray6),
         shape = MaterialTheme.shapes.medium,
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (isHighlighted) {
+                if (request.payable != null) {
                     Modifier
                         .outerGlow(
                             glowColor = Colors.Brand,
@@ -276,7 +406,8 @@ internal fun PaymentRequestCard(
                     Modifier
                 }
             )
-            .testTag("PaymentRequestRow-$testTagId")
+            .clickableAlpha(enabled = onClick != null) { onClick?.invoke() }
+            .testTag("PaymentRequestRow-${request.tagId}")
     ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
@@ -291,90 +422,140 @@ internal fun PaymentRequestCard(
                     .width(IntrinsicSize.Max)
                     .align(Alignment.CenterVertically)
             ) {
-                PubkyContactAvatar(profile = contact, size = 40.dp)
+                if (request.isPaid) {
+                    PaymentRequestRailIcon(request = request, size = 40.dp)
+                } else {
+                    PubkyContactAvatar(profile = contact, size = 40.dp)
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     BodyMSB(text = contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BodyS(
-                        text = note.ifBlank { stringResource(R.string.wallet__payment_request) },
+                        text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
                         color = Colors.White64,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            amount?.let {
+            request.amount?.let {
                 PaykitAmountCell(
                     amount = it,
-                    status = status,
+                    prefix = request.amountPrefix,
+                    status = amountStatus,
                     maxAmountLines = 1,
                     statusModifier = Modifier.width(IntrinsicSize.Max),
                 )
             }
         }
-        if (onPay != null || onDecline != null) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+        request.payable?.let { payable ->
+            PaymentRequestActions(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Colors.Gray5)
-                    .padding(16.dp),
+                    .padding(16.dp)
             ) {
-                onDecline?.let {
-                    SecondaryButton(
-                        text = stringResource(R.string.wallet__payment_request_dismiss),
-                        onClick = it,
-                        isLoading = isBusy,
-                        enabled = !isBusy,
-                        icon = { ButtonIcon(R.drawable.ic_x) },
-                        size = ButtonSize.Small,
-                        testTag = "PaymentRequestDismiss-$testTagId",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                onPay?.let {
-                    PrimaryButton(
-                        text = stringResource(R.string.wallet__payment_request_pay),
-                        onClick = it,
-                        enabled = !isBusy,
-                        icon = { ButtonIcon(R.drawable.ic_coins) },
-                        size = ButtonSize.Small,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("PaymentRequestPay-$testTagId")
-                    )
-                }
+                SecondaryButton(
+                    text = stringResource(R.string.wallet__payment_request_dismiss),
+                    onClick = { onDismiss(payable) },
+                    isLoading = request.isBusy,
+                    enabled = !request.isBusy,
+                    icon = { ButtonIcon(R.drawable.ic_x) },
+                    size = ButtonSize.Small,
+                    testTag = "PaymentRequestDismiss-${request.tagId}"
+                )
+                PrimaryButton(
+                    text = stringResource(R.string.wallet__payment_request_pay),
+                    onClick = { onPay(payable) },
+                    enabled = !request.isBusy,
+                    icon = { ButtonIcon(R.drawable.ic_coins) },
+                    size = ButtonSize.Small,
+                    modifier = Modifier.testTag("PaymentRequestPay-${request.tagId}")
+                )
+            }
+        }
+    }
+}
+
+/** The buttons at one width side by side, or below each other when a label would break in its share of the line. */
+@Composable
+internal fun PaymentRequestActions(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val gap = 16.dp.roundToPx()
+        val share = (constraints.maxWidth - gap * (measurables.size - 1)) / measurables.size
+        val isStacked = measurables.any { it.maxIntrinsicWidth(Constraints.Infinity) > share }
+        val width = if (isStacked) constraints.maxWidth else share
+        val buttons = measurables.map { it.measure(Constraints(minWidth = width, maxWidth = width)) }
+        val stackedHeight = buttons.sumOf { it.height } + gap * (buttons.size - 1)
+        layout(constraints.maxWidth, if (isStacked) stackedHeight else buttons.maxOf { it.height }) {
+            var offset = 0
+            buttons.forEach {
+                if (isStacked) it.placeRelative(0, offset) else it.placeRelative(offset, 0)
+                offset += gap + if (isStacked) it.height else it.width
             }
         }
     }
 }
 
 @Composable
+internal fun PaymentRequestRailIcon(request: PaymentRequestItem, size: Dp) {
+    CircularIcon(
+        icon = painterResource(if (request.isIncoming) R.drawable.ic_sent else R.drawable.ic_received),
+        iconColor = request.railColor,
+        backgroundColor = request.railBackgroundColor,
+        size = size,
+    )
+}
+
+@Composable
+private fun paymentRequestDate(request: PaymentRequestItem): String =
+    request.createdAtMs?.let { uiDateText(it.milliseconds.inWholeSeconds.toULong(), UiDateStyle.DATE) }
+        ?: stringResource(request.statusRes)
+
+@Composable
 private fun ButtonIcon(@DrawableRes iconRes: Int) {
     Icon(painter = painterResource(iconRes), contentDescription = null, modifier = Modifier.size(16.dp))
+}
+
+private val previewRequest = PaykitIncomingRequest(
+    id = RequestId(ByteArray(32), ByteArray(32)),
+    payee = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+    amount = Amount("btc", "0.00025"),
+    note = "Dinner",
+    createdAtMs = 0L,
+    expiresAtMs = null,
+    status = PaykitIncomingRequest.Status.PAYABLE,
+    manualOnly = false,
+)
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PaymentRequestsSheetPreview() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            PaymentRequestsSheetContent(
+                requests = persistentListOf(PaymentRequestItem.from(previewRequest)),
+                contacts = persistentListOf(),
+                onNotNow = {},
+                onSeeAll = {},
+                onPay = {},
+                onDismiss = {},
+                onDetails = {},
+            )
+        }
+    }
 }
 
 @Preview(showSystemUi = true)
 @Composable
 private fun Preview() {
-    val payee = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     AppThemeSurface {
         PaymentRequestsContent(
             uiState = PaymentRequestsUiState(
-                incoming = persistentListOf(
-                    PaykitIncomingRequest(
-                        id = RequestId(ByteArray(32), ByteArray(32)),
-                        payee = payee,
-                        amount = Amount("btc", "0.00025"),
-                        note = "Dinner",
-                        expiresAtMs = null,
-                        status = PaykitIncomingRequest.Status.PAYABLE,
-                        manualOnly = false,
-                    ),
-                ),
+                incoming = persistentListOf(previewRequest),
                 sent = persistentListOf(
                     PaykitSentRequest(
                         id = "sent",
-                        payer = payee,
+                        payer = previewRequest.payee,
                         sats = 10_000uL,
                         note = "Lunch",
                         createdAtMs = 0,
@@ -387,8 +568,9 @@ private fun Preview() {
             contacts = persistentListOf(),
             onBack = {},
             onPay = {},
-            onDecline = {},
+            onDismiss = {},
             onRequestPayment = {},
+            onDetails = {},
         )
     }
 }

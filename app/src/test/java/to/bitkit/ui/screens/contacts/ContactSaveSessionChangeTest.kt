@@ -27,6 +27,7 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
@@ -118,11 +119,12 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             imageLoader = mock<ImageLoader>(),
             imageCacheEpoch = PubkyImageCacheEpoch(),
             pubkyStore = pubkyStore,
+            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
             settingsStore = settingsStore,
             httpClient = mock<HttpClient>(),
             paykitWalletService = paykitWalletService,
             clock = clock,
-            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
+            vssBackupClient = mock<VssBackupClient>(),
         )
     }
 
@@ -240,6 +242,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
     private fun contactScreen() = ContactDetailViewModel(
         context = context,
         pubkyRepo = repo,
+        requestTargetsRepo = mock(),
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
     )
 

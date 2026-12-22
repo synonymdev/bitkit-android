@@ -1,0 +1,188 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.graphics.Color
+import to.bitkit.R
+import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAmount
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.ui.theme.Colors
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import java.time.temporal.WeekFields
+import java.util.Locale
+
+/** A request this identity received or sent, as its card and its details show it. */
+@Stable
+data class PaymentRequestItem(
+    val key: String,
+    /** Names the request in test tags. */
+    val tagId: String,
+    val counterparty: String,
+    val isIncoming: Boolean,
+    val amount: PaykitAmount?,
+    val note: String,
+    /** When it was requested, null while Paykit doesn't say it for a request this identity received. */
+    val createdAtMs: Long?,
+    @StringRes val statusRes: Int,
+    /** Whether it still waits on someone: the user to pay a received one, the payer to answer a sent one. */
+    val isActive: Boolean,
+    /** Whether a payment of it was made and, for a sent one, credited, so its amount moved. */
+    val isPaid: Boolean = false,
+    /** Whether its payer reported a payment that isn't credited: still to be confirmed, too small or too late. */
+    val isUnconfirmed: Boolean = false,
+    /** The status shown with the amount, in place of its value in the other currency. */
+    @StringRes val amountStatusRes: Int? = null,
+    /** The USDT units that arrived for it, shown after that status. */
+    val receivedUsdtUnits: ULong? = null,
+    val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** The received request behind it, for the user to pay or dismiss; null when neither is offered. */
+    val payable: PaykitIncomingRequest? = null,
+    /** A dismissal is under way. */
+    val isBusy: Boolean = false,
+    /** From a shop, which is paid rather than a contact. */
+    val isMerchantRequest: Boolean = false,
+    /** Why the other side ended it, in its own words. */
+    val stopReason: String? = null,
+) {
+    companion object {
+        fun from(
+            request: PaykitIncomingRequest,
+            needsCheck: Boolean = false,
+            isUnavailable: Boolean = false,
+            isBusy: Boolean = false,
+        ): PaymentRequestItem {
+            // A payment that may already have gone out is never offered again.
+            val isPayable = request.isPayable && !needsCheck
+            return PaymentRequestItem(
+                key = request.key,
+                tagId = request.id.requestHash.toHex(),
+                counterparty = request.payee,
+                isIncoming = true,
+                amount = request.amount.toPaykitAmount(),
+                note = request.note,
+                createdAtMs = request.createdAtMs,
+                statusRes = if (needsCheck) {
+                    R.string.wallet__payment_request_needs_check
+                } else {
+                    PaymentRequestDisplay.statusRes(request.status)
+                },
+                isActive = isPayable,
+                isPaid = request.status == PaykitIncomingRequest.Status.PAID,
+                paidWith = request.paidWith,
+                payable = request.takeIf { isPayable && !isUnavailable },
+                isBusy = isBusy,
+                isMerchantRequest = request.isMerchantRequest,
+                stopReason = request.stopReason,
+            )
+        }
+
+        fun from(request: PaykitSentRequest, nowMs: Long): PaymentRequestItem {
+            val isActive = PaymentRequestDisplay.isActive(request, nowMs)
+            val isUnconfirmed = request.status == PaykitSentRequest.Status.PROOF_RECEIVED
+            val usdtResult = request.usdtResult.takeIf { request.paidWith == null }
+            return PaymentRequestItem(
+                key = request.id,
+                tagId = request.id,
+                counterparty = request.payer,
+                isIncoming = false,
+                amount = request.amount,
+                note = request.note,
+                createdAtMs = request.createdAtMs,
+                statusRes = PaymentRequestDisplay.statusRes(request, nowMs),
+                isActive = isActive,
+                isPaid = request.status == PaykitSentRequest.Status.PAID,
+                isUnconfirmed = isUnconfirmed,
+                amountStatusRes = usdtResult?.let(::usdtStatusRes)
+                    ?: R.string.wallet__payment_request_pending.takeIf { isActive || isUnconfirmed },
+                receivedUsdtUnits = request.usdtReceived?.units?.takeIf { usdtResult != null },
+                paidWith = request.paidWith ?: PaykitMethodAttempt.Rail.USDT.takeIf { usdtResult != null },
+                stopReason = request.stopReason,
+            )
+        }
+
+        @StringRes
+        private fun usdtStatusRes(result: PaykitSentRequest.UsdtResult): Int = when (result) {
+            PaykitSentRequest.UsdtResult.BEFORE_REQUEST -> R.string.wallet__payment_request_before_request
+            PaykitSentRequest.UsdtResult.UNDERPAID -> R.string.wallet__payment_request_underpaid
+            PaykitSentRequest.UsdtResult.AFTER_EXPIRY -> R.string.wallet__payment_request_after_expiry
+            PaykitSentRequest.UsdtResult.VERIFIED -> R.string.wallet__payment_request_payment_verified
+        }
+    }
+
+    /** The sign of the money that moved; a request nothing paid has none. */
+    val amountPrefix: String
+        get() = when {
+            !isPaid -> ""
+            isIncoming -> "-"
+            else -> "+"
+        }
+
+    val railColor: Color
+        get() = when (paidWith) {
+            PaykitMethodAttempt.Rail.USDT -> Colors.Usdt
+            PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple
+            PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand
+        }
+
+    val railBackgroundColor: Color
+        get() = when (paidWith) {
+            PaykitMethodAttempt.Rail.USDT -> Colors.Usdt16
+            PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple16
+            PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand16
+        }
+}
+
+/** The requests as the list shows them, newest first: the ones that wait on someone, then the others by period. */
+internal data class PaymentRequestSections(
+    val active: List<PaymentRequestItem>,
+    val history: List<Pair<PaymentRequestPeriod, List<PaymentRequestItem>>>,
+) {
+    companion object {
+        fun from(items: List<PaymentRequestItem>, nowMs: Long): PaymentRequestSections {
+            val (active, past) = items
+                .sortedWith { first, second -> compareValues(second.createdAtMs, first.createdAtMs) }
+                .partition { it.isActive }
+            val byPeriod = past.groupBy { PaymentRequestPeriod.of(it.createdAtMs, nowMs) }
+            return PaymentRequestSections(
+                active = active,
+                history = PaymentRequestPeriod.entries.mapNotNull { period -> byPeriod[period]?.let { period to it } },
+            )
+        }
+    }
+}
+
+internal enum class PaymentRequestPeriod(@StringRes val titleRes: Int) {
+    Today(R.string.wallet__payment_requests_today),
+    ThisWeek(R.string.wallet__payment_requests_this_week),
+    ThisMonth(R.string.wallet__payment_requests_this_month),
+    ThisYear(R.string.wallet__payment_requests_this_year),
+    Earlier(R.string.wallet__payment_requests_earlier),
+    ;
+
+    companion object {
+        fun of(
+            createdAtMs: Long?,
+            nowMs: Long,
+            zone: ZoneId = ZoneId.systemDefault(),
+            locale: Locale = Locale.getDefault(),
+        ): PaymentRequestPeriod {
+            fun date(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+            val date = createdAtMs?.let(::date) ?: return Earlier
+            val today = date(nowMs)
+            val startOfWeek = today.with(TemporalAdjusters.previousOrSame(WeekFields.of(locale).firstDayOfWeek))
+            return when {
+                date == today -> Today
+                !date.isBefore(startOfWeek) -> ThisWeek
+                date.year == today.year && date.month == today.month -> ThisMonth
+                date.year == today.year -> ThisYear
+                else -> Earlier
+            }
+        }
+    }
+}

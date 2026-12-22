@@ -21,6 +21,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -34,10 +35,11 @@ import javax.inject.Singleton
 class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
-    private val notify: suspend (Notice) -> Unit,
+    private val notify: suspend (Notice, PaykitMethodAttempt?) -> Unit,
     private val swapHoldHash: (attemptId: String) -> String? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
+    private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -66,6 +68,7 @@ class PaykitAppOutcomeEffects internal constructor(
         usdtContacts: PaykitUsdtContacts,
         rails: Lazy<PaykitLivePaymentRails>,
         requests: Lazy<PaykitWalletRequests>,
+        pendingPaymentRepo: PendingPaymentRepo,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
@@ -74,62 +77,71 @@ class PaykitAppOutcomeEffects internal constructor(
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
-        notify = { notice ->
+        notify = { notice, attempt ->
             val (type, description, testTag) = when (notice) {
                 Notice.PAID -> Triple(
                     Toast.ToastType.SUCCESS,
-                    R.string.wallet__payment_request_paid,
+                    context.getString(R.string.wallet__payment_request_paid),
                     "PaymentRequestPaidToast",
                 )
 
                 Notice.FAILED -> Triple(
                     Toast.ToastType.ERROR,
-                    R.string.wallet__payment_request_failed,
+                    PaykitPaymentFailure.message(attempt?.failure, context),
                     "PaymentRequestFailedToast",
                 )
 
                 Notice.NEEDS_CHECK -> Triple(
                     Toast.ToastType.WARNING,
-                    R.string.wallet__payment_request_needs_check,
+                    context.getString(R.string.wallet__payment_request_needs_check),
                     "PaymentRequestNeedsCheckToast",
                 )
             }
             ToastEventBus.send(
                 type = type,
                 title = context.getString(R.string.wallet__payment_request),
-                description = context.getString(description),
+                description = description,
                 testTag = testTag,
             )
         },
         swapHoldHash = { rails.get().swapHoldHash(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
+        isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
     )
 
-    override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+    override suspend fun apply(
+        outcome: PaymentOutcome,
+        payment: PaymentEntry?,
+        attempt: PaykitMethodAttempt?,
+        isShown: Boolean,
+    ) {
         val attemptId = PaykitOutcomeRank.attemptId(outcome)
         when (PaykitOutcomeRank.of(outcome)) {
             PaykitOutcomeRank.PAID -> {
                 checks.clear(attemptId)
                 link(payment, attempt)
                 addNote(payment, attempt)
-                notify(Notice.PAID)
+                if (!isShown && !isToldByApp(attemptId, true)) notify(Notice.PAID, null)
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                notify(Notice.FAILED)
+                if (!isShown && !isToldByApp(attemptId, false)) notify(Notice.FAILED, attempt)
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
                 checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
-                notify(Notice.NEEDS_CHECK)
+                if (!isShown) notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit
         }
     }
+
+    override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) =
+        checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, activityOf(attempt)))
 
     private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
         // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
@@ -160,8 +172,8 @@ class PaykitAppOutcomeEffects internal constructor(
 }
 
 /**
- * A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
- * 8.3), until a paid or failed outcome for the same attempt replaces it.
+ * A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+ * awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
  */
 @Serializable
 data class PaykitPaymentCheck(
@@ -244,7 +256,7 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
     private val lock = Any()
     private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyMap())) }
 
-    /** The payee's public key by transfer ID, read from the file on first collection. */
+    /** The public key of who was paid or paid, by transfer ID, read from the file on first collection. */
     val contacts: Flow<Map<String, String>> = flow { emitAll(state) }
 
     fun contact(transferId: String): String? = synchronized(lock) { file.load()[transferId] }

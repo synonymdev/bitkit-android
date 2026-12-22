@@ -323,12 +323,17 @@ class CacheStore internal constructor(
 
     /**
      * After a restore, keeps [paymentHashes], Spark's pending and paid sends from its synced list, once, with their
-     * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap.
+     * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap. Keeps
+     * nothing unless [isWalletCurrent], so the list of a wiped wallet never ends the next one's wait for its own.
      */
-    suspend fun seedSparkSendHashes(paymentHashes: List<String>, expiries: Map<String, Long> = emptyMap()) {
+    suspend fun seedSparkSendHashes(
+        paymentHashes: List<String>,
+        expiries: Map<String, Long>,
+        isWalletCurrent: () -> Boolean,
+    ) {
         if (store.data.first().sparkHistoryUnseededSince == null) return
         store.updateData { data ->
-            if (data.sparkHistoryUnseededSince == null) return@updateData data
+            if (data.sparkHistoryUnseededSince == null || !isWalletCurrent()) return@updateData data
             val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.sparkSendHashes.toSet()
             // A kept hash without an expiry gets its invoice's, so the cap can't drop it while valid; a set one stays.
             val listedExpiries = expiries.mapKeys { it.key.lowercase() }
@@ -484,7 +489,10 @@ data class AppCacheData(
      * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
      */
     val heldUsdtSends: Map<String, String> = emptyMap(),
-    /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
+    /**
+     * Every Spark withdrawal the wallet knows of that didn't fail, so none is read as unsent, nor its address as never
+     * paid, while Spark's list lacks it or can't be read.
+     */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */
     val sparkSentDeposits: Map<String, SparkSentDeposit> = mapOf(),
@@ -546,6 +554,9 @@ data class AppCacheData(
 ) {
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
+
+    /** The contact paid by a Paykit payment, a payment hash or txid, whose activity was not recorded yet. */
+    fun paidContact(paymentId: String): String? = paykitPaymentContacts[paymentId.lowercase()]
 
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||

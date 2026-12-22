@@ -20,6 +20,9 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.rawId
+import to.bitkit.models.NewTransactionSheetDetails
+import to.bitkit.models.NewTransactionSheetDirection
+import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.ActivityState
 import to.bitkit.repositories.HwWalletRepo
@@ -27,6 +30,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.wallets.activity.components.ActivityTab
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActivityListViewModelTest : BaseUnitTest() {
@@ -78,6 +82,7 @@ class ActivityListViewModelTest : BaseUnitTest() {
         settingsStore = settingsStore,
         paykitPaymentChecks = mock { on { checks } doReturn flowOf(emptyList()) },
         paykitUsdtContacts = mock { on { contacts } doReturn flowOf(emptyMap()) },
+        paykitReceipts = mock { on { statuses } doReturn flowOf(emptyMap()) },
     )
 
     @Test
@@ -104,6 +109,22 @@ class ActivityListViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf("db1"), sut.filteredActivities.value?.map { it.rawId() })
+    }
+
+    @Test
+    fun `a received sheet finds its receipt by payment hash, transaction or usdt transfer`() = test {
+        val sut = createViewModel()
+        val lightning = NewTransactionSheetDetails(
+            type = NewTransactionSheetType.LIGHTNING,
+            direction = NewTransactionSheetDirection.RECEIVED,
+            paymentHashOrTxId = "HASH",
+        )
+
+        assertEquals("hash", sut.receiptPayment(lightning))
+        assertEquals("0xab:1", sut.receiptPayment(lightning.copy(usdtTransferId = "0xAB:1")))
+        val savings = lightning.copy(type = NewTransactionSheetType.ONCHAIN, paymentHashOrTxId = "TXID")
+        assertEquals("txid", sut.receiptPayment(savings))
+        assertNull(sut.receiptPayment(lightning.copy(direction = NewTransactionSheetDirection.SENT)))
     }
 
     @Test

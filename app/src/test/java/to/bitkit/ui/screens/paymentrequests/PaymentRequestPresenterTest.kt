@@ -1,24 +1,31 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import app.cash.turbine.test
 import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PaymentRequestPresenterTest : BaseUnitTest() {
@@ -27,7 +34,11 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         private const val BOB = "pubky8pinxras7ttb4i1bix6bgnpy9n3fqn9i9o4pg7stpmu5m7qyh4co"
     }
 
-    private val requests = mock<PaykitWalletRequests>()
+    private val paying = MutableStateFlow(emptySet<String>())
+    private val requests = mock<PaykitWalletRequests> {
+        on { paying } doReturn paying
+        onBlocking { destinations(any()) } doReturn emptyList()
+    }
     private var stored: String? = null
     private val keychain = mock<Keychain> {
         on { loadString(any()) } doAnswer { stored }
@@ -72,30 +83,65 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             val shown = mutableListOf<PaykitIncomingRequest>()
             val before = presenter()
             before.markShown(payable(2))
-            before.presentNext({ true }) { shown += it }
+            before.presentNext({ true }) { request, _ -> shown += request }
             // Not visible yet, so the next read presents it again.
-            before.presentNext({ true }) { shown += it }
+            before.presentNext({ true }) { request, _ -> shown += request }
             before.markShown(payable())
             assertEquals(listOf(payable().key, payable().key), shown.map { it.key })
 
             val relaunched = presenter()
-            relaunched.presentNext({ true }) { shown += it }
+            relaunched.presentNext({ true }) { request, _ -> shown += request }
             identity = BOB
             relaunched.reset()
-            relaunched.presentNext({ true }) { shown += it }
+            relaunched.presentNext({ true }) { request, _ -> shown += request }
             relaunched.markShown(payable())
             identity = ALICE
             relaunched.reset()
-            relaunched.presentNext({ true }) { shown += it }
+            relaunched.presentNext({ true }) { request, _ -> shown += request }
             assertEquals(listOf(payable().key, payable().key, payable().key), shown.map { it.key })
 
             // Trimmed to what the wallet lists: one gone from the list and back opens again.
             incoming = listOf(payable(2))
-            presenter().presentNext({ true }) { shown += it }
+            presenter().presentNext({ true }) { request, _ -> shown += request }
             incoming = listOf(payable(), payable(2))
-            presenter().presentNext({ true }) { shown += it }
+            presenter().presentNext({ true }) { request, _ -> shown += request }
             assertEquals(4, shown.size)
         }
+
+    @Test
+    fun `a request Paykit can't pay now stays in the list and the next one opens with its ways`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable(), payable(2)))
+        val ways = listOf(destination())
+        whenever(requests.destinations(any())).thenAnswer {
+            if (PaykitIncomingRequest.key(it.getArgument(0)) == payable().key) error("waiting for the contact's list")
+            ways
+        }
+        val shown = mutableListOf<Pair<String, List<PaykitDestination>>>()
+
+        presenter().presentNext({ true }) { request, destinations -> shown += request.key to destinations }
+
+        assertEquals(listOf(payable(2).key to ways), shown)
+        assertNull(stored)
+    }
+
+    @Test
+    fun `a request doesn't open over what was opened while its ways were read`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        var isFree = true
+        whenever(requests.destinations(any())).thenAnswer {
+            isFree = false
+            emptyList<PaykitDestination>()
+        }
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        presenter().presentNext({ isFree }) { request, _ -> shown += request }
+
+        assertTrue(shown.isEmpty())
+    }
 
     @Test
     fun `a shown set that can't be read presents nothing and is never saved over`() = test {
@@ -106,7 +152,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
 
-        sut.presentNext({ true }) { shown += it }
+        sut.presentNext({ true }) { request, _ -> shown += request }
         sut.markShown(payable())
 
         assertTrue(shown.isEmpty())
@@ -121,7 +167,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.incomingRequests()).doSuspendableAnswer { read.await() }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
-        val check = launch { sut.presentNext({ true }) { shown += it } }
+        val check = launch { sut.presentNext({ true }) { request, _ -> shown += request } }
         testScheduler.runCurrent()
 
         sut.reset()
@@ -129,7 +175,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         check.join()
 
         assertTrue(shown.isEmpty())
-        assertEquals(0, sut.payableCount.value)
+        assertEquals(0, sut.payableCount.first())
     }
 
     @Test
@@ -143,10 +189,10 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
-        val first = launch { sut.presentNext({ true }) { shown += it } }
+        val first = launch { sut.presentNext({ true }) { request, _ -> shown += request } }
         testScheduler.runCurrent()
 
-        val second = launch { sut.presentNext({ true }) { shown += it } }
+        val second = launch { sut.presentNext({ true }) { request, _ -> shown += request } }
         testScheduler.runCurrent()
         firstRead.complete(emptyList())
         first.join()
@@ -165,13 +211,13 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenAnswer { isSynced }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
-        val present = { request: PaykitIncomingRequest -> shown += request }
+        val present = { request: PaykitIncomingRequest, _: List<PaykitDestination> -> shown += request }
 
         sut.presentNext({ true }, present)
         incoming = listOf(payable())
         sut.presentNext({ true }, present)
         assertTrue(shown.isEmpty())
-        assertEquals(1, sut.payableCount.value)
+        assertEquals(1, sut.payableCount.first())
 
         isSynced = true
         sut.presentNext({ true }, present)
@@ -196,10 +242,60 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
 
-        sut.presentNext({ true }) { shown += it }
+        sut.presentNext({ true }) { request, _ -> shown += request }
 
         assertTrue(shown.isEmpty())
-        assertEquals(1, sut.payableCount.value)
+        assertEquals(1, sut.payableCount.first())
+    }
+
+    @Test
+    fun `a request that may be paid already or was shown doesn't open, the next one does`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        val mayBePaid = payable(2, PaykitIncomingRequest.Status.MAY_BE_PAID)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable(), mayBePaid, payable(3)))
+        whenever(requests.isSynced).thenReturn(true)
+        val sut = presenter()
+        val shown = mutableListOf<PaykitIncomingRequest>()
+        sut.markShown(payable())
+
+        sut.presentNext({ true }) { request, _ -> shown += request }
+
+        assertEquals(listOf(payable(3).key), shown.map { it.key })
+    }
+
+    @Test
+    fun `a request being paid waits on the bell no more`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable(), payable(2)))
+        val sut = presenter()
+        sut.presentNext({ false }) { _, _ -> }
+        assertEquals(2, sut.payableCount.first())
+
+        paying.value = setOf(payable().key)
+
+        assertEquals(1, sut.payableCount.first())
+    }
+
+    @Test
+    fun `the user hears once of a request that expired unopened, and not of one being paid or never seen`() = test {
+        val expired = PaykitIncomingRequest.Status.EXPIRED
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests())
+            .thenReturn(listOf(payable(), payable(2), payable(3, expired)))
+            .thenReturn(listOf(payable(1, expired), payable(2, expired), payable(3, expired)))
+        val sut = presenter()
+
+        sut.expired.test {
+            sut.presentNext({ false }) { _, _ -> }
+            expectNoEvents()
+
+            paying.value = setOf(payable(2).key)
+            sut.presentNext({ false }) { _, _ -> }
+            assertEquals(listOf(payable().key), awaitItem().map { it.key })
+
+            sut.presentNext({ false }) { _, _ -> }
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -212,13 +308,21 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
 
-        sut.presentNext({ true }) { shown += it }
+        sut.presentNext({ true }) { request, _ -> shown += request }
 
         assertEquals(PaykitIncomingRequest.Status.UNAVAILABLE, status)
         assertFalse(unrecorded.isPayable)
         assertTrue(shown.isEmpty())
-        assertEquals(0, sut.payableCount.value)
+        assertEquals(0, sut.payableCount.first())
     }
+
+    private fun destination() = PaykitDestination(
+        appId = "aa",
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "lnbcrt1",
+        payloadHash = "bb",
+        amount = Amount("btc", "0.0001"),
+    )
 
     private fun payable(
         seed: Int = 1,
@@ -228,6 +332,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         payee = "pubky",
         amount = Amount("btc", "0.0001"),
         note = "",
+        createdAtMs = 0L,
         expiresAtMs = null,
         status = status,
         manualOnly = false,

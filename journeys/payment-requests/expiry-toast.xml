@@ -1,0 +1,17 @@
+<journey name="Payment Request Expiry Toast">
+  <description>
+    Verifies that a pending incoming one-time Payment Request that expires unopened shows the expired toast once, that a request the user opened is not reported twice, and that a confirmation left open closes at the expiry. Uses the two instances from README.md, with a Paykit client as the issuer that can send a request expiring within a minute, since Bitkit's shortest expiry is longer. Toasts do not reach the layout dump, so capture a screenshot right after the expiry.
+  </description>
+  <actions>
+    <action>Launch the payer's Bitkit with the issuer saved as a contact</action>
+    <action>Have the issuer send a one-time request for 0.001 btc that expires 60 seconds from now</action>
+    <action>Close the Payment Request confirmation (testTag "PaymentRequestConfirm") with Back without paying and stay on the home screen</action>
+    <action>Verify the pending Payment Requests bell (testTag "PaymentRequestsBell") is visible</action>
+    <action>Wait until the expiry passes</action>
+    <action>Verify from a screenshot that a toast titled "Payment Request" with "The payment request has expired." appears, and that the bell (testTag "PaymentRequestsBell") is gone</action>
+    <action>Verify no second expired toast appears within the next 10 seconds</action>
+    <action>Have the issuer send another one-time request that expires 60 seconds from now, close its confirmation, then tap the bell and open the request's row to its details</action>
+    <action>Wait on the request's details until the expiry passes and verify at most one expired toast appears, the status (testTag "PaymentRequestDetailsStatus") reads "Expired" and Pay (testTag "PaymentRequestDetailsPay") is gone</action>
+    <action>Have the issuer send a third request that expires 60 seconds from now and leave its confirmation open; verify it closes by itself at the expiry with one expired toast (testTag "PaymentRequestExpiredToast") and no payment was made</action>
+  </actions>
+</journey>

@@ -36,6 +36,8 @@ data class ActiveOnchainAttemptBackup(
     val transfer: Transfer? = null,
     // A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     val sparkFunding: Boolean? = null,
+    // The Paykit v0.2 payment a send is, beside `requestId`: 3.2 takes that for a v0.1 request and needs its proof.
+    val paykitAttemptId: String? = null,
 ) {
     @Serializable
     data class Wallet(val kind: String = "software", val network: String, val binding: String, val sourceIndex: String)
@@ -68,8 +70,11 @@ data class ActiveOnchainAttemptBackup(
         require(attemptId.matches(Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")))
         require(address.isNotBlank() && unsigned(amountSats) > 0uL)
         require(requestId == null || orderId == null)
+        val paykitPayment = paykitAttemptId
+            ?: requestId?.takeIf { it.counterparty == IOS_PAYKIT_COUNTERPARTY }?.paymentRequestId
+        val request = requestId.takeIf { paykitPayment == null }
         require(
-            requestId == null ||
+            request == null ||
                 (payerIdentity != null && PubkyPublicKeyFormat.normalized(payerIdentity) == payerIdentity)
         )
         require(unsigned(feeRateSatsPerVByte) <= UInt.MAX_VALUE.toULong())
@@ -129,7 +134,7 @@ data class ActiveOnchainAttemptBackup(
         require(orderId == null || transferContext != null)
         return OnchainSendAttempt(
             walletId = walletId, walletIndex = destinationIndex, attemptId = attemptId,
-            requestId = requestId, orderId = orderId, payerIdentity = payerIdentity,
+            requestId = request, orderId = orderId, payerIdentity = payerIdentity,
             address = address, amountSats = unsigned(amountSats), isMaxAmount = isMaxAmount,
             feeRateSatsPerVByte = unsigned(feeRateSatsPerVByte), isTransfer = orderId != null || sparkFunding == true,
             channelId = followup.channelId, tags = followup.tags, evidence = evidence,
@@ -138,6 +143,7 @@ data class ActiveOnchainAttemptBackup(
             candidateMiningFees = restoredMiningFees,
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
+            paykitAttemptId = paykitPayment,
         )
     }
 
@@ -175,6 +181,9 @@ data class ActiveOnchainAttemptBackup(
 
     companion object {
         private const val LEGACY_ONCHAIN_PROOF_KIND = "bitcoin-onchain-txid"
+
+        /** How Bitkit iOS names the Paykit v0.2 payment a send is: a request of this counterparty. */
+        private const val IOS_PAYKIT_COUNTERPARTY = "paykit-v0.2"
         private val HEX = Regex("[0-9a-f]{64}")
         private fun unsigned(value: String): ULong {
             require(value.matches(Regex("0|[1-9][0-9]*")))
@@ -213,6 +222,7 @@ data class ActiveOnchainAttemptBackup(
                     )
                 },
                 sparkFunding = true.takeIf { attempt.isSparkFunding },
+                paykitAttemptId = attempt.paykitAttemptId,
             )
             wire.restored(network, binding, attempt.walletId, attempt.walletIndex)
             return wire

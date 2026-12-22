@@ -37,6 +37,7 @@ import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SettingsViewModel
@@ -78,6 +79,8 @@ class SendPendingObservationDeviceTest {
 
     @Inject lateinit var vssStoreIdProvider: VssStoreIdProvider
 
+    @Inject lateinit var paykitRetry: PaykitSavingsRetry
+
     @Test
     fun restoredOriginalObservationNavigatesWithoutRetryOrNativeSend() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("expectedBackendTxid") != null)
@@ -113,7 +116,7 @@ class SendPendingObservationDeviceTest {
             assertEquals(original.attemptId, pending.attemptId)
             assertEquals(original.originalInputs, store.current()?.originalInputs)
             assertEquals(original.candidateTxids, store.current()?.candidateTxids)
-            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo)
+            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, paykitRetry)
             val settings = SettingsViewModel(
                 context,
                 settingsStore,

@@ -307,6 +307,7 @@ class MainActivity : FragmentActivity() {
                 ) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
+                        activityListViewModel = activityListViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
                         hideBalance = hideBalance,
                     )

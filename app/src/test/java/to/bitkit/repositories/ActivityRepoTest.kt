@@ -150,6 +150,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun setUp() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(coreService.activity).thenReturn(mock())
+        whenever { coreService.activity.getWalletIds() }.thenReturn(setOf(WalletScope.default))
         mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
@@ -989,6 +990,46 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact("contact", "hash").getOrThrow()
 
         verify(cacheStore).addPaykitPaymentContact("hash", "contact")
+    }
+
+    @Test
+    fun `a paykit payment from a hardware wallet is linked to its contact`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(coreService.activity.getWalletIds()).thenReturn(setOf(WalletScope.default, HARDWARE_WALLET_ID))
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        val activity = baseOnchainActivity.copy(id = "row", txId = "txid", walletId = HARDWARE_WALLET_ID)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", HARDWARE_WALLET_ID)).thenReturn(activity)
+
+        sut.setPaymentContact(PAYEE, "txid").getOrThrow()
+
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity).update(eq("row"), updated.capture())
+        assertEquals(PAYEE, (updated.firstValue as Activity.Onchain).v1.contact)
+        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+    }
+
+    @Test
+    fun `a paykit payment a hardware wallet shows later gets its contact then`() = test {
+        val sent = baseOnchainActivity.copy(
+            id = "row",
+            txId = "txid",
+            txType = PaymentType.SENT,
+            walletId = HARDWARE_WALLET_ID,
+            contact = null,
+        )
+        val rows = listOf(sent, sent.copy(id = "own", txId = "other"), sent.copy(id = "set", contact = "other-contact"))
+        val activities = rows.map { Activity.Onchain(it) }
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(paykitPaymentContacts = mapOf("txid" to PAYEE))))
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", HARDWARE_WALLET_ID)).thenReturn(sent)
+
+        sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity).update(eq("row"), updated.capture())
+        assertEquals(PAYEE, (updated.firstValue as Activity.Onchain).v1.contact)
     }
 
     @Test
@@ -2165,5 +2206,6 @@ class ActivityRepoTest : BaseUnitTest() {
 
     private companion object {
         const val HARDWARE_WALLET_ID = "trezor:abc123"
+        const val PAYEE = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     }
 }

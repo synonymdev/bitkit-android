@@ -7,6 +7,10 @@
     <issue id="StringFormatInvalid">
         <ignore regexp="`wallet__send_dialog[23]`" />
     </issue>
+    <!-- Translated text for a payment to a public address, which no screen shows yet. -->
+    <issue id="UnusedResources">
+        <ignore regexp="`R\.string\.wallet__contact_pay_public_title`" />
+    </issue>
     <!-- European Portuguese spells these without the c since the 1990 spelling agreement. -->
     <issue id="Typos">
         <ignore regexp="[Ee]letrónic" />

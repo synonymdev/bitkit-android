@@ -12,6 +12,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
@@ -109,7 +110,8 @@ interface PaykitEnrollmentSteps<W> {
         authSecret: ByteArray,
     ): SelfEnrollmentApproval
 
-    suspend fun restoreOwnSigner(identitySecret: ByteArray)
+    /** Signs again as [signerId], and returns the signer ID this device has from now on. */
+    suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray
     suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
     suspend fun complete(reference: ByteArray): W
 
@@ -179,7 +181,8 @@ class PaykitSdkEnrollmentSteps(
         authSecret,
     )
 
-    override suspend fun restoreOwnSigner(identitySecret: ByteArray) = host.restoreOwnSigner(identitySecret)
+    override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray) =
+        host.restoreOwnSigner(identitySecret, signerId)
 
     override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) =
         enrollment.acceptApproval(reference, identity, claim)
@@ -197,12 +200,15 @@ class PaykitSdkEnrollmentSteps(
 class PaykitEnrollmentFlow<W>(
     private val steps: PaykitEnrollmentSteps<W>,
     private val stateStore: PaykitEnrollmentStateStore,
+    private val walletBackup: PaykitWalletBackupStore,
     private val clientId: String,
     private val random: (Int) -> ByteArray = PaykitEnrollmentState::secureRandom,
 ) {
     /**
-     * Enrolls [identity], whose key is [identitySecret]. When this device holds no current signer for it, as after a
-     * reinstall or on a second device, the signer is restored here once, if [mayRestoreSigner] allows it.
+     * Enrolls [identity], whose key is [identitySecret]. When this device no longer holds its signer, as after a
+     * reinstall, on a restored wallet or once another identity was open here, the signer is restored here once, by the
+     * signer ID the wallet backup kept, if [mayRestoreSigner] allows it. Without one nothing tells that this wallet
+     * signed before, so it takes nothing over by itself.
      */
     suspend fun enroll(
         identity: String,
@@ -212,6 +218,7 @@ class PaykitEnrollmentFlow<W>(
     ): W {
         val state = stateStore.loadFor(identity)
             ?: PaykitEnrollmentState.fresh(identity, random).also { stateStore.save(it) }
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val reference = state.reference.fromHex()
         val clientKey = state.clientKey.fromHex()
         val authSecret = state.authSecret.fromHex()
@@ -231,11 +238,17 @@ class PaykitEnrollmentFlow<W>(
             )
         }
         val approval = runSuspendCatching { approve() }.getOrElse {
-            if (it !is WalletException.SignerRestoreRequired || !mayRestoreSigner()) throw it
-            steps.restoreOwnSigner(identitySecret)
+            if (it !is WalletException.SignerRestoreRequired) throw it
+            val signerId = walletBackup.load().signerId(publicKey)
+            if (signerId == null || !mayRestoreSigner()) throw it
+            saveSignerId(publicKey, steps.restoreOwnSigner(identitySecret, signerId))
             approve()
         }
+        saveSignerId(publicKey, approval.signerId)
         steps.accept(reference, approval.identity, approval.claim)
         return steps.install(state, info.appId, stateStore)
     }
+
+    private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =
+        walletBackup.update { it.withSignerId(publicKey, signerId) }
 }

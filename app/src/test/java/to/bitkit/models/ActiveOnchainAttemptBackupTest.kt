@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.test.BaseUnitTest
 import java.security.MessageDigest
 import kotlin.test.assertEquals
@@ -141,6 +142,24 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         )
 
         assertTrue(backup.restored("regtest", binding, "wallet0", 0).isSparkFunding, "a restored funding lost its flag")
+    }
+
+    @Test
+    fun `the Paykit payment a send is survives a backup, also one from iOS`() {
+        val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt)
+            .copy(requestId = null, payerIdentity = null)
+        val ordinary = wire.restored("regtest", binding, "wallet0", 0)
+        assertNull(ordinary.paykitAttemptId)
+
+        val backup = ActiveOnchainAttemptBackup.from(ordinary.copy(paykitAttemptId = "attempt"), "regtest", binding)
+        assertNull(backup.requestId, "3.2 refuses a request without its payer")
+        val saved = json.decodeFromString<ActiveOnchainAttemptBackup>(json.encodeToString(backup))
+        assertEquals("attempt", saved.restored("regtest", binding, "wallet0", 0).paykitAttemptId)
+
+        val restored = wire.copy(requestId = PaykitPaymentRequestId("attempt", "paykit-v0.2"))
+            .restored("regtest", binding, "wallet0", 0)
+        assertEquals("attempt", restored.paykitAttemptId)
+        assertNull(restored.requestId)
     }
 
     @Test
@@ -280,6 +299,35 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
             assertFailsWith<IllegalArgumentException> {
                 candidate.restored("regtest", binding, "wallet0", 0)
             }
+        }
+    }
+
+    @Test
+    fun `same golden bytes preserve original proof and remap only validated guard`() {
+        val state = requireNotNull(golden().paykitPaymentState)
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        assertTrue(wire.hasMatchingLegacyProof(state.pendingProofs, json))
+        val restored = wire.restored("regtest", binding, "destination-wallet", 2)
+        assertEquals(2, restored.walletIndex)
+        assertEquals("destination-wallet", restored.walletId)
+        assertEquals(wire.payerIdentity, restored.payerIdentity)
+        assertEquals(wire.requestId, restored.requestId)
+        assertEquals(wire.candidateTxids, restored.candidateTxids)
+        assertEquals(UInt.MAX_VALUE, restored.originalInputs?.single()?.vout)
+        assertEquals("123", restored.backupFollowup?.feeSats)
+        val precise = wire.copy(followup = wire.followup?.copy(createdAtMillis = "1791234000123"))
+        assertEquals(
+            "1791234000123",
+            precise.restored("regtest", binding, "wallet0", 0).backupFollowup?.createdAtMillis
+        )
+        assertEquals(wire.followup?.contact, restored.backupFollowup?.contact)
+        assertFalse(restored.localFollowupComplete)
+        assertEquals(OnchainSendEvidence.Unknown, restored.evidence)
+        WalletScope.pushTestOverride("destination-wallet").use {
+            assertTrue(wire.hasMatchingLegacyProof(state.pendingProofs, json))
+            val rebuilt = ActiveOnchainAttemptBackup.from(restored, "regtest", binding)
+            assertEquals(wire.copy(wallet = wire.wallet.copy(sourceIndex = "2")), rebuilt)
+            assertEquals(rebuilt, json.decodeFromString<ActiveOnchainAttemptBackup>(json.encodeToString(rebuilt)))
         }
     }
 

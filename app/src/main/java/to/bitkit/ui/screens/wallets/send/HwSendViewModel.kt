@@ -48,19 +48,15 @@ import to.bitkit.repositories.HwRetainedSendReplacement
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletMismatchError
 import to.bitkit.repositories.HwWalletRepo
-import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.services.CoreService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.HwErrorPresenter
 import to.bitkit.utils.Logger
-import to.bitkit.utils.ServiceError
 import to.bitkit.utils.SignedTransactionId
 import javax.inject.Inject
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 
 @HiltViewModel
 class HwSendViewModel @Inject constructor(
@@ -70,7 +66,6 @@ class HwSendViewModel @Inject constructor(
     private val coreService: CoreService,
     private val activityRepo: ActivityRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
-    private val clock: Clock = Clock.System,
 ) : ViewModel() {
     private companion object {
         const val TAG = "HwSendViewModel"
@@ -106,9 +101,7 @@ class HwSendViewModel @Inject constructor(
 
     fun signAndBroadcast(
         request: HwSendRequest,
-        prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean = { true },
-        authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean = { true },
-        onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit = {},
+        payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment = { HwRequestPayment.NotSent },
         beginPaymentSubmission: () -> (() -> Unit) = { {} },
     ) {
         if (isOperationInFlight) return
@@ -146,17 +139,11 @@ class HwSendViewModel @Inject constructor(
                         pendingBroadcast = pending
                         _uiState.update { it.copy(hasPendingBroadcast = true) }
                     }
-                    var payment = checkNotNull(pending) { "Hardware payment was not prepared" }
-                    if (payment.isPreparedForBroadcast.not()) {
-                        if (!prepareContactPayment(payment.signedTx)) return@runCatching
-                        payment = payment.copy(isPreparedForBroadcast = true)
-                        pendingBroadcast = payment
+                    if (request.paymentRequestId != null) {
+                        handOver(pending, payRequest, attempt)
+                    } else {
+                        completeSend(request, broadcast(pending), attempt)
                     }
-                    if (!authorizeBroadcast(payment, authorizeContactPayment, onPaymentDeadlineExpired)) {
-                        return@runCatching
-                    }
-                    val result = broadcast(payment, onPaymentDeadlineExpired) ?: return@runCatching
-                    completeSend(request, result, attempt)
                 }.onFailure {
                     if (it is CancellationException && it !is TimeoutCancellationException) throw it
                     settleFailure(it, request, attempt)
@@ -200,7 +187,6 @@ class HwSendViewModel @Inject constructor(
             pendingBroadcast = PendingHwSendBroadcast(
                 request,
                 record.signedTx,
-                isPreparedForBroadcast = true,
                 hasAttemptedBroadcast = true,
             )
             _uiState.update { it.copy(hasPendingBroadcast = true) }
@@ -255,10 +241,15 @@ class HwSendViewModel @Inject constructor(
             }
             .getOrNull()
 
-    private suspend fun completeSend(request: HwSendRequest, result: HwFundingBroadcastResult, attempt: Int) {
+    private suspend fun completeSend(
+        request: HwSendRequest,
+        result: HwFundingBroadcastResult,
+        attempt: Int,
+        isPending: Boolean = false,
+    ) {
         if (request.paymentRequestId == null) releaseRetainedSend(request.walletId)
         if (signingAttempt != attempt) return
-        runSuspendCatching { persistResult(request, result) }
+        runSuspendCatching { persistResult(request, result, isPending) }
             .onFailure { Logger.error("Failed to persist hardware send result", it, context = TAG) }
         if (signingAttempt != attempt) return
         pendingResult.update {
@@ -266,42 +257,41 @@ class HwSendViewModel @Inject constructor(
                 request.walletId,
                 result.txId,
                 request.amountSats,
-                request.paymentRequestId,
-                request.paymentIdentity,
+                isPending,
             )
         }
     }
 
-    private suspend fun authorizeBroadcast(
+    /** Paykit keeps what it was handed and broadcasts it, so a request's transaction is never retained here. */
+    private suspend fun handOver(
         payment: PendingHwSendBroadcast,
-        authorizeContactPayment: suspend (Boolean) -> Boolean,
-        onPaymentDeadlineExpired: suspend (Boolean) -> Unit,
-    ): Boolean {
-        if (payment.request.paymentDeadlineAt?.let { clock.now() > it } == true) {
-            _uiState.update { it.copy(isBroadcastUnresolved = payment.blocksNavigation) }
-            onPaymentDeadlineExpired(payment.hasAttemptedBroadcast)
-            return false
+        payRequest: suspend (HwFundingSignedTx) -> HwRequestPayment,
+        attempt: Int,
+    ) {
+        _uiState.update { it.copy(isBroadcastUnresolved = true) }
+        val signedTx = payment.signedTx
+        when (val paid = payRequest(signedTx)) {
+            is HwRequestPayment.Sent -> completeSend(
+                payment.request,
+                HwFundingBroadcastResult(paid.txId, signedTx.miningFeeSats, signedTx.feeRate, signedTx.totalSpent),
+                attempt,
+                paid.isPending,
+            )
+
+            HwRequestPayment.NotSent -> _uiState.update { it.copy(isBroadcastUnresolved = false) }
+            HwRequestPayment.Changed -> {
+                clearPendingBroadcast()
+                _uiState.update { it.copy(isBroadcastUnresolved = false) }
+            }
         }
-        val authorized = authorizeContactPayment(payment.hasAttemptedBroadcast)
-        if (!authorized && payment.blocksNavigation &&
-            payment.request.paymentDeadlineAt?.let { clock.now() > it } == true
-        ) {
-            _uiState.update { it.copy(isBroadcastUnresolved = true) }
-        }
-        return authorized
     }
 
-    private suspend fun broadcast(
-        payment: PendingHwSendBroadcast,
-        onPaymentDeadlineExpired: suspend (Boolean) -> Unit,
-    ): HwFundingBroadcastResult? {
-        val request = payment.request
+    private suspend fun broadcast(payment: PendingHwSendBroadcast): HwFundingBroadcastResult {
         _uiState.update { it.copy(isBroadcastUnresolved = true) }
-        val retainOutcome = if (request.paymentRequestId == null) retainBeforeDispatch(payment) else null
+        val retainOutcome = retainBeforeDispatch(payment)
         return withTimeout(BROADCAST_TIMEOUT) {
             pendingBroadcast = payment.copy(
                 hasAttemptedBroadcast = true,
-                isRefusedForNavigation = false,
                 // Signing anew can give bytes identical to the held record, and those may already be out.
                 dispatch = if (payment.hasAttemptedBroadcast || retainOutcome == HwRetainOutcome.AlreadyHeld) {
                     HwSendDispatch.Retry
@@ -310,27 +300,8 @@ class HwSendViewModel @Inject constructor(
                 },
                 retainOutcome = retainOutcome,
             )
-            hwWalletRepo.broadcastFunding(payment.signedTx, request.paymentDeadlineAt)
-        }.getOrElse { error ->
-            if (generateSequence(error) { it.cause }.any { it is ServiceError.PaymentDeadlineExpired }) {
-                val unresolved = payment.hasAttemptedBroadcast
-                val isConsentRegranted = if (request.paymentRequestId == null && !unresolved) {
-                    regrantConsentIfRestored(payment, undoRetainBeforeDispatch(payment, retainOutcome))
-                } else {
-                    false
-                }
-                pendingBroadcast = if (isConsentRegranted) null else payment.copy(hasAttemptedBroadcast = unresolved)
-                _uiState.update {
-                    it.copy(
-                        hasPendingBroadcast = pendingBroadcast != null,
-                        isBroadcastUnresolved = unresolved && !payment.isRefusedForNavigation,
-                    )
-                }
-                onPaymentDeadlineExpired(unresolved)
-                return null
-            }
-            throw error
-        }
+            hwWalletRepo.broadcastFunding(payment.signedTx)
+        }.getOrThrow()
     }
 
     private suspend fun retainBeforeDispatch(payment: PendingHwSendBroadcast): HwRetainOutcome {
@@ -407,43 +378,11 @@ class HwSendViewModel @Inject constructor(
         signingJob?.cancel()
         signingJob = null
         signingAttempt++
-        // A refused Shop payment may leave the sheet, but its signed operation stays guarded.
-        if (pendingBroadcast?.let { it.request.paymentRequestId != null && it.hasAttemptedBroadcast } != true) {
-            pendingBroadcast = null
-        }
-        _uiState.update {
-            it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = pendingBroadcast != null)
-        }
+        pendingBroadcast = null
+        _uiState.update { it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = false) }
         val walletId = signingWalletId ?: return
         signingWalletId = null
         viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
-    }
-
-    fun completeReconciledBroadcast(
-        walletId: String?,
-        txid: String?,
-        onCompleted: (HwSendResult) -> Unit = {},
-    ): Boolean {
-        val result = pendingResult.value?.takeIf {
-            it.walletId == walletId && it.txId.equals(txid, ignoreCase = true)
-        } ?: pendingBroadcast?.takeIf {
-            pendingResult.value == null && it.hasAttemptedBroadcast && it.request.paymentRequestId != null &&
-                it.request.walletId == walletId &&
-                SignedTransactionId.fromHex(it.signedTx.serializedTx).equals(txid, ignoreCase = true)
-        }?.let {
-            HwSendResult(
-                it.request.walletId, requireNotNull(txid).lowercase(), it.request.amountSats,
-                it.request.paymentRequestId, it.request.paymentIdentity
-            )
-        } ?: return false
-        // Exact observation owns completion; a late native response belongs to the old attempt.
-        signingAttempt++
-        signingJob?.cancel()
-        signingJob = null
-        _uiState.update { it.copy(isSigning = false, isConnectingDevice = false) }
-        completeBroadcast()
-        onCompleted(result)
-        return true
     }
 
     fun completeBroadcast() {
@@ -460,7 +399,7 @@ class HwSendViewModel @Inject constructor(
 
     /**
      * What the sign sheet should offer before any device contact. [hasIncomingRequest] is required so a Shop caller
-     * cannot skip it: Shop payments keep their own durable proofs and never read this record.
+     * cannot skip it: Paykit keeps the transactions of requests, which never read this record.
      */
     suspend fun retainedSendStatus(
         address: String,
@@ -506,7 +445,7 @@ class HwSendViewModel @Inject constructor(
      * A payment holding consent signs anew.
      */
     suspend fun offersRetry(request: HwSendRequest): Boolean {
-        if (request.paymentRequestId != null) return _uiState.value.hasPendingBroadcast
+        if (request.paymentRequestId != null) return pendingBroadcast?.matches(request) == true
         if (holdsRetainedSendConsent(request.walletId, request.address, request.amountSats)) return false
         if (pendingBroadcast?.matches(request) == true) return true
         val record = hwRetainedSendRepo.record(request.walletId).getOrElse {
@@ -527,7 +466,7 @@ class HwSendViewModel @Inject constructor(
         if (isOperationInFlight) return
         retainedSendConsent = RetainedSendConsent(walletId, address, amountSats)
         isRetainedSendConsentEnded = false
-        if (pendingBroadcast?.request?.paymentRequestId == null) clearPendingBroadcast()
+        clearPendingBroadcast()
     }
 
     private fun endRetainedSendConsent() {
@@ -628,7 +567,7 @@ class HwSendViewModel @Inject constructor(
         }
     }
 
-    private suspend fun persistResult(request: HwSendRequest, result: HwFundingBroadcastResult) {
+    private suspend fun persistResult(request: HwSendRequest, result: HwFundingBroadcastResult, isPending: Boolean) {
         if (request.tags.isNotEmpty()) {
             preActivityMetadataRepo.savePreActivityMetadata(
                 id = result.txId,
@@ -640,9 +579,8 @@ class HwSendViewModel @Inject constructor(
                 walletId = request.walletId,
             )
         }
-        // A Core txid alone is not positive evidence for a Shop payment. Its original proof
-        // completes local activity after a fresh exact outgoing transaction observation.
-        if (request.paymentRequestId != null) return
+        // It may not be out: the wallet's own watcher records it once the network knows it.
+        if (isPending) return
         coreService.activity.createSentOnchainActivityFromSendResult(
             txid = result.txId,
             address = request.address,
@@ -729,15 +667,7 @@ class HwSendViewModel @Inject constructor(
         } == true
 
     private suspend fun handleFailure(error: Throwable, walletId: String, mayHaveBeenSent: Boolean = false) {
-        val retainedShopPayment = pendingBroadcast?.let {
-            it.request.paymentRequestId != null && it.hasAttemptedBroadcast
-        } == true
-        // This changes navigation only: a protocol refusal never releases the durable wallet guard.
-        val refused = retainedShopPayment && error.isHardwareBroadcastRefusalForNavigation()
-        if (refused) pendingBroadcast = pendingBroadcast?.copy(isRefusedForNavigation = true)
-        _uiState.update {
-            it.copy(isBroadcastUnresolved = retainedShopPayment && pendingBroadcast?.blocksNavigation == true)
-        }
+        _uiState.update { it.copy(isBroadcastUnresolved = false) }
         when {
             mayHaveBeenSent -> ToastEventBus.send(
                 type = Toast.ToastType.WARNING,
@@ -776,7 +706,7 @@ class HwSendViewModel @Inject constructor(
                 description = context.getString(R.string.wallet__payment_timeout),
             )
             else -> {
-                if (pendingBroadcast != null && !retainedShopPayment) clearPendingBroadcast()
+                if (pendingBroadcast != null) clearPendingBroadcast()
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),
@@ -802,8 +732,7 @@ data class HwSendUiState(
 ) {
     /**
      * Whether the sign sheet may be dismissed. Connecting or unlocking can be abandoned, and leaving
-     * cancels it. A definite refusal may dismiss the sheet while the signed payment remains guarded.
-     * Active signing and uncertain broadcasts still prevent dismissal.
+     * cancels it. Active signing and uncertain broadcasts prevent dismissal.
      */
     val canLeave: Boolean
         get() = (!isSigning || isConnectingDevice) && !isBroadcastUnresolved
@@ -819,9 +748,20 @@ data class HwSendResult(
     val walletId: String,
     val txId: String,
     val amountSats: ULong,
-    val paymentRequestId: PaykitPaymentRequestId? = null,
-    val paymentIdentity: String? = null,
+    /** Whether it isn't known yet that the network took it. */
+    val isPending: Boolean = false,
 )
+
+/** How handing the signed transaction to a contact's request went. */
+sealed interface HwRequestPayment {
+    data class Sent(val txId: String, val isPending: Boolean) : HwRequestPayment
+
+    /** Nothing went out. The same transaction can be handed over again, so nothing is signed twice. */
+    data object NotSent : HwRequestPayment
+
+    /** Nothing went out, and the signed transaction pays what isn't asked any more. */
+    data object Changed : HwRequestPayment
+}
 
 data class HwSendRequest(
     val walletId: String,
@@ -829,9 +769,8 @@ data class HwSendRequest(
     val amountSats: ULong,
     val satsPerVByte: ULong,
     val tags: List<String>,
-    val paymentRequestId: PaykitPaymentRequestId? = null,
-    val paymentIdentity: String? = null,
-    val paymentDeadlineAt: Instant? = null,
+    /** The contact's request it pays: Paykit broadcasts the signed transaction. */
+    val paymentRequestId: String? = null,
     /** Marks the payment's activity as a transfer between the user's own balances. */
     val isTransfer: Boolean = false,
 )
@@ -849,21 +788,16 @@ private data class RetainedSendConsent(val walletId: String, val address: String
 private data class PendingHwSendBroadcast(
     val request: HwSendRequest,
     val signedTx: HwFundingSignedTx,
-    val isPreparedForBroadcast: Boolean = false,
     val hasAttemptedBroadcast: Boolean = false,
-    val isRefusedForNavigation: Boolean = false,
     val dispatch: HwSendDispatch? = null,
     val replacement: HwRetainedSendReplacement = HwRetainedSendReplacement.None,
     val retainOutcome: HwRetainOutcome? = null,
 ) {
-    val blocksNavigation: Boolean get() = hasAttemptedBroadcast && !isRefusedForNavigation
+    /** A request's transaction held here never went out, so another payment replaces it. */
+    fun blocks(request: HwSendRequest): Boolean =
+        !matches(request) && this.request.paymentRequestId == null && this.request.walletId == request.walletId
 
-    fun blocks(request: HwSendRequest): Boolean = !matches(request) &&
-        (this.request.paymentRequestId != null || this.request.walletId == request.walletId)
-
-    fun matches(request: HwSendRequest): Boolean = this.request == request ||
-        hasAttemptedBroadcast && this.request.paymentRequestId != null &&
-        this.request.copy(satsPerVByte = request.satsPerVByte, tags = request.tags) == request
+    fun matches(request: HwSendRequest): Boolean = this.request == request
 }
 
 private class HwSendInProgressError : AppError("Payment request operation is already in progress")

@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.wallets.send
 
+import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.LightningActivity
@@ -8,6 +9,7 @@ import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -17,6 +19,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -36,6 +39,7 @@ import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
+import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.viewmodels.SanityWarning
 import kotlin.test.assertEquals
@@ -58,6 +62,8 @@ class SendPendingViewModelTest : BaseUnitTest() {
 
     private lateinit var sut: SendPendingViewModel
 
+    private val paykitRetry: PaykitSavingsRetry = mock()
+
     @Before
     fun setUp() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.thenReturn(
@@ -67,6 +73,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
             .thenReturn(Result.failure(Exception("not found")))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
         whenever { lightningRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { paykitRetry.isOffered(any()) }.thenReturn(false)
         whenever { lightningRepo.onchainSendHasEnded(any()) }.thenReturn(false)
         sut = createViewModel()
     }
@@ -610,6 +617,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         pendingPaymentRepo = pendingPaymentRepo,
         activityRepo = activityRepo,
         lightningRepo = lightningRepo,
+        paykitRetry = paykitRetry,
     )
 
     @Test
@@ -631,7 +639,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
         var preparations = 0
         var releases = 0
-        whenever(lightningRepo.releaseEndedOnchainSend(any(), any()))
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
             .doSuspendableAnswer {
                 assertEquals(original, it.getArgument<OnchainSendAttempt>(0))
                 preparations++
@@ -676,7 +684,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         )
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
         whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
-        whenever(lightningRepo.releaseEndedOnchainSend(any(), any()))
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
             .thenReturn(Result.failure(OnchainSendAbandonSyncError()), Result.success(Unit))
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
@@ -745,7 +753,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         // Read when the screen opens, by the completion observer, by the cancel poll, then by the cancel itself.
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original, original, original, saved)
         whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
-        whenever(lightningRepo.releaseEndedOnchainSend(any(), any()))
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull()))
             .thenReturn(Result.success(Unit))
         sut.initOnchain(original.txid, amount)
         advanceUntilIdle()
@@ -753,7 +761,55 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()
 
-        verify(lightningRepo).releaseEndedOnchainSend(eq(saved), any())
+        verify(lightningRepo).releaseEndedOnchainSend(eq(saved), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a Paykit payment offers its retry once it may go out again, and can be canceled at any time`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        var isOffered = false
+        whenever { paykitRetry.isOffered(original) }.thenAnswer { isOffered }
+
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        assertFalse(sut.uiState.value.canRetry)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+
+        isOffered = true
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertTrue(sut.uiState.value.canRetry)
+
+        // Its transaction may be out after a retry, so the next one waits for a new check.
+        isOffered = false
+        sut.retryOriginal(3uL) { attempt, _ ->
+            Result.success(OnchainSendOutcome.Unknown(requireNotNull(attempt.txid)))
+        }
+        runCurrent()
+        assertFalse(sut.uiState.value.canRetry)
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `canceling a Paykit payment keeps its release for Paykit`() = test {
+        val original = pendingOriginal()
+        val released = original.copy(releaseTxid = "ef".repeat(32))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitRetry.isPaykitSend(any())).thenReturn(true)
+        whenever(lightningRepo.releaseEndedOnchainSend(any(), any(), anyOrNull())).doSuspendableAnswer {
+            it.getArgument<(OnchainSendAttempt) -> Unit>(2)(released)
+            Result.success(Unit)
+        }
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+
+        verify(paykitRetry).noteReleased(released)
+        assertTrue(sut.uiState.value.abandoned)
     }
 
     @Test

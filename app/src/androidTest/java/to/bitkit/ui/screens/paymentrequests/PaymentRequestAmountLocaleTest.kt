@@ -38,6 +38,7 @@ import org.junit.Rule
 import org.junit.Test
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitPaymentRequestDraft
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.theme.AppThemeSurface
@@ -46,6 +47,7 @@ import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 @ComposeUi
 class PaymentRequestAmountLocaleTest {
@@ -66,7 +68,7 @@ class PaymentRequestAmountLocaleTest {
 
     @Test
     fun dotDecimalEntryPreservesExactCentsInCommaRegions() {
-        var submitted: PaykitAmount? = null
+        var submitted: PaykitPaymentRequestDraft? = null
         val amountInput = AmountInputViewModel(AmountInputHandler.stub())
         composeTestRule.setContent {
             AppThemeSurface {
@@ -76,11 +78,15 @@ class PaymentRequestAmountLocaleTest {
                 ) {
                     PaymentRequestAmountContent(
                         amountInputViewModel = amountInput,
-                        initialAmount = PaykitAmount(PaykitAsset.USDT, 0uL),
+                        initialDraft = PaykitPaymentRequestDraft(
+                            amount = PaykitAmount(PaykitAsset.USD, 0uL),
+                            note = "",
+                            expiresAt = Instant.fromEpochSeconds(2_000_000_000),
+                        ),
                         contact = null,
                         onBack = {},
                         onContinue = { submitted = it },
-                        allowedAssets = persistentListOf(PaykitAsset.USDT),
+                        allowedAssets = persistentListOf(PaykitAsset.USD),
                     )
                 }
             }
@@ -97,12 +103,12 @@ class PaymentRequestAmountLocaleTest {
         composeTestRule.onNodeWithText("150.50", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestAmountContinue").performScrollTo().performClick()
 
-        assertEquals(PaykitAmount(PaykitAsset.USDT, 150_500_000uL), submitted)
+        assertEquals(PaykitAmount(PaykitAsset.USD, 15_050uL), submitted?.amount)
     }
 
     @Test
     fun amountActionsStayAlignedAndReachableOnCompactScreens() {
-        val configuration = mutableStateOf(Triple(320, 2f, PaykitAsset.USDT))
+        val configuration = mutableStateOf(Triple(320, 2f, PaykitAsset.USD))
         val height = mutableStateOf(468)
         val amountInput = AmountInputViewModel(AmountInputHandler.stub())
         composeTestRule.setContent {
@@ -115,11 +121,14 @@ class PaymentRequestAmountLocaleTest {
                 AppThemeSurface {
                     PaymentRequestAmountContent(
                         amountInputViewModel = amountInput,
-                        initialAmount = PaykitAmount(asset, if (asset == PaykitAsset.BTC) 150uL else 1_500_000uL),
+                        initialDraft = PaykitPaymentRequestDraft(
+                            amount = PaykitAmount(asset, 150uL),
+                            note = "",
+                            expiresAt = Instant.fromEpochSeconds(2_000_000_000),
+                        ),
                         contact = null,
                         onBack = {},
                         onContinue = {},
-                        allowedAssets = persistentListOf(PaykitAsset.BTC, PaykitAsset.USDT),
                         modifier = Modifier.requiredSize(width.dp, height.value.dp)
                     )
                 }
@@ -136,7 +145,7 @@ class PaymentRequestAmountLocaleTest {
         for ((width, screenHeight) in listOf(320 to 468, 320 to 520, 360 to 568, 375 to 640)) {
             for (scale in listOf(1f, 1.6f, 2f)) {
                 var bitcoinPositions = emptyList<Float>()
-                for (asset in listOf(PaykitAsset.BTC, PaykitAsset.USDT)) {
+                for (asset in listOf(PaykitAsset.BTC, PaykitAsset.USD)) {
                     composeTestRule.runOnIdle {
                         height.value = screenHeight
                         configuration.value = Triple(width, scale, asset)

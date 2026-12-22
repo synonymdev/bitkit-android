@@ -32,6 +32,7 @@ import to.bitkit.ui.theme.Colors
 @Composable
 fun SendContactSelectScreen(
     viewModel: SendContactSelectViewModel,
+    openingContact: String?,
     onBack: () -> Unit,
     onContactClick: (String) -> Unit,
 ) {
@@ -39,6 +40,7 @@ fun SendContactSelectScreen(
 
     SendContactSelectContent(
         uiState = uiState,
+        openingContact = openingContact,
         onBack = onBack,
         onContactClick = onContactClick,
     )
@@ -47,6 +49,7 @@ fun SendContactSelectScreen(
 @Composable
 internal fun SendContactSelectContent(
     uiState: SendContactSelectUiState,
+    openingContact: String? = null,
     onBack: () -> Unit = {},
     onContactClick: (String) -> Unit = {},
 ) {
@@ -58,7 +61,7 @@ internal fun SendContactSelectContent(
             .testTag("SendContactSelectScreen")
     ) {
         SheetTopBar(
-            titleText = stringResource(R.string.wallet__recipient_contact),
+            titleText = stringResource(R.string.wallet__send_contact_title),
             onBack = onBack,
         )
 
@@ -96,6 +99,7 @@ internal fun SendContactSelectContent(
 
             else -> SendContactList(
                 contacts = uiState.contacts,
+                openingContact = openingContact,
                 onContactClick = onContactClick,
             )
         }
@@ -105,6 +109,7 @@ internal fun SendContactSelectContent(
 @Composable
 private fun SendContactList(
     contacts: ImmutableList<PubkyProfile>,
+    openingContact: String?,
     onContactClick: (String) -> Unit,
 ) {
     LazyColumn(
@@ -115,6 +120,8 @@ private fun SendContactList(
         items(contacts, key = { it.publicKey }) { contact ->
             PubkyContactRow(
                 profile = contact,
+                isEnabled = openingContact == null,
+                isLoading = openingContact == contact.publicKey,
                 onClick = { onContactClick(contact.publicKey) },
                 modifier = Modifier.testTag("SendContact_${contact.publicKey}")
             )

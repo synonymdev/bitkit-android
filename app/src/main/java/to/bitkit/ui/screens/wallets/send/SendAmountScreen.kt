@@ -145,7 +145,7 @@ fun SendAmountScreen(
     }
     val currentMaxExceededMessage by rememberUpdatedState(maxExceededMessage)
 
-    LaunchedEffect(uiState.hardwareWalletId, uiState.address, uiState.incomingPaymentRequestId) {
+    LaunchedEffect(uiState.hardwareWalletId, uiState.address, uiState.contactPaymentId) {
         app?.releaseRetainedFeeLock()
         app?.refreshRetainedRetryAmount()
     }

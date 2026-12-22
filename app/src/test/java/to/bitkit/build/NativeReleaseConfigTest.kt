@@ -31,11 +31,11 @@ class NativeReleaseConfigTest {
 
         assertFalse(
             buildFile.contains("nativeDebugSymbols(libs.paykit.nativeDebugSymbolsArtifact())"),
-            "Paykit 0.2.0-rc1 publishes no native debug symbols classifier, so release builds must not resolve one.",
+            "Paykit publishes no native debug symbols classifier, so release builds must not resolve one.",
         )
         assertFalse(
             symbolsScript.contains("libpaykit.so"),
-            "Paykit 0.2.0-rc1 publishes no native debug symbols, so the release archive must not require libpaykit.so.",
+            "Paykit publishes no native debug symbols, so the release archive must not require libpaykit.so.",
         )
     }
 

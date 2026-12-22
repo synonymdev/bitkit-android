@@ -2,12 +2,15 @@ package to.bitkit.ui.screens.paymentrequests
 
 import android.content.Context
 import app.cash.turbine.test
+import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
@@ -23,43 +26,58 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
-import to.bitkit.data.SettingsData
-import to.bitkit.data.SettingsStore
+import to.bitkit.models.FxRate
+import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PaykitReceivingMethodsRepo
+import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     companion object {
         private const val PAYER = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         private const val INVOICE = "lnbcrt1invoice"
+        private val LIGHTNING = MethodId.Bolt11.rawValue
+        private val ONCHAIN = MethodId.P2wpkh.rawValue
+        private val USDT = MethodId.UsdtArbitrum.rawValue
+        private val NOW = Instant.fromEpochSeconds(1_800_000_000)
     }
 
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> { on { changes } doReturn MutableSharedFlow() }
-    private val lightningRepo = mock<LightningRepo> { on { canReceive() } doReturn true }
+    private val lightningRepo = mock<LightningRepo>()
     private val walletRepo = mock<WalletRepo> { on { getOnchainAddress() } doReturn "" }
-    private val settingsStore = mock<SettingsStore> {
-        on { data } doReturn flowOf(SettingsData())
-        on { isPaykitEnabled } doReturn flowOf(true)
-    }
+    private val currencyState = MutableStateFlow(CurrencyState())
+    private val currencyRepo = mock<CurrencyRepo> { on { currencyState } doReturn currencyState }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
-    private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn flowOf(false) }
+    private val targetsRepo = mock<PaykitRequestTargetsRepo> { on { targets } doReturn emptyFlow() }
+    private val receivingMethods = MutableStateFlow(listOf(LIGHTNING, ONCHAIN))
+    private val receivingMethodsRepo = mock<PaykitReceivingMethodsRepo> {
+        on { paykitReceivingMethods } doReturn receivingMethods
+    }
+    private val clock = mock<Clock> { on { now() } doReturn NOW }
 
     private val activityRepo = mock<ActivityRepo>()
 
@@ -68,24 +86,18 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         requests = requests,
         lightningRepo = lightningRepo,
         walletRepo = walletRepo,
-        settingsStore = settingsStore,
-        usdtPreferences = usdtPreferences,
+        currencyRepo = currencyRepo,
         activityRepo = activityRepo,
+        targetsRepo = targetsRepo,
+        clock = clock,
         pubkyRepo = pubkyRepo,
+        receivingMethods = receivingMethodsRepo,
     )
 
-    @Test
-    fun `a pubky ring identity is offered no request from its contacts`() = test {
-        suspend fun canRequest(isRing: Boolean) = CreatePaymentRequestViewModel.canRequestFromContacts(
-            arePaymentsAvailable = true,
-            isUiEnabled = true,
-            hasContacts = true,
-            isRing = { isRing },
-        )
+    private fun usdRate(price: String) =
+        FxRate("BTCUSD", price, "BTC", "Bitcoin", "USD", "US Dollar", "$", "", NOW.toEpochMilliseconds())
 
-        assertTrue(canRequest(isRing = false))
-        assertFalse(canRequest(isRing = true))
-    }
+    private fun bitcoin(sats: ULong) = PaykitRequestPrice(PaykitAmount(PaykitAsset.BTC, sats))
 
     @Test
     fun `send offers a fresh invoice for the amount on the spending rail`() = test {
@@ -96,13 +108,19 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         sut.setNote(" Dinner ")
-        sut.toggleRail(PaymentRequestRail.Savings)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
 
         sut.send()
         advanceUntilIdle()
 
         val endpoints = argumentCaptor<List<ListEndpoint>>()
-        verify(requests).sendRequest(eq(PAYER), eq(25_000uL), eq("Dinner"), anyOrNull(), endpoints.capture())
+        verify(requests).sendRequest(
+            eq(PAYER),
+            eq(bitcoin(25_000uL)),
+            eq("Dinner"),
+            eq((NOW + 7.days).toEpochMilliseconds()),
+            endpoints.capture(),
+        )
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
         verify(walletRepo, never()).newRequestAddress()
         assertEquals(sent, sut.uiState.value.sent)
@@ -121,7 +139,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             val sut = createSut()
             sut.start(PAYER)
             sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
-            sut.toggleRail(PaymentRequestRail.Spending)
+            sut.toggleMethod(PaykitPaymentOption.Spending)
             sut.send()
             advanceUntilIdle()
         }
@@ -143,13 +161,42 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         sut.setNote(note)
-        sut.toggleRail(PaymentRequestRail.Savings)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
 
         sut.send()
         advanceUntilIdle()
 
         verify(lightningRepo).createInvoice(anyOrNull(), eq(""), any(), any())
         verify(activityRepo).keepRequestNote(INVOICE, note)
+    }
+
+    @Test
+    fun `line breaks and other control characters in a note become spaces`() = test {
+        val sut = createSut()
+
+        sut.setNote("Dinner\r\nfor\ntwo\tat\u2028eight\u0007!")
+
+        assertEquals("Dinner for two at eight !", sut.uiState.value.note)
+    }
+
+    @Test
+    fun `a note cut at its longest length never splits an emoji`() = test {
+        val sut = createSut()
+        val max = PaymentRequestEndpoints.MAX_NOTE_LENGTH
+        // A single character pair, a skin tone, a joined family, a flag and a keycap.
+        val emojis = listOf("💜", "👍🏽", "👨‍👩‍👧", "🇨🇭", "1️⃣")
+
+        for (emoji in emojis) {
+            val start = "a".repeat(max - emoji.length)
+            sut.setNote(start + emoji + "tail")
+            assertEquals(start + emoji, sut.uiState.value.note, emoji)
+
+            for (cut in 1 until emoji.length) {
+                val text = "a".repeat(max - cut)
+                sut.setNote(text + emoji)
+                assertEquals(text, sut.uiState.value.note, "$emoji cut after $cut")
+            }
+        }
     }
 
     @Test
@@ -161,7 +208,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
-        sut.toggleRail(PaymentRequestRail.Savings)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
 
         ToastEventBus.events.test {
             sut.send()
@@ -182,7 +229,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         sut.setNote("Dinner")
-        sut.toggleRail(PaymentRequestRail.Savings)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
         sut.send()
         runCurrent()
         val before = sut.uiState.value
@@ -190,7 +237,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 1_000uL))
         sut.setNote("Lunch")
         sut.setExpiration(PaymentRequestExpiration.entries.first { it != before.expiration })
-        sut.toggleRail(PaymentRequestRail.Spending)
+        sut.toggleMethod(PaykitPaymentOption.Spending)
 
         assertEquals(before, sut.uiState.value)
         sending.cancel()
@@ -222,27 +269,119 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `USDT requests follow the wallet's USDT state, as paying does`() = test {
-        whenever(usdtPreferences.enabled).thenReturn(flowOf(true))
-
-        val sut = createSut()
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isUsdtEnabled)
-    }
-
-    @Test
-    fun `a USDT request goes through the USDT host call`() = test {
-        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 0uL, note = "", createdAtMs = 0)
-        whenever(requests.sendUsdtRequest(any(), any(), any(), anyOrNull())).thenReturn(sent)
+    fun `a dollar request offers every way it can be paid at one agreed rate each`() = test {
+        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0)
+        val usdt = ListEndpoint(USDT, "0xabc")
+        receivingMethods.update { listOf(USDT, LIGHTNING, ONCHAIN) }
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress()).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.usdtEndpoint()).thenReturn(usdt)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(sent)
         val sut = createSut()
         sut.start(PAYER)
-        sut.setAmount(PaykitAmount(PaykitAsset.USDT, 5_000_000uL))
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
+        advanceUntilIdle()
 
         sut.send()
         advanceUntilIdle()
 
-        verify(requests).sendUsdtRequest(eq(PAYER), eq(5_000_000uL), eq(""), anyOrNull())
-        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+        val price = argumentCaptor<PaykitRequestPrice>()
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests).sendRequest(eq(PAYER), price.capture(), eq(""), anyOrNull(), endpoints.capture())
+        assertEquals(PaykitAmount(PaykitAsset.USD, 2_500uL), price.firstValue.amount)
+        assertEquals(
+            listOf(ConversionRate("btc", "0.00001"), ConversionRate("usdt", "1")),
+            price.firstValue.rates,
+        )
+        assertEquals(setOf(INVOICE, "bcrt1qfirst", "0xabc"), endpoints.firstValue.map { it.payload }.toSet())
+        verify(lightningRepo).createInvoice(eq(25_000uL), eq(""), any(), any())
+    }
+
+    @Test
+    fun `a dollar request without a usable rate says so and sends nothing`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_rate_unavailable)).thenReturn("no rate")
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
+        advanceUntilIdle()
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("no rate", awaitItem().description)
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
+        assertFalse(sut.uiState.value.isSending)
+    }
+
+    @Test
+    fun `a dollar request too small for savings offers spending only, and can't be sent without it`() = test {
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        val sut = createSut()
+        sut.startFromContacts()
+
+        // A cent is 10 sats.
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+
+        assertEquals(listOf(LIGHTNING), sut.uiState.value.availableMethods)
+        assertTrue(sut.uiState.value.canSend)
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a dollar request is held to the dust limit again as it is built`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress()).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
+            PaykitSentRequest(id = "sent", payer = PAYER, sats = 10uL, note = "", createdAtMs = 0),
+        )
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+        // The rate comes only after the screen was last drawn.
+        val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
+        whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
+
+        sut.send()
+        advanceUntilIdle()
+
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture())
+        assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
+        verify(walletRepo, never()).newRequestAddress()
+    }
+
+    @Test
+    fun `a dollar request left without a way to be paid as it is built is not sent`() = test {
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 1uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
+        whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
+
+        sut.send()
+        advanceUntilIdle()
+
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any())
+        assertFalse(sut.uiState.value.isSending)
+        assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a request needs at least one way to be paid`() = test {
+        val sut = createSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        advanceUntilIdle()
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
+
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+        assertTrue(sut.uiState.value.canSend)
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+
+        assertFalse(sut.uiState.value.canSend)
     }
 }

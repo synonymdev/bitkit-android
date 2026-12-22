@@ -48,10 +48,13 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -62,6 +65,8 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -97,6 +102,7 @@ import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.PaykitLegacyBackupStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
@@ -111,6 +117,7 @@ import to.bitkit.data.withPublicSharingDisabledForRestore
 import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
@@ -120,6 +127,7 @@ import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.models.SettingsBackupV1
@@ -142,6 +150,7 @@ import to.bitkit.services.UsdtService
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.WipeStep
 import to.bitkit.usecases.WipeStepFailed
 import to.bitkit.usecases.WipeWalletUseCase
@@ -199,6 +208,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val paykitLegacyBackupStore = mock<PaykitLegacyBackupStore>()
+    private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
@@ -228,6 +238,8 @@ class BackupRepoTest : BaseUnitTest() {
             )
         }
         whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(1_000))
+        whenever(context.applicationContext).thenReturn(context)
+        whenever(context.filesDir).thenReturn(tempFolder.root)
         whenever(db.transferDao()).thenReturn(transferDao)
         whenever(db.configDao()).thenReturn(mock())
         whenever(db.configDao().getAll()).thenReturn(MutableStateFlow(listOf(to.bitkit.data.entities.ConfigEntity())))
@@ -259,6 +271,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
         whenever { hwWalletStore.backupRenames() }.thenReturn(emptyMap())
         whenever { hwWalletStore.applyRenames(any()) }.thenReturn(Unit)
+        whenever { pubkyRepo.addDeletedContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -3967,6 +3980,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)
@@ -4028,6 +4042,45 @@ class BackupRepoTest : BaseUnitTest() {
             verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
         }
         assertEquals(emptySet(), heldTagRows())
+    }
+
+    @Test
+    fun `metadata backup carries the contacts the user deleted`() = test {
+        stubMetadataBackupReads()
+        val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
+        whenever(pubkyRepo.snapshotDeletedContacts()).thenReturn(Result.success(deleted))
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(deleted, payload.pubkyDeletedContacts)
+    }
+
+    @Test
+    fun `a restore and a merge of another device's copy hand on the contacts deleted there`() = test {
+        val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
+        stubMetadataRestore(envelope = metadataEnvelope(pubkyDeletedContacts = deleted))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(pubkyRepo) { addDeletedContacts(deleted) }
+        clearInvocations(pubkyRepo)
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                val stored = metadataEnvelope(pubkyDeletedContacts = deleted).toByteArray()
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        verifyBlocking(pubkyRepo) { addDeletedContacts(deleted) }
     }
 
     @Test
@@ -5496,6 +5549,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
 
     private fun stubActivityRestore(
@@ -5530,6 +5584,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
 
     private fun iosFixture(name: String) =
@@ -5571,6 +5626,7 @@ class BackupRepoTest : BaseUnitTest() {
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
         pubkyRingContacts: Map<String, List<RingContact>>? = null,
+        pubkyDeletedContacts: Map<String, Set<String>>? = null,
         droppedJadeWalletIds: List<String>? = null,
         hwWalletRenames: Map<String, HwWalletRename>? = null,
     ) = json.encodeToString(
@@ -5579,6 +5635,7 @@ class BackupRepoTest : BaseUnitTest() {
             tagMetadata = metadata,
             cache = cache,
             pubkyRingContacts = pubkyRingContacts,
+            pubkyDeletedContacts = pubkyDeletedContacts,
             hwWalletNames = hwWalletNames,
             hwWalletRenames = hwWalletRenames,
             droppedJadeWalletIds = droppedJadeWalletIds,
@@ -5692,6 +5749,7 @@ class BackupRepoTest : BaseUnitTest() {
         watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
         paykitPaymentState: PaykitPaymentStateBackup? = null,
         usdtWallet: String? = null,
+        paykitWallet: PaykitWalletBackup? = null,
     ) {
         val walletBackup = WalletBackupV1(
             createdAt = 123,
@@ -5700,6 +5758,7 @@ class BackupRepoTest : BaseUnitTest() {
             watchOnlyAccountAllocationState = watchOnlyAccountAllocationState,
             paykitPaymentState = paykitPaymentState,
             usdtWallet = usdtWallet,
+            paykitWallet = paykitWallet,
         )
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }
             .thenReturn(
@@ -5789,6 +5848,7 @@ class BackupRepoTest : BaseUnitTest() {
         onchainSendAttemptStore = onchainSendAttemptStore,
         privatePaykitAddressReservationRepo = Provider { reservationRepo },
         paykitLegacyBackupStore = paykitLegacyBackupStore,
+        paykitWalletBackupStore = paykitWalletBackupStore,
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
@@ -6021,8 +6081,7 @@ class BackupRepoTest : BaseUnitTest() {
                 paykitSdkBackupState = "their-paykit-state",
                 usdtWallet = "their-usdt-export",
                 paykitPaymentState = PaykitPaymentStateBackup(
-                    subscriptions = mapOf("subscription" to buildJsonObject {}),
-                    usdt = buildJsonObject { putJsonArray("attempts") {} },
+                    pendingProofs = listOf(buildJsonObject { put("requestId", "theirs") }),
                 ),
             )
         ).toByteArray()
@@ -6110,6 +6169,69 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(JsonArray(emptyList()), payments["pendingProofs"])
         assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `wallet merge adds another device's Paykit parts and keeps this device's own`() = test {
+        paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+        val stored = """{"createdAt": 1, "transfers": [],
+            "paykitWallet": {"signerIds": {"mine": "02", "theirs": "03"}, "laterPart": 1}}""".toByteArray()
+        // The client's rules don't know the parts, so whatever they return for them is not used.
+        val merged = """{"createdAt": 1, "transfers": [], "paykitWallet": {"signerIds": {"mine": "02"}}}"""
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn(merged.toByteArray())
+        storeWalletCopy(stored)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val expected = json.parseToJsonElement("""{"signerIds": {"mine": "01", "theirs": "03"}, "laterPart": 1}""")
+        assertEquals(expected, json.parseToJsonElement(String(data.firstValue)).jsonObject["paykitWallet"])
+        assertEquals(expected, json.encodeToJsonElement(paykitWalletBackupStore.load()))
+    }
+
+    @Test
+    fun `a restored Paykit wallet goes into the next wallet backup`() = test {
+        val stored = json.decodeFromString<PaykitWalletBackup>("""{"signerIds": {"a": "01"}, "laterPart": 1}""")
+        stubWalletBackup(paykitWallet = stored)
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertEquals(stored, paykitWalletBackupStore.load())
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertEquals(stored, json.decodeFromString<WalletBackupV1>(String(data.firstValue)).paykitWallet)
+    }
+
+    @Test
+    fun `a changed Paykit wallet asks for a wallet backup`() = test {
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            clearInvocations(vssBackupClient)
+
+            paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
+
+            paykitWalletBackupStore.update { paykitWallet("mine" to "01") }
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient, times(1)) { putObject(eq(BackupCategory.WALLET.name), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    private fun paykitWallet(vararg signerIds: Pair<String, String>) = json.decodeFromJsonElement<PaykitWalletBackup>(
+        buildJsonObject { putJsonObject("signerIds") { signerIds.forEach { (identity, id) -> put(identity, id) } } }
+    )
 
     @Test
     fun `wallet merge replaces the cleared receive address when nothing was raised here`() = test {
@@ -6362,6 +6484,475 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restored accepted Blocktank funding finishes through the ordinary follow-up`() = test {
+        val state = goldenPaymentState()
+        val originalWire = requireNotNull(state.activeOnchainAttempt)
+        val original = originalWire.restored("regtest", originalWire.wallet.binding, WalletScope.default, 0)
+        val funding = original.copy(
+            requestId = null,
+            payerIdentity = null,
+            orderId = "original-order",
+            amountSats = 1_000uL,
+            isTransfer = true,
+            evidence = OnchainSendEvidence.Accepted,
+            candidateFeeRates = mapOf(requireNotNull(original.txid) to 4uL),
+            transferContext = OnchainTransferContext(2_000uL, 3_000uL, 900uL, 1_000uL),
+            backupFollowup = requireNotNull(original.backupFollowup).copy(contact = null),
+        )
+        val wire = ActiveOnchainAttemptBackup.from(funding, "regtest", originalWire.wallet.binding)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(originalWire.wallet.binding)
+        whenever(onchainSendAttemptStore.current()).thenReturn(funding)
+        stubWalletBackup(paykitPaymentState = state.copy(pendingProofs = emptyList(), activeOnchainAttempt = wire))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        val ordered = inOrder(
+            onchainSendAttemptStore,
+            transferDao,
+            privatePaykitAddressReservationRepo,
+            lightningRepo,
+        )
+        ordered.verify(onchainSendAttemptStore).restoreActive(
+            wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        )
+        ordered.verify(transferDao).upsert(any<List<TransferEntity>>())
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(funding.txid))
+
+        whenever(onchainSendAttemptStore.current()).thenReturn(funding.copy(evidence = OnchainSendEvidence.Unknown))
+        stubWalletBackup(
+            paykitPaymentState = state.copy(
+                pendingProofs = emptyList(),
+                activeOnchainAttempt = wire.copy(status = "unknown"),
+            )
+        )
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        verify(lightningRepo, times(1)).completeAcceptedOrdinaryFollowup(any())
+    }
+
+    @Test
+    fun `restored accepted ordinary payment resumes after original context without another node event`() = test {
+        val state = goldenPaymentState()
+        val originalWire = requireNotNull(state.activeOnchainAttempt)
+        val original = originalWire.restored("regtest", originalWire.wallet.binding, WalletScope.default, 0)
+        val ordinary = original.copy(
+            requestId = null,
+            payerIdentity = null,
+            orderId = null,
+            isTransfer = false,
+            evidence = OnchainSendEvidence.Accepted,
+            candidateFeeRates = mapOf(requireNotNull(original.txid) to 4uL),
+        )
+        val wire = ActiveOnchainAttemptBackup.from(ordinary, "regtest", originalWire.wallet.binding)
+        whenever(onchainSendAttemptStore.current()).thenReturn(ordinary)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(originalWire.wallet.binding)
+        stubWalletBackup(paykitPaymentState = state.copy(pendingProofs = emptyList(), activeOnchainAttempt = wire))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        val ordered = inOrder(onchainSendAttemptStore, privatePaykitAddressReservationRepo, lightningRepo)
+        ordered.verify(onchainSendAttemptStore)
+            .restoreActive(wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0))
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(ordinary.txid))
+
+        whenever(onchainSendAttemptStore.current()).thenReturn(ordinary.copy(evidence = OnchainSendEvidence.Unknown))
+        stubWalletBackup(
+            paykitPaymentState = state.copy(
+                pendingProofs = emptyList(),
+                activeOnchainAttempt = wire.copy(status = "unknown"),
+            )
+        )
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        verify(lightningRepo, times(1)).completeAcceptedOrdinaryFollowup(any())
+    }
+
+    @Test
+    fun `older unresolved backup resumes accepted merged ordinary guard`() = test {
+        val state = goldenPaymentState()
+        val originalWire = requireNotNull(state.activeOnchainAttempt)
+        val wire = originalWire.copy(requestId = null, payerIdentity = null)
+        val downloaded = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        val merged = downloaded.copy(
+            evidence = OnchainSendEvidence.Accepted,
+            candidateFeeRates = mapOf(requireNotNull(downloaded.txid) to 4uL),
+        )
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(onchainSendAttemptStore.current()).thenReturn(merged)
+        stubWalletBackup(paykitPaymentState = state.copy(pendingProofs = emptyList(), activeOnchainAttempt = wire))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        val ordered = inOrder(onchainSendAttemptStore, privatePaykitAddressReservationRepo, lightningRepo)
+        ordered.verify(onchainSendAttemptStore).restoreActive(downloaded)
+        ordered.verify(privatePaykitAddressReservationRepo).restoreBackup(anyOrNull(), any())
+        ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(merged.txid))
+    }
+
+    @Test
+    fun `wallet backup exports and restores the shared active guard`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        val attempt = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
+        whenever(onchainSendAttemptStore.backupSnapshot(0)).thenReturn(attempt)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(paykitLegacyBackupStore.load())
+            .thenReturn(PaykitLegacyBackup(paymentState = state.copy(activeOnchainAttempt = null)))
+        val data = argumentCaptor<ByteArray>()
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isSuccess)
+
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val exported = json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString())
+        assertEquals(wire, exported.paykitPaymentState?.activeOnchainAttempt)
+        stubWalletBackup(paykitPaymentState = state)
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        val ordered = inOrder(onchainSendAttemptStore, paykitLegacyBackupStore)
+        ordered.verify(onchainSendAttemptStore).restoreActive(attempt)
+        ordered.verify(paykitLegacyBackupStore)
+            .save(PaykitLegacyBackup(paymentState = state.copy(activeOnchainAttempt = null)))
+    }
+
+    @Test
+    fun `wallet backup defers the entire never prepared request payment snapshot`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        val attempt = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0).asUnsigned()
+        whenever(onchainSendAttemptStore.backupSnapshot(0)).thenReturn(attempt)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(paykitLegacyBackupStore.load()).thenReturn(unsignedLegacyBackup(state))
+
+        val result = sut.triggerBackup(BackupCategory.WALLET)
+
+        assertEquals("Waiting for signed receipt before wallet backup", result.exceptionOrNull()?.message)
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
+    fun `wallet backup defers unsigned ordinary and transfer snapshots`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        val unsigned = wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0).asUnsigned()
+            .copy(requestId = null, preparationPending = false)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(paykitLegacyBackupStore.load()).thenReturn(unsignedLegacyBackup(state))
+
+        for (transfer in listOf(false, true)) {
+            whenever(onchainSendAttemptStore.backupSnapshot(0)).thenReturn(unsigned.copy(isTransfer = transfer))
+            val result = sut.triggerBackup(BackupCategory.WALLET)
+            assertEquals("Waiting for signed receipt before wallet backup", result.exceptionOrNull()?.message)
+        }
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
+    fun `invalid restored recipient cannot install a blocking wallet guard`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(coreService.validateBitcoinAddress(wire.address))
+            .thenThrow(IllegalArgumentException("invalid address"))
+        stubWalletBackup(paykitPaymentState = state)
+
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+
+        verify(onchainSendAttemptStore, never()).restoreActive(any())
+        verify(paykitLegacyBackupStore, never()).save(any())
+    }
+
+    @Test
+    fun `wrong network restored recipient cannot install a blocking wallet guard`() = test {
+        val state = goldenPaymentState()
+        val wire = requireNotNull(state.activeOnchainAttempt)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        whenever(coreService.validateBitcoinAddress(wire.address)).thenReturn(
+            com.synonym.bitkitcore.ValidationResult(
+                wire.address,
+                com.synonym.bitkitcore.NetworkType.BITCOIN,
+                com.synonym.bitkitcore.AddressType.P2WPKH,
+            )
+        )
+        stubWalletBackup(paykitPaymentState = state)
+
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+
+        verify(onchainSendAttemptStore, never()).restoreActive(any())
+        verify(paykitLegacyBackupStore, never()).save(any())
+    }
+
+    @Test
+    fun `full restore should fail when private Paykit reservations fail to restore`() = test {
+        stubWalletBackup()
+        whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any()) }
+            .thenReturn(Result.failure(BackupRepoTestError("restore failed")))
+
+        val result = sut.performFullRestoreFromLatestBackup()
+
+        assertTrue(result.isFailure)
+        verify(paykitLegacyBackupStore, never()).save(any())
+        verify(settingsStore, never()).update(any())
+    }
+
+    @Test
+    fun `restart after legacy migration restores only pending USDT state`() = test {
+        whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(false)
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verify(keychain).delete(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)
+        verify(paykitLegacyBackupStore, never()).save(any())
+        verify(privatePaykitAddressReservationRepo, never()).restoreBackup(anyOrNull(), any())
+        verify(vssBackupClient, never()).getObject(BackupCategory.METADATA.name)
+        verify(vssBackupClient, never()).getObject(BackupCategory.SETTINGS.name)
+        verify(keychain, never()).upsertString(eq(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name), any())
+    }
+
+    @Test
+    fun `failed journal import retains legacy recovery and blocks replacement across restart`() = test {
+        val key = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
+        var retained: String? = null
+        whenever(keychain.exists(key)).thenAnswer { retained != null }
+        whenever(keychain.loadString(key)).thenAnswer { retained }
+        whenever(keychain.upsertString(eq(key), any())).thenAnswer {
+            retained = it.getArgument(1)
+            Unit
+        }
+        whenever(keychain.delete(key)).thenAnswer {
+            retained = null
+            Unit
+        }
+        stubWalletBackup(usdtWallet = "legacy-signed-operation")
+        whenever(vssBackupClient.listKeys()).thenReturn(Result.failure(BackupRepoTestError("offline")))
+
+        assertTrue(sut.restoreUsdtRecoveryAfterLegacyMigration().isFailure)
+        assertEquals(
+            "legacy-signed-operation",
+            json.decodeFromString<WalletBackupV1>(requireNotNull(retained)).usdtWallet,
+        )
+        assertTrue(sut.persistWalletBackup().isFailure)
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+        verify(usdtRepo, never()).restoreBackup(any())
+
+        sut = createSut()
+        assertTrue(sut.hasPendingWalletRestore())
+        assertTrue(sut.persistWalletBackup().isFailure)
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name))
+            .thenReturn(Result.failure(BackupRepoTestError("remote wallet changed")))
+        whenever(vssBackupClient.listKeys()).thenReturn(Result.success(emptyList()))
+        whenever(usdtRepo.restoreBackup("legacy-signed-operation")).thenReturn(Result.success(Unit))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNull(retained)
+        verify(usdtRepo).restoreBackup("legacy-signed-operation")
+        verify(vssBackupClient, times(1)).getObject(BackupCategory.WALLET.name)
+        verify(paykitLegacyBackupStore, never()).save(any())
+        verify(onchainSendAttemptStore, never()).restoreActive(any())
+        verify(vssBackupClient, never()).getObject(BackupCategory.METADATA.name)
+        verify(keychain, never()).upsertString(eq(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name), any())
+    }
+
+    @Test
+    fun `wallet backup rejects reservations that change on every capture`() = test {
+        val version = MutableStateFlow(0L)
+        whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(version)
+        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
+            version.update { current -> current + 1 }
+            it.getArgument<suspend () -> Unit>(1)()
+            null
+        }
+
+        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+
+        verify(privatePaykitAddressReservationRepo, times(3)).backupSnapshot()
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
+    fun `wallet backup checks reservation changes through the last capture`() = test {
+        val version = MutableStateFlow(0L)
+        whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(version)
+        whenever(usdtRepo.backupSnapshot()).thenAnswer {
+            version.update { current -> current + 1 }
+            null
+        }
+
+        val result = sut.triggerBackup(BackupCategory.WALLET)
+
+        assertIs<WalletBackupSnapshotChanged>(result.exceptionOrNull())
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
+    fun `automatic backup retries exhausted contention after state becomes quiet`() = test {
+        val statuses = MutableStateFlow(mapOf(BackupCategory.WALLET to BackupItemStatus(required = 1_000)))
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        val version = MutableStateFlow(0L)
+        whenever(privatePaykitAddressReservationRepo.backupStateVersion).thenReturn(version)
+        var collisions = 3
+        whenever(onchainSendAttemptStore.backupSnapshot(eq(0), any())).doSuspendableAnswer {
+            if (collisions-- > 0) version.update { current -> current + 1 }
+            it.getArgument<suspend () -> Unit>(1)()
+            null
+        }
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(5_000)
+            runCurrent()
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+            assertTrue(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+
+            advanceTimeBy(5_000)
+            runCurrent()
+
+            verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+            assertFalse(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `automatic backup reschedules snapshot contention without a new required revision`() = test {
+        val statuses = MutableStateFlow(mapOf(BackupCategory.WALLET to BackupItemStatus(required = 1_000)))
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }
+            .thenReturn(Result.failure(WalletBackupSnapshotChanged()))
+            .thenReturn(Result.failure(WalletBackupSnapshotChanged()))
+            .thenReturn(Result.failure(WalletBackupSnapshotChanged()))
+            .thenReturn(Result.success(null))
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(5_000)
+            runCurrent()
+            verify(privatePaykitAddressReservationRepo, times(3)).backupSnapshot()
+            assertEquals(1_000, statuses.value.getValue(BackupCategory.WALLET).required)
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+
+            advanceTimeBy(5_000)
+            runCurrent()
+
+            verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+            assertFalse(statuses.value.getValue(BackupCategory.WALLET).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `failing wallet backup still warns once it stays pending past the failure window`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever { vssBackupClient.putObject(eq(BackupCategory.WALLET.name), any()) }
+            .thenReturn(Result.failure(VssException.NetworkException("offline")))
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        val backupStatuses = MutableStateFlow(
+            mapOf(BackupCategory.WALLET to BackupItemStatus(synced = 1_000, required = 2_000))
+        )
+        stubBackupStatuses(backupStatuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(31.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            verify(context, atLeastOnce()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `metadata cache failure remains optional after public address quarantine succeeds`() = test {
+        val publicAddress = "bcrt1qpublic"
+        val reservationStore = stubPublicAddressRestore(publicAddress)
+        var failCacheWrite = true
+        doAnswer {
+            val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
+            val updated = transform(cacheData.value)
+            // The metadata cache write is the one that holds the restored tag rows.
+            val held = { cache: AppCacheData -> cache.backupStatuses[BackupCategory.METADATA]?.heldTagRowIds }
+            if (failCacheWrite && held(updated) != held(cacheData.value)) {
+                failCacheWrite = false
+                throw BackupRepoTestError("cache store unavailable")
+            }
+            cacheData.update { updated }
+        }.whenever(cacheStore).update(any())
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertTrue(settingsData.value.backupVerified)
+        assertFalse(sut.hasPendingWalletRestore())
+        assertFalse(settingsData.value.legacyPublicAddressQuarantinePending)
+        assertEquals(setOf(publicAddress), reservationStore.data.first().quarantinedPublicAddresses)
+        verify(paykitLegacyBackupStore).save(PaykitLegacyBackup())
+        assertTrue(createReservationRepo(reservationStore).isUnavailableForReusableReceive(publicAddress))
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+        assertFalse(failCacheWrite, "the metadata cache write never failed")
+    }
+
+    @Test
+    fun `wallet backup round trips public address exclusions alongside reservation floors`() = test {
+        val legacy = setOf("bcrt1qpublic")
+        val floors = mapOf("nativeSegwit" to 8)
+        whenever { privatePaykitAddressReservationRepo.quarantinedPublicAddressesSnapshot() }.thenReturn(legacy)
+        whenever { privatePaykitAddressReservationRepo.backupSnapshot() }.thenReturn(Result.success(floors))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val bytes = argumentCaptor<ByteArray>()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), bytes.capture())
+        val payload = json.decodeFromString<WalletBackupV1>(bytes.firstValue.decodeToString())
+        assertEquals(legacy.toList(), payload.publicPaykitLegacyAddresses)
+        assertEquals(floors, payload.privatePaykitHighestReservedReceiveIndexByAddressType)
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(VssItem(BackupCategory.WALLET.name, bytes.firstValue, 1)),
+        )
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        verify(privatePaykitAddressReservationRepo).restoreBackup(floors, legacy)
+    }
+
+    private fun goldenPaymentState(): PaykitPaymentStateBackup {
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
+        return requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)
+    }
+
+    /** An attempt that was admitted and never signed. */
+    private fun OnchainSendAttempt.asUnsigned() = copy(
+        evidence = OnchainSendEvidence.Pending,
+        txid = null,
+        originalInputs = null,
+        candidateTxids = emptyList(),
+        candidateFeeRates = emptyMap(),
+        preparationPending = true,
+        restoredFromBackup = false,
+    )
+
+    /** The stored proof of an unsigned request payment, beside one of another app and payer. */
+    private fun unsignedLegacyBackup(state: PaykitPaymentStateBackup): PaykitLegacyBackup {
+        val proof = state.pendingProofs.single().jsonObject
+        val original = JsonObject(proof + ("paymentIdentifier" to JsonNull))
+        val unrelated = JsonObject(
+            original + mapOf(
+                "paymentAppId" to JsonPrimitive("unrelated-app"),
+                "identity" to JsonPrimitive("other-payer"),
+            )
+        )
+        return PaykitLegacyBackup(
+            paymentState = state.copy(activeOnchainAttempt = null, pendingProofs = listOf(original, unrelated)),
+        )
+    }
+
+    @Test
     fun `a wipe during the Paykit v0 1 fetch keeps the old wallet's fields out of the keychain`() = test {
         stubWalletBackup()
         val walletBackup = vssBackupClient.getObject(BackupCategory.WALLET.name)
@@ -6419,8 +7010,101 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(uploaded, uploadedPaymentState())
     }
 
-    private suspend fun stubLegacyUsdtPayments(local: String) {
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_USDT_PAYMENTS.name)).thenReturn(local)
+    @Test
+    fun `the first wallet backup carries every v0 1 record that only this phone held`() = test {
+        val id = """{"paymentRequestId":"new","counterparty":"c"}"""
+        val uploaded = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"subscriptions":{"payer":{"acceptances":[{"id":{"paymentRequestId":"old","counterparty":"c"},""" +
+                """"acceptedAt":"2025-01-01T00:00:00Z"}],"presentedProposalIds":[]}},""" +
+                """"sentReceipts":{"payer":["r1"]}}""",
+        )
+        stubWalletBackup(paykitPaymentState = uploaded)
+        stubLegacyRecords(
+            Keychain.Key.PAYKIT_PRESENTED_PAYMENT_REQUESTS to """{"subscriptionStatesByIdentity":{"payer":""" +
+                """{"acceptances":[{"id":$id,"acceptedAt":"2026-12-01T00:00:00Z"}]}}}""",
+            Keychain.Key.PAYKIT_ACCEPTED_PAYMENT_REQUESTS to """{"payer":[$id]}""",
+            Keychain.Key.PAYKIT_ALLOWANCE_STATE to
+                """{"statesByIdentity":{"payer":{"endedAllowanceIds":["c:ended"]}}}""",
+            Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS to """{"proofs":[{"identity":"payer","requestId":$id,""" +
+                """"paymentEndpointIdentifier":"btc-lightning-bolt11","kind":"Lightning"}]}""",
+        )
+        File(tempFolder.root, "datastore").mkdirs()
+        File(tempFolder.root, "datastore/paykit_outbound_delivery.json")
+            .writeText("""{"identities":{"payer":{"sentReceiptIds":["r2"]}}}""")
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val state = checkNotNull(uploadedPaymentState())
+        val acceptances = state.subscriptions.getValue("payer").jsonObject.getValue("acceptances").jsonArray
+        assertEquals(
+            listOf("old", "new"),
+            acceptances.map { it.jsonObject.getValue("id").jsonObject["paymentRequestId"]?.jsonPrimitive?.content },
+        )
+        assertEquals(json.parseToJsonElement("""{"payer":[$id]}"""), state.acceptedOneTimeRequests)
+        assertEquals(json.parseToJsonElement("""{"payer":["r1","r2"]}"""), state.sentReceipts)
+        assertEquals(
+            json.parseToJsonElement("""["c:ended"]"""),
+            state.allowances?.jsonObject?.getValue("payer")?.jsonObject?.get("endedAllowanceIds"),
+        )
+        assertEquals(id, state.pendingProofs.single().jsonObject["requestId"].toString())
+    }
+
+    @Test
+    fun `an unreadable v0 1 record leaves the others in the first wallet backup`() = test {
+        stubWalletBackup(paykitPaymentState = null)
+        stubLegacyRecords(
+            Keychain.Key.PAYKIT_ALLOWANCE_STATE to "[]",
+            Keychain.Key.PAYKIT_ACCEPTED_PAYMENT_REQUESTS to """{"payer":["accepted"]}""",
+        )
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val state = checkNotNull(uploadedPaymentState())
+        assertNull(state.allowances)
+        assertEquals(json.parseToJsonElement("""{"payer":["accepted"]}"""), state.acceptedOneTimeRequests)
+    }
+
+    @Test
+    fun `what another phone on v0 1 records later stays in every upload`() = test {
+        val ours = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["mine"]},"allowances":{"alice":{"endedAllowanceIds":["bob:1"]}}}""",
+        )
+        val theirs = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["theirs"]},"pendingProofs":["their proof"],""" +
+                """"allowances":{"alice":{"endedAllowanceIds":["bob:2"]}}}""",
+        )
+        val stored = json.encodeToString(
+            WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitPaymentState = theirs),
+        ).toByteArray()
+        stubLegacyRecords()
+        paykitLegacyBackupStore.save(PaykitLegacyBackup(paykitSdkBackupState = "mine", paymentState = ours))
+        storeWalletCopy(stored)
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        // The merged copy is now seen, so the client asks only for this phone's copy.
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.WALLET.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                val value = it.getArgument<suspend () -> ByteArray>(3)()
+                vssBackupClient.putObject(BackupCategory.WALLET.name, value)
+                    .map { item -> MergedCopy.of(value, item.version) }
+            }
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val uploads = data.allValues.map { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
+        val expected = json.decodeFromString<PaykitPaymentStateBackup>(
+            """{"acceptedOneTimeRequests":{"alice":["theirs","mine"]},""" +
+                """"allowances":{"alice":{"endedAllowanceIds":["bob:2","bob:1"]}}}""",
+        )
+        assertEquals(listOf(expected, expected), uploads.map { it.paykitPaymentState })
+        assertEquals(listOf("mine", "mine"), uploads.map { it.paykitSdkBackupState })
+    }
+
+    private suspend fun stubLegacyUsdtPayments(local: String) =
+        stubLegacyRecords(Keychain.Key.PAYKIT_USDT_PAYMENTS to local)
+
+    private suspend fun stubLegacyRecords(vararg records: Pair<Keychain.Key, String>) {
+        records.forEach { (key, value) -> whenever(keychain.loadString(key.name)).thenReturn(value) }
         var stored: PaykitLegacyBackup? = null
         whenever(paykitLegacyBackupStore.load()).thenAnswer { stored }
         whenever { paykitLegacyBackupStore.save(any()) }.doSuspendableAnswer {
