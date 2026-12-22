@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -41,8 +42,9 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val rails = mock<PaykitLivePaymentRails>()
     private val clock = object : Clock {
-        override fun now() = Instant.fromEpochMilliseconds(NOW_MS)
+        override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
+    private var nowMs = NOW_MS
     private lateinit var journal: PaykitMethodJournal
     private lateinit var requests: PaykitWalletRequests
     private lateinit var sut: PaykitSavingsRetry
@@ -56,8 +58,11 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         )
         requests = mock()
         whenever(requests.journal).thenReturn(journal)
-        whenever(rails.savingsAttemptId(any())).thenReturn(ATTEMPT)
         whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
+        whenever(requests.review(any())).thenAnswer {
+            val request = it.getArgument<PaykitIncomingRequest>(0)
+            PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
+        }
         whenever { lightningRepo.onchainCandidatesNeverReachedNetwork(any()) }.thenReturn(true)
         journal.begin(payment(paysFor = request().key))
         sut = PaykitSavingsRetry(requests, rails, lightningRepo, clock)
@@ -100,6 +105,36 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request that expires while its transaction waits for the node stops the retry`() = test {
+        val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
+
+        nowMs = NOW_MS + 1
+        recheck()
+        nowMs = NOW_MS + 2
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a request that is canceled while its transaction waits for the node stops the retry`() = test {
+        val reviewed = PaykitReviewedRequest(request().key, null)
+        whenever(requests.review(any())).thenReturn(reviewed)
+        val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
+
+        recheck()
+        reviewed.close()
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a payment whose request can't be read does not go out again`() = test {
+        whenever { requests.incomingRequests() }.thenReturn(emptyList())
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(send(OnchainSendEvidence.Rejected)) }
+
+        val unknown = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "unknown")
+        assertFailsWith<OnchainSendBlockedError> { sut.submissionCheck(unknown) }
+    }
+
+    @Test
     fun `every transaction of a payment is kept before it goes out again`() = test {
         sut.authorize(send(OnchainSendEvidence.Rejected, txids = listOf(FIRST, SECOND)))
 
@@ -123,22 +158,33 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     @Test
     fun `a payment to a contact without a request may go out again`() = test {
         journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
-        whenever(rails.savingsAttemptId(any())).thenReturn("contact")
+        val send = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = "contact")
         whenever { requests.incomingRequests() }.thenReturn(emptyList())
 
-        assertTrue(sut.isOffered(send(OnchainSendEvidence.Rejected)))
+        assertTrue(sut.isOffered(send))
+        sut.submissionCheck(send).invoke()
+    }
+
+    @Test
+    fun `a canceled payment keeps which coins it was to spend`() = test {
+        val canceled = send(OnchainSendEvidence.Rejected)
+
+        sut.noteReleased(canceled)
+
+        verify(rails).noteSavingsReleased(ATTEMPT, null, checkNotNull(canceled.originalInputs))
     }
 
     @Test
     fun `an ordinary send is none of Paykit's`() = test {
-        whenever(rails.savingsAttemptId(any())).thenReturn(null)
+        val ordinary = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = null)
 
-        assertFalse(sut.isPaykitSend(send(OnchainSendEvidence.Rejected)))
-        sut.authorize(send(OnchainSendEvidence.Rejected))
-        sut.noteReleased(send(OnchainSendEvidence.Rejected))
+        assertFalse(sut.isPaykitSend(ordinary))
+        sut.authorize(ordinary)
+        sut.submissionCheck(ordinary).invoke()
+        sut.noteReleased(ordinary)
 
         verify(rails, never()).noteSavingsRetried(any(), any())
-        verify(rails, never()).noteSavingsReleased(any(), any())
+        verify(rails, never()).noteSavingsReleased(any(), anyOrNull(), any())
     }
 
     private fun payment(paysFor: String?) = PaykitMethodAttempt(
@@ -181,5 +227,6 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         txid = txids.last(),
         originalInputs = listOf(OnchainSendInput("ee".repeat(32), 0u)),
         candidateTxids = txids,
+        paykitAttemptId = ATTEMPT,
     )
 }

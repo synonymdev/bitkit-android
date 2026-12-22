@@ -48,7 +48,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class PaykitWalletPaymentMethodTest {
@@ -95,6 +97,7 @@ class PaykitWalletPaymentMethodTest {
     private fun method(
         usdt: PaykitUsdtRail? = null,
         scope: CoroutineScope = this.scope,
+        clock: Clock = Clock.System,
         onUsdtReceived: (String, PaykitUsdtReceived) -> Unit = { _, _ -> },
         onVerified: (String, List<String>) -> Unit = { _, _ -> },
         isUsdtEnabled: () -> Boolean = { true },
@@ -103,6 +106,7 @@ class PaykitWalletPaymentMethodTest {
         usdt = usdt,
         journal = journal,
         scope = scope,
+        clock = clock,
         lightningWait = 50.milliseconds,
         lightningPoll = 10.milliseconds,
         isUsdtEnabled = { isUsdtEnabled() },
@@ -1595,6 +1599,37 @@ class PaykitWalletPaymentMethodTest {
     private fun lnurlPlan(sats: ULong) =
         PaykitPaymentPlan.spending(sats = sats, onchainFeeCapSats = null).copy(lnurlInvoice = INVOICE)
 
+    @Test
+    fun `a usdt payment isn't submitted once its request or its quote ended while the transfer was prepared`() =
+        runTest {
+            var now = Instant.fromEpochSeconds(1_800_000_000)
+            val clock = object : Clock { override fun now() = now }
+            val start = now
+            val usdt = FakeUsdt(clock = clock)
+            val sut = method(usdt, clock = clock)
+            suspend fun pay(attemptId: String, requestEnds: Duration?, quoteEnds: Duration): MethodOutcome {
+                now = start
+                usdt.quoteExpiresAt = start + quoteEnds
+                usdt.onSend = { now += 10.seconds }
+                val request = PaykitReviewedRequest(
+                    "request",
+                    requestEnds?.let { (start + it).toEpochMilliseconds() },
+                    clock,
+                )
+                rails.plan = usdtPlan(feeCap = 100uL).copy(request = request)
+                return sut.pay(usdtPayment(attemptId))
+            }
+
+            assertEquals(MethodOutcome.Failed, pay("request ended", requestEnds = 9.seconds, quoteEnds = 120.seconds))
+            assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, journal.attempt("request ended")?.failure)
+            assertEquals(MethodOutcome.Failed, pay("quote ended", requestEnds = null, quoteEnds = 9.seconds))
+            assertEquals(PaykitPaymentFailure.USDT_QUOTE_EXPIRED, journal.attempt("quote ended")?.failure)
+            assertTrue(usdt.sent.isEmpty())
+
+            assertEquals(MethodOutcome.Pending, pay("in time", requestEnds = 10.seconds, quoteEnds = 10.seconds))
+            assertEquals(listOf("quote"), usdt.sent)
+        }
+
     private fun savingsPlan(paysFor: String? = null) = PaykitPaymentPlan(
         rail = PaykitMethodAttempt.Rail.ONCHAIN,
         amountSats = 1_000uL,
@@ -1628,6 +1663,7 @@ class PaykitWalletPaymentMethodTest {
     private class FakeUsdt(
         var spendable: ULong? = null,
         private val recipient: String = USDT_ADDRESS,
+        private val clock: Clock = Clock.System,
     ) : PaykitUsdtRail {
         val sent = mutableListOf<String>()
         val quotes = mutableMapOf<String, PaykitUsdtQuote>()
@@ -1637,6 +1673,7 @@ class PaykitWalletPaymentMethodTest {
         var onTransfer: suspend () -> Unit = {}
         val proof = PaykitUsdtProfile.Proof("42161", USDT_HASH, "1", "0xsig")
         var quotedUnits: ULong? = null
+        var quoteExpiresAt = Instant.DISTANT_FUTURE
         var verified: PaykitUsdtVerified? = PaykitUsdtVerified("0xAB:17", USDT_OWN, 1_000_000uL, 9L)
         var readError: Throwable? = null
 
@@ -1648,15 +1685,16 @@ class PaykitWalletPaymentMethodTest {
             maximumFee = 100uL,
             recipient = this.recipient,
             isArbitrum = true,
-            expiresAtSeconds = Long.MAX_VALUE,
+            expiresAtSeconds = quoteExpiresAt.epochSeconds,
         )
 
         override suspend fun quoted(quoteId: String) = quotes[quoteId]
 
-        override suspend fun send(quoteId: String, beforeSubmit: () -> Unit) {
+        override suspend fun send(quoteId: String, deadline: Instant, beforeSubmit: () -> Unit) {
             beforeCheck()
             beforeSubmit()
             onSend()
+            if (clock.now() > deadline) throw PaykitRailNotSent("late", PaykitPaymentFailure.USDT_QUOTE_EXPIRED)
             sent += quoteId
         }
 

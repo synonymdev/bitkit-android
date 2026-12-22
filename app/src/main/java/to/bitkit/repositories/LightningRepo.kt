@@ -2664,6 +2664,7 @@ class LightningRepo @Inject constructor(
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
         onPrepared: suspend (Txid) -> Unit = {},
+        paykitAttemptId: String? = null,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -2722,6 +2723,7 @@ class LightningRepo @Inject constructor(
                 beforeSendAttempt = beforeSendAttempt,
                 payerIdentity = payerIdentity,
                 contactPublicKey = contactPublicKey,
+                paykitAttemptId = paykitAttemptId,
             )
         }.getOrElse {
             val error = if (it is OnchainSendBlockedError || it is OnchainSendAttemptUnreadableError) {
@@ -2977,7 +2979,7 @@ class LightningRepo @Inject constructor(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
-        paymentDeadlineAt: Instant? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("retryOriginalOnchainSend") {
@@ -2986,7 +2988,7 @@ class LightningRepo @Inject constructor(
             attemptId,
             walletId,
             feeRateSatsPerVByte,
-            paymentDeadlineAt,
+            recheckBeforeSubmission,
             approvePrepared,
             authorizeOriginal,
         )

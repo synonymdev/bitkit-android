@@ -3967,6 +3967,7 @@ class LightningRepoTest : BaseUnitTest() {
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
+            connectionRecovery = connectionRecoveryFixture(settingsStore),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -5287,6 +5288,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         }
             .thenReturn(attempt)
@@ -6049,6 +6051,7 @@ class LightningRepoTest : BaseUnitTest() {
             any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
             anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -6067,6 +6070,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         ).thenReturn(attempt)
         startNodeForTesting()
@@ -6679,6 +6683,7 @@ class LightningRepoTest : BaseUnitTest() {
                     any(), isNull(), eq("order-1"), any(), any(), any(), any(), eq(true), anyOrNull(), any(),
                     eq(context), any(), anyOrNull(),
                     contactPublicKey = anyOrNull(),
+                    paykitAttemptId = anyOrNull(),
                 )
                 preparedOutcome(OnchainSendOutcome.Unknown("ab".repeat(32)))
             }
@@ -8222,6 +8227,7 @@ class LightningRepoTest : BaseUnitTest() {
             beforeSendAttempt = any(),
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -8311,6 +8317,7 @@ class LightningRepoTest : BaseUnitTest() {
                 any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
                 anyOrNull(), any(), anyOrNull(), any(), anyOrNull(),
                 contactPublicKey = anyOrNull(),
+                paykitAttemptId = anyOrNull(),
             )
         ).thenReturn(attempt)
         whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
@@ -8324,6 +8331,7 @@ class LightningRepoTest : BaseUnitTest() {
             feeRates = feeRates,
             utxosToSpend = utxosToSpend,
             isMaxAmount = true,
+            paykitAttemptId = "attempt",
         )
     }
 
@@ -8343,6 +8351,7 @@ class LightningRepoTest : BaseUnitTest() {
             beforeSendAttempt = any(),
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
+            paykitAttemptId = eq("attempt"),
         )
         verify(lightningService).prepareOnchainSend(
             address = eq("bcrt1qtest"),

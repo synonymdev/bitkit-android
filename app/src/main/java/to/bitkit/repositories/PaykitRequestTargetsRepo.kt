@@ -72,8 +72,8 @@ class PaykitRequestTargetsRepo internal constructor(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Contacts seen with an app connected; the others are read again each time the targets are.
-    private val reachable = ConcurrentHashMap.newKeySet<String>()
+    // Contacts seen with an app connected, each under its save then; the others are read again with the targets.
+    private val reachable = ConcurrentHashMap<String, Long>()
 
     /**
      * The contacts to offer, checked again on every collection. A contact is left out only when its pubky shows no app
@@ -98,7 +98,7 @@ class PaykitRequestTargetsRepo internal constructor(
         val unchecked = unchecked(saved)
         if (unchecked != null) return@transformLatest emit(unchecked)
         val keys = saved.publicKeys
-        val known = keys.filter { it in reachable }
+        val known = keys.filter { isKnown(it, pubkyRepo.contactSave(it)) }
         if (known.size < keys.size) emit(targets(known, PaykitPaymentRequestTargetsStatus.Loading))
         emit(targets(checked(keys), PaykitPaymentRequestTargetsStatus.Loaded))
     }.flowOn(ioDispatcher)
@@ -147,15 +147,18 @@ class PaykitRequestTargetsRepo internal constructor(
     }
 
     private suspend fun canReceive(publicKey: String): Boolean {
-        if (publicKey in reachable) return true
+        val save = pubkyRepo.contactSave(publicKey)
+        if (isKnown(publicKey, save)) return true
         val hasApp = withTimeoutOrNull(CHECK_TIMEOUT) { runSuspendCatching { hasApp(publicKey) } }
             ?.onFailure {
                 val contact = PubkyPublicKeyFormat.redacted(publicKey)
                 Logger.warn("Failed to check whether '$contact' can receive a request", it, context = TAG)
             }?.getOrNull()
-        if (hasApp == true) reachable.add(publicKey)
+        if (hasApp == true && save != null) reachable[publicKey] = save
         return hasApp != false
     }
+
+    private fun isKnown(publicKey: String, save: Long?): Boolean = save != null && reachable[publicKey] == save
 
     private suspend fun hasApp(publicKey: String): Boolean {
         val key = PubkyPublicKeyFormat.normalized(publicKey) ?: return false

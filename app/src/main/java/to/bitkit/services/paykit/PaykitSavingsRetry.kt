@@ -21,7 +21,7 @@ class PaykitSavingsRetry @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val clock: Clock,
 ) {
-    fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = rails.savingsAttemptId(attempt) != null
+    fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = attempt.paykitAttemptId != null
 
     /** Whether to offer it: a transaction that may be out is only waited for. */
     suspend fun isOffered(attempt: OnchainSendAttempt): Boolean = when {
@@ -35,24 +35,39 @@ class PaykitSavingsRetry @Inject constructor(
      * payment, so Paykit learns of it whichever one confirms.
      */
     suspend fun authorize(attempt: OnchainSendAttempt) {
-        val attemptId = rails.savingsAttemptId(attempt) ?: return
+        val attemptId = attempt.paykitAttemptId ?: return
         if (!isOpen(attempt)) throw OnchainSendBlockedError(attempt)
         rails.noteSavingsRetried(attemptId, attempt.candidateTxids)
     }
 
-    /** Keeps that [attempt] was canceled, so its request is payable again once the coins' way back confirmed. */
+    /**
+     * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
+     * request can end while the transaction waits for the node. Throws when the request can't be read.
+     */
+    suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
+        val attemptId = attempt.paykitAttemptId ?: return {}
+        val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
+        val paysFor = payment.paysFor ?: return {}
+        val reviewed = requests.review(request(paysFor) ?: throw OnchainSendBlockedError(attempt))
+        return { if (reviewed.refusal != null) throw OnchainSendBlockedError(attempt) }
+    }
+
+    /** Keeps that [attempt] was canceled, so its request is payable again once it can't confirm. */
     fun noteReleased(attempt: OnchainSendAttempt) {
-        val attemptId = rails.savingsAttemptId(attempt) ?: return
-        rails.noteSavingsReleased(attemptId, attempt.releaseTxid)
+        val attemptId = attempt.paykitAttemptId ?: return
+        rails.noteSavingsReleased(attemptId, attempt.releaseTxid, attempt.originalInputs.orEmpty())
     }
 
     /** Whether the payment is undecided, not being released, and its request can still be paid. */
     private suspend fun isOpen(attempt: OnchainSendAttempt): Boolean {
         if (attempt.releaseApproved) return false
-        val payment = rails.savingsAttemptId(attempt)?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
+        val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
-        val request = runSuspendCatching { requests.incomingRequests() }.getOrNull()?.firstOrNull { it.key == paysFor }
+        val request = request(paysFor)
         return request != null && !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }
+
+    private suspend fun request(paysFor: String): PaykitIncomingRequest? =
+        runSuspendCatching { requests.incomingRequests() }.getOrNull()?.firstOrNull { it.key == paysFor }
 }

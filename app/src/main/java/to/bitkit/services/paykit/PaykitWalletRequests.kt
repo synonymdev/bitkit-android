@@ -59,7 +59,9 @@ import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.Collections
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -247,6 +249,9 @@ class PaykitWalletRequests internal constructor(
     private val sentOutLock = Any()
     private val sentOut = mutableSetOf<String>()
     private val failedAttempts = mutableSetOf<String>()
+
+    // The requests of payments that go out again, gone once their payment dropped them.
+    private val paidAgain = Collections.newSetFromMap(WeakHashMap<PaykitReviewedRequest, Boolean>())
 
     // region Payer
 
@@ -493,6 +498,16 @@ class PaykitWalletRequests internal constructor(
         return PaykitReviewedRequest(key, request?.payableUntilMs, clock)
     }
 
+    /**
+     * What a payment of [request] that goes out again asks right before it does: whether the request can still be paid,
+     * for as long as the payment keeps it.
+     */
+    fun review(request: PaykitIncomingRequest): PaykitReviewedRequest {
+        val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
+        synchronized(paidAgain) { paidAgain += reviewed }
+        return reviewed
+    }
+
     private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
         val isSentOut = when (result) {
             is PaykitPayResult.Outcome ->
@@ -609,7 +624,8 @@ class PaykitWalletRequests internal constructor(
     }.onFailure { Logger.warn("Failed to keep that a request was dismissed", it, context = TAG) }
 
     private fun beingPaid(): List<PaykitReviewedRequest> =
-        listOfNotNull(plans.current?.request) + journal.running.requests()
+        listOfNotNull(plans.current?.request) + journal.running.requests() +
+            synchronized(paidAgain) { paidAgain.toList() }
 
     private fun closeRequests(isEnded: (key: String) -> Boolean) =
         beingPaid().filter { isEnded(it.key) }.forEach { it.close() }

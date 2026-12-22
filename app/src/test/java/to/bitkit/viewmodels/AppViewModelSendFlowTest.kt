@@ -4866,6 +4866,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(),
             anyOrNull(), any(), any(), any(), any(), anyOrNull(),
             anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any(),
+            paykitAttemptId = anyOrNull(),
         )
         verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
     }
@@ -10593,6 +10594,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -10764,6 +10766,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")
+    }
+
+    @Test
+    fun `send pending checks a Paykit request once more right before its payment goes out again`() = test {
+        val original = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "paykit", requestId = null, orderId = null,
+            address = "bcrt1qrequest", amountSats = 5_000uL, isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+        )
+        val ended = OnchainSendBlockedError(original)
+        whenever { paykitSavingsRetry.submissionCheck(original) }.thenReturn { throw ended }
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), any(), any(), any()))
+            .doSuspendableAnswer { invocation ->
+                val recheck = invocation.getArgument<suspend () -> Unit>(3)
+                runCatching {
+                    recheck()
+                    OnchainSendOutcome.Accepted("ab".repeat(32))
+                }
+            }
+
+        assertEquals(ended, sut.retryOriginalOnchainSend(original, 2uL).exceptionOrNull())
     }
 
     @Test
@@ -11164,6 +11188,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { invocation ->
             runSuspendCatching {
@@ -11211,6 +11236,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -11247,6 +11273,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
             onPrepared = any(),
+            paykitAttemptId = anyOrNull(),
         )
     }
 
@@ -11281,6 +11308,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             )
         }.doSuspendableAnswer { invocation ->
             kotlin.check(invocation.getArgument<String>(0) == address)
@@ -12044,6 +12072,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).thenReturn(Result.success(OnchainSendOutcome.Accepted("ab".repeat(32))))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -12187,6 +12216,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 reviewHigherFee = anyOrNull(),
                 recheckBeforeSubmission = any(),
                 onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
             ),
         ).thenReturn(Result.failure(AppError("Stopped before sending")))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
