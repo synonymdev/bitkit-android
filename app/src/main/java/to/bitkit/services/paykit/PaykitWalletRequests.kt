@@ -586,7 +586,8 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching {
             PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
         }.onFailure {
-            if (it !is WalletException || !mayHaveGoneOut(it, hasBegun = false)) updateDismissed { known -> known - key }
+            val mayBeTaken = it is WalletException && mayHaveGoneOut(it, hasBegun = false)
+            if (!mayBeTaken) updateDismissed { known -> known - key }
             throw it
         }
         notifyChanged()
