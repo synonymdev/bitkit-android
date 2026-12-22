@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
@@ -49,6 +51,9 @@ class RingSignInRepo @Inject constructor(
     @Volatile
     private var resuming: Job? = null
 
+    // Held while a caller signs in, so a return from Ring goes on only with a sign-in nobody waits for.
+    private val signInMutex = Mutex()
+
     private val _isWaitingForRing = MutableStateFlow(false)
 
     /** Whether [signIn] or [retryPaykitWallet] opened Ring and waits for its approval. */
@@ -64,14 +69,16 @@ class RingSignInRepo @Inject constructor(
         knownProfile: () -> PubkyProfile? = { null },
     ): Result<Boolean?> = withContext(ioDispatcher) {
         runSuspendCatching {
-            resuming?.cancelAndJoin()
-            val ringSignIn = paykitWalletService.ringSignIn
-            if (!ringSignIn.isOpenFor(pubky)) {
-                ringSignIn.cancel()
-                val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
-                if (!leaveToRing()) return@runSuspendCatching hasProfile
+            signInMutex.withLock {
+                resuming?.cancelAndJoin()
+                val ringSignIn = paykitWalletService.ringSignIn
+                if (!ringSignIn.isOpenFor(pubky)) {
+                    ringSignIn.cancel()
+                    val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
+                    if (!leaveToRing()) return@runSuspendCatching hasProfile
+                }
+                if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
             }
-            if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
         }
     }
 
@@ -82,9 +89,11 @@ class RingSignInRepo @Inject constructor(
     suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
-            resuming?.cancelAndJoin()
-            if (!paykitWalletService.ringSignIn.isOpenFor(pubky) && !isManagedByRing()) return@runSuspendCatching
-            if (askRing(pubky)) paykitWalletService.launchStart()
+            signInMutex.withLock {
+                resuming?.cancelAndJoin()
+                val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
+                if ((isOpen || isManagedByRing()) && askRing(pubky)) paykitWalletService.launchStart()
+            }
         }
     }
 
@@ -96,12 +105,22 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
-    /** Goes on with the sign-in that waited for Ring when Android ended Bitkit. */
+    /**
+     * Goes on with a sign-in left open: now with the one that waited for Ring when Android ended Bitkit, and whenever
+     * Ring returns with one its caller had stopped waiting for.
+     */
     fun resume() {
+        launchGoOn()
+        scope.launch { pubkyRepo.ringReturns.collect { launchGoOn() } }
+    }
+
+    private fun launchGoOn() {
+        if (resuming?.isActive == true || !signInMutex.tryLock()) return
         resuming = scope.launch {
             runSuspendCatching { goOn() }
                 .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
         }
+        signInMutex.unlock()
     }
 
     private suspend fun goOn() {
