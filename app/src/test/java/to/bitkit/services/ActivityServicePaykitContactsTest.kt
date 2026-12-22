@@ -723,6 +723,22 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an outgoing lightning row written after its payment was reported takes the payee kept for it`() = coreTest {
+        cacheData.value = cacheData.value.copy(paykitPaymentContacts = mapOf("sent" to BUYER))
+        val sent = invoicePayment().copy(id = "SENT", direction = PaymentDirection.OUTBOUND)
+
+        sut.syncLdkNodePaymentsToActivities({ listOf(sent) })
+        assertEquals(BUYER, (updates.single() as Activity.Lightning).v1.contact)
+
+        updates.clear()
+        cacheData.value = cacheData.value.copy(
+            detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "SENT")),
+        )
+        sut.syncLdkNodePaymentsToActivities({ listOf(sent) })
+        assertNull((updates.single() as Activity.Lightning).v1.contact)
+    }
+
+    @Test
     fun `an outgoing row whose contact the user removed stays without it`() = coreTest {
         val original = onchain().copy(id = "stored-id", txType = PaymentType.SENT)
         rows = listOf(Activity.Onchain(original))
