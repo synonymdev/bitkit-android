@@ -613,8 +613,8 @@ class PaykitWalletRequestsTest {
                 on { kind() } doReturn RefusalKind.AttemptFailed
                 on { attemptedFailure() } doReturn inner
             }
-            val error = WalletException.NotSent(failure("attempt_failed", outer))
-            whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(PaymentDecision.Error(error), emptyList()))
+            val decision = PaymentDecision.Error(WalletException.NotSent(failure("attempt_failed", outer)))
+            whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(decision, emptyList()))
 
             val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
 
