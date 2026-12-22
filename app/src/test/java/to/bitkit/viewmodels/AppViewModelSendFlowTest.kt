@@ -48,6 +48,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -165,6 +166,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PaymentAbortedBeforeSend
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentRepo
@@ -286,6 +288,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { resumedOutcomes } doReturn emptyFlow() }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
@@ -862,6 +865,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitRequests = paykitRequests,
         paykitRails = paykitRails,
         paykitSavingsRetry = paykitSavingsRetry,
+        paykitAppsRepo = paykitAppsRepo,
     )
 
     private suspend fun emitNodeEvent(

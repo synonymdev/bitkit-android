@@ -56,6 +56,23 @@ known transaction output or the received Lightning payment hash, and leaves ambi
 unlabelled. A successful shared-state refresh backfills only incoming activity with no contact;
 existing labels and notes remain unchanged. Snapshots are scoped to the active Pubky identity.
 
+### Approving a Shop
+
+A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the shop's server asks to join the identity as an app. `PubkyRepo.parseAuthUrl()` hands every link with an `x-pubky-dispatch-` parameter to Paykit's `readAppRequest`, so a request Paykit can't read is an invalid link and never an ordinary sign-in. `PubkyAuthShop` accepts exactly the rights a shop needs: `paykit_request:<label>`, `paykit_settlements` and `paykit_contacts`, one of each.
+
+A shop joins a pubky linked from Pubky Ring the same way. Everything signed as the identity uses the key the wallet opened with, Bitkit's own or the one Ring shares, which is read at each use and never stored. Without it nothing is approved or sent. When Ring manages the pubky, Bitkit approves nothing and the sheet says to approve the request there.
+
+`PaykitAppsRepo.approve()` opens the Paykit wallet, republishes the homeserver record and lets Paykit approve the link. One tap on Authorize is one approval on a review of its own, never repeated by Bitkit: when it could not be saved, a resume tells whether Paykit kept it and how it ended, and with nothing kept the sheet offers Authorize again. Opening the link of a running or pending approval again shows that approval. `PaykitGrantApprover` makes the homeserver grant for Paykit. It reports `NotSent` only when nothing can have reached the homeserver, because Paykit repeats a grant only then, and gives a grant up after 30 seconds as unknown. A link whose relay isn't public HTTPS on port 443 is refused by Paykit and shown as an invalid link. The approval ends in one of four ways:
+
+| Outcome | Meaning | Shown |
+| --- | --- | --- |
+| `COMPLETED` | The shop has joined | The success screen |
+| `PENDING` | Saved, and finished later without the user | The sheet says that Bitkit finishes it |
+| `UNCONFIRMED` | The grant may have been made | A toast asks to check the service |
+| `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
+
+`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. No screen waits for it.
+
 ## Repository Layer (`PubkyRepo`)
 
 Manages session lifecycle, identity adoption, and profile data. Singleton scoped.

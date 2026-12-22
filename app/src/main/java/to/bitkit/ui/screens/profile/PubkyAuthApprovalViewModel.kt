@@ -5,16 +5,21 @@ import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.PubkyCompanionClaimException
+import com.synonym.paykit.AppApprovalOutcome
+import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -24,10 +29,12 @@ import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -36,10 +43,13 @@ import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.isRefusedAppLink
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
+import to.bitkit.ui.utils.showToast
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
 class PubkyAuthApprovalViewModel @Inject constructor(
@@ -48,9 +58,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
     private val usdtRepo: UsdtRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
+    private val paykitAppsRepo: PaykitAppsRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "PubkyAuthApprovalVM"
+
+        /** How long an approval may take before the sheet says that Bitkit finishes it by itself. */
+        private val FINISHING_DELAY = 5.seconds
     }
 
     private val _uiState = MutableStateFlow(PubkyAuthApprovalUiState())
@@ -87,6 +101,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     }
 
     private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
+    private var pendingApproval: Job? = null
+
+    // The sheet of the approval Bitkit still finishes, for when its link is opened again.
+    private var pendingSheet: PubkyAuthApprovalUiState? = null
+
     fun load(authUrl: String) {
         inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let { authorization ->
             if (_uiState.value.authUrl != authUrl) {
@@ -96,7 +115,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
             return
         }
-        if (!resetForLoad(authUrl)) return
+        if (showPendingApproval(authUrl) || !resetForLoad(authUrl)) return
         viewModelScope.launch {
             val request = pubkyRepo.parseAuthUrl(authUrl).getOrElse {
                 if (_uiState.value.authUrl != authUrl) return@launch
@@ -168,6 +187,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     permissions = request.permissions.toImmutableList(),
                     relayUrl = request.relayDisplayUrl,
                     bitkitClaim = request.bitkitClaim,
+                    shop = request.shop,
                     profile = profile,
                     isUsdtEnabled = usdtEnabled,
                     shareUsdt = usdtEnabled,
@@ -302,9 +322,14 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         val approvalState = _uiState.value
         if (approvalState.authUrl != authUrl) return
         if (request.bitkitClaim != approvalState.bitkitClaim || request.clientId != approvalState.clientId ||
-            request.permissions != approvalState.permissions || request.relayDisplayUrl != approvalState.relayUrl
+            request.permissions != approvalState.permissions || request.relayDisplayUrl != approvalState.relayUrl ||
+            request.shop != approvalState.shop
         ) {
             handleApprovalFailure(PubkyAuthRequestError.RequesterChanged, authUrl)
+            return
+        }
+        if (request.shop != null) {
+            approveShop(request.shop, authUrl)
             return
         }
         val reuseAccountId = approvalState.deliveredAccountId
@@ -320,10 +345,74 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             _effects.emit(PubkyAuthApprovalEffect.Dismiss)
             return
         }
-        _uiState.update { state ->
-            if (state.authUrl == authUrl) state.copy(state = ApprovalState.Success) else state
+        showSuccess(authUrl)
+    }
+
+    private suspend fun approveShop(shop: PubkyAuthShop, authUrl: String) {
+        pendingApproval?.cancel()
+        val finishing = viewModelScope.launch {
+            delay(FINISHING_DELAY)
+            showFinishing(authUrl)
+        }
+        val outcome = paykitAppsRepo.approve(authUrl, shop).also { finishing.cancel() }.getOrElse {
+            handleApprovalFailure(it, authUrl)
+            if (it.isRefusedAppLink()) dismiss(authUrl)
+            return
+        }
+        Logger.info("Shop approval ended as '$outcome'", context = TAG)
+        when (outcome) {
+            AppApprovalOutcome.COMPLETED -> showSuccess(authUrl)
+
+            AppApprovalOutcome.PENDING -> {
+                showFinishing(authUrl)
+                pendingSheet = inFlightAuthorization.get()?.uiState
+                pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
+            }
+
+            // Authorizing the same link again changes nothing, so the sheet closes.
+            AppApprovalOutcome.UNCONFIRMED, AppApprovalOutcome.DROPPED -> {
+                outcome.showToast(context)
+                dismiss(authUrl)
+            }
         }
     }
+
+    private suspend fun dismiss(authUrl: String) {
+        if (_uiState.value.authUrl == authUrl) _effects.emit(PubkyAuthApprovalEffect.Dismiss)
+    }
+
+    /** Shows an approval Bitkit still finishes as the user left it. They said yes to it, so nothing is asked again. */
+    private fun showPendingApproval(authUrl: String): Boolean {
+        val sheet = pendingSheet?.takeIf { it.authUrl == authUrl } ?: return false
+        val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes.value[it.appId] == AppApprovalOutcome.PENDING }
+            ?: return false
+        _uiState.update { sheet }
+        pendingApproval?.cancel()
+        pendingApproval = viewModelScope.launch { followPendingApproval(shop, authUrl) }
+        return true
+    }
+
+    /** Ends a sheet the user left open once the approval it shows is finished; a toast tells how it ended. */
+    private suspend fun followPendingApproval(shop: PubkyAuthShop, authUrl: String) {
+        val outcome = paykitAppsRepo.outcomes.mapNotNull { it[shop.appId] }.first { it != AppApprovalOutcome.PENDING }
+        val state = _uiState.value
+        if (state.authUrl != authUrl || state.state != ApprovalState.Authorizing) return
+        if (outcome == AppApprovalOutcome.COMPLETED) {
+            showSuccess(authUrl)
+        } else {
+            _effects.emit(PubkyAuthApprovalEffect.Dismiss)
+        }
+    }
+
+    private fun showFinishing(authUrl: String) {
+        inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let {
+            it.uiState = it.uiState?.copy(isFinishing = true)
+        }
+        _uiState.update { if (it.authUrl == authUrl) it.copy(isFinishing = true) else it }
+    }
+
+    private fun showSuccess(authUrl: String) =
+        _uiState.update { if (it.authUrl == authUrl) it.copy(state = ApprovalState.Success) else it }
 
     private suspend fun approveRequest(
         request: PubkyAuthRequest,
@@ -520,7 +609,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     }
 
     private suspend fun handleApprovalFailure(error: Throwable, authUrl: String) {
-        if (error !is PubkyAlreadySignedInError) Logger.error("Auth approval failed", error, context = TAG)
+        // A Paykit error was logged where it came up, without the text a service sent with it.
+        if (error !is PubkyAlreadySignedInError && error !is WalletException) {
+            Logger.error("Auth approval failed", error, context = TAG)
+        }
         if (_uiState.value.authUrl != authUrl) return
         if (error is PubkyAlreadySignedInError) {
             ToastEventBus.send(
@@ -530,7 +622,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             _effects.emit(PubkyAuthApprovalEffect.Dismiss)
             return
         }
-        _uiState.update { it.copy(state = ApprovalState.Authorize) }
+        _uiState.update { it.copy(state = ApprovalState.Authorize, isFinishing = false) }
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
@@ -570,6 +662,7 @@ data class PubkyAuthApprovalUiState(
     val permissions: ImmutableList<PubkyAuthPermission> = persistentListOf(),
     val relayUrl: String? = null,
     val bitkitClaim: PubkyAuthClaim? = null,
+    val shop: PubkyAuthShop? = null,
     val profile: PubkyProfile? = null,
     val usdtAddress: String? = null,
     val usdtUnavailable: Boolean = false,
@@ -578,8 +671,10 @@ data class PubkyAuthApprovalUiState(
     val existingAccounts: ImmutableList<WatchOnlyAccountRecord> = persistentListOf(),
     val selectedAccountId: String? = null,
     val deliveredAccountId: String? = null,
+    val isFinishing: Boolean = false,
 ) {
     val showsAccountChoice: Boolean get() = bitkitClaim?.sharesBitcoin == true && existingAccounts.isNotEmpty()
+    val isShop: Boolean get() = shop != null
     val showsUsdtDetails: Boolean get() = bitkitClaim?.sharesUsdt == true && isUsdtEnabled
     val showsReceivingDetails: Boolean get() = bitkitClaim?.sharesBitcoin == true || showsUsdtDetails
     val usdtRequired: Boolean get() = bitkitClaim?.requiresUsdtAddress == true

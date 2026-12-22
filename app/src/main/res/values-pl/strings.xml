@@ -1680,7 +1680,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Żądane uprawnienia</string>
     <string name="profile__auth_approval_service">Usługa prosi o uprawnienia do dostępu i edycji Twoich danych &lt;accent&gt;%1$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; prosi o uprawnienie do żądania płatności w twoim imieniu. Nie może wydawać twoich środków.</string>
+    <string name="profile__auth_approval_service_finishing">To potrwa trochę dłużej. Bitkit dokończy to sam.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; prosi o uprawnienia do dostępu i edycji Twoich danych &lt;accent&gt;%2$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Odczyt twoich kontaktów</string>
+    <string name="profile__auth_approval_service_permission_received">Zapisywanie otrzymanych płatności</string>
+    <string name="profile__auth_approval_service_permission_request">Żądanie płatności</string>
+    <string name="profile__auth_approval_service_sign_in_again">Zaloguj się ponownie z poziomu usługi.</string>
+    <string name="profile__auth_approval_service_success">Autoryzacja z pubky &lt;accent&gt;%1$s&lt;/accent&gt; dała &lt;accent&gt;%2$s&lt;/accent&gt; uprawnienie do żądania płatności w twoim imieniu.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Sprawdź usługę. Jeśli nie masz połączenia, zaloguj się z niej ponownie.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autoryzacja niepotwierdzona</string>
     <string name="profile__auth_approval_service_unknown">Nieznana usługa</string>
     <string name="profile__auth_approval_services_separator">" i "</string>
     <string name="profile__auth_approval_share_usdt">Udostępnij mój adres USDT</string>
@@ -1762,6 +1771,7 @@
     <string name="pubky_auth__loading_identity_desc">Żądanie logowania otworzy się, gdy Twój profil będzie gotowy.</string>
     <string name="pubky_auth__no_identity">Wymagana tożsamość Pubky</string>
     <string name="pubky_auth__no_identity_desc">Utwórz tożsamość Pubky w swoim profilu, aby zatwierdzać żądania autoryzacji.</string>
+    <string name="pubky_auth__service_other_signer">Tym pubky zarządza inna aplikacja lub inne urządzenie. Zatwierdź żądanie tam.</string>
     <string name="pubky_auth__signup_description">Utwórz nową tożsamość Pubky na tym serwerze domowym. Kontynuuj tylko, jeśli mu ufasz.</string>
     <string name="pubky_auth__use_ring">Użyj Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit nie może odczytać klucza tego pubky z Pubky Ring. Otwórz Pubky Ring, aby zatwierdzić to żądanie.</string>
