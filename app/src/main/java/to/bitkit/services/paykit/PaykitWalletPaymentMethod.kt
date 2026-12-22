@@ -411,36 +411,30 @@ class PaykitWalletPaymentMethod(
 
     // region Selection
 
+    /**
+     * An endpoint this payment never goes to is in neither list: Paykit then pays another, or says that the payee
+     * offers none this wallet pays. A failure says that this wallet can't pay it now, so Paykit asks the payee for
+     * nothing.
+     */
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
-        if (rails.preview() != null) {
-            return SelectedEndpoints(previewed(candidates.filter { isPayable(it, amount) }, amount), emptyList())
-        }
-        val sats = amount?.let(PaykitBitcoin::satsRoundedUp)
-        val balances = rails.spendableSats()
-        val plan = rails.stagedPlan()?.takeIf { it.isFor(amount) }
-        val payable = mutableListOf<Pair<UInt, Int>>()
-        val failures = mutableListOf<EndpointFailure>()
-        for (candidate in candidates) {
-            // Named in neither list, so Paykit asks the payee for newer endpoints when no other can be paid.
-            if (lightningRefusal(candidate.identifier, candidate.payload, amount) != null) continue
-            val rail = rail(candidate.identifier)
-            val failure = when {
-                rail == null -> "unsupported endpoint"
-                plan == null -> UNREVIEWED
-                rail == PaykitMethodAttempt.Rail.USDT -> usdtFailure(candidate, amount, plan)
-                rail == PaykitMethodAttempt.Rail.ONCHAIN && !isAddress(candidate.identifier, candidate.payload) ->
-                    "invalid address"
-
-                else -> bitcoinFailure(rail, candidate.payload, sats, plan, balances)
-            }
-            if (failure == null) {
-                payable += candidate.id to rank(candidate.identifier)
-            } else {
-                failures += EndpointFailure(candidate.id, MethodException.NotSubmitted(failure))
-            }
-        }
-        return SelectedEndpoints(payable.sortedBy { it.second }.map { it.first }, failures)
+        val supported = candidates.filter { isPayable(it, amount) }
+        if (rails.preview() != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        val plan = rails.stagedPlan()?.takeIf { isSelecting(it, amount) }
+            ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
+        val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
+        return SelectedEndpoints(
+            payable = covered.sortedBy { rank(it.identifier) }.map { it.id },
+            failures = short.map { notNow(it, "balance too low") },
+        )
     }
+
+    private fun notNow(candidate: EndpointCandidate, reason: String) =
+        EndpointFailure(candidate.id, MethodException.NotSubmitted(reason))
+
+    // A price in another currency can't be told from the plan's amount here: Paykit works out what each endpoint gets
+    // for it next, and pays no other amount than the reviewed one.
+    private fun isSelecting(plan: PaykitPaymentPlan, amount: Amount?): Boolean =
+        plan.isFor(amount) || amount != null && amount.asset !in setOf(PaykitBitcoin.ASSET, PaykitUsdtProfile.ASSET)
 
     // Where a payment can go before the user picks a balance: every endpoint this wallet pays, also one no balance
     // covers now, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain.
@@ -458,6 +452,7 @@ class PaykitWalletPaymentMethod(
         return payable.sortedWith(compareBy({ order(it) }, { rank(it.identifier) })).map { it.id }
     }
 
+    // Whether this wallet pays [amount] to the endpoint, whatever its balances.
     private fun isPayable(candidate: EndpointCandidate, amount: Amount?): Boolean {
         val rail = rail(candidate.identifier)
         val takesAmount = when (amount?.asset) {
@@ -492,38 +487,31 @@ class PaykitWalletPaymentMethod(
     private fun isAddress(identifier: String, payload: String): Boolean =
         PaykitBitcoin.onchainIdentifier(payload) == identifier && PaykitBitcoin.script(payload) != null
 
-    private fun bitcoinFailure(
-        rail: PaykitMethodAttempt.Rail,
-        payload: String,
-        sats: ULong?,
-        plan: PaykitPaymentPlan,
-        balances: PaykitSpendable,
-    ): String? {
-        if (sats == null) return "unsupported endpoint"
-        if (!plan.covers(rail)) return "not the rail chosen"
+    // Whether the user chose to pay this way, which a transaction a hardware wallet signed fixes to its address.
+    private fun isChosen(candidate: EndpointCandidate, plan: PaykitPaymentPlan): Boolean =
+        rail(candidate.identifier)?.let(plan::covers) == true &&
+            plan.signedTransaction?.pays(candidate.payload, plan.amountSats) != false
+
+    // A balance that isn't known yet, as while the node starts, reads as too low.
+    private fun hasBalance(candidate: EndpointCandidate, plan: PaykitPaymentPlan): Boolean {
         // A hardware wallet's own coins pay, so this wallet's balance doesn't matter.
-        plan.signedTransaction?.let { return if (it.pays(payload, sats)) null else SIGNED_FOR_ANOTHER }
-        val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan.viaSpending
-        val fee = plan.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
-        val needed = sats.safe() + fee.safe()
-        val available = when {
-            !isSpending -> balances.onchain
-            rail == PaykitMethodAttempt.Rail.ONCHAIN -> balances.spendingOnchain
-            else -> balances.lightning
+        if (plan.signedTransaction != null) return true
+        val balances = rails.spendableSats()
+        return when (rail(candidate.identifier)) {
+            PaykitMethodAttempt.Rail.USDT -> isEnough(usdt?.spendableUnits(), plan.usdtUnits, plan.usdtFeeCap)
+            PaykitMethodAttempt.Rail.ONCHAIN if plan.viaSpending ->
+                isEnough(balances.spendingOnchain, plan.amountSats, plan.spendingFeeCapSats ?: 0uL)
+
+            PaykitMethodAttempt.Rail.ONCHAIN -> isEnough(balances.onchain, plan.amountSats)
+            else -> isEnough(balances.lightning, plan.amountSats)
         }
-        return if (needed < ULong.MAX_VALUE && available >= needed) null else "balance too low"
     }
 
-    private fun usdtFailure(candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan): String? {
-        val units = amount?.let(PaykitUsdtProfile::units)
-        if (usdt == null || units == null || PaykitUsdtProfile.address(candidate.payload) == null) {
-            return "unsupported endpoint"
-        }
-        val feeCap = plan.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT }
-            ?: return "not the rail chosen"
-        val needed = units.safe() + feeCap.safe()
-        val balance = usdt.spendableUnits()
-        return if (needed < ULong.MAX_VALUE && balance != null && balance >= needed) null else "balance too low"
+    private fun isEnough(balance: ULong?, amount: ULong?, fee: ULong? = 0uL): Boolean {
+        if (balance == null || amount == null || fee == null) return false
+        // A sum too large to hold is refused, never wrapped round to a small one.
+        val needed = amount.safe() + fee.safe()
+        return needed < ULong.MAX_VALUE && balance >= needed
     }
 
     override fun transfer(endpoint: String, payload: String, amount: Amount): MethodTransfer {
