@@ -8,8 +8,12 @@ import com.synonym.bitkitcore.Scanner
 import com.synonym.paykit.Amount
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -708,12 +712,13 @@ class PaykitLivePaymentRails @Inject constructor(
     }
 
     // A server that takes the question and never answers would outlast Paykit, which then calls a payment nobody sent
-    // pending.
+    // pending. The core queue can't cancel its work, so the lookup runs on its own and only the wait for it ends.
     private suspend fun isUsed(address: String): Boolean {
         val electrumUrl = settingsStore.data.first().electrumServer
-        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) {
+        val lookup = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
             coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
-        } ?: throw PaykitRailUnavailable()
+        }
+        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { lookup.await() } ?: throw PaykitRailUnavailable()
     }
 
     override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
