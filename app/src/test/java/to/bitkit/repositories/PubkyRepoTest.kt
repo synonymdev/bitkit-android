@@ -42,8 +42,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -3496,6 +3494,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `loadContacts looks up a few contacts at once and the one a screen shows first`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        val contacts = "ybndrfg8".map { "pubky$it$suffix" }
+        stubContacts(*contacts.toTypedArray())
+        val started = mutableListOf<String>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { call ->
+            started += call.getArgument<String>(0)
+            awaitCancellation()
+        }
+
+        sut.loadContacts()
+
+        assertEquals(PubkyRepo.CONTACT_REFRESH_LOOKUPS, started.size)
+        val waiting = contacts.first { it !in started }
+        val shown = launch { sut.resolvePendingContactProfile(waiting) }
+        assertEquals(waiting, started.last())
+        assertEquals(PubkyRepo.CONTACT_REFRESH_LOOKUPS + 1, started.size)
+
+        advanceTimeBy(PubkyRepo.BULK_PROFILE_LOOKUP_TIMEOUT + 1.milliseconds)
+
+        assertEquals(contacts.toSet(), started.toSet())
+        shown.cancel()
+    }
+
+    @Test
     fun `loadContacts shows a session profile without a lookup until it is stale, then while it refreshes`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
@@ -4556,11 +4580,10 @@ class PubkyRepoTest : BaseUnitTest() {
         val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
         val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
-        // One read at a time, as the Pubky queue runs them, each well within the time limit; together far beyond it.
-        val queue = Mutex()
+        // Each read is well within the time limit; the last ones start only once the first are done.
         whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { call ->
             val key = call.getArgument<String>(0)
-            queue.withLock { delay(3.seconds) }
+            delay(6.seconds)
             createSnapshot(key, createPubkyProfile(name = "Name ${key.removePrefix("pubky").first()}"))
         }
 
@@ -4568,6 +4591,21 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(follows.size, sut.pendingImportContacts.value.size)
         assertTrue(sut.pendingImportContacts.value.all { it.name.startsWith("Name ") })
+    }
+
+    @Test
+    fun `prepareImport does not add up the time limits of follows that never answer`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { awaitCancellation() }
+        val startedAt = currentTime
+
+        assertTrue(sut.prepareImport().isSuccess)
+
+        assertEquals(follows.size, sut.pendingImportContacts.value.size)
+        assertEquals(20.seconds, (currentTime - startedAt).milliseconds)
     }
 
     @Test
@@ -5705,7 +5743,8 @@ class PubkyRepoTest : BaseUnitTest() {
             stubContacts(*keys.toTypedArray())
             keys.forEachIndexed { index, key ->
                 stubProfileReads(key, {
-                    delay(BATCHED_LOOKUP_INTERVAL * index)
+                    // A few run at once, so one ends after each interval.
+                    delay(BATCHED_LOOKUP_INTERVAL * minOf(index + 1, PubkyRepo.CONTACT_REFRESH_LOOKUPS))
                     createPubkyProfile(name = names[index])
                 })
             }
@@ -5716,7 +5755,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
             advanceUntilIdle()
 
-            assertEquals(BATCHED_LOOKUP_INTERVAL.inWholeMilliseconds * (BATCHED_CONTACTS - 1), currentTime - start)
+            assertEquals(BATCHED_LOOKUP_INTERVAL.inWholeMilliseconds * BATCHED_CONTACTS, currentTime - start)
             val refreshUpdates = updates.drop(1)
             assertTrue(refreshUpdates.size in 1..BATCHED_CONTACTS / 4, "updates: ${refreshUpdates.size}")
             assertTrue(refreshUpdates.all { it == it.sortedBy { name -> name.lowercase() } })

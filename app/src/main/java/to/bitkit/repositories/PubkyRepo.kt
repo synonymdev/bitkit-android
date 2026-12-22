@@ -22,6 +22,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -40,7 +41,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -211,8 +214,14 @@ class PubkyRepo @Inject constructor(
         /** How long a contact profile resolved in this session is shown without being looked up again. */
         internal val CONTACT_PROFILE_FRESHNESS = 10.minutes
 
-        /** Longest one follow's profile read in the import preview may run. */
-        internal val IMPORT_FOLLOW_LOOKUP_TIMEOUT = 10.seconds
+        /** Longest one profile read may run when many are looked up, as for the import preview. */
+        internal val BULK_PROFILE_LOOKUP_TIMEOUT = 10.seconds
+
+        /** Most profiles read at once when many are looked up. */
+        private const val BULK_PROFILE_LOOKUPS = 6
+
+        /** Most contacts a background refresh looks up at once, which leaves room for what the user opens. */
+        internal const val CONTACT_REFRESH_LOOKUPS = 4
 
         /** Longest a profile deletion waits for the wallet holding the identity's contacts to open. */
         internal val CONTACTS_WALLET_OPEN_TIMEOUT = 30.seconds
@@ -436,9 +445,13 @@ class PubkyRepo @Inject constructor(
         val refreshScope = CoroutineScope(scope.coroutineContext + job)
         val pendingResults = mutableMapOf<String, RefreshedContact>()
         var scheduledApply: Job? = null
+        private val permits = Semaphore(CONTACT_REFRESH_LOOKUPS)
         private val bulkLookups = contacts.associate {
             it.profile.publicKey to refreshScope.launch(start = CoroutineStart.LAZY) {
-                lookUp(this@ContactProfileRefresh, it)
+                permits.withPermit {
+                    // One that never answers must not keep the others waiting for its turn.
+                    withTimeoutOrNull(BULK_PROFILE_LOOKUP_TIMEOUT) { lookUp(this@ContactProfileRefresh, it) }
+                }
             }
         }
         private val finish = refreshScope.launch(start = CoroutineStart.LAZY) {
@@ -2093,8 +2106,10 @@ class PubkyRepo @Inject constructor(
             withContext(ioDispatcher) {
                 val contacts = pubkyStore.data.first().ringContacts[key].orEmpty()
                 if (contacts.isEmpty()) return@withContext
-                val names = contacts.filter { it.name.isNotBlank() && hasNoProfile(it.publicKey) }
-                    .associate { it.publicKey to PubkyProfileData(name = it.name, bio = "") }
+                val named = contacts.filter { it.name.isNotBlank() }.associateBy { it.publicKey }
+                val names = lookUpEach(named.keys.toList(), signIn) { it.takeIf { hasNoProfile(it) } }
+                    .filterNotNull()
+                    .associateWith { PubkyProfileData(name = named.getValue(it).name, bio = "") }
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
                     paykitWalletService.importContacts(contacts.map { it.publicKey })
@@ -2125,8 +2140,9 @@ class PubkyRepo @Inject constructor(
     }
 
     // Only a lookup that found no profile counts: a failed one keeps the profile the contact may have.
-    private suspend fun hasNoProfile(publicKey: String): Boolean =
-        resolveContactProfile(publicKey, retry = false).getOrElse { return false } == null
+    private suspend fun hasNoProfile(publicKey: String): Boolean = withTimeoutOrNull(BULK_PROFILE_LOOKUP_TIMEOUT) {
+        resolveContactProfile(publicKey, retry = false).fold(onSuccess = { it == null }, onFailure = { false })
+    } ?: false
 
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
@@ -2265,9 +2281,9 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Resolves a saved contact's profile on the interactive read lane while its row still shows only its label
-     * because the background refresh of [loadContacts] has not finished looking it up, so a screen showing that
-     * contact does not wait behind bulk reads and an edit made there keeps the contact's avatar, bio and links. The
+     * Resolves a saved contact's profile at once while its row still shows only its label because the background
+     * refresh of [loadContacts] has not finished looking it up, so a screen showing that contact does not wait for
+     * its turn in the refresh and an edit made there keeps the contact's avatar, bio and links. The
      * lookup takes the contact over from the refresh, which stops its own lookup and never applies a result for it,
      * and a caller arriving meanwhile waits for the same lookup. Removing the contact, sign-out, profile deletion or an
      * identity change stops it and drops its result, as the contact can be added back with a newer profile before it
@@ -2501,7 +2517,7 @@ class PubkyRepo @Inject constructor(
      * Looks up the signed-in identity's follows for the import overview, leaving out its own key and the pubky.app
      * moderation account, resolving each follow's profile once and keeping a follow it cannot resolve as a
      * placeholder. The user waits on the Pubky Ring choice row until it returns, so each lookup still running
-     * [IMPORT_FOLLOW_LOOKUP_TIMEOUT] after it starts is cancelled and treated as failed. Fails, leaving nothing
+     * [BULK_PROFILE_LOOKUP_TIMEOUT] after it starts is cancelled and treated as failed. Fails, leaving nothing
      * pending, when there are follows but its own profile can't be read, and with `SignInChanged` once the sign-in
      * current when it starts ends, or with none.
      */
@@ -2522,12 +2538,7 @@ class PubkyRepo @Inject constructor(
                 .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
             Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
 
-            // One at a time, as the single Pubky queue runs the reads anyway: a follow's time limit then runs only
-            // while its own read does, never while it waits behind the others.
-            val resolvedFollows = contactKeys.map { prefixedKey ->
-                requireCurrent(signIn)
-                prefixedKey to resolveFollow(prefixedKey)
-            }
+            val resolvedFollows = lookUpEach(contactKeys, signIn) { it to resolveFollow(it) }
             val contacts = resolvedFollows.map { (key, profile) ->
                 profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
             }.sortedBy { it.name.lowercase() }
@@ -2548,13 +2559,33 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /**
+     * Runs [lookUp] for each of [keys], a few at once. One that waits for its turn has not started yet, so a time limit
+     * inside [lookUp] covers only its own read. Fails with `SignInChanged` once [signIn] ends.
+     */
+    private suspend fun <T> lookUpEach(
+        keys: List<String>,
+        signIn: PubkySignIn,
+        lookUp: suspend (String) -> T,
+    ): List<T> = coroutineScope {
+        val permits = Semaphore(BULK_PROFILE_LOOKUPS)
+        keys.map { key ->
+            async {
+                permits.withPermit {
+                    requireCurrent(signIn)
+                    lookUp(key)
+                }
+            }
+        }.awaitAll()
+    }
+
     private suspend fun resolveFollow(prefixedKey: String): PubkyProfile? = runCatching {
-        withTimeout(IMPORT_FOLLOW_LOOKUP_TIMEOUT) { resolveProfileOnce(prefixedKey) }
+        withTimeout(BULK_PROFILE_LOOKUP_TIMEOUT) { resolveProfileOnce(prefixedKey) }
     }.onFailure {
         if (it is CancellationException && it !is TimeoutCancellationException) throw it
         if (it is TimeoutCancellationException) {
             Logger.warn(
-                "Timed out resolving follow '${redacted(prefixedKey)}' after '$IMPORT_FOLLOW_LOOKUP_TIMEOUT'",
+                "Timed out resolving follow '${redacted(prefixedKey)}' after '$BULK_PROFILE_LOOKUP_TIMEOUT'",
                 context = TAG,
             )
         } else {
