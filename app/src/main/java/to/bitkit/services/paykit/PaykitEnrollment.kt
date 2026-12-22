@@ -117,6 +117,21 @@ interface PaykitEnrollmentSteps<W> {
     suspend fun close(wallet: W)
 }
 
+/** Completes the approved enrollment [state] and marks [appId] as installed. */
+internal suspend fun <W> PaykitEnrollmentSteps<W>.install(
+    state: PaykitEnrollmentState,
+    appId: ByteArray,
+    stateStore: PaykitEnrollmentStateStore,
+): W {
+    val wallet = complete(state.reference.fromHex())
+    // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
+    runCatching { stateStore.save(state.installed(appId)) }.onFailure {
+        withContext(NonCancellable) { runSuspendCatching { close(wallet) } }
+        throw it
+    }
+    return wallet
+}
+
 /**
  * Everything Bitkit's Paykit flows use, asked for once so no later flow re-enrolls: paying and requesting, Allowances
  * and running them, keeping contacts on the Dispatch allow list, and recovery reports. No labelled selling or extension
@@ -221,12 +236,6 @@ class PaykitEnrollmentFlow<W>(
             approve()
         }
         steps.accept(reference, approval.identity, approval.claim)
-        val wallet = steps.complete(reference)
-        // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
-        runCatching { stateStore.save(state.installed(info.appId)) }.onFailure {
-            withContext(NonCancellable) { runSuspendCatching { steps.close(wallet) } }
-            throw it
-        }
-        return wallet
+        return steps.install(state, info.appId, stateStore)
     }
 }
