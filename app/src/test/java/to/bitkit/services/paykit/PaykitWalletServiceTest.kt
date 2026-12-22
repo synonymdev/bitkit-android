@@ -324,23 +324,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out waits only shortly for the payment lists to be withdrawn, and a stop leaves them`() = test {
+    fun `a close that isn't a sign-out, as when the app leaves the screen, leaves the payment lists out`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        verify(wallet).shutdown()
+        verify(contactLists, never()).withdrawAll(any())
+        verify(contactLists, never()).removing<Any?>(any(), any(), any())
+        verify(wallet, never()).withdrawListFrom(any())
+    }
+
+    @Test
+    fun `a sign-out waits only shortly for the payment lists to be withdrawn`() = test {
         val service = createSut(StandardTestDispatcher(testScheduler))
-        val wallets = List(2) { mock<NativeWallet>() }
-        wallets.forEach { stubReads(it, ArrayDeque(listOf(report()))) }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
         whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { awaitCancellation() }
 
-        service.runWallet(wallets.first())
-        service.shutdown()
-        verify(contactLists, never()).withdrawAll(any())
-
-        service.runWallet(wallets.last())
+        service.runWallet(wallet)
         val start = testScheduler.currentTime
         service.signOut()
 
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
-        verify(contactLists).withdrawAll(wallets.last())
-        verify(wallets.last()).shutdown()
+        verify(contactLists).withdrawAll(wallet)
+        verify(wallet).shutdown()
     }
 
     @Test
