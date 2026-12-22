@@ -334,9 +334,16 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
     }
 
-    // The hold goes out over the node or Spark, which shares its hash and decides a send the node failed.
     private suspend fun isHoldFailed(swapId: String): Boolean {
         val hash = cacheStore.data.first().pubkySwapHoldHashes[swapId] ?: return false
+        return isHoldPaymentFailed(hash)
+    }
+
+    /**
+     * Whether the hold payment with [hash] failed on every rail: it goes out over the node or Spark, which shares its
+     * hash and decides a send the node failed. Unknown reads as not failed.
+     */
+    suspend fun isHoldPaymentFailed(hash: String): Boolean {
         // A node that can't list its payments can't tell, so the hold is not called failed on Spark's word alone.
         val payments = lightningRepo.getPayments().getOrNull() ?: return false
         // The node lists payments in no order, so any pending or paid outbound attempt, such as a retry, keeps it.
