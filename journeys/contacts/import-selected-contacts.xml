@@ -4,10 +4,10 @@
     known follows that are not yet saved in this Bitkit wallet.
   </description>
   <actions>
-    <action>Tap Select</action>
+    <action>Tap Select (testTag "ContactImportOverviewSelect")</action>
     <action>Deselect one contact and note its name</action>
-    <action>Tap the import button</action>
-    <action>Verify the import finishes and the Profile screen (testTag "ProfileViewName") appears</action>
+    <action>Tap the import button (testTag "ContactImportSelectContinue")</action>
+    <action>Verify the import finishes and the Let Your Contacts Pay You screen (testTag "PayContactsContinue") appears</action>
     <action>Return Home and open Contacts from the menu</action>
     <action>Verify the selected contacts are present and the deselected contact is absent</action>
   </actions>

@@ -80,6 +80,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | CreateProfileScreen.kt | Profile › Profile Create |
 | EditProfileScreen.kt | Profile › Profile Edit |
+| PayContactsScreen.kt | Profile › Pay Contacts Setup |
 | ProfileIntroScreen.kt | Profile › Profile Intro |
 | ProfileScreen.kt | Profile › Profile active |
 | PubkyChoiceScreen.kt | Profile › Profile Create or use existing |

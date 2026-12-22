@@ -35,7 +35,7 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
   looked up, only to the device, as `journeys/contacts` describes. While the import runs, Import All
   shows a spinner and both buttons are disabled. The import belongs to the app rather than the
   screen, so leaving the overview does not stop it, and an import that finishes after you left does
-  not take you to the Profile screen. `contact-import-after-leaving.xml` checks the leaving; the
+  not take you to Pay Contacts. `contact-import-after-leaving.xml` checks the leaving; the
   saving is covered by `journeys/contacts`. The overview does not wait long on any one follow: on
   Android a follow whose profile lookup runs ten seconds without an answer shows under its truncated
   key. Waiting behind other lookups does not count towards those ten seconds.
@@ -137,7 +137,8 @@ identifiers as testTags rather than iOS ids, drops the iOS `predicate exists` wa
 - Pubky choice: `PubkyChoiceIdentity` for each Ring row, `PubkyChoiceIdentityLookup` for a row's
   lookup spinner and `PubkyContactAvatar` for the avatar that replaces it, `PubkyChoiceCreate` when
   Ring has none.
-- Contact import: `ContactImportOverviewImportAll` and Back `NavigationBack`.
+- Contact import: `ContactImportOverviewImportAll` and Back `NavigationBack`; Pay Contacts:
+  `PayContactsContinue`.
 - Contacts: `HeaderMenu`, `DrawerContacts`, the contacts intro's `ContactsIntro-button`,
   `Contact_<pubky>` for each row (the full key with its `pubky` prefix); contact screen
   `ContactViewName`, `ContactViewNotes`, `ContactEdit`, `NavigationBack`; edit form

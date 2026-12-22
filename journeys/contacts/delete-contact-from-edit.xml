@@ -2,8 +2,8 @@
   <description>
     Requires an authenticated disposable identity with a saved contact and a build with
     PaykitFeatureFlags.arePaymentsAvailable set to true. No payment is sent. The delete removes the
-    kept peer and its reply permission and blocks it in the open Paykit wallet; with the wallet closed
-    it fails with "Failed to delete contact".
+    kept peer and its reply permission from the open Paykit wallet; with the wallet closed it fails
+    with "Failed to delete contact".
   </description>
   <actions>
     <action>Open Contacts, open the contact and tap Edit</action>

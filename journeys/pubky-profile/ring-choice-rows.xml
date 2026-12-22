@@ -45,6 +45,6 @@
     <action>Straight away, capture a layout dump and a screenshot before adoption finishes</action>
     <action>Verify every Ring row is disabled while the identity is adopted. A disabled row ignores taps, so tap a different row (testTag "PubkyChoiceIdentity") and verify nothing changes: the spinner stays on the tapped row and no second adoption starts. If adoption finished before the capture, report "already adopted" rather than failing</action>
     <action>Verify from the screenshot that only the tapped row shows a spinner, in place of its key icon, while it keeps its avatar and every other row keeps its key icon and its name or truncated key. The key-icon spinner has no testTag, so a layout dump cannot settle this. If adoption finished before the capture, report "already adopted" rather than failing</action>
-    <action>Verify the choice screen gives way to the contact import overview (no testTag; titled "Import") when the identity follows other pubkys, else to the Profile screen (testTag "ProfileViewName"), or to Create Profile (testTag "CreateProfileUsername") when the identity has no profile</action>
+    <action>Verify the choice screen gives way to the contact import overview (no testTag; titled "Import") when the identity follows other pubkys, else to Pay Contacts (testTag "PayContactsContinue"), or to Create Profile (testTag "CreateProfileUsername") when the identity has no profile</action>
   </actions>
 </journey>

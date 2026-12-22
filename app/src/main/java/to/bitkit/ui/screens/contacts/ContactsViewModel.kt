@@ -93,11 +93,14 @@ class ContactsViewModel @Inject constructor(
             isLoading = isLoading,
             searchText = search,
         )
-    }.combine(combine(isRingAdopted, isPreparingImport, ::Pair)) { state, (isRing, isPreparing) ->
+    }.combine(
+        combine(isRingAdopted, isPreparingImport, pubkyRepo.contactsLoadVersion, ::Triple),
+    ) { state, (isRing, isPreparing, loadVersion) ->
         state.copy(
             isIdentityChecked = isRing != null,
             canImportFromPubky = isRing == true,
             isPreparingImport = isPreparing,
+            isUnread = loadVersion == 0L && !state.isLoading,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
@@ -182,6 +185,8 @@ data class ContactsUiState(
     /** A Pubky Ring identity can import its follows from the empty list. */
     val canImportFromPubky: Boolean = false,
     val isPreparingImport: Boolean = false,
+    /** Whether loading ended without the contacts being read, so an empty list doesn't mean there are none. */
+    val isUnread: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
 

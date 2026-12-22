@@ -28,7 +28,7 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
 
         advanceUntilIdle()
 
-        assertTrue(sut.uiState.value.shouldRedirectToProfile)
+        assertTrue(sut.uiState.value.shouldRedirectToPayContacts)
     }
 
     @Test
