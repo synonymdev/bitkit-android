@@ -327,29 +327,6 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `a preview of one endpoint answers that one alone, and always names all the wallet pays`() {
-        val candidates = listOf(
-            EndpointCandidate(0u, onchain, ADDRESS),
-            EndpointCandidate(1u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
-            EndpointCandidate(2u, "eur-sepa-iban", "DE00"),
-        )
-        val endpoints = listOf(
-            PaykitPreview.Endpoint(onchain, ADDRESS),
-            PaykitPreview.Endpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
-        )
-
-        for ((id, endpoint) in endpoints.withIndex()) {
-            rails.preview = PaykitPreview(only = endpoint)
-            rails.offered.clear()
-
-            val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
-
-            assertEquals(listOf(id.toUInt()), selected.payable)
-            assertEquals(endpoints, rails.offered)
-        }
-    }
-
-    @Test
     fun `transfer refuses endpoints and amounts the method doesn't pay`() {
         assertFailsWith<MethodException.NotSubmitted> { sut.transfer("other", "x", PaykitBitcoin.amount(1uL)) }
         assertFailsWith<MethodException.NotSubmitted> {
@@ -1719,7 +1696,6 @@ class PaykitWalletPaymentMethodTest {
     private class FakeRails : PaykitPaymentRails {
         var spendable = PaykitSpendable(0uL, 0uL)
         var preview: PaykitPreview? = null
-        val offered = mutableListOf<PaykitPreview.Endpoint>()
         var estimate: ULong? = null
         var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
         var hash: String? = HASH
@@ -1762,10 +1738,6 @@ class PaykitWalletPaymentMethodTest {
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan
         override fun preview() = preview
-        override fun offers(endpoints: List<PaykitPreview.Endpoint>) {
-            offered += endpoints
-        }
-
         override fun estimatedSats(amount: Amount) = estimate
         override fun began(attemptId: String) {
             begun += attemptId

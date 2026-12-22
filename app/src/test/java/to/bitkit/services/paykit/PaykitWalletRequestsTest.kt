@@ -623,21 +623,21 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request's way shows its price at the agreed rate and is paid with only what its review showed`() = runTest {
-        val byRate = mock<RefusalKind.PricedByRate>()
-        val priced = mock<PaymentRefusal> { on { kind() } doReturn byRate }
-        val afterRestore = mock<RefusalKind.HeldAfterRestore>()
-        val held = mock<PaymentRefusal> { on { kind() } doReturn afterRestore }
-        val shown = destination(PaykitBitcoin.amount(2_500uL))
+    fun `a request's ways show their price at the agreed rate, and one is paid with only what it needs`() = runTest {
+        val lightningRate = refusal(mock<RefusalKind.PricedByRate>())
+        val onchainRate = refusal(mock<RefusalKind.PricedByRate>())
+        val held = refusal(mock<RefusalKind.HeldAfterRestore>())
+        val lightning = destination(PaykitBitcoin.amount(2_500uL)).copy(confirmations = listOf(lightningRate))
+        val onchain = destination(PaykitBitcoin.amount(2_500uL), PaykitBitcoin.onchainIdentifiers().first())
+            .copy(confirmations = listOf(onchainRate))
         val outcome = PaymentOutcome.Paid("attempt", "message")
-        val asked = mutableListOf<List<PaymentRefusal>>()
+        val asked = mutableListOf<PaymentOptions>()
+        var previewed: PaykitPreview? = null
         var staged: PaykitPaymentPlan? = null
         whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
-            val confirmed = it.getArgument<PaymentOptions>(1).confirmedRefusals
-            asked += confirmed
-            if (held !in confirmed) throw WalletException.NeedsUser(failure("held_after_restore", held))
-            if (priced !in confirmed) throw WalletException.NeedsUser(failure("priced_by_rate", priced))
-            shown(shown)
+            asked += it.getArgument<PaymentOptions>(1)
+            previewed = stage.preview
+            listOf(shown(lightning), shown(onchain))
         }
         whenever(wallet.payRequest(any(), any())).thenAnswer {
             staged = stage.current
@@ -645,68 +645,85 @@ class PaykitWalletRequestsTest {
         }
         whenever(wallet.payments()).thenReturn(emptyList())
         val id = RequestId(PAYER_BYTES, HASH)
-        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 2_500uL)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 2_500uL)
 
-        val reviewed = sut.destinations(id).single()
-        assertEquals(shown.copy(confirmations = listOf(held, priced)), reviewed)
-        assertEquals(listOf(emptyList(), listOf(held), listOf(held, priced)), asked)
+        // In the order Paykit gives them. What a restore left open is accepted for every way.
+        val ways = sut.destinations(id, held)
+
+        assertEquals(
+            listOf(
+                lightning.copy(confirmations = listOf(held, lightningRate)),
+                onchain.copy(confirmations = listOf(held, onchainRate)),
+            ),
+            ways,
+        )
+        // A preview that names a way, or confirms a price, is refused as a misuse.
+        val options = asked.single()
+        assertEquals(listOf(held), options.confirmedRefusals)
+        assertNull(options.endpoint)
+        assertNull(options.listApp)
+        assertNull(options.expectedPayloadHash)
+        assertNull(options.expectedAmount)
+        assertFalse(options.publicEndpointsConfirmed)
+        assertEquals(PaykitPreview(), previewed)
+        assertNull(stage.preview)
         verify(wallet, never()).payRequest(any(), any())
 
-        assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, reviewed) { true })
-        verify(wallet).payRequest(eq(id), check { assertPays(reviewed, it) })
+        assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
+        verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
         assertEquals(plan.copy(payee = PAYER), staged?.copy(request = null))
     }
 
     @Test
-    fun `a refusal the review doesn't show is never accepted for the user`() = runTest {
-        for ((code, kind) in listOf(
-            "may_be_paid" to RefusalKind.MayBePaid(mock<PriorPaymentDoubt>()),
-            "attempt_failed" to RefusalKind.AttemptFailed,
-        )) {
-            val refusal = mock<PaymentRefusal> { on { this.kind() } doReturn kind }
-            val error = WalletException.NeedsUser(failure(code, refusal))
+    fun `a preview Paykit refuses ends with that refusal, and none is confirmed for the user`() = runTest {
+        for (code in listOf("held_after_restore", "may_be_paid", "counterparty_blocked", "unsupported_endpoint")) {
+            val error = WalletException.NeedsUser(failure(code, mock()))
             val wallet = mock<NativeWallet>()
             whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer { throw error }
             sut = createSut { wallet }
 
-            val thrown = assertFailsWith<WalletException.NeedsUser> { sut.destinations(RequestId(PAYER_BYTES, HASH)) }
+            val thrown = assertFailsWith<WalletException.NeedsUser> {
+                sut.destinations(RequestId(PAYER_BYTES, HASH), held = null)
+            }
 
             assertEquals(code, sut.refusalCode(thrown))
-            verify(wallet).requestDestinationPreview(any(), any())
+            verify(wallet).requestDestinationPreview(any(), check { assertTrue(it.confirmedRefusals.isEmpty()) })
         }
     }
 
     @Test
-    fun `a rate Paykit asks about again after it was accepted leaves no way to pay`() = runTest {
-        val byRate = mock<RefusalKind.PricedByRate>()
-        val priced = mock<PaymentRefusal> { on { kind() } doReturn byRate }
-        val error = WalletException.NeedsUser(failure("priced_by_rate", priced))
-        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer { throw error }
-
-        val thrown = assertFailsWith<PaykitRequestsError.NoDestination> {
-            sut.destinations(RequestId(PAYER_BYTES, HASH))
-        }
-
-        assertEquals("no_destination", sut.refusalCode(thrown))
-        verify(wallet, times(2)).requestDestinationPreview(any(), any())
-    }
-
-    @Test
-    fun `a request in another currency without an agreed rate offers no way to pay`() = runTest {
-        val usdt = PaykitUsdtProfile.IDENTIFIER
-        val unpriced = listOf(
-            destination(Amount("usd", "2.50")),
-            destination(Amount("usd", "2.50"), PaykitBitcoin.onchainIdentifiers().first()),
-            destination(Amount("usd", "2.50"), usdt),
-            destination(Amount("usdt", "2.50")),
-            destination(PaykitBitcoin.amount(5uL), usdt),
+    fun `a blocked payee offers no way to pay, by request or without one`() = runTest {
+        val rate = refusal(mock<RefusalKind.PricedByRate>())
+        val blocked = refusal(mock<RefusalKind.Blocked>())
+        val ways = listOf(
+            shown(reviewed.copy(confirmations = listOf(rate, blocked))),
+            shown(reviewed.copy(confirmations = listOf(blocked))),
         )
-        for (destination in unpriced) {
-            whenever(wallet.requestDestinationPreview(any(), any())).thenReturn(shown(destination))
-            assertFailsWith<PaykitRequestsError.NoDestination>("$destination") {
-                sut.destinations(RequestId(PAYER_BYTES, HASH))
-            }
-        }
+        whenever(wallet.requestDestinationPreview(any(), any())).thenReturn(ways)
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenReturn(ways)
+        val sut = createSut(canPayWithoutRequest = true)
+
+        val refusals = listOf(
+            assertFailsWith<PaykitRequestsError.Blocked> {
+                sut.destinations(RequestId(PAYER_BYTES, HASH), held = null)
+            },
+            assertFailsWith<PaykitRequestsError.Blocked> {
+                sut.contactDestinations(PAYER, reviewed.amount, isPublic = true, isEntered = true)
+            },
+        )
+
+        assertEquals(listOf<String?>("blocked", "blocked"), refusals.map { sut.refusalCode(it) })
+    }
+
+    @Test
+    fun `a reviewed way that is gone, with no other the picked balance pays, is reviewed again`() = runTest {
+        val decision = PaymentDecision.Error(WalletException.NotSent(failure("unsupported_endpoint")))
+        whenever(wallet.payRequest(any(), any())).thenReturn(PaymentResult(decision, emptyList()))
+
+        val result = sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+        assertEquals(PaykitPayResult.Refused("destination_changed"), result)
+        verify(wallet).payRequest(any(), any())
     }
 
     @Test
@@ -751,47 +768,7 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPayment(PaykitPayResult.Pending, attempt.copy(attemptId = "approved")), answer)
     }
 
-    @Test
-    fun `each way the wallet can pay is asked for alone, and one Paykit refuses is left out`() = runTest {
-        val lightning = destination(PaykitBitcoin.amount(5uL))
-        val lnurl = destination(PaykitBitcoin.amount(5uL), PaykitBitcoin.LIGHTNING_LNURL)
-        val onchain = destination(PaykitBitcoin.amount(5uL), PaykitBitcoin.onchainIdentifiers().first())
-        val ways = listOf(lightning, lnurl, onchain)
-        val asked = mutableListOf<PaymentOptions>()
-        // As Paykit does: it shows the first way its payment method answers, or refuses that one.
-        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
-            asked += it.getArgument<PaymentOptions>(1)
-            val only = checkNotNull(stage.preview).only
-            stage.offers(ways.map { way -> PaykitPreview.Endpoint(way.endpoint, way.payload) })
-            val way = ways.first { way -> only == null || way.endpoint == only.identifier }
-            if (way == lnurl) throw WalletException.NotSent(failure("transfer"))
-            shown(way)
-        }
-
-        assertEquals(listOf(lightning, onchain), sut.destinations(RequestId(PAYER_BYTES, HASH)))
-
-        assertEquals(3, asked.size)
-        for (options in asked) {
-            // A preview that names a way is refused as a misuse.
-            assertNull(options.endpoint)
-            assertNull(options.listApp)
-            assertNull(options.expectedPayloadHash)
-            assertNull(options.expectedAmount)
-        }
-        assertNull(stage.preview)
-    }
-
-    @Test
-    fun `a way that couldn't be read leaves the others unknown too`() = runTest {
-        val ways = listOf(destination(PaykitBitcoin.amount(5uL)), destination(PaykitBitcoin.amount(5uL), "btc-other"))
-        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
-            stage.offers(ways.map { way -> PaykitPreview.Endpoint(way.endpoint, way.payload) })
-            if (stage.preview?.only != null) throw WalletException.Closed()
-            shown(ways.first())
-        }
-
-        assertFailsWith<WalletException.Closed> { sut.destinations(RequestId(PAYER_BYTES, HASH)) }
-    }
+    private fun refusal(kind: RefusalKind) = mock<PaymentRefusal> { on { kind() } doReturn kind }
 
     private fun destination(amount: Amount, endpoint: String = PaykitBitcoin.LIGHTNING_BOLT11) =
         PaykitDestination(appId = "aa", endpoint = endpoint, payload = "payload", payloadHash = "bb", amount = amount)
@@ -802,6 +779,7 @@ class PaykitWalletRequestsTest {
         payload = destination.payload,
         payloadHash = destination.payloadHash.fromHex(),
         amount = destination.amount,
+        confirmations = destination.confirmations,
     )
 
     private fun assertPays(destination: PaykitDestination, options: PaymentOptions) {
@@ -2189,7 +2167,7 @@ class PaykitWalletRequestsTest {
         val confirmed = mutableListOf<Boolean>()
         whenever(wallet.contactDestinationPreview(any(), eq(reviewed.amount), any())).thenAnswer {
             confirmed += it.getArgument<PaymentOptions>(2).publicEndpointsConfirmed
-            shown(reviewed)
+            listOf(shown(reviewed))
         }
         val contactSut = createSut(canPayWithoutRequest = true)
 
@@ -2207,7 +2185,7 @@ class PaykitWalletRequestsTest {
         val judged = mutableListOf<Boolean?>()
         whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer {
             judged += stage.preview?.judgesAmount
-            shown(reviewed)
+            listOf(shown(reviewed))
         }
         val contactSut = createSut(canPayWithoutRequest = true)
 

@@ -154,12 +154,7 @@ val OneTimeRequest.payableUntilMs: Long?
 data class PaykitPreview(
     /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
     val judgesAmount: Boolean = true,
-    /** The only endpoint the method answers, so Paykit shows that one; null for every one the wallet pays. */
-    val only: Endpoint? = null,
-) {
-    /** An endpoint as Paykit offers it to the method. */
-    data class Endpoint(val identifier: String, val payload: String)
-}
+)
 
 /** What paying a request came to. */
 sealed interface PaykitPayResult {
@@ -331,20 +326,9 @@ class PaykitPaymentPlans {
     var preview: PaykitPreview? = null
         private set
 
-    /** The endpoints the wallet pays of those Paykit offers the method during a preview, its first choice first. */
-    @Volatile
-    var offered: List<PaykitPreview.Endpoint> = emptyList()
-        private set
-
-    @Synchronized
-    fun offers(endpoints: List<PaykitPreview.Endpoint>) {
-        offered = (offered + endpoints).distinct()
-    }
-
     /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
     suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
-            offered = emptyList()
             this@PaykitPaymentPlans.preview = preview
             try {
                 body()
