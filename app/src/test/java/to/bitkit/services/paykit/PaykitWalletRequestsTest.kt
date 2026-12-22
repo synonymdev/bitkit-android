@@ -18,6 +18,7 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
+import com.synonym.paykit.Receipt
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestConversion
@@ -270,9 +271,13 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
         assertNull(open.refusal)
 
-        for (status in listOf(OneTimeRequestStatus.CANCELLED, OneTimeRequestStatus.PAID)) {
+        val endings = listOf(
+            incoming(id, OneTimeRequestStatus.CANCELLED),
+            incoming(id, OneTimeRequestStatus.PAID),
+            incoming(id, OneTimeRequestStatus.OPEN, receipt = mock()),
+        )
+        for (request in endings) {
             val ended = start()
-            val request = incoming(id, status)
             whenever(wallet.requests()).thenReturn(listOf(request))
             sut.afterReceive(wallet)
             assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, ended.refusal)
@@ -286,12 +291,17 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
     }
 
-    private fun incoming(id: RequestId, status: OneTimeRequestStatus, expiresAtMs: ULong? = null) =
-        mock<OneTimeRequest> {
-            on { this.id } doReturn id
-            on { this.status } doReturn status
-            on { proposalExpiresAtMs } doReturn expiresAtMs
-        }
+    private fun incoming(
+        id: RequestId,
+        status: OneTimeRequestStatus,
+        expiresAtMs: ULong? = null,
+        receipt: Receipt? = null,
+    ) = mock<OneTimeRequest> {
+        on { this.id } doReturn id
+        on { this.status } doReturn status
+        on { this.receipt } doReturn receipt
+        on { proposalExpiresAtMs } doReturn expiresAtMs
+    }
 
     @Test
     fun `a request is never paid with a send of everything`() = runTest {
