@@ -273,9 +273,11 @@ class PaykitWalletPaymentMethodTest {
             assertEquals(MethodOutcome.Pending, outcome)
             assertEquals(MethodOutcome.Pending, sut.payment(attemptId))
             assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt(attemptId)?.state)
+            assertEquals(setOf(attemptId), journal.open.value)
 
             rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
             assertIs<MethodOutcome.Paid>(sut.payment(attemptId))
+            assertTrue(journal.open.value.isEmpty())
         }
     }
 

@@ -1,5 +1,9 @@
 package to.bitkit.services.paykit
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -108,16 +112,32 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     /** The attempts being paid now. Kept here, as a payment can outlast the wallet that asked for it. */
     val running = PaykitRunningPays()
 
-    fun attempt(attemptId: String): PaykitMethodAttempt? =
-        synchronized(lock) { file.load().firstOrNull { it.attemptId == attemptId } }
+    private val _open = MutableStateFlow<Set<String>>(emptySet())
 
-    fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { file.load() }
+    /** The IDs of the attempts neither known paid nor unpaid, as of the last read or write. */
+    val open: StateFlow<Set<String>> = _open.asStateFlow()
+
+    fun attempt(attemptId: String): PaykitMethodAttempt? =
+        synchronized(lock) { load().firstOrNull { it.attemptId == attemptId } }
+
+    fun attempts(): List<PaykitMethodAttempt> = synchronized(lock) { load() }
+
+    private fun load(): List<PaykitMethodAttempt> = file.load().also(::follow)
+
+    private fun save(attempts: List<PaykitMethodAttempt>) {
+        file.save(attempts)
+        follow(attempts)
+    }
+
+    private fun follow(attempts: List<PaykitMethodAttempt>) = _open.update {
+        attempts.filter { it.state == PaykitMethodAttempt.State.SUBMITTING }.map { it.attemptId }.toSet()
+    }
 
     /** Saves [attempt] unless one with its ID is saved already; returns the saved one and whether it is new. */
     fun begin(attempt: PaykitMethodAttempt): Pair<PaykitMethodAttempt, Boolean> = synchronized(lock) {
-        val attempts = file.load()
+        val attempts = load()
         attempts.firstOrNull { it.attemptId == attempt.attemptId }?.let { return it to false }
-        file.save(attempts + attempt)
+        save(attempts + attempt)
         attempt to true
     }
 
@@ -128,7 +148,7 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
      */
     fun claimInvoice(attemptId: String, bolt11: String, paymentHash: String): PaykitMethodAttempt? =
         synchronized(lock) {
-            val others = file.load().filter {
+            val others = load().filter {
                 it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
                     it.paymentHash.equals(paymentHash, ignoreCase = true)
             }
@@ -144,11 +164,11 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
 
     fun update(attemptId: String, change: (PaykitMethodAttempt) -> PaykitMethodAttempt): PaykitMethodAttempt? =
         synchronized(lock) {
-            val attempts = file.load()
+            val attempts = load()
             val index = attempts.indexOfFirst { it.attemptId == attemptId }
             if (index < 0) return null
             val changed = change(attempts[index])
-            file.save(attempts.toMutableList().also { it[index] = changed })
+            save(attempts.toMutableList().also { it[index] = changed })
             changed
         }
 }

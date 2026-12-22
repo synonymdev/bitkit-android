@@ -501,6 +501,13 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
+    /** The attempts whose payment isn't known to have ended, read anew as the store may be another one by now. */
+    fun openPayments(): StateFlow<Set<String>> {
+        runCatching { journal.attempts() }
+            .onFailure { Logger.warn("Failed to read the Paykit payments still open", it, context = TAG) }
+        return journal.open
+    }
+
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }
 

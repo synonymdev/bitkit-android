@@ -20,17 +20,20 @@ import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.keychain.Keychain
@@ -50,6 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -78,6 +82,10 @@ class PaykitWalletService @Inject constructor(
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5
         private val RETRY_DELAY = 30.seconds
+
+        /** The pause before an open payment is looked up again: it doubles with each lookup, up to the longest. */
+        private val FIRST_LOOKUP_PAUSE = 5.seconds
+        private val LONGEST_LOOKUP_PAUSE = 10.minutes
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -756,17 +764,46 @@ class PaykitWalletService @Inject constructor(
         return confirmed
     }
 
-    private suspend fun runFeed(wallet: NativeWallet) {
+    private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
+        // A wallet shut down under the resume has no feed left to read.
+        if (!resumePayments(wallet)) return@coroutineScope
+        val lookups = launch { lookUpOpenPayments(wallet) }
+        readFeed(wallet)
+        lookups.cancel()
+    }
+
+    /** Lets Paykit ask how its open payments ended and handles what it learned; false once the wallet is shut down. */
+    private suspend fun resumePayments(wallet: NativeWallet): Boolean {
         runSuspendCatching {
             val outcomes = wallet.resumePayments()
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
             requests.get().handleOutcomes(outcomes, wallet)
+        }.onFailure {
+            if (it is WalletException.Closed) return false
+            Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
         }
-            .onFailure {
-                // A wallet shut down under the resume has no feed left to read.
-                if (it is WalletException.Closed) return
-                Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
-            }
+        return true
+    }
+
+    // Once `pay` answered that a payment is pending, Paykit asks how it ended only when told to. So while one is open
+    // it is looked up again, soon at first and then less and less often.
+    private suspend fun lookUpOpenPayments(wallet: NativeWallet) {
+        val open = requests.get().openPayments()
+        var known = emptySet<String>()
+        var pause = FIRST_LOOKUP_PAUSE
+        while (true) {
+            val current = open.first { it.isNotEmpty() }
+            if (!known.containsAll(current)) pause = FIRST_LOOKUP_PAUSE
+            known = current
+            // A new payment doesn't wait out the long pause of an older one.
+            val hasNew = withTimeoutOrNull(pause) { open.first { !current.containsAll(it) } } != null
+            if (hasNew || open.value.isEmpty()) continue
+            if (!resumePayments(wallet)) return
+            pause = (pause * 2).coerceAtMost(LONGEST_LOOKUP_PAUSE)
+        }
+    }
+
+    private suspend fun readFeed(wallet: NativeWallet) {
         while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
