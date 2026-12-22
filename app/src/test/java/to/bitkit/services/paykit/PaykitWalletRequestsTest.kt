@@ -679,6 +679,36 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a listed request says when it was made, by when it can be paid and why it ended`() = runTest {
+        val request = OneTimeRequest(
+            id = RequestId(PAYER_BYTES, HASH),
+            record = RECORD,
+            amount = PaykitBitcoin.amount(1uL),
+            paymentReference = "Dinner",
+            label = null,
+            proposalExpiresAtMs = 3_000uL,
+            createdAtMs = 1_000uL,
+            paymentDeadlineMs = 2_000uL,
+            acceptedEndpointIdentifiers = null,
+            conversion = null,
+            metadataJson = null,
+            status = OneTimeRequestStatus.CANCELLED,
+            stopReason = "Sold\nout",
+            held = null,
+            manualOnly = false,
+            divergent = false,
+            receipt = null,
+        )
+        whenever(wallet.requests()).thenReturn(listOf(request))
+
+        val listed = sut.incomingRequests().single()
+
+        assertEquals(1_000L, listed.createdAtMs)
+        assertEquals(2_000L, listed.expiresAtMs)
+        assertEquals("Sold out", listed.stopReason)
+    }
+
+    @Test
     fun `the lists are told when a sent request nobody answered expires`() = runTest {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)

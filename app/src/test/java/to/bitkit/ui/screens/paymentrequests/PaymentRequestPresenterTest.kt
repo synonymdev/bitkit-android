@@ -332,6 +332,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         payee = "pubky",
         amount = Amount("btc", "0.0001"),
         note = "",
+        createdAtMs = 0L,
         expiresAtMs = null,
         status = status,
         manualOnly = false,

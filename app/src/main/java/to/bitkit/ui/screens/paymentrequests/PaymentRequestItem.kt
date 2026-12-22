@@ -135,17 +135,17 @@ data class PaymentRequestItem(
         }
 }
 
-/** The requests as the list shows them: the ones that wait on someone, then the others by when they were requested. */
+/** The requests as the list shows them, newest first: the ones that wait on someone, then the others by period. */
 internal data class PaymentRequestSections(
     val active: List<PaymentRequestItem>,
     val history: List<Pair<PaymentRequestPeriod, List<PaymentRequestItem>>>,
 ) {
     companion object {
         fun from(items: List<PaymentRequestItem>, nowMs: Long): PaymentRequestSections {
-            val (active, past) = items.partition { it.isActive }
-            val byPeriod = past
+            val (active, past) = items
                 .sortedWith { first, second -> compareValues(second.createdAtMs, first.createdAtMs) }
-                .groupBy { PaymentRequestPeriod.of(it.createdAtMs, nowMs) }
+                .partition { it.isActive }
+            val byPeriod = past.groupBy { PaymentRequestPeriod.of(it.createdAtMs, nowMs) }
             return PaymentRequestSections(
                 active = active,
                 history = PaymentRequestPeriod.entries.mapNotNull { period -> byPeriod[period]?.let { period to it } },

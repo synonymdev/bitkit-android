@@ -29,6 +29,7 @@ class PaymentRequestPresentationTest {
             payee = PUBLIC_KEY,
             amount = Amount("btc", "0.000025"),
             note = "Dinner",
+            createdAtMs = 0L,
             expiresAtMs = null,
             status = status,
             manualOnly = false,
@@ -109,9 +110,11 @@ class PaymentRequestPresentationTest {
     }
 
     @Test
-    fun `the other side's reason is trimmed, held to its length and left out when empty`() {
+    fun `the other side's reason is one trimmed line, held to a note's length and left out when empty`() {
         assertEquals("Sold out", PaykitStopReason.of(" Sold out\n"))
-        assertEquals(1024, PaykitStopReason.of("a".repeat(5_000))?.length)
+        assertEquals("Sold out  today", PaykitStopReason.of("Sold\u0000out\r\ntoday"))
+        assertEquals("a".repeat(256), PaykitStopReason.of("a".repeat(5_000)))
+        assertEquals("🎉".repeat(256), PaykitStopReason.of("🎉".repeat(300)))
         assertNull(PaykitStopReason.of("  "))
         assertNull(PaykitStopReason.of(null))
     }
@@ -141,9 +144,13 @@ class PaymentRequestPresentationTest {
     }
 
     @Test
-    fun `requests that wait come first, the others newest first under when they were requested`() {
-        val payable = PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAYABLE))
-        val undated = PaymentRequestItem.from(incoming(PaykitIncomingRequest.Status.PAID, hash = 2))
+    fun `requests that wait come first, all newest first under when they were requested`() {
+        val payable = PaymentRequestItem.from(
+            incoming(PaykitIncomingRequest.Status.PAYABLE).copy(createdAtMs = ms("2027-01-14T08:00:00Z")),
+        )
+        val received = PaymentRequestItem.from(
+            incoming(PaykitIncomingRequest.Status.PAID, hash = 2).copy(createdAtMs = ms("2027-01-13T08:00:00Z")),
+        )
         val open = PaymentRequestItem.from(sent(PaykitSentRequest.Status.REQUESTED, "open"), ms(NOW))
         val old = PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, "old", "2020-03-02T08:00:00Z"), ms(NOW))
         val first = PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, "first"), ms(NOW))
@@ -152,13 +159,14 @@ class PaymentRequestPresentationTest {
             ms(NOW),
         )
 
-        val sections = PaymentRequestSections.from(listOf(payable, undated, open, old, first, second), ms(NOW))
+        val sections = PaymentRequestSections.from(listOf(payable, received, open, old, first, second), ms(NOW))
 
-        assertEquals(listOf(payable, open), sections.active)
+        assertEquals(listOf(open, payable), sections.active)
         assertEquals(
             listOf(
                 PaymentRequestPeriod.Today to listOf(second, first),
-                PaymentRequestPeriod.Earlier to listOf(old, undated),
+                PaymentRequestPeriod.ThisWeek to listOf(received),
+                PaymentRequestPeriod.Earlier to listOf(old),
             ),
             sections.history,
         )

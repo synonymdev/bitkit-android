@@ -46,6 +46,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             payee = "pubkypayee",
             amount = PaykitBitcoin.amount(1_000uL),
             note = "",
+            createdAtMs = 0L,
             expiresAtMs = null,
             status = PaykitIncomingRequest.Status.PAYABLE,
             manualOnly = false,

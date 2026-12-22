@@ -24,6 +24,8 @@ data class PaykitIncomingRequest(
     val amount: Amount,
     /** The payee's note, carried as the request's payment reference. */
     val note: String,
+    /** When the payee made it, by its own clock. */
+    val createdAtMs: Long,
     /** By when it must be paid; null when it doesn't say. */
     val expiresAtMs: Long?,
     val status: Status,
@@ -36,8 +38,6 @@ data class PaykitIncomingRequest(
     val held: PaymentRefusal? = null,
     /** From a shop, which asks through an app of its own that sells under a label; a contact's Bitkit has none. */
     val isMerchantRequest: Boolean = false,
-    /** When the payee sent it, once Paykit says it. */
-    val createdAtMs: Long? = null,
     /** How this wallet paid it, null while it didn't. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
@@ -88,6 +88,7 @@ data class PaykitIncomingRequest(
             payee = payee,
             amount = request.amount,
             note = PaykitPaymentReference.note(request.paymentReference),
+            createdAtMs = request.createdAtMs.toLong(),
             expiresAtMs = request.payableUntilMs,
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
@@ -165,10 +166,15 @@ data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodA
 
 /** Why the other side ended a request, in its own words. */
 object PaykitStopReason {
-    /** The most characters of it that are kept. */
-    private const val MAX_LENGTH = 1024
+    /** The most code points of it that are kept, as many as a note has. */
+    private const val MAX_LENGTH = 256
 
-    fun of(text: String?): String? = text?.trim()?.take(MAX_LENGTH)?.takeIf { it.isNotEmpty() }
+    /** [text] on one line without control characters; null when it says nothing. */
+    fun of(text: String?): String? {
+        text ?: return null
+        val end = text.offsetByCodePoints(0, minOf(text.codePointCount(0, text.length), MAX_LENGTH))
+        return text.take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
+    }
 }
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */

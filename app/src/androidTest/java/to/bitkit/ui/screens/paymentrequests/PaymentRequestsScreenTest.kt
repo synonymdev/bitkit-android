@@ -63,6 +63,7 @@ class PaymentRequestsScreenTest {
             payee = PUBLIC_KEY,
             amount = Amount("btc", "0.00025"),
             note = "Dinner",
+            createdAtMs = 0L,
             expiresAtMs = null,
             status = status,
             manualOnly = false,

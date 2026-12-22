@@ -1072,6 +1072,7 @@ class PaykitLivePaymentRailsTest {
         payee = "pubky",
         amount = PaykitBitcoin.amount(1_000uL),
         note = "",
+        createdAtMs = 0L,
         expiresAtMs = null,
         status = PaykitIncomingRequest.Status.BEING_PAID,
         manualOnly = false,
