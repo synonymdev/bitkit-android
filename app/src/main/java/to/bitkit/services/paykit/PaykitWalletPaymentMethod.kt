@@ -714,6 +714,10 @@ class PaykitWalletPaymentMethod(
     private suspend fun payUsdt(payment: MethodPayment): MethodOutcome {
         val usdt = usdt ?: throw MethodException.NotSubmitted("unsupported endpoint")
         val units = PaykitUsdtProfile.units(payment.amount) ?: throw MethodException.NotSubmitted("unsupported amount")
+        // Without both no proof could be made for a payment that went out.
+        val payer = PaykitUsdtProfile.pubkyId(payment.payer)
+        val payee = PaykitUsdtProfile.pubkyId(payment.payee)
+        if (payer == null || payee == null) throw MethodException.NotSubmitted("unsupported identity")
         val plan = planFor(PaykitMethodAttempt.Rail.USDT, payment)
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
@@ -725,8 +729,8 @@ class PaykitWalletPaymentMethod(
             paysFor = plan?.request?.key,
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
-            usdtPayer = PaykitUsdtProfile.pubkyId(payment.payer),
-            usdtPayee = PaykitUsdtProfile.pubkyId(payment.payee),
+            usdtPayer = payer,
+            usdtPayee = payee,
         )
         if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }

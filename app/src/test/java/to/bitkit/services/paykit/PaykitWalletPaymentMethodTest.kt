@@ -1509,6 +1509,22 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a usdt payment whose payer or payee has no Pubky ID is refused before anything is sent`() = runTest {
+        val usdt = FakeUsdt()
+        val sut = method(usdt)
+        rails.plan = usdtPlan(feeCap = 100uL)
+        val payment = usdtPayment("attempt")
+        val nameless = PAYER.copyOf(PAYER.size - 1)
+
+        listOf(payment.copy(payer = nameless), payment.copy(payee = nameless)).forEach {
+            assertFailsWith<MethodException.NotSubmitted> { sut.pay(it) }
+        }
+
+        assertTrue(usdt.sent.isEmpty())
+        assertNull(journal.attempt("attempt"))
+    }
+
+    @Test
     fun `a usdt quote above the approved fee or to another address is not sent`() = runTest {
         val payment = usdtPayment("attempt")
         rails.plan = usdtPlan(feeCap = 99uL)
