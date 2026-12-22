@@ -5,12 +5,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Test
+import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 
 /** The stored shapes are what 3.2.1 wrote on the phone, the expected ones what it put in its wallet backup. */
-class PaykitLegacyRecordsTest {
+class PaykitLegacyRecordsTest : BaseUnitTest() {
     private val request = """{"paymentRequestId":"r","counterparty":"c"}"""
 
     @Test
@@ -110,6 +112,58 @@ class PaykitLegacyRecordsTest {
         """
         assertEquals(parse(expected), merged.allowances?.jsonObject?.get("payer"))
         assertEquals(merged, merged.mergedWith(theirs), "Merging the same copy again adds nothing")
+    }
+
+    @Test
+    fun `a request keeps the proof whose payment got further`() {
+        fun proof(kind: String, fields: String) = parse(
+            """{"identity":"payer","requestId":$request,"kind":"$kind","paymentStarted":true$fields}""",
+        )
+        fun lightning(fields: String) = proof("bitcoin-bolt11-preimage", fields)
+        fun onchain(fields: String) = proof("bitcoin-onchain-txid", fields)
+        val started = lightning(""","paymentIdentifier":"h1"""")
+        val paid = lightning(""","paymentIdentifier":"h1","proofData":"p1"""")
+        val verified = onchain(""","paymentIdentifier":"t1","proofData":"t1","onchainAcceptanceVerified":true""")
+        val unverified = onchain(""","paymentIdentifier":"t1","proofData":"t1"""")
+        val hardware = JsonObject(unverified + ("onchainWalletId" to JsonPrimitive("trezor")))
+        val unstarted = JsonObject(started + ("paymentStarted" to JsonPrimitive(false)))
+        val cases = listOf(
+            Triple(started, paid, paid),
+            Triple(paid, started, paid),
+            Triple(unstarted, started, started),
+            Triple(hardware, verified, verified),
+            Triple(started, verified, verified),
+            // Two payments of one request: the one this phone knows is paid stays.
+            Triple(paid, lightning(""","paymentIdentifier":"h2","proofData":"p2""""), paid),
+            Triple(paid, verified, paid),
+            // This phone's own send is still under way, and it settles its proof itself.
+            Triple(unverified, verified, unverified),
+        )
+
+        for ((ours, theirs, expected) in cases) {
+            val merged = PaykitPaymentStateBackup(pendingProofs = listOf(ours))
+                .mergedWith(PaykitPaymentStateBackup(pendingProofs = listOf(theirs)))
+            assertEquals(listOf<JsonElement>(expected), merged.pendingProofs)
+        }
+    }
+
+    @Test
+    fun `a USDT payment keeps the attempt that got further`() {
+        fun attempt(fields: String) = parse("""{"wallet":"w","quoteId":"q"$fields}""")
+        val stages = listOf(
+            attempt(""","paymentStarted":false,"proof":null"""),
+            attempt(""","paymentStarted":true,"proof":null"""),
+            attempt(""","paymentStarted":true,"proof":{"type":"t"}"""),
+            attempt(""","paymentStarted":true,"proof":{"type":"t"},"proofQueued":true"""),
+        )
+        fun state(attempt: JsonObject) = PaykitPaymentStateBackup(
+            usdt = JsonObject(mapOf("attempts" to JsonArray(listOf(attempt)), "receipts" to JsonArray(emptyList()))),
+        )
+
+        for ((earlier, later) in stages.zipWithNext()) {
+            assertEquals(state(later), state(earlier).mergedWith(state(later)))
+            assertEquals(state(later), state(later).mergedWith(state(earlier)))
+        }
     }
 
     @Test

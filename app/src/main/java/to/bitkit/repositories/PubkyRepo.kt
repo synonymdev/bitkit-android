@@ -541,6 +541,7 @@ class PubkyRepo @Inject constructor(
 
     // A wallet reset that did not finish leaves credentials, which must not sign in again before it completes.
     private suspend fun requireNoPendingWipe() {
+        if (currentCoroutineContext()[WipeCleanup] != null) return
         runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.onFailure {
             _isRestoringSession.update { false }
             _sessionRestorationFailed.update { false }
@@ -574,6 +575,11 @@ class PubkyRepo @Inject constructor(
     // Marks work under the initialize lock, so a session refresh it reaches runs in place instead of waiting on itself.
     private class InitializeLockHeld : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<InitializeLockHeld>
+    }
+
+    // The wipe's own withdrawal, which a retry after a restart still needs the saved session for.
+    private class WipeCleanup : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<WipeCleanup>
     }
 
     // A Ring adoption's own profile load: an identity error gets no refresh, and fails the adoption instead.
@@ -706,15 +712,11 @@ class PubkyRepo @Inject constructor(
      * Restoration waits for active identity work and runs in the repository scope, so cancelling the caller does not
      * interrupt it. Profile and contact loading are not awaited.
      */
-    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = awaitIdentity(loadData = true)
-
-    private suspend fun awaitIdentity(loadData: Boolean): PubkyIdentityReadiness = withContext(ioDispatcher) {
+    suspend fun awaitIdentityReady(): PubkyIdentityReadiness = withContext(ioDispatcher) {
         awaitInitialization()
         if (_publicKey.value != null) return@withContext PubkyIdentityReadiness.Ready
         scope.async {
-            val restored = restoreSession()
-            // A wipe restores only the session: it neither opens the wallet nor loads the identity's data.
-            if (restored && loadData) {
+            if (restoreSession()) {
                 paykitWalletService.startIfNodeRunning()
                 scope.launch { loadIdentityData() }
             }
@@ -775,13 +777,14 @@ class PubkyRepo @Inject constructor(
     private fun canRemoveLegacyEndpointsFor(signIn: PubkySignIn) = !isAdoptingRingIdentity && isCurrent(signIn)
 
     /**
-     * Deletes the signed-in identity's Paykit v0.1 payment endpoints, restoring a deferred session first. True once
-     * they are gone, false when no identity is signed in or a Ring adoption that may still roll back is under way, so
-     * nothing ran.
+     * Deletes the signed-in identity's Paykit v0.1 payment endpoints for a wallet wipe, restoring a deferred session
+     * first, also one an unfinished wipe holds off. True once they are gone, false when no identity is signed in or a
+     * Ring adoption that may still roll back is under way, so nothing ran.
      */
     suspend fun removeLegacyPaymentEndpoints(): Result<Boolean> {
+        awaitInitialization()
         // Only the session: a profile load would write to the homeserver, racing the wipe that called this.
-        awaitIdentity(loadData = false)
+        if (_publicKey.value == null) withContext(ioDispatcher + WipeCleanup()) { restoreSession() }
         val signIn = currentSignIn()?.takeIf { canRemoveLegacyEndpointsFor(it) } ?: return Result.success(false)
         return deleteLegacyPaymentEndpoints(signIn.publicKey)
     }
