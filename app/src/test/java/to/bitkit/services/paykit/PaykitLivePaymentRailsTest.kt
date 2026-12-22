@@ -17,6 +17,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -65,10 +66,12 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
@@ -484,7 +487,8 @@ class PaykitLivePaymentRailsTest {
     @Test
     fun `an interrupted savings payment ends paid by its retry, or unpaid once its cancellation confirmed`() = runTest {
         for (isCanceled in listOf(false, true)) {
-            val repo = mock<LightningRepo>()
+            val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            val repo = mock<LightningRepo> { on { lightningState } doReturn MutableStateFlow(running) }
             // The wallet lost sight of the transaction right as it went out.
             stubPreparedSend(repo) {
                 it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
