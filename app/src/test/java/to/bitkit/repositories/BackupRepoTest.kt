@@ -1895,6 +1895,38 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata backup waits for the wallet backup that carries the public address exclusions`() = test {
+        stubMetadataBackupReads()
+        stubBackupObservers()
+        whenever { privatePaykitAddressReservationRepo.quarantinedPublicAddressesSnapshot() }
+            .thenReturn(setOf("bcrt1qpublic"))
+        val pending = BackupItemStatus(synced = 1_000, required = 2_000, heldTagRowIds = emptySet())
+        val statuses = MutableStateFlow(mapOf(BackupCategory.WALLET to pending, BackupCategory.METADATA to pending))
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        whenever(cacheStore.data).thenReturn(statuses.map { AppCacheData(backupStatuses = it) })
+
+        assertIs<MetadataBackupDeferred>(sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+
+        try {
+            sut.startObservingBackups()
+            repeat(2) {
+                runCurrent()
+                advanceTimeBy(5_000)
+            }
+            runCurrent()
+
+            inOrder(vssBackupClient) {
+                verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+                verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
+            }
+            assertFalse(statuses.value.getValue(BackupCategory.METADATA).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `activity traffic alone does not trigger a metadata backup`() = test {
         val activitiesChanged = MutableStateFlow(0L)
         val activityTagsChanged = MutableStateFlow(0L)

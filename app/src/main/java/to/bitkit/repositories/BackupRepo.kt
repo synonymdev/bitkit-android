@@ -841,6 +841,9 @@ class BackupRepo @Inject constructor(
                 Logger.debug("Deferred changing backup snapshot for: '$category'", context = TAG)
             e is SparkExitBackupDeferred ->
                 Logger.debug("Deferred backup until Spark syncs for: '$category'", context = TAG)
+            // The wallet backup marks the metadata required again once it is stored.
+            e is MetadataBackupDeferred ->
+                Logger.debug("Deferred backup until the wallet backup for: '$category'", context = TAG)
             e.isTemporaryBackupFailure() -> retryAfterTemporaryFailure(category, backupRequired, e)
             else -> Logger.error("Backup failed for: '$category'", e, context = TAG)
         }
@@ -1050,9 +1053,8 @@ class BackupRepo @Inject constructor(
         check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
         val walletBackupRequired = cacheStore.data.first().backupStatuses[BackupCategory.WALLET]?.isRequired == true
         if (walletBackupRequired) {
-            check(privatePaykitAddressReservationRepo.get().quarantinedPublicAddressesSnapshot().isEmpty()) {
-                "Public address exclusions must be backed up before replacing metadata"
-            }
+            val exclusions = privatePaykitAddressReservationRepo.get().quarantinedPublicAddressesSnapshot()
+            if (exclusions.isNotEmpty()) throw MetadataBackupDeferred()
         }
         // These reads must not fall back to an empty list: this envelope is the only copy of the tags, so
         // uploading a partial payload would replace the stored ones. Failing here marks the backup failed
@@ -1752,6 +1754,9 @@ private class PublicAddressRestoreFailed(cause: Throwable) : AppError(
 internal class WalletBackupSnapshotChanged : AppError("Private payment state changed during wallet snapshot")
 
 internal class SparkExitBackupDeferred : AppError("Spark has not connected and synced yet")
+
+internal class MetadataBackupDeferred :
+    AppError("Public address exclusions must be backed up before replacing metadata")
 
 internal class SparkExitBackupChanged : AppError("Stored Spark exit backup kept changing while it was merged")
 
