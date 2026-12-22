@@ -726,6 +726,12 @@ class PaykitWalletPaymentMethod(
             PaykitRailPayment.Status.FAILED -> endUnpaid(lookup, "lightning payment failed", payment.failure)
             PaykitRailPayment.Status.SUCCEEDED -> {
                 val preimage = payment.preimage ?: return MethodOutcome.Pending
+                // A preimage of another hash proves nothing to the payee, so it is neither kept nor sent.
+                val hash = runCatching { PaykitBitcoin.Proof.Lightning(preimage).settlementId.toHex() }.getOrNull()
+                if (!hash.equals(paymentHash, ignoreCase = true)) {
+                    Logger.warn("Ignored a preimage that did not match '$paymentHash'", context = TAG)
+                    return MethodOutcome.Pending
+                }
                 saveAfterSend(attempt.attemptId) {
                     it.copy(preimage = preimage, paidAtMs = payment.timestampMs, state = PaykitMethodAttempt.State.PAID)
                 }?.let(::paidOutcome) ?: MethodOutcome.Pending

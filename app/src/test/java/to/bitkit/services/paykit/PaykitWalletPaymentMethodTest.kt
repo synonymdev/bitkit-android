@@ -52,8 +52,9 @@ import kotlin.time.Instant
 class PaykitWalletPaymentMethodTest {
     companion object {
         private const val INVOICE = "lnbcrt1invoice"
-        private const val HASH = "aa00000000000000000000000000000000000000000000000000000000000000"
         private const val PREIMAGE = "bb00000000000000000000000000000000000000000000000000000000000000"
+        private const val HASH = "f51106ed77959130134753da4829298b466eadb9537bceb900a314b9aaae702b"
+        private const val OTHER_HASH = "aa00000000000000000000000000000000000000000000000000000000000000"
         private const val TXID = "cc00000000000000000000000000000000000000000000000000000000000000"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
         private const val SCRIPT = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
@@ -492,6 +493,19 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a preimage of another payment hash is neither saved nor sent`() = runTest {
+        rails.hash = OTHER_HASH
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        val saved = journal.attempt("attempt")
+        assertNull(saved?.preimage)
+        assertEquals(PaykitMethodAttempt.State.SUBMITTING, saved?.state)
+    }
+
+    @Test
     fun `a request can be paid until its last millisecond`() = runTest {
         var now = Instant.fromEpochMilliseconds(1_000L)
         val request = PaykitReviewedRequest("request", 1_000L, object : Clock { override fun now() = now })
@@ -863,7 +877,7 @@ class PaykitWalletPaymentMethodTest {
         val amount = PaykitBitcoin.amount(1uL)
 
         assertEquals(9uL, sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
-        rails.hash = HASH
+        rails.hash = OTHER_HASH
         assertNull(sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
     }
 
