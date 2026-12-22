@@ -5,10 +5,8 @@
     once both sides have saved each other it is paid privately. A payment reviewed one way is never
     paid the other. Requires three disposable Bitkit identities; the second publishes public payment
     endpoints and must not have the first identity saved, the third publishes none. Needs a build with
-    both `PaykitFeatureFlags.canPayWithoutRequest` and `PaykitFeatureFlags.canPayPublicEndpoints` set
-    to true. With the first off Pay is hidden; with the second off a contact without a private list
-    can't be paid. This journey applies to neither.
-    One 1000 sat payment is sent at the end.
+    `PaykitFeatureFlags.canPayWithoutRequest` set to true; with it off Pay is hidden and this journey
+    doesn't apply. One 1000 sat payment is sent at the end.
   </description>
   <actions>
     <action>On the first device, open Contacts, add the second identity by its Pubky key and save it</action>

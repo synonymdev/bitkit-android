@@ -79,7 +79,7 @@ details never arrive, and `unpayable-endpoint.xml` one bound to an address that 
 three need a Paykit v0.2 client as the issuer.
 
 `fixed-quoted-confirmation.xml` checks that a dollar request is confirmed at the rate it carries on each
-funding source.
+funding source, and paid at the amount confirmed.
 
 `../hardware-wallet/payment-request-onchain.xml` pays a request from a hardware wallet.
 

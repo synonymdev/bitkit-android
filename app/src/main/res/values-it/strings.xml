@@ -1223,7 +1223,6 @@
     <string name="wallet__boost_swipe">Scorri per Potenziare</string>
     <string name="wallet__boost_title">Potenzia transazione</string>
     <string name="wallet__contact_pay_clock_behind">L\'orologio del tuo dispositivo è indietro. Correggilo e riprova.</string>
-    <string name="wallet__contact_pay_public_title">Indirizzo pubblico</string>
     <string name="wallet__contact_pay_refused">Questo pagamento non può essere effettuato al momento. Non è stato inviato nulla.</string>
     <string name="wallet__details_transfer_subtitle">Trasferimento in Arrivo: </string>
     <string name="wallet__drawer__activity">Attività</string>

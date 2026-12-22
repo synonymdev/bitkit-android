@@ -44,6 +44,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -716,6 +717,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
+        inOrder(requests) {
+            verify(requests).onDenyListRead(eq(wallet), argThat { singleOrNull().contentEquals(BOB_BYTES) })
+            verify(requests).onDenyListRead(wallet, emptyList())
+        }
         verify(wallet, never()).allowConnect(any())
     }
 
