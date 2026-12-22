@@ -7043,6 +7043,42 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request another phone paid counts as paid once this phone has no send for it under way`() = test {
+        val (own, theirs) = proofsOfOneRequest()
+
+        val uploads = uploadsOver(PaykitPaymentStateBackup(pendingProofs = listOf(theirs)), own)
+
+        assertEquals(List(2) { listOf<JsonElement>(theirs) }, uploads.map { it.paykitPaymentState?.pendingProofs })
+    }
+
+    @Test
+    fun `the proof of this phone's send under way stays beside another phone's further one`() = test {
+        val (own, theirs) = proofsOfOneRequest()
+        val wire = requireNotNull(goldenPaymentState().activeOnchainAttempt)
+        whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(wire.wallet.binding)
+        val sending = wire.restored(wire.wallet.network, wire.wallet.binding, WalletScope.default, 0)
+        whenever(onchainSendAttemptStore.current()).thenReturn(sending)
+        whenever(onchainSendAttemptStore.backupSnapshot(0)).thenReturn(sending)
+
+        val uploads = uploadsOver(PaykitPaymentStateBackup(pendingProofs = listOf(theirs)), own)
+
+        assertEquals(List(2) { own.paymentState?.pendingProofs }, uploads.map { it.paykitPaymentState?.pendingProofs })
+    }
+
+    /** This phone's started on-chain proof, and the one of another phone that paid the same request. */
+    private fun proofsOfOneRequest(): Pair<PaykitLegacyBackup, JsonObject> {
+        val started = goldenPaymentState().pendingProofs.single().jsonObject
+        val txid = JsonPrimitive("12".repeat(32))
+        val paid = mapOf(
+            "paymentIdentifier" to txid,
+            "proofData" to txid,
+            "onchainAcceptanceVerified" to JsonPrimitive(true),
+        )
+        val own = PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup(pendingProofs = listOf(started)))
+        return own to JsonObject(started + paid)
+    }
+
+    @Test
     fun `the first wallet backup leaves the proof of another phone's send for that phone to finish`() = test {
         val started = goldenPaymentState().pendingProofs.single().jsonObject
         val accepted = JsonObject(started + ("onchainAcceptanceVerified" to JsonPrimitive(true)))

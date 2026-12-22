@@ -1315,18 +1315,19 @@ class BackupRepo @Inject constructor(
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
-        paykitLegacyBackupStore.exclusively { mergeStoredPaykitRecords(dataBytes) }
+        val sending = sendUnderWay()
+        paykitLegacyBackupStore.exclusively { mergeStoredPaykitRecords(dataBytes, sending) }
     }
 
     // Another device may still run Paykit v0.1 and go on adding to its records. They join the copy this device keeps,
     // or its next upload would drop them again.
-    private suspend fun mergeStoredPaykitRecords(dataBytes: ByteArray) {
+    private suspend fun mergeStoredPaykitRecords(dataBytes: ByteArray, sending: OnchainSendAttempt?) {
         val legacy = paykitLegacyBackupStore.load() ?: return
         val stored = json.parseToJsonElement(dataBytes.decodeToString()).jsonObject
         val records = JsonObject((stored[PAYKIT_PAYMENT_STATE] as? JsonObject).orEmpty() - ACTIVE_ONCHAIN_ATTEMPT)
             .readAs<PaykitPaymentStateBackup>() ?: PaykitPaymentStateBackup()
         val own = legacy.paymentState ?: PaykitPaymentStateBackup()
-        val merged = own.mergedWith(records.withoutUnsettledSends())
+        val merged = own.mergedWith(records.withoutUnsettledSends(), sending)
         val updated = legacy.copy(
             // Only v0.1 changes its SDK state, so another one than this device's is newer.
             paykitSdkBackupState = stored.read<String>(PAYKIT_SDK_STATE)
@@ -1902,13 +1903,18 @@ class BackupRepo @Inject constructor(
                 paymentState = backup.paymentState?.withoutUnsettledSends(),
             )
         }
+        val sending = sendUnderWay()
         paykitLegacyBackupStore.exclusively {
             val legacy = localPaykitRecords().fold(uploaded) { backup, records ->
-                backup.copy(paymentState = records.mergedWith(backup.paymentState ?: PaykitPaymentStateBackup()))
+                val state = backup.paymentState ?: PaykitPaymentStateBackup()
+                backup.copy(paymentState = records.mergedWith(state, sending))
             }
             paykitLegacyBackupStore.save(legacy)
         }
     }
+
+    // Read before the v0.1 fields are locked: a send that settles its proof takes that lock while it holds its own.
+    private suspend fun sendUnderWay() = onchainSendAttemptStore.current()?.takeIf { it.blocksNextSend }
 
     // The stored copy's send isn't applied here, and may have ended on this device, so its proof stays out as well.
     private fun PaykitPaymentStateBackup.withoutUnsettledSends() =
