@@ -1,6 +1,7 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.CrossChainTransferStatus
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
@@ -11,8 +12,13 @@ import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.ext.create
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.toCore
+import to.bitkit.repositories.toCrossChainTransfer
+import to.bitkit.test.UsdtSpendingFixtures
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -336,6 +342,43 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `a pending usdt send takes the settled delivery another device stored`() {
+        val stored = usdtSend(PaymentState.SUCCEEDED, CrossChainTransferRecordStatus.COMPLETED, "9800000", "0xabc")
+        val local = usdtSend(PaymentState.PENDING, CrossChainTransferRecordStatus.PENDING)
+
+        val merged = assertNotNull(local.withSettledUsdtDelivery(stored))
+
+        assertEquals(PaymentState.SUCCEEDED, merged.status)
+        assertEquals(CrossChainTransferStatus.COMPLETED, merged.crossChain?.status)
+        assertEquals("9800000", merged.crossChain?.deliveredAmount)
+        assertEquals("0xabc", merged.crossChain?.txHash)
+    }
+
+    @Test
+    fun `a settled usdt send never takes a pending or another delivery`() {
+        val settled = usdtSend(PaymentState.SUCCEEDED, CrossChainTransferRecordStatus.COMPLETED, "9800000", "0xabc")
+        val pending = usdtSend(PaymentState.PENDING, CrossChainTransferRecordStatus.PENDING)
+
+        assertNull(settled.withSettledUsdtDelivery(pending))
+        assertNull(settled.withSettledUsdtDelivery(settled))
+        assertNull(
+            usdtSend(PaymentState.PENDING, CrossChainTransferRecordStatus.PENDING, orderId = "other")
+                .withSettledUsdtDelivery(settled)
+        )
+    }
+
+    @Test
+    fun `a delivered usdt send still pending takes the stored status and the transaction it lacks`() {
+        val stored = usdtSend(PaymentState.SUCCEEDED, CrossChainTransferRecordStatus.COMPLETED, "9800000", "0xabc")
+        val local = usdtSend(PaymentState.PENDING, CrossChainTransferRecordStatus.COMPLETED, "9800000")
+
+        val merged = assertNotNull(local.withSettledUsdtDelivery(stored))
+
+        assertEquals(PaymentState.SUCCEEDED, merged.status)
+        assertEquals("0xabc", merged.crossChain?.txHash)
+    }
+
+    @Test
     fun `missing pending message keeps the stored message`() {
         val descriptionHash = "a".repeat(64)
         val created = failedSend(message = descriptionHash)
@@ -429,6 +472,25 @@ class CoreServiceTest {
             invoice = "",
             timestamp = 1uL,
         )
+    )
+
+    private fun usdtSend(
+        status: PaymentState,
+        delivery: CrossChainTransferRecordStatus,
+        delivered: String? = null,
+        txHash: String? = null,
+        orderId: String = "order-1",
+    ) = LightningActivity.create(
+        walletId = "wallet",
+        id = "usdt-send",
+        txType = PaymentType.SENT,
+        status = status,
+        value = 10_000uL,
+        invoice = "ethereum:0x1111111111111111111111111111111111111111",
+        timestamp = 100uL,
+        crossChain = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null)
+            .copy(orderId = orderId, status = delivery, deliveredAmount = delivered, txHash = txHash)
+            .toCore(),
     )
 
     private fun failedSend(

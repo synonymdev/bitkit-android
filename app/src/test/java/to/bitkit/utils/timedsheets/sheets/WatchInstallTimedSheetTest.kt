@@ -26,6 +26,7 @@ class WatchInstallTimedSheetTest : BaseUnitTest() {
     private val walletRepo = mock<WalletRepo>()
     private val watchLinkRepo = mock<WatchLinkRepo>()
     private val settingsFlow = MutableStateFlow(SettingsData())
+    private val isWatchLinkEnabled = MutableStateFlow(true)
     private val watch = LinkNode("node", "Pixel Watch", isNearby = true, hasApp = false)
     private lateinit var sut: WatchInstallTimedSheet
 
@@ -37,6 +38,7 @@ class WatchInstallTimedSheetTest : BaseUnitTest() {
             settingsFlow.value = transform(settingsFlow.value)
             flowOf(settingsFlow.value)
         }
+        whenever(settingsStore.isWatchLinkEnabled).thenReturn(isWatchLinkEnabled)
         whenever(walletRepo.walletExists()).thenReturn(true)
         whenever(watchLinkRepo.watchWithoutApp()).thenReturn(watch)
         sut = WatchInstallTimedSheet(settingsStore, walletRepo) { watchLinkRepo }
@@ -51,6 +53,14 @@ class WatchInstallTimedSheetTest : BaseUnitTest() {
     @Test
     fun `shows when a connected watch has no bitkit and the phone has a wallet`() = test {
         assertTrue(sut.shouldShow())
+    }
+
+    @Test
+    fun `does not show while the watch link is off, and then does not look for watches`() = test {
+        isWatchLinkEnabled.value = false
+
+        assertFalse(sut.shouldShow())
+        verify(watchLinkRepo, never()).watchWithoutApp()
     }
 
     @Test

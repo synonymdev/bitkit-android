@@ -36,12 +36,14 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.wearlink.AttestationPolicy
@@ -186,13 +188,17 @@ class WatchLinkRepo internal constructor(
         clock = clock,
         appId = context.packageName,
         signingDigests = { signingDigests(context) },
-        isUnverifiedTransferAllowed = Env.isDebug && Env.isWatchLinkEnabled,
+        isUnverifiedTransferAllowed = WatchLinkFlags.isUnverifiedTransferAllowed(Env.network, Env.isDebug),
         toSeed = ::mnemonicToSeed,
         fetchStatusList = { fetchStatusList(httpClient) },
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val republish = MutableStateFlow(0)
+    private val gate = WatchLinkGate(settingsStore, store)
+
+    /** Whether the link runs; see [WatchLinkGate]. */
+    val isActive: Flow<Boolean> = gate.isActive
 
     private val watchGuards = object : PeerStateListener {
         override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
@@ -284,6 +290,8 @@ class WatchLinkRepo internal constructor(
     }
 
     private suspend fun pair(nodeId: String?) = coroutineScope {
+        // With new pairings off the sheet closes after an unpair, but a tap can come first.
+        if (!settingsStore.isWatchLinkEnabled.first()) throw WatchLinkError.NoWatch()
         val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby && (nodeId == null || it.id == nodeId) }
             ?: throw WatchLinkError.NoWatch()
         val pairing = synchronized(lock) {
@@ -398,9 +406,20 @@ class WatchLinkRepo internal constructor(
             .onFailure { Logger.warn("Failed to forget the watch", it, context = TAG) }
     }
 
+    /**
+     * A pairing that runs finishes also once new ones are off: the watch may hold the wallet already, so dropping its
+     * answer would leave it out of the phone's reach.
+     */
+    private fun isPairingRunning(): Boolean = synchronized(lock) { session != null }
+
     private suspend fun onPacket(packet: LinkPacket) {
-        if (!Env.isWatchLinkEnabled) return
-        runSuspendCatching { link.onPacket(packet) }
+        runSuspendCatching {
+            if (isPairingRunning() || gate.isActive.first()) {
+                link.onPacket(packet)
+            } else {
+                Logger.debug("Ignored a packet at '${packet.path}' with the watch link off", context = TAG)
+            }
+        }
             .onFailure { Logger.debug("Dropped a packet at '${packet.path}': '${it.message}'", context = TAG) }
     }
 

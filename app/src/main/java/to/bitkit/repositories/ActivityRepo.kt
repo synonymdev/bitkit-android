@@ -50,6 +50,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
+import to.bitkit.services.withSettledUsdtDelivery
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.TimeoutException
@@ -133,8 +134,7 @@ class ActivityRepo @Inject constructor(
         var cancellation: CancellationException? = null
         val result = try {
             runSuspendCatching {
-                val payments = lightningRepo.getPayments().getOrThrow()
-                syncLdkNodePayments(payments).getOrThrow()
+                syncLdkNodePayments().getOrThrow()
                 boostPendingActivities()
                 transferRepo.syncTransferStates().getOrThrow()
                 getAllAvailableTags().getOrNull()
@@ -160,10 +160,12 @@ class ActivityRepo @Inject constructor(
     /**
      * Syncs `ldk-node` [PaymentDetails] list to `bitkit-core` [Activity] items.
      */
-    suspend fun syncLdkNodePayments(payments: List<PaymentDetails>): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
-            val channelIdsByTxId = findChannelsForPayments(payments)
-            coreService.activity.syncLdkNodePaymentsToActivities(payments, channelIdsByTxId = channelIdsByTxId)
+    suspend fun syncLdkNodePayments(): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            coreService.activity.syncLdkNodePaymentsToActivities(
+                payments = { lightningRepo.getPayments().getOrThrow() },
+                channelIdsByTxId = ::findChannelsForPayments,
+            )
             notifyActivitiesChanged()
         }.onFailure {
             Logger.error("Error syncing LDK payments:", it, context = TAG)
@@ -585,9 +587,7 @@ class ActivityRepo @Inject constructor(
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             if (syncLdkPayments) {
-                lightningRepo.getPayments().onSuccess {
-                    syncLdkNodePayments(it).getOrThrow()
-                }.getOrThrow()
+                syncLdkNodePayments().getOrThrow()
             }
 
             val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
@@ -621,9 +621,7 @@ class ActivityRepo @Inject constructor(
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             if (syncLdkPayments) {
-                lightningRepo.getPayments().onSuccess {
-                    syncLdkNodePayments(it).getOrThrow()
-                }.getOrThrow()
+                syncLdkNodePayments().getOrThrow()
             }
 
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
@@ -1192,8 +1190,18 @@ class ActivityRepo @Inject constructor(
             val noted = (notes + missingNotes).filter {
                 coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
             }
-            if (noted.isNotEmpty()) notifyActivitiesChanged()
-            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty()
+            // A USDT send another device saw delivered keeps that settled delivery over this device's pending copy;
+            // a payment sync can store a missing one pending first, so those are offered too.
+            val settled = stored.activities.filterIsInstance<Activity.Lightning>()
+                .filter { remote ->
+                    val own = local[remote.scopedId()] as? Activity.Lightning
+                    own?.v1?.withSettledUsdtDelivery(remote.v1) != null ||
+                        own == null && remote in missing && remote.v1.crossChain != null
+                }
+                .filter { coreService.activity.setStoredSettledUsdtDelivery(it.v1) }
+            if (noted.isNotEmpty() || settled.isNotEmpty()) notifyActivitiesChanged()
+            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty() ||
+                settled.isNotEmpty()
         }
     }
 

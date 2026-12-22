@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerialName
@@ -20,6 +21,7 @@ import to.bitkit.data.serializers.SettingsSerializer
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
@@ -57,6 +59,20 @@ class SettingsStore @Inject constructor(
         store.data.map { it.isDevModeEnabled },
         localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
     ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
+
+    /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
+    val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
+
+    /**
+     * Whether the phone may pair with a Wear OS watch. A dev mode or Dev Settings change applies at once. A watch
+     * already paired keeps its link while this is off; see [WatchLinkGate].
+     */
+    val isWatchLinkEnabled: Flow<Boolean> = combine(
+        store.data.map { it.isDevModeEnabled },
+        localStore.data.map { it[WATCH_LINK_MAINNET_KEY] },
+    ) { isDevModeEnabled, override -> WatchLinkFlags.isEnabled(Env.network, isDevModeEnabled, override) }
+        .distinctUntilChanged()
+
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
@@ -129,6 +145,10 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
     }
 
+    suspend fun setWatchLinkMainnetOverride(value: Boolean) {
+        localStore.edit { it[WATCH_LINK_MAINNET_KEY] = value }
+    }
+
     internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
 
     suspend fun setPubkyProfileSetupPending(value: Boolean) {
@@ -175,6 +195,7 @@ class SettingsStore @Inject constructor(
         private const val MAX_LAST_USED_TAGS = 10
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
         private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
+        private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
         private val SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY = intPreferencesKey("subscription_clock_offset_days")
     }

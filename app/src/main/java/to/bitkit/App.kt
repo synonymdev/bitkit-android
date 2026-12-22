@@ -14,14 +14,22 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
+import to.bitkit.async.appScope
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.env.Env
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
+import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
+import to.bitkit.services.RustlsInit
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionClockOffsetSync
@@ -46,6 +54,9 @@ internal open class App : Application(), Configuration.Provider {
     lateinit var subscriptionClockOffsetSync: SubscriptionClockOffsetSync
 
     @Inject
+    lateinit var wipeCoordinator: WipeCoordinator
+
+    @Inject
     lateinit var sparkExitWork: SparkExitWork
 
     /** Resolved only once the process changes foreground state, so startup does not build the wallet graph. */
@@ -56,6 +67,10 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var watchLinkRepo: Lazy<WatchLinkRepo>
 
+    /** Resolved only on mainnet, to wait until the watch link is on there. */
+    @Inject
+    lateinit var watchLinkGate: Lazy<WatchLinkGate>
+
     override val workManagerConfiguration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -64,19 +79,35 @@ internal open class App : Application(), Configuration.Provider {
     override fun onCreate() {
         // Runs before super.onCreate(), where Hilt starts building services that open TLS connections
         Crypto.installSecurityProvider()
-        super.onCreate()
+        // First, so a log written while loading native code reaches the log file.
         Env.initAppStoragePath(filesDir.absolutePath)
+        RustlsInit.ensureInitialized(this)
+        super.onCreate()
         installUncaughtExceptionLogger()
+        // Before anything can start the node or show the wallet, in every process including background ones
+        wipeCoordinator.resumeAtLaunch()
         SingletonImageLoader.setSafe { imageLoader }
-        currentActivity = CurrentActivity().also { registerActivityLifecycleCallbacks(it) }
-        appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_START)
+        currentActivity = CurrentActivity(wipeCoordinator::retry).also { registerActivityLifecycleCallbacks(it) }
+        appWidgetRefreshScheduler.runInBackground { ensureScheduled(AppWidgetRefreshReason.APP_START) }
         sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
         BluetoothInit.ensureInitialized()
         pubkyAuthHandlerRegistrar.start()
         subscriptionClockOffsetSync.start()
         observeAppForeground()
-        if (Env.isWatchLinkEnabled) watchLinkRepo.get()
+        startWatchLink()
+    }
+
+    /** On mainnet the link waits for a paired watch or the Dev Settings switch, which can turn on at any time. */
+    private fun startWatchLink() {
+        if (Env.network != Network.BITCOIN) {
+            watchLinkRepo.get()
+            return
+        }
+        appScope(Dispatchers.Main, TAG).launch {
+            watchLinkGate.get().isActive.first { it }
+            watchLinkRepo.get()
+        }
     }
 
     private fun observeAppForeground() {
@@ -107,7 +138,7 @@ internal open class App : Application(), Configuration.Provider {
     }
 }
 
-class CurrentActivity : ActivityLifecycleCallbacks {
+class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifecycleCallbacks {
     var value: Activity? = null
         private set
 
@@ -122,8 +153,8 @@ class CurrentActivity : ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
-        startedCount.incrementAndGet()
         this.value = activity
+        if (startedCount.incrementAndGet() == 1) onForeground()
     }
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)

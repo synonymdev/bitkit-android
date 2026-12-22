@@ -2,7 +2,6 @@ package to.bitkit.utils.timedsheets.sheets
 
 import kotlinx.coroutines.flow.first
 import to.bitkit.data.SettingsStore
-import to.bitkit.env.Env
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.ui.components.TimedSheetType
@@ -13,8 +12,8 @@ import javax.inject.Provider
 
 /**
  * Offers once to install Bitkit on a connected Wear OS watch that has none, when the phone holds a wallet
- * (`docs/wear.md`, Pairing › Install prompt). Only while the watch link is enabled, so never on mainnet; the link
- * repository is not created otherwise.
+ * (`docs/wear.md`, Pairing › Install prompt). Only while new pairings are allowed
+ * ([SettingsStore.isWatchLinkEnabled]); the link repository is not created for it otherwise.
  */
 class WatchInstallTimedSheet @Inject constructor(
     private val settingsStore: SettingsStore,
@@ -29,7 +28,7 @@ class WatchInstallTimedSheet @Inject constructor(
     override val priority = type.priority
 
     override suspend fun shouldShow(): Boolean {
-        if (!Env.isWatchLinkEnabled) return false
+        if (!settingsStore.isWatchLinkEnabled.first()) return false
         if (settingsStore.data.first().watchInstallPromptSeen) return false
         if (!walletRepo.walletExists()) return false
         return watchLinkRepo.get().watchWithoutApp() != null

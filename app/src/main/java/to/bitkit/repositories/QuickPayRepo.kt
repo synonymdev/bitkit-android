@@ -288,7 +288,7 @@ class QuickPayRepo @Inject constructor(
         if (request is QuickPayPayRequest.LnurlPay && !admitsLnurlFetch(session, request)) return
         val invoice = resolveInvoice(session, request) ?: return
         val invoiceHash = invoiceHashOrEmit(session, invoice) ?: return
-        when (preparePay(session, invoice, invoiceHash)) {
+        when (preparePay(session, invoice, invoiceHash, canDispatch)) {
             PreparePayResult.LIVE -> return
             PreparePayResult.REJECTED -> return
             PreparePayResult.RECOVERED -> settleRecovered(invoiceHash)
@@ -331,8 +331,14 @@ class QuickPayRepo @Inject constructor(
         session: QuickPaySession,
         invoice: ResolvedInvoice,
         invoiceHash: String,
+        canDispatch: () -> Boolean,
     ): PreparePayResult {
         mutex.withLock { joinExistingLocked(session, invoice, invoiceHash) }?.let { return it }
+        // Checked before the payment is prepared, which can wait for the node only to be refused at submission
+        if (!canDispatch()) {
+            emitToSession(session.id, QuickPaySessionEvent.FallBackToConfirm)
+            return PreparePayResult.REJECTED
+        }
         val decision = runSuspendCatching {
             readSettings()?.let { evaluateReserve(invoice.amountSats, it) }
                 ?: ReserveDecision.Rejected(QuickPayRejection.SETTINGS_UNREADABLE)

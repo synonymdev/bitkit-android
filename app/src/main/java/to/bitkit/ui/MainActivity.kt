@@ -48,11 +48,14 @@ import to.bitkit.R
 import to.bitkit.androidServices.LightningNodeService
 import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SERVICE
 import to.bitkit.androidServices.LightningNodeService.Companion.CHANNEL_ID_NODE
+import to.bitkit.data.WalletResetRecovery
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.nfc.NfcRepeatGuard
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
+import to.bitkit.security.WipeReason
+import to.bitkit.security.WipeState
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
@@ -67,7 +70,10 @@ import to.bitkit.ui.onboarding.TermsOfUseScreen
 import to.bitkit.ui.onboarding.WarningMultipleDevicesScreen
 import to.bitkit.ui.screens.CriticalUpdateScreen
 import to.bitkit.ui.screens.MigrationLoadingScreen
+import to.bitkit.ui.screens.MigrationRecoveryScreen
 import to.bitkit.ui.screens.SplashScreen
+import to.bitkit.ui.screens.recovery.WalletResetRecoveryScreen
+import to.bitkit.ui.screens.wipe.WipeGateScreen
 import to.bitkit.ui.sheets.ForgotPinSheet
 import to.bitkit.ui.sheets.NewTransactionSheet
 import to.bitkit.ui.theme.AppThemeSurface
@@ -82,7 +88,6 @@ import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.BackupsViewModel
 import to.bitkit.viewmodels.BlocktankViewModel
 import to.bitkit.viewmodels.CurrencyViewModel
-import to.bitkit.viewmodels.MainScreenEffect
 import to.bitkit.viewmodels.SettingsViewModel
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
@@ -140,10 +145,15 @@ class MainActivity : FragmentActivity() {
                 val isRecoveryMode by walletViewModel.isRecoveryMode.collectAsStateWithLifecycle()
                 val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
                 val keepActive by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
-                val walletExists = walletViewModel.walletExists
+                val walletState by walletViewModel.walletState.collectAsStateWithLifecycle()
+                val walletExists = walletState.walletExists
+                val walletResetRecovery = walletState.walletResetRecovery
+                val isCheckingRNMigration by walletViewModel.isCheckingRNMigration.collectAsStateWithLifecycle()
+                val isRNMigrationUnavailable by walletViewModel.isRNMigrationUnavailable.collectAsStateWithLifecycle()
                 val isShowingMigrationLoading by walletViewModel.isShowingMigrationLoading.collectAsStateWithLifecycle()
                 val restoreState by walletViewModel.restoreState.collectAsStateWithLifecycle()
                 val isCriticalUpdateRequired by appViewModel.isCriticalUpdateRequired.collectAsStateWithLifecycle()
+                val wipeState by appViewModel.wipeState.collectAsStateWithLifecycle()
                 val hazeState = rememberHazeState(blurEnabled = true)
                 val bottomSheetOverlayState = remember { BottomSheetOverlayState() }
                 val authSheetOverlayState = remember { BottomSheetOverlayState() }
@@ -157,9 +167,13 @@ class MainActivity : FragmentActivity() {
                     notificationsGranted,
                     keepActive,
                     restoreState,
+                    walletResetRecovery,
+                    wipeState.isGateUp,
                 ) {
                     val canStartService = walletExists && notificationsGranted && keepActive && restoreState.isIdle()
-                    if (canStartService && !isRecoveryMode) {
+                    if (canStartService && !isRecoveryMode && !wipeState.isGateUp &&
+                        walletResetRecovery == WalletResetRecovery.Clear
+                    ) {
                         tryStartForegroundService()
                     } else {
                         stopForegroundService()
@@ -167,10 +181,16 @@ class MainActivity : FragmentActivity() {
                 }
 
                 RootDestination(
+                    wipeState = wipeState,
                     isCriticalUpdateRequired = isCriticalUpdateRequired,
                     isShowingMigrationLoading = isShowingMigrationLoading,
+                    isCheckingRNMigration = isCheckingRNMigration,
+                    isRNMigrationUnavailable = isRNMigrationUnavailable,
                     walletExists = walletExists,
                     isRecoveryMode = isRecoveryMode,
+                    wipeGate = { WipeGateScreen(isChannelMigrationPending = appViewModel::isChannelMigrationPending) },
+                    walletResetRecovery = walletResetRecovery,
+                    resetRecovery = { WalletResetRecoveryScreen(walletViewModel, appViewModel, settingsViewModel) },
                     criticalUpdate = {
                         val lifecycle = LocalLifecycleOwner.current.lifecycle
                         DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
@@ -188,6 +208,7 @@ class MainActivity : FragmentActivity() {
                         }
                         CriticalUpdateScreen()
                     },
+                    migrationCheck = { SplashScreen() },
                     migrationLoading = {
                         // The loader hides the wallet screen, whose foreground starts the node.
                         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -212,6 +233,9 @@ class MainActivity : FragmentActivity() {
                             onDispose { lifecycle.removeObserver(observer) }
                         }
                         MigrationLoadingScreen(isVisible = true)
+                    },
+                    migrationRecovery = {
+                        MigrationRecoveryScreen(onRetry = walletViewModel::refreshWalletResetRecovery)
                     },
                     onboarding = {
                         CompositionLocalProvider(LocalAppViewModel provides appViewModel) {
@@ -265,28 +289,23 @@ class MainActivity : FragmentActivity() {
                         if (showForgotPinSheet) {
                             CompositionLocalProvider(LocalBottomSheetOverlayState provides authSheetOverlayState) {
                                 ForgotPinSheet(
+                                    isChannelMigrationPending = appViewModel::isChannelMigrationPending,
                                     onDismiss = { appViewModel.setShowForgotPin(false) },
-                                    onResetClick = { walletViewModel.wipeWallet() },
+                                    onResetClick = { walletViewModel.wipeWallet(WipeReason.FORGOT_PIN) },
                                 )
                             }
                         }
 
                         BottomSheetOverlayHost(state = authSheetOverlayState)
-
-                        LaunchedEffect(appViewModel) {
-                            appViewModel.mainScreenEffect.collect {
-                                when (it) {
-                                    MainScreenEffect.WipeWallet -> walletViewModel.wipeWallet()
-                                    else -> Unit
-                                }
-                            }
-                        }
                     },
                 )
 
                 val transactionSheetDetails by appViewModel.transactionSheet.collectAsStateWithLifecycle()
                 val hideBalance by settingsViewModel.hideBalance.collectAsStateWithLifecycle()
-                if (isAuthenticated && transactionSheetDetails != NewTransactionSheetDetails.EMPTY) {
+                if (walletExists && !wipeState.isGateUp && isAuthenticated &&
+                    walletResetRecovery == WalletResetRecovery.Clear &&
+                    transactionSheetDetails != NewTransactionSheetDetails.EMPTY
+                ) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
@@ -450,18 +469,30 @@ class MainActivity : FragmentActivity() {
 
 @Composable
 fun RootDestination(
+    wipeState: WipeState,
     isCriticalUpdateRequired: Boolean,
     isShowingMigrationLoading: Boolean,
+    isCheckingRNMigration: Boolean,
+    isRNMigrationUnavailable: Boolean,
     walletExists: Boolean,
     isRecoveryMode: Boolean,
+    wipeGate: @Composable () -> Unit,
     criticalUpdate: @Composable () -> Unit,
+    migrationCheck: @Composable () -> Unit,
     migrationLoading: @Composable () -> Unit,
+    migrationRecovery: @Composable () -> Unit,
     onboarding: @Composable () -> Unit,
     wallet: @Composable () -> Unit,
+    walletResetRecovery: WalletResetRecovery,
+    resetRecovery: @Composable () -> Unit,
 ) {
     when {
+        wipeState.isGateUp -> wipeGate()
         isCriticalUpdateRequired -> criticalUpdate()
+        walletResetRecovery != WalletResetRecovery.Clear -> resetRecovery()
+        isRNMigrationUnavailable -> migrationRecovery()
         isShowingMigrationLoading && !isRecoveryMode -> migrationLoading()
+        isCheckingRNMigration -> migrationCheck()
         !walletExists && !isRecoveryMode -> onboarding()
         else -> wallet()
     }

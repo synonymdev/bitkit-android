@@ -313,7 +313,11 @@ class HwWalletRepo @Inject constructor(
     private suspend fun transportDeviceId(walletId: String): String =
         requireNotNull(transportDeviceIdOrNull(walletId)) { "Unknown hardware wallet '$walletId'" }
 
-    suspend fun resetState() = withContext(ioDispatcher) {
+    /** Answers every hardware wallet prompt at once from the start of a wipe until its end, as nobody can enter one. */
+    fun setWiping(enabled: Boolean) = trezorRepo.setWiping(enabled)
+
+    /** Resets every vendor's state, failing when a hardware wallet credential is left behind. */
+    suspend fun resetState(): Result<Unit> = withContext(ioDispatcher) {
         watcherMutex.withLock {
             activeWatchers.toList().forEach { watcherId ->
                 trezorRepo.stopWatcher(watcherId)
@@ -330,8 +334,9 @@ class HwWalletRepo @Inject constructor(
             emittedReceivedTxIds.clear()
             _watcherData.update { emptyMap() }
         }
-        trezorRepo.resetState()
+        val trezorReset = trezorRepo.resetState()
         jadeRepo.resetState()
+        trezorReset
     }
 
     /** Pairing-code request raised by the device during connect; the UI shows the Pair Device sheet. */
@@ -1097,12 +1102,14 @@ class HwWalletRepo @Inject constructor(
                 "Unknown hardware wallet '$walletId'"
             }
             val customLabel = label.trim().take(DEVICE_LABEL_MAX_LENGTH).ifEmpty { null }
-            val updated = devices.map {
-                // A Jade added by QR code and over a link shares the wallet id, not the key set.
-                val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
-                if (sameWallet) it.copy(customLabel = customLabel) else it
+            // Renamed on the stored list in the same write, so a merge landing meanwhile keeps its names.
+            hwWalletStore.saveRename(walletId, customLabel) { stored ->
+                stored.map {
+                    // A Jade added by QR code and over a link shares the wallet id, not the key set.
+                    val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
+                    if (sameWallet) it.copy(customLabel = customLabel) else it
+                }
             }
-            hwWalletStore.saveKnownDevices(updated)
         }
     }
 

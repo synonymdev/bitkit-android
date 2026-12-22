@@ -133,6 +133,7 @@ import to.bitkit.ui.screens.settings.LegacyRnRecoveryScreen
 import to.bitkit.ui.screens.settings.ProbingToolScreen
 import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
+import to.bitkit.ui.screens.shop.pubkyMarket.openPubkyMarket
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
 import to.bitkit.ui.screens.subscriptions.AllowanceSheet
@@ -337,8 +338,10 @@ fun ContentView(
 
                     appViewModel.consumePaymentReceivedInBackground()
 
-                    appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
-                    appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    appWidgetRefreshScheduler.runInBackground {
+                        ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
+                        requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
+                    }
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
                     appViewModel.refreshPrivatePaykitEndpoints()
@@ -434,8 +437,6 @@ fun ContentView(
                     }
                     appViewModel.onScanResult(it.data, routePubkyKeys = true)
                 }
-
-                else -> Unit
             }
         }
     }
@@ -1887,11 +1888,13 @@ private fun NavGraphBuilder.shop(
         )
     }
     deepLinkableComposable<Routes.ShopDiscover> {
+        val context = LocalContext.current
         ShopDiscoverScreen(
             onBack = { navController.popBackStack() },
             navigateWebView = { page, title ->
                 navController.navigateTo(Routes.ShopWebView(page = page, title = title))
-            }
+            },
+            navigateMarket = { categoryId -> openPubkyMarket(context, categoryId) },
         )
     }
     deepLinkableComposable<Routes.ShopWebView> {

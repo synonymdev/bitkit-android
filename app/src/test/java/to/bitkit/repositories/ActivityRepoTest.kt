@@ -4,8 +4,10 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
+import com.synonym.bitkitcore.CrossChainTransfer
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -44,6 +46,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -145,6 +148,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun setUp() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         whenever(coreService.activity).thenReturn(mock())
+        mockPaymentImport()
         whenever(clock.now()).thenReturn(Clock.System.now())
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
@@ -293,18 +297,27 @@ class ActivityRepoTest : BaseUnitTest() {
         )
     }
 
+    private val importedPaymentLists = mutableListOf<List<PaymentDetails>>()
+
+    private fun mockPaymentImport() {
+        whenever {
+            coreService.activity.syncLdkNodePaymentsToActivities(any(), eq(false), any())
+        }.doSuspendableAnswer { invocation ->
+            val fetch = invocation.getArgument<suspend () -> List<PaymentDetails>>(0)
+            val payments = fetch()
+            val channels = invocation.getArgument<suspend (List<PaymentDetails>) -> Map<String, String>>(2)
+            channels(payments)
+            importedPaymentLists.add(payments)
+            Unit
+        }
+    }
+
     private fun setupSyncActivitiesMocks(
         cacheData: AppCacheData,
     ) {
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
         whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
-        whenever {
-            coreService.activity.syncLdkNodePaymentsToActivities(
-                any(),
-                eq(false),
-                any()
-            )
-        }.thenReturn(Unit)
+        mockPaymentImport()
         whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
         whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
     }
@@ -413,7 +426,7 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(fresh.none { it.isCompleted })
         paymentResponse.complete(Result.success(newPayments))
         assertTrue(fresh.awaitAll().all { it.isSuccess })
-        verify(coreService.activity).syncLdkNodePaymentsToActivities(eq(newPayments), eq(false), any())
+        assertEquals(newPayments, importedPaymentLists.last())
         verify(lightningRepo, times(2)).getPayments()
         assertFalse(sut.isSyncingLdkNodePayments.value)
     }
@@ -442,11 +455,7 @@ class ActivityRepoTest : BaseUnitTest() {
             assertTrue(fresh.await().isSuccess)
             if (cancelOwner) assertTrue(owner.isCancelled) else assertTrue(owner.await().isFailure)
             verify(lightningRepo, times(2 * (index + 1))).getPayments()
-            verify(coreService.activity, times(index + 1)).syncLdkNodePaymentsToActivities(
-                eq(payments),
-                eq(false),
-                any(),
-            )
+            assertEquals(index + 1, importedPaymentLists.count { it == payments })
             assertFalse(sut.isSyncingLdkNodePayments.value)
         }
     }
@@ -496,13 +505,7 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever {
             coreService.activity.getActivity(any<String>(), eq(WalletScope.default))
         }.thenReturn(null)
-        whenever {
-            coreService.activity.syncLdkNodePaymentsToActivities(
-                any<List<PaymentDetails>>(),
-                any<Boolean>(),
-                any<Map<String, String>>()
-            )
-        }.thenReturn(Unit)
+        mockPaymentImport()
         whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
         whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
 
@@ -1458,6 +1461,56 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup offers a missing usdt send's settled delivery to the core queue`() = test {
+        val storedV1 = mock<LightningActivity> {
+            on { id } doReturn "usdt-send"
+            on { walletId } doReturn "wallet0"
+            on { message } doReturn ""
+            on { crossChain } doReturn mock<CrossChainTransfer>()
+        }
+        val remote = mock<Activity.Lightning> { on { v1 } doReturn storedV1 }
+        stubActivities(emptyList())
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredSettledUsdtDelivery(storedV1)).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(remote),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredSettledUsdtDelivery(storedV1)
+    }
+
+    @Test
+    fun `mergeStoredBackup gives a pending usdt send here the settled delivery stored`() = test {
+        val transfer = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null)
+        val pending = usdtSendActivity(
+            PaymentState.PENDING,
+            transfer.copy(status = CrossChainTransferRecordStatus.PENDING),
+        )
+        val settled = usdtSendActivity(
+            PaymentState.SUCCEEDED,
+            transfer.copy(status = CrossChainTransferRecordStatus.COMPLETED, deliveredAmount = "9800000"),
+        )
+        stubActivities(listOf(Activity.Lightning(pending)))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredSettledUsdtDelivery(settled)).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(Activity.Lightning(settled)),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredSettledUsdtDelivery(settled)
+    }
+
+    @Test
     fun `restoreFromBackup applies every slice and signals tag changes`() = test {
         val tagsBefore = sut.activityTagsChanged.value
 
@@ -1638,6 +1691,17 @@ class ActivityRepoTest : BaseUnitTest() {
         activities = listOf(testActivity),
         activityTags = listOf(backupTags),
         closedChannels = listOf(backupClosedChannel),
+    )
+
+    private fun usdtSendActivity(status: PaymentState, transfer: CrossChainTransferRecord) = LightningActivity.create(
+        walletId = "wallet0",
+        id = "usdt-send",
+        txType = PaymentType.SENT,
+        status = status,
+        value = 10_000uL,
+        invoice = "ethereum:0x1111111111111111111111111111111111111111",
+        timestamp = 100uL,
+        crossChain = transfer.toCore(),
     )
 
     private suspend fun stubActivities(activities: List<Activity>) {
