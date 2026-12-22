@@ -19,6 +19,7 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.NodeException
+import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -60,6 +61,7 @@ import to.bitkit.repositories.SparkReceivedLightning
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TrezorRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.OnchainService
@@ -327,6 +329,66 @@ class PaykitLivePaymentRailsTest {
             assertNull(sut.receivedOnchain(SCRIPT, 1_001uL))
             assertNull(sut.receivedOnchain("0014ee", 1uL))
         }
+
+    @Test
+    fun `an address was paid when the node, spark or the activity shows a payment to it`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val service = transactions(TXID to listOf(output("0014ff", 5_000L), output(SCRIPT, 1_000L)))
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, history = history)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        // Received there, or no longer in the mempool or a block.
+        whenever(repo.listPaymentsOrNull()).thenReturn(
+            listOf(
+                payment(ConfirmationStatus.Unconfirmed, PaymentDirection.INBOUND),
+                payment(ConfirmationStatus.Unconfirmed, PaymentDirection.OUTBOUND, REPLACEMENT),
+            )
+        )
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(true)
+        assertTrue(sut.hasPaid(ADDRESS))
+    }
+
+    @Test
+    fun `whether an address was paid can't be told before the node and spark read their history`() = runTest {
+        val repo = mock<LightningRepo>()
+        val spark = mock<SparkRepo>()
+        val history = mock<ActivityService>()
+        val service = mock<LightningService>()
+        var syncedAt: ULong? = 1uL
+        val status = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doAnswer { syncedAt } }
+        whenever(service.status).thenReturn(status)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(null)
+        whenever(history.hasSentOnchainTo(ADDRESS)).thenReturn(false)
+        val sut = rails(repo, spark, service, history = history)
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+
+        whenever(spark.hasWithdrawnTo(ADDRESS)).thenReturn(false)
+        assertFalse(sut.hasPaid(ADDRESS))
+
+        syncedAt = null
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+
+        syncedAt = 1uL
+        whenever(repo.listPaymentsOrNull()).thenReturn(null)
+        assertFailsWith<PaykitRailUnavailable> { sut.hasPaid(ADDRESS) }
+    }
 
     @Test
     fun `an on-chain receive counts only when confirmed and not sent by this wallet`() = runTest {
@@ -729,6 +791,7 @@ class PaykitLivePaymentRailsTest {
         onchain: OnchainService = mock(),
         chain: SparkPayoutChain = mock(),
         activity: ActivityRepo = mock(),
+        history: ActivityService = mock(),
         events: Flow<Event> = emptyFlow(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
@@ -737,7 +800,12 @@ class PaykitLivePaymentRailsTest {
             lightningService = { service },
             sparkRepo = { spark },
             walletRepo = { wallet },
-            coreService = { mock<CoreService> { on { this.onchain } doReturn onchain } },
+            coreService = {
+                mock<CoreService> {
+                    on { this.onchain } doReturn onchain
+                    on { this.activity } doReturn history
+                }
+            },
             swaps = { mock<PubkySwapsRouteRepo>() },
             trezorRepo = { trezor },
             currencyRepo = { mock<CurrencyRepo>() },

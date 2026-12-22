@@ -1652,6 +1652,42 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address counts as withdrawn to unless the withdrawal failed`() = test {
+        val sut = journaledSpark()
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
+
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        assertEquals(true, sut.hasWithdrawnTo("bcrt1qcontact"))
+        assertEquals(false, sut.hasWithdrawnTo("bcrt1qother"))
+
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(contactWithdrawal().copy(status = PaymentStatus.FAILED)))
+        cacheData.update {
+            it.copy(sentSparkWithdrawals = listOf(SentSparkWithdrawal("bcrt1qcontact", 20_000uL, "withdrawal")))
+        }
+        assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
+
+        cacheData.update { it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null)) }
+        assertEquals(true, sut.hasWithdrawnTo("bcrt1qcontact"))
+    }
+
+    @Test
+    fun `withdrawals can't be told while spark is out only until a restored wallet read its list`() = test {
+        val sut = journaledSpark()
+        whenever(sparkService.isConnected).thenReturn(false)
+        assertEquals(false, sut.hasWithdrawnTo("bcrt1qcontact"))
+
+        cacheData.update {
+            it.copy(sentSparkWithdrawals = listOf(SentSparkWithdrawal("bcrt1qcontact", 20_000uL, "withdrawal")))
+        }
+        assertEquals(true, sut.hasWithdrawnTo("bcrt1qcontact"))
+
+        cacheData.update { AppCacheData(sparkHistoryUnseededSince = 1L) }
+        assertNull(sut.hasWithdrawnTo("bcrt1qcontact"))
+    }
+
+    @Test
     fun `refuses a withdrawal while an earlier one is unsettled`() = test {
         val sut = journaledSpark()
         cacheData.update { it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null)) }

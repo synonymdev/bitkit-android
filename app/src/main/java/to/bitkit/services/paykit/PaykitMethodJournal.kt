@@ -26,6 +26,8 @@ data class PaykitMethodAttempt(
     val state: State = State.SUBMITTING,
     /** Why it ended unpaid, as the user is told; null when there is no more to say than that. */
     val failure: PaykitPaymentFailure? = null,
+    /** The key of the request, or of the billing period of one, it pays; null when nobody asked for the payment. */
+    val paysFor: String? = null,
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
@@ -161,6 +163,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
                 it.copy(bolt11 = bolt11, paymentHash = paymentHash)
             }
         }
+
+    /** Whether the address [attempt] pays was paid, or may have been, for another request or billing period. */
+    fun hasPaidAddress(attempt: PaykitMethodAttempt): Boolean {
+        val script = PaykitBitcoin.script(attempt.payload)
+        return attempts().any {
+            it.rail == PaykitMethodAttempt.Rail.ONCHAIN && it.state != PaykitMethodAttempt.State.FAILED &&
+                it.paysFor != null && it.paysFor != attempt.paysFor && PaykitBitcoin.script(it.payload) == script
+        }
+    }
 
     fun update(attemptId: String, change: (PaykitMethodAttempt) -> PaykitMethodAttempt): PaykitMethodAttempt? =
         synchronized(lock) {

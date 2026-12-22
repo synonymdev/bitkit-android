@@ -105,6 +105,12 @@ interface PaykitPaymentRails {
         beforeSubmit: () -> Unit = {},
     ): String
 
+    /**
+     * Whether the wallet's own history, from before a restore too, shows a payment to [address] from savings, spending
+     * or a hardware wallet. Throws when that history can't be read.
+     */
+    suspend fun hasPaid(address: String): Boolean
+
     /** Whether [txid] went out: the wallet sees it in the mempool or a block, or it is a spending send's own. */
     suspend fun isOnchainSent(txid: String): Boolean
 
@@ -465,6 +471,7 @@ class PaykitWalletPaymentMethod(
             amountValue = payment.amount.value,
             rail = rail,
             createdAtMs = clock.nowMs(),
+            paysFor = plan?.request?.key,
             satsPerVbyte = plan?.satsPerVbyte,
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
@@ -590,6 +597,14 @@ class PaykitWalletPaymentMethod(
         val isReviewed = signed != null || attempt.satsPerVbyte != null ||
             attempt.viaSpending && attempt.spendingFeeCapSats != null
         if (!isReviewed) return markFailed(attempt, UNREVIEWED)
+        // The proof of an on-chain payment names the address it paid, so a payee credits one request or billing period
+        // by it. An invoice needs no such check, as a rail never pays one twice.
+        if (attempt.paysFor != null) {
+            // The journal knows a send still in doubt too, the history one from before a restore.
+            val isPaid = runSuspendCatching { journal.hasPaidAddress(attempt) || rails.hasPaid(attempt.payload) }
+                .getOrElse { return markFailed(attempt, "payment history unavailable") }
+            if (isPaid) return markFailed(attempt, "address already paid", PaykitPaymentFailure.ADDRESS_ALREADY_PAID)
+        }
         val txid = runSuspendCatching {
             if (signed != null) {
                 return@runSuspendCatching rails.sendSigned(attempt.payload, sats, signed, attempt.attemptId) {
@@ -628,6 +643,7 @@ class PaykitWalletPaymentMethod(
             amountValue = payment.amount.value,
             rail = PaykitMethodAttempt.Rail.USDT,
             createdAtMs = clock.nowMs(),
+            paysFor = plan?.request?.key,
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
         )

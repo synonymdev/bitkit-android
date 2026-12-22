@@ -22,6 +22,8 @@ enum class PaykitPaymentFailure(
     private val nodeReason: PaymentFailureReason? = null,
 ) {
     ALREADY_PAID(R.string.wallet__send_quickpay__already_paid),
+    /** Paid for another request or billing period, whose payee could not tell this payment from that one. */
+    ADDRESS_ALREADY_PAID(R.string.wallet__payment_request_refused),
     REQUEST_EXPIRED(R.string.wallet__payment_request_expired),
     REQUEST_UNAVAILABLE(R.string.wallet__payment_request_unavailable),
     INVOICE_EXPIRED(R.string.other__scan__error__expired),

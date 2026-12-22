@@ -438,6 +438,60 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an address paid for a request pays no other request and no other billing period`() = runTest {
+        assertIs<MethodOutcome.Paid>(payAddress("first", paysFor = "request@1"))
+
+        listOf("request@2", "other").forEach {
+            assertEquals(MethodOutcome.Failed, payAddress(it, paysFor = it))
+            assertEquals(PaykitPaymentFailure.ADDRESS_ALREADY_PAID, journal.attempt(it)?.failure)
+        }
+        assertEquals(1, rails.onchainSends)
+    }
+
+    @Test
+    fun `an address a send in doubt may have paid pays no other request`() = runTest {
+        rails.onchainError = IllegalStateException("offline")
+        assertEquals(MethodOutcome.Pending, payAddress("first", paysFor = "request"))
+        rails.onchainError = null
+
+        assertEquals(MethodOutcome.Failed, payAddress("second", paysFor = "other"))
+        assertEquals(1, rails.onchainSends)
+    }
+
+    @Test
+    fun `an address pays its request, or another, after an attempt that sent nothing`() = runTest {
+        rails.onchainError = PaykitRailNotSent("offline")
+        assertEquals(MethodOutcome.Failed, payAddress("first", paysFor = "request"))
+        rails.onchainError = null
+
+        assertIs<MethodOutcome.Paid>(payAddress("second", paysFor = "request"))
+    }
+
+    @Test
+    fun `a contact is paid to the same address again without a request`() = runTest {
+        rails.paidAddresses += ADDRESS
+
+        assertIs<MethodOutcome.Paid>(payAddress("first", paysFor = null))
+        assertIs<MethodOutcome.Paid>(payAddress("second", paysFor = null))
+        assertEquals(2, rails.onchainSends)
+    }
+
+    @Test
+    fun `after a restore the wallet's own history tells which addresses it paid`() = runTest {
+        rails.paidAddresses += ADDRESS
+        assertEquals(MethodOutcome.Failed, payAddress("paid", paysFor = "request"))
+        assertEquals(PaykitPaymentFailure.ADDRESS_ALREADY_PAID, journal.attempt("paid")?.failure)
+
+        rails.paidAddresses.clear()
+        rails.historyError = IllegalStateException("not synced")
+        assertEquals(MethodOutcome.Failed, payAddress("unread", paysFor = "request"))
+        assertEquals(0, rails.onchainSends)
+
+        rails.historyError = null
+        assertIs<MethodOutcome.Paid>(payAddress("read", paysFor = "request"))
+    }
+
+    @Test
     fun `a request can be paid until its last millisecond`() = runTest {
         var now = Instant.fromEpochMilliseconds(1_000L)
         val request = PaykitReviewedRequest("request", 1_000L, object : Clock { override fun now() = now })
@@ -1355,8 +1409,17 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(listOf("quote"), usdt.sent)
     }
 
-    private fun savingsPlan() =
-        PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+    private fun savingsPlan(paysFor: String? = null) = PaykitPaymentPlan(
+        rail = PaykitMethodAttempt.Rail.ONCHAIN,
+        amountSats = 1_000uL,
+        satsPerVbyte = 7u,
+        request = paysFor?.let { PaykitReviewedRequest(it, expiresAtMs = null) },
+    )
+
+    private suspend fun payAddress(attemptId: String, paysFor: String?): MethodOutcome {
+        rails.plan = savingsPlan(paysFor)
+        return sut.pay(payment(onchain, ADDRESS, attemptId = attemptId))
+    }
 
     private fun signedPlan(signed: PaykitSignedTransaction) =
         PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, signedTransaction = signed)
@@ -1459,6 +1522,8 @@ class PaykitWalletPaymentMethodTest {
         // By script, the sats received so far and when.
         val receivedOnchain = mutableMapOf<String, Pair<ULong, Long>>()
         var receivedError: Throwable? = null
+        val paidAddresses = mutableSetOf<String>()
+        var historyError: Throwable? = null
         var onRead: suspend () -> Unit = {}
 
         override fun spendableSats() = spendable
@@ -1531,6 +1596,11 @@ class PaykitWalletPaymentMethodTest {
             signedSends += transaction
             signedError?.let { throw it }
             return transaction.txid
+        }
+
+        override suspend fun hasPaid(address: String): Boolean {
+            historyError?.let { throw it }
+            return address in paidAddresses
         }
 
         override suspend fun isOnchainSent(txid: String) = txid in sentTxids
