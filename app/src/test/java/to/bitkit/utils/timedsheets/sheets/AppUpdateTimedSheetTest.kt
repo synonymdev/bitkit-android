@@ -2,6 +2,7 @@ package to.bitkit.utils.timedsheets.sheets
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.mock
@@ -44,8 +45,8 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE,
-                    minimumSupportedBuild = BuildConfig.VERSION_CODE,
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE),
                 ),
             ),
         )
@@ -62,8 +63,8 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE + 1,
-                    minimumSupportedBuild = BuildConfig.VERSION_CODE + 1,
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
                 ),
             ),
         )
@@ -80,8 +81,8 @@ class AppUpdateTimedSheetTest : BaseUnitTest() {
             platforms = Platforms(
                 android = PlatformDetails(
                     version = "1.0.0",
-                    buildNumber = BuildConfig.VERSION_CODE + 1,
-                    minimumSupportedBuild = BuildConfig.VERSION_CODE,
+                    buildNumber = JsonPrimitive(BuildConfig.VERSION_CODE + 1),
+                    minimumSupportedBuild = JsonPrimitive(BuildConfig.VERSION_CODE),
                 ),
             ),
         )

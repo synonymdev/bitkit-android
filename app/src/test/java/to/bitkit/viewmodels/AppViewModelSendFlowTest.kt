@@ -76,6 +76,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -28606,8 +28607,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         platforms = Platforms(
             android = PlatformDetails(
                 version = "1.0.0",
-                buildNumber = buildNumber,
-                minimumSupportedBuild = if (isCritical) buildNumber else BuildConfig.VERSION_CODE,
+                buildNumber = JsonPrimitive(buildNumber),
+                minimumSupportedBuild = JsonPrimitive(if (isCritical) buildNumber else BuildConfig.VERSION_CODE),
             ),
         ),
     )
