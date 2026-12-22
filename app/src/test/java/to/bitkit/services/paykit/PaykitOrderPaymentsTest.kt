@@ -1,0 +1,97 @@
+package to.bitkit.services.paykit
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+
+class PaykitOrderPaymentsTest {
+    companion object {
+        private const val INVOICE = "lnbcrt1invoice"
+        private const val HASH = "0909"
+        private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+    }
+
+    private val rails = mock<PaykitPaymentRails> { on { paymentHash(INVOICE) } doReturn HASH }
+    private val script = assertNotNull(PaykitBitcoin.script(ADDRESS))
+    private val order = PaykitSentRequest("id", "payer", sats = 1_000uL, "", 0L, invoice = INVOICE, address = ADDRESS)
+    private var version = 1L
+    private val sut = PaykitOrderPayments(rails = { rails }, paymentsVersion = { version })
+
+    @Test
+    fun `a request's own invoice or address tells its payment once the whole amount arrived`() = runTest {
+        whenever(rails.receivedLightning(HASH, 1_000_000uL)).thenReturn(5L)
+        assertEquals(
+            mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.LIGHTNING, 5L)),
+            sut.find(listOf(order)),
+        )
+
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+        assertEquals(
+            mapOf("savings" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, 7L)),
+            PaykitOrderPayments({ rails }, { version }).find(listOf(order.copy(id = "savings", invoice = null))),
+        )
+    }
+
+    @Test
+    fun `payments are searched again only after the wallet took one in`() = runTest {
+        assertEquals(emptyMap(), sut.find(listOf(order)))
+        assertEquals(emptyMap(), sut.find(listOf(order)))
+        verify(rails, times(1)).receivedOnchain(script, 1_000uL)
+
+        version = 2L
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+
+        assertEquals(setOf("id"), sut.find(listOf(order)).keys)
+    }
+
+    @Test
+    fun `a request whose payment is known is not searched for`() = runTest {
+        sut.find(listOf(order.copy(paidWith = PaykitMethodAttempt.Rail.ONCHAIN)))
+
+        verify(rails, never()).receivedLightning(any(), any())
+        verify(rails, never()).receivedOnchain(any(), any())
+    }
+
+    @Test
+    fun `a rail that can't tell is asked again and hides no payment on the other`() = runTest {
+        whenever(rails.receivedLightning(any(), any())).thenThrow(PaykitRailUnavailable())
+        assertEquals(emptyMap(), sut.find(listOf(order)))
+
+        whenever(rails.receivedOnchain(script, 1_000uL)).thenReturn(7L)
+
+        assertEquals(
+            mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, 7L)),
+            sut.find(listOf(order)),
+        )
+    }
+
+    @Test
+    fun `a request its proof paid was paid in usdt when no bitcoin arrived for it`() = runTest {
+        val paid = order.copy(status = PaykitSentRequest.Status.PAID)
+        assertEquals(emptyMap(), sut.find(listOf(order)))
+
+        assertEquals(
+            mapOf("id" to PaykitOrderPayment(PaykitMethodAttempt.Rail.USDT, null)),
+            sut.find(listOf(paid)),
+        )
+
+        whenever(rails.receivedLightning(any(), any())).thenThrow(PaykitRailUnavailable())
+        assertEquals(emptyMap(), sut.find(listOf(paid)))
+    }
+
+    @Test
+    fun `a request that takes no bitcoin asks no bitcoin rail`() = runTest {
+        assertEquals(emptyMap(), sut.find(listOf(order.copy(sats = 0uL))))
+
+        verify(rails, never()).receivedLightning(any(), any())
+        verify(rails, never()).receivedOnchain(any(), any())
+    }
+}

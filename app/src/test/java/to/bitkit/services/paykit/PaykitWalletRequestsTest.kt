@@ -52,7 +52,7 @@ import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.isNull
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
@@ -90,6 +90,7 @@ class PaykitWalletRequestsTest {
 
     private val wallet = mock<NativeWallet>()
     private val stage = PaykitPaymentPlans()
+    private val orderPayments = mock<PaykitOrderPayments>()
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -100,6 +101,7 @@ class PaykitWalletRequestsTest {
         }
         val report = receiveReport()
         whenever { wallet.receive() }.thenReturn(report)
+        whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
     }
 
@@ -137,6 +139,7 @@ class PaykitWalletRequestsTest {
         plans = stage,
         effects = { effects },
         usdtAddress = { "0xabc" },
+        orderPayments = orderPayments,
         ioDispatcher = ioDispatcher,
         clock = clock,
         contactPay = { contactPay },
@@ -952,25 +955,59 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
-    fun `cancelling a request before its record is known cancels nothing`() = runTest {
+    fun `a request paid to its own address without a proof reads paid, whatever its record says`() = runTest {
+        val payment = PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs = 1_000L)
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
-        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        whenever(orderPayments.find(any())).thenReturn(mapOf("id" to payment), emptyMap())
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.ACCEPTED)), listOf(payee(PayeeStatus.CANCELLED)))
+        val changes = changesSeen()
 
-        assertFailsWith<PaykitRequestsError.UnknownRequest> { sut.cancelSentRequest("id") }
+        sut.followOrders(wallet)
+        sut.followOrders(wallet)
 
-        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
-        assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
+        val order = orders.load().single()
+        assertEquals(PaykitSentRequest.Status.PAID, order.status)
+        assertEquals(PaykitMethodAttempt.Rail.ONCHAIN, order.paidWith)
+        assertEquals(1_000L, order.paidAtMs)
+        assertEquals(1, changes.size)
     }
 
     @Test
-    fun `cancelling a request finds its record first, then cancels it at the payer`() = runTest {
-        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
-        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+    fun `a request paid without a proof is closed at the payer an hour later, once the feed is read whole`() = runTest {
+        val paidAtMs = 1_000L
+        val clock = mock<Clock> { on { now() } doReturn Instant.fromEpochMilliseconds(paidAtMs) }
+        val sut = createSut(clock = clock)
+        orders.save(listOf(paidOrder(paidAtMs)))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.onSynced()
+        sut.followOrders(wallet)
+        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
 
-        sut.cancelSentRequest("id")
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(paidAtMs) + 1.hours)
+        sut.onReset()
+        sut.followOrders(wallet)
+        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
 
-        verify(wallet).cancelSentRequest(argThat { contentEquals(RECORD) }, isNull())
-        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        sut.onSynced()
+        sut.followOrders(wallet)
+
+        verify(wallet).cancelSentRequest(argThat { contentEquals(RECORD) }, eq("Paid outside Paykit"))
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+    }
+
+    @Test
+    fun `a paid request with a proof, an answer or a cancellation is not closed again`() = runTest {
+        orders.save(listOf(paidOrder(paidAtMs = 1_000L)))
+        sut.onSynced()
+        val statuses = listOf(PayeeStatus.RECEIPTED, PayeeStatus.REJECTED, PayeeStatus.CANCELLED)
+
+        statuses.forEach {
+            whenever(wallet.payeeActivity()).thenReturn(listOf(payee(it)))
+            sut.followOrders(wallet)
+        }
+
+        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
     }
 
     @Test
@@ -1103,6 +1140,19 @@ class PaykitWalletRequestsTest {
             endpoints
         }
     }
+
+    private fun paidOrder(paidAtMs: Long) = PaykitSentRequest(
+        id = "id",
+        payer = PAYER,
+        sats = 1uL,
+        note = "",
+        createdAtMs = 0L,
+        requestHash = HASH.toHex(),
+        record = RECORD.toHex(),
+        status = PaykitSentRequest.Status.PAID,
+        paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
+        paidAtMs = paidAtMs,
+    )
 
     private fun payee(status: PayeeStatus, label: String? = null) = PayeeRequest(
         record = RECORD,

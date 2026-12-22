@@ -176,6 +176,8 @@ data class PaykitSentRequest(
     val msgId: String? = null,
     /** Where its payment arrived, null while none is known. */
     val paidWith: PaykitMethodAttempt.Rail? = null,
+    /** When all of a bitcoin payment had arrived: its block's time, or when it settled over Lightning. */
+    val paidAtMs: Long? = null,
 ) {
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }

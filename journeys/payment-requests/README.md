@@ -65,6 +65,8 @@ request's status.
 
 `request-list-and-details.xml` checks the bell's sheet, the list's sections and a request's details.
 
+`paid-outside-paykit.xml` checks that a request paid without a payment proof reads paid and is closed at the payer.
+
 `expiry-toast.xml` checks that a request that expires unopened shows the expired toast once.
 
 `delete-and-readd-contact.xml` checks that a request received before its contact was deleted can still
