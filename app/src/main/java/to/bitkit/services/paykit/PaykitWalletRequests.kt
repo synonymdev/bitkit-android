@@ -438,8 +438,12 @@ class PaykitWalletRequests internal constructor(
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
     suspend fun <T> betweenOutcomes(block: () -> T): T = outcomesMutex.withLock { block() }
 
+    // What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit it themselves.
+    private suspend fun ownActivity(wallet: NativeWallet): List<PayeeRequest> =
+        wallet.payeeActivity().filter { it.label == null }
+
     suspend fun followOrders(wallet: NativeWallet) {
-        val records = wallet.payeeActivity()
+        val records = ownActivity(wallet)
         var isChanged = false
         var hasReceived = false
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
@@ -458,7 +462,7 @@ class PaykitWalletRequests internal constructor(
                 }
             }
         // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
-        val current = if (isChanged || hasReceived) wallet.payeeActivity() else records
+        val current = if (isChanged || hasReceived) ownActivity(wallet) else records
         val isFollowed = mutateOrders(wallet) { orders ->
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index].let {

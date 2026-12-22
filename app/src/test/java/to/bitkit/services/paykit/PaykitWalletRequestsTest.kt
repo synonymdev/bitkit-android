@@ -455,6 +455,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a shop's payment is neither confirmed nor taken for this wallet's own request`() = runTest {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L)
+        orders.save(listOf(order))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, label = "shop")))
+
+        sut.followOrders(wallet)
+
+        verify(wallet, never()).confirmPayment(any(), anyOrNull())
+        assertEquals(listOf(order), orders.load())
+    }
+
+    @Test
     fun `an order follows the records a retry's receive brought, even when the confirmation then fails`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         var calls = 0
@@ -741,12 +753,12 @@ class PaykitWalletRequestsTest {
         }
     }
 
-    private fun payee(status: PayeeStatus) = PayeeRequest(
+    private fun payee(status: PayeeStatus, label: String? = null) = PayeeRequest(
         record = RECORD,
         payer = PAYER_BYTES,
         requestHash = HASH,
         amount = PaykitBitcoin.amount(1uL),
-        label = null,
+        label = label,
         attemptId = null,
         status = status,
         divergent = false,
