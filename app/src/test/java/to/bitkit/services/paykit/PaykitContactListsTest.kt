@@ -295,13 +295,13 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a list that didn't reach its contact is replaced at most once an hour`() = test {
+    fun `a list that didn't reach its contact is replaced at most once a day, but at once when they ask`() = test {
         open()
         assertEquals(listOf(ALICE to list(1)), seen())
         waiting[ALICE] = ListWaitReason.NOT_DELIVERED
 
         for (number in 2..3) {
-            now += 1.hours - 1.seconds
+            now += 1.days - 1.seconds
             read()
             assertEquals(emptyList(), seen())
 
@@ -309,6 +309,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             read()
             assertEquals(listOf(ALICE to list(number)), seen())
         }
+
+        waiting[ALICE] = ListWaitReason.REQUESTED
+        read()
+        assertEquals(listOf(ALICE to list(4)), seen())
     }
 
     @Test

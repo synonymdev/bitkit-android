@@ -75,8 +75,11 @@ class PaykitContactLists internal constructor(
         private val FIRST_SEND_PAUSE = 1.minutes
         private val LONGEST_SEND_PAUSE = 1.hours
 
-        /** How long a list that didn't reach its contact stays before a new one takes another address. */
-        private val UNDELIVERED_PAUSE = 1.hours
+        /**
+         * How long a list that didn't reach its contact stays before a new one takes another address, as a contact who
+         * never adds this identity back would use up addresses for good. One who wants to pay asks for a list sooner.
+         */
+        private val UNDELIVERED_PAUSE = 1.days
 
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
