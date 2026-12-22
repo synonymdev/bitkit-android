@@ -881,7 +881,8 @@ class AppViewModel @Inject constructor(
         }
         viewModelScope.launch {
             isAuthenticated.collect { authenticated ->
-                if (authenticated) timedSheetManager.reevaluate()
+                // A contact's payment still opening must not open, or say why it can't, behind the lock.
+                if (authenticated) timedSheetManager.reevaluate() else cancelContactPaymentOpening()
             }
         }
         observePaymentRequests()

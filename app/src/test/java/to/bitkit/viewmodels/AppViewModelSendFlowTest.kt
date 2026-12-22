@@ -15226,6 +15226,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
     }
 
+    @Test
+    fun `an app locked while a contact's payment opens shows neither the payment nor why it can't open`() = test {
+        for (opened in listOf(Result.success(listOf(onchainDestination(1u))), Result.failure(Exception("refused")))) {
+            val details = CompletableDeferred<List<PaykitDestination>>()
+            whenever { paykitRequests.contactDestinations(any(), any(), any()) }.doSuspendableAnswer { details.await() }
+            sut.setIsAuthenticated(true)
+            sut.openContactPayment(testPublicKey)
+            runCurrent()
+
+            sut.setIsAuthenticated(false)
+            runCurrent()
+            sut.setIsAuthenticated(true)
+            opened.fold(details::complete, details::completeExceptionally)
+            advanceUntilIdle()
+
+            assertNull(sut.openingContact.value)
+            assertNull(sut.currentSheet.value)
+            verify(toastManager, never()).enqueue(any())
+        }
+    }
+
     /** An LNURL of the contact that takes 5,000 to 100,000 sats. */
     private fun limitedLnurlDestination(): PaykitDestination {
         val lnurl = "lnurl1limited"
