@@ -148,7 +148,6 @@
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">This contact is no longer saved</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Paying contacts isn\'t available yet for a profile linked from Pubky Ring, which can\'t approve Bitkit payments yet.</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
     <string name="fee__custom__description">Depends on the fee</string>

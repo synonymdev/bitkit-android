@@ -232,6 +232,7 @@ import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitRingReturn
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
@@ -2508,8 +2509,8 @@ class AppViewModel @Inject constructor(
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
             return true
         }
-        // A Pubky Ring identity's wallet never opens here: its contacts are the ones Bitkit keeps.
-        if (pubkyRepo.isRingAdoptedIdentity()) return pubkyRepo.refreshContacts()
+        // The contacts Bitkit keeps itself need no wallet.
+        if (pubkyRepo.keepsRingContacts()) return pubkyRepo.refreshContacts()
         // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
         if (!pubkyRepo.awaitContactsAvailable()) return false
         // Ring contacts kept for the identity move onto the open wallet first, so a saved one opens as a contact.
@@ -2525,18 +2526,6 @@ class AppViewModel @Inject constructor(
     /** How many incoming payment requests the user can pay now. */
     val payableRequestCount: StateFlow<Int> =
         paymentRequestPresenter.payableCount.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
-
-    /**
-     * Whether the profile is linked from Pubky Ring, which can't approve payments or requests yet; null until checked.
-     * Checked again once a teardown ends too, since a sign-in ends before its Ring keys go.
-     */
-    val isRingIdentity: StateFlow<Boolean?> = combine(
-        pubkyRepo.signIn,
-        pubkyRepo.backupStateVersion,
-        pubkyRepo.identityRefreshVersion,
-    ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }
-        // Kept current while Home is away, so it never comes back to a stale answer.
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private fun observePaymentRequests() {
         // Every change presents a new payable request when nothing else is on screen, as master does after each
@@ -7630,6 +7619,10 @@ class AppViewModel @Inject constructor(
     fun handleDeeplinkIntent(intent: Intent) {
         if (intent.action !in DEEPLINK_ACTIONS) return
         intent.data?.let { uri ->
+            if (PaykitRingReturn.isReturnLink(uri.toString())) {
+                viewModelScope.launch { pubkyRepo.onRingReturn(uri.toString()) }
+                return
+            }
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
             // A tapped tag goes through the same rewrite and refusal as a scanner read.
             val value = if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {

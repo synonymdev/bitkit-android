@@ -134,6 +134,7 @@ class PaykitWalletRequestsTest {
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         whenever { wallet.requests() }.thenReturn(emptyList())
         whenever { wallet.payeeActivityLeftOut() }.thenReturn(0uL)
+        whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         sut = createSut()
     }
 
@@ -488,7 +489,6 @@ class PaykitWalletRequestsTest {
     fun `a request cancelled before its payment goes out again ends that`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
-        whenever(wallet.allowList()).thenReturn(AllowList(emptyList(), emptyList(), emptyList(), emptyList()))
         val open = request(1, OneTimeRequestStatus.OPEN)
         whenever(wallet.requests()).thenReturn(listOf(open))
         val reviewed = sut.review(sut.incomingRequests().single())
@@ -506,7 +506,6 @@ class PaykitWalletRequestsTest {
     fun `a request cancelled, paid elsewhere or whose payee is blocked ends its payment under way`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
-        whenever(wallet.allowList()).thenReturn(AllowList(emptyList(), emptyList(), emptyList(), emptyList()))
         val id = RequestId(PAYER_BYTES, HASH)
         fun start() = PaykitReviewedRequest(PaykitIncomingRequest.key(id), null)
             .also { sut.journal.running.start("attempt", it) }
@@ -531,17 +530,11 @@ class PaykitWalletRequestsTest {
 
         val blocked = start()
         whenever(wallet.requests()).thenReturn(listOf(beingPaid))
-        whenever(wallet.allowList())
-            .thenReturn(AllowList(emptyList(), listOf(PAYER_BYTES), emptyList(), emptyList()))
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
         sut.afterReceive(wallet)
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, blocked.refusal)
 
-        // The list read last counts while the server can't be asked. A contact added again isn't on it any more.
-        whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
-        val offline = start()
-        sut.afterReceive(wallet)
-        assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, offline.refusal)
-        sut.onDenyListRead(wallet, emptyList())
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         val unblocked = start()
         sut.afterReceive(wallet)
         assertNull(unblocked.refusal)
@@ -559,19 +552,12 @@ class PaykitWalletRequestsTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         assertEquals(3, sut.incomingRequests().size)
         assertEquals(1, sut.sentRequests().size)
-        verify(wallet, never()).allowList()
-        val changes = changesSeen()
 
-        whenever(wallet.allowList())
-            .thenReturn(AllowList(emptyList(), listOf(PAYER_BYTES), emptyList(), emptyList()))
-        sut.afterReceive(wallet)
-        assertEquals(1, changes.size)
-        whenever(wallet.allowList()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
-        sut.afterReceive(wallet)
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
 
         assertEquals(listOf(beingPaid.id), sut.incomingRequests().map { it.id })
         assertTrue(sut.sentRequests().isEmpty())
-        verify(wallet, times(2)).allowList()
+        verify(wallet, never()).allowList()
     }
 
     private fun incoming(
@@ -955,6 +941,7 @@ class PaykitWalletRequestsTest {
         receipts = Lazy { mock() },
         contactLists = Lazy { contactLists },
         walletBackup = mock(),
+        sharedPubkyClient = mock(),
         ioDispatcher = ioDispatcher,
     )
 
@@ -1003,6 +990,7 @@ class PaykitWalletRequestsTest {
             manualOnly = false,
             divergent = false,
             receipt = null,
+            allowance = null,
         )
         whenever(wallet.requests()).thenReturn(listOf(request))
 
@@ -1626,6 +1614,27 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request leaves the list once its payee is blocked, also when that read brings no event`() = runTest {
+        val expired = request(1, OneTimeRequestStatus.EXPIRED)
+        whenever(wallet.requests()).thenReturn(listOf(expired))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        var listed = emptyList<PaykitIncomingRequest>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.collect { listed = sut.incomingRequests() }
+        }
+
+        // Another app's block arrives as an event before Paykit's own list has it.
+        sut.afterReceive(wallet, hasEvents = true)
+        assertEquals(listOf(expired.id), listed.map { it.id })
+
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        sut.afterReceive(wallet, hasEvents = false)
+
+        assertTrue(listed.isEmpty())
+    }
+
+    @Test
     fun `a record read owed is retried after a receive`() = runTest {
         var calls = 0
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
@@ -1799,13 +1808,13 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the usdt a proof names is kept with its request, once, and tells who paid`() = runTest {
+    fun `the usdt a proof names is kept with its request, once`() = runTest {
         val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)
         orders.save(listOf(sent, sent.copy(id = "other", requestHash = "ff", attemptId = "a2")))
         val received = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
         whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
         whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
-            assertEquals(PAYER, sut.onUsdtReceived("a1", received))
+            sut.onUsdtReceived("a1", received)
             null
         }
 
@@ -1815,9 +1824,9 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitSentRequest.Status.PROOF_RECEIVED, orders.load().first().status)
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, orders.load().first().usdtResult)
 
-        assertEquals(PAYER, sut.onUsdtReceived("a2", received))
-        assertNull(orders.load().last().usdtReceived)
-        assertNull(sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2")))
+        sut.onUsdtReceived("a2", received)
+        sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2"))
+        assertEquals(listOf(received, null), orders.load().map { it.usdtReceived })
     }
 
     @Test

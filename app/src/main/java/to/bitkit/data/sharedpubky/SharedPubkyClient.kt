@@ -1,6 +1,7 @@
 package to.bitkit.data.sharedpubky
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -48,6 +49,15 @@ class SharedPubkyClient @Inject constructor(
         runSuspendCatching {
             requireNotNull(readCredential(pubky)) { "Ring credential unavailable" }
         }
+    }
+
+    /** Opens the sign-in [link] in Pubky Ring, and in no other app: the link carries the sign-in's secret. */
+    fun openRing(link: String): Result<Unit> = runCatching {
+        check(isRingProviderTrusted()) { "Ring provider unavailable" }
+        val intent = Intent(Intent.ACTION_VIEW, link.toUri())
+            .setPackage(RING_PACKAGE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
     }
 
     internal fun readCredential(pubky: String): String? {

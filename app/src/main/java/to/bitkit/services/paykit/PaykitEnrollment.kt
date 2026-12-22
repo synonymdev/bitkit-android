@@ -24,7 +24,8 @@ import java.security.SecureRandom
  * What self-enrollment keeps across a kill: the reference and the auth values every retry must repeat, and, once
  * installed, the App ID. It lives in the keychain, sealed by a Keystore key that never leaves this device, so it is the
  * marker naming this installation's App ID: a store copied to another device, or restored, finds no marker and enrolls
- * anew. It names the identity it enrolls, so it is never used for another one.
+ * anew. It names the identity it enrolls, so it is never used for another one. [ringSession] is the homeserver session
+ * Pubky Ring granted the app it approved, null for one approved with the identity's key.
  */
 @Serializable
 class PaykitEnrollmentState(
@@ -34,6 +35,7 @@ class PaykitEnrollmentState(
     val appId: String? = null,
     val scopes: String? = null,
     val identity: String? = null,
+    val ringSession: String? = null,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -53,7 +55,15 @@ class PaykitEnrollmentState(
     }
 
     fun installed(appId: ByteArray) =
-        PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), scopes, identity)
+        PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), scopes, identity, ringSession)
+
+    fun withRingSession(sessionSecret: String) =
+        PaykitEnrollmentState(reference, clientKey, authSecret, appId, scopes, identity, sessionSecret)
+
+    fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
+
+    /** The session Ring granted for [publicKey], or null: it is never used for another identity. */
+    fun ringSessionOf(publicKey: String): String? = ringSession?.takeIf { isFor(publicKey) }
 }
 
 interface PaykitEnrollmentStateStore {
@@ -68,7 +78,7 @@ interface PaykitEnrollmentStateStore {
  */
 suspend fun PaykitEnrollmentStateStore.loadFor(identity: String): PaykitEnrollmentState? {
     val state = load() ?: return null
-    if (state.identity?.let { PubkyPublicKeyFormat.matches(it, identity) } == true) return state
+    if (state.isFor(identity)) return state
     delete()
     return null
 }
@@ -117,6 +127,21 @@ interface PaykitEnrollmentSteps<W> {
 
     /** Shuts down a wallet [complete] opened that enrollment can't hand back. */
     suspend fun close(wallet: W)
+}
+
+/** Completes the approved enrollment [state] and marks [appId] as installed. */
+internal suspend fun <W> PaykitEnrollmentSteps<W>.install(
+    state: PaykitEnrollmentState,
+    appId: ByteArray,
+    stateStore: PaykitEnrollmentStateStore,
+): W {
+    val wallet = complete(state.reference.fromHex())
+    // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
+    runCatching { stateStore.save(state.installed(appId)) }.onFailure {
+        withContext(NonCancellable) { runSuspendCatching { close(wallet) } }
+        throw it
+    }
+    return wallet
 }
 
 /**
@@ -231,13 +256,7 @@ class PaykitEnrollmentFlow<W>(
         }
         saveSignerId(publicKey, approval.signerId)
         steps.accept(reference, approval.identity, approval.claim)
-        val wallet = steps.complete(reference)
-        // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
-        runCatching { stateStore.save(state.installed(info.appId)) }.onFailure {
-            withContext(NonCancellable) { runSuspendCatching { steps.close(wallet) } }
-            throw it
-        }
-        return wallet
+        return steps.install(state, info.appId, stateStore)
     }
 
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =

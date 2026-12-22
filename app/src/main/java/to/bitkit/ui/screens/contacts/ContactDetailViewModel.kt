@@ -73,12 +73,6 @@ class ContactDetailViewModel @Inject constructor(
     init {
         loadContact()
         observeContactUpdates()
-        viewModelScope.launch {
-            // A Pubky Ring identity has no Paykit wallet, so it neither pays nor requests, as on Send's contacts.
-            pubkyRepo.awaitInitialization()
-            val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update { it.copy(canPayOrRequest = !isRing) }
-        }
     }
 
     fun loadContact() {
@@ -328,8 +322,6 @@ data class ContactDetailUiState(
     val isLoading: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val showDeleteDialog: Boolean = false,
-    /** Whether Pay and Request show: false until the identity is known not to be Pubky Ring's. */
-    val canPayOrRequest: Boolean = false,
     val isPayLoading: Boolean = false,
     val showRequestOrPaySheet: Boolean = false,
 )

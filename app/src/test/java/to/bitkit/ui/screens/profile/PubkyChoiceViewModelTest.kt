@@ -24,6 +24,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -43,6 +44,8 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val ringSignInRepo: RingSignInRepo = mock()
+    private val isWaitingForRing = MutableStateFlow(false)
     private val signIn = MutableStateFlow<PubkySignIn?>(null)
     private val pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
 
@@ -52,6 +55,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(context.getString(R.string.profile__auth_error_title)).thenReturn("Authorization Failed")
         whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(ringSignInRepo.isWaitingForRing).thenReturn(isWaitingForRing)
         whenever(pubkyRepo.signIn).thenReturn(signIn)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
@@ -64,6 +68,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         sut = PubkyChoiceViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            ringSignInRepo = ringSignInRepo,
         )
     }
 
@@ -149,12 +154,12 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
             RingRow("failed", RING_PUBKY, failure, rowName = "3rsd...w5xg", handoff = null),
             RingRow("another key", OTHER_RING_PUBKY, Result.success(satoshi), rowName = "1rsd...w5xy", handoff = null),
         ).forEachCase({ it.name }) { case ->
-            reset(pubkyRepo)
+            reset(pubkyRepo, ringSignInRepo)
             setUp()
             whenever(pubkyRepo.ringIdentities()).thenReturn(Result.success(persistentListOf(case.pubky)))
             whenever(pubkyRepo.fetchDisplayProfile(case.pubky)).thenReturn(case.lookup)
             val handoffs = mutableListOf<PubkyProfile?>()
-            whenever(pubkyRepo.adoptRingIdentity(any(), any())).doSuspendableAnswer {
+            whenever(ringSignInRepo.signIn(any(), any())).doSuspendableAnswer {
                 handoffs += it.getArgument<() -> PubkyProfile?>(1)()
                 Result.success(case.handoff != null)
             }
@@ -166,7 +171,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
             sut.onIdentityClick(case.pubky)
             advanceUntilIdle()
 
-            verify(pubkyRepo, description(case.name)).adoptRingIdentity(eq(case.pubky), any())
+            verify(ringSignInRepo, description(case.name)).signIn(eq(case.pubky), any())
             assertEquals(listOf(case.handoff), handoffs, case.name)
         }
     }
@@ -178,7 +183,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         val handoffs = mutableListOf<PubkyProfile?>()
         whenever(pubkyRepo.ringIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         whenever(pubkyRepo.fetchDisplayProfile(RING_PUBKY)).doSuspendableAnswer { lookup.await() }
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.await()
             handoffs += it.getArgument<() -> PubkyProfile?>(1)()
             Result.success(true)
@@ -203,7 +208,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.ringIdentities())
             .thenReturn(Result.success(persistentListOf(RING_PUBKY, OTHER_RING_PUBKY)))
         whenever(pubkyRepo.fetchDisplayProfile(OTHER_RING_PUBKY)).doSuspendableAnswer { otherLookup.await() }
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any()))
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any()))
             .thenReturn(Result.failure(PubkyChoiceTestAppError("adopt failed")))
         createSut()
         advanceUntilIdle()
@@ -225,7 +230,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.ringIdentities())
             .thenReturn(Result.success(persistentListOf(RING_PUBKY, OTHER_RING_PUBKY)))
         whenever(pubkyRepo.fetchDisplayProfile(OTHER_RING_PUBKY)).doSuspendableAnswer { otherLookup.await() }
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer { finishAdoption.await() }
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer { finishAdoption.await() }
         createSut()
         advanceUntilIdle()
 
@@ -243,7 +248,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         finishAdoption.complete(Result.success(false))
         advanceUntilIdle()
 
-        verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
+        verify(ringSignInRepo, times(1)).signIn(any(), any())
         assertNull(sut.uiState.value.adoptingPubky)
     }
 
@@ -260,7 +265,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to contact import when the adopted identity has follows`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(true)
         }
@@ -280,7 +285,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to the profile when the adopted identity has no follows`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(true)
         }
@@ -303,7 +308,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick toasts and continues to the profile when the follows lookup fails`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(true)
         }
@@ -329,7 +334,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick shows nothing when the sign-in ends during the follows lookup`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(true)
         }
@@ -356,7 +361,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to the profile when a replacement sign-in is in after the follows lookup`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(true)
         }
@@ -383,7 +388,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick continues to profile creation when the adopted identity has no profile`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(RING_PUBKY, generation = 1)
             Result.success(false)
         }
@@ -402,7 +407,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick leaves a replacement sign-in to the profile redirect`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(OTHER_RING_PUBKY, generation = 2)
             Result.success(false)
         }
@@ -421,7 +426,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick stays when the adopted sign-in ended before routing`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(false))
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).thenReturn(Result.success(false))
         createSut()
         val effects = mutableListOf<PubkyChoiceEffect>()
         val effectsJob = launch { sut.effects.collect { effects.add(it) } }
@@ -437,7 +442,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onIdentityClick clears the adopting identity and toasts when adoption fails`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any()))
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any()))
             .thenReturn(Result.failure(PubkyChoiceTestAppError("adopt failed")))
         createSut()
         val toasts = mutableListOf<Toast>()
@@ -453,8 +458,53 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a click on the identity that waits for ring opens it again, and one on another does nothing`() = test {
+        val approval = CompletableDeferred<Result<Boolean?>>()
+        whenever(pubkyRepo.ringIdentities())
+            .thenReturn(Result.success(persistentListOf(RING_PUBKY, OTHER_RING_PUBKY)))
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
+            isWaitingForRing.value = true
+            approval.await()
+        }
+        whenever(ringSignInRepo.openRing(RING_PUBKY)).thenReturn(Result.success(Unit))
+        createSut()
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isWaitingFor(RING_PUBKY))
+        assertFalse(sut.uiState.value.isWaitingFor(OTHER_RING_PUBKY))
+
+        sut.onIdentityClick(RING_PUBKY)
+        sut.onIdentityClick(OTHER_RING_PUBKY)
+        advanceUntilIdle()
+
+        verify(ringSignInRepo, times(1)).openRing(any())
+        verify(ringSignInRepo, times(1)).signIn(any(), any())
+        assertEquals(RING_PUBKY, sut.uiState.value.adoptingPubky)
+    }
+
+    @Test
+    fun `a cancel in ring leaves the choice as it was, without a toast`() = test {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).thenReturn(Result.success(null))
+        createSut()
+        val toasts = mutableListOf<Toast>()
+        val effects = mutableListOf<PubkyChoiceEffect>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.onIdentityClick(RING_PUBKY)
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.adoptingPubky)
+        assertFalse(sut.uiState.value.navigateToProfile)
+        assertTrue(toasts.isEmpty())
+        assertTrue(effects.isEmpty())
+        toastJob.cancel()
+        effectsJob.cancel()
+    }
+
+    @Test
     fun `onIdentityClick continues to the profile when another sign-in came in during a failed adoption`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).doSuspendableAnswer {
+        whenever(ringSignInRepo.signIn(eq(RING_PUBKY), any())).doSuspendableAnswer {
             signIn.value = PubkySignIn(OTHER_RING_PUBKY, generation = 1)
             Result.failure<Boolean>(PubkyChoiceTestAppError("adopt failed"))
         }

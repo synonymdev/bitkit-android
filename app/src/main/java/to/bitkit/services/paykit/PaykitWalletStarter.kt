@@ -20,6 +20,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,6 +38,7 @@ class PaykitWalletStarter @Inject constructor(
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
     private val addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
+    private val ringSignInRepo: Lazy<RingSignInRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -63,6 +65,7 @@ class PaykitWalletStarter @Inject constructor(
         if (!started.compareAndSet(false, true)) return
         scope.launch { followNode() }
         scope.launch { revealReservedAddresses() }
+        scope.launch { ringSignInRepo.get().resume() }
     }
 
     private suspend fun revealReservedAddresses() {

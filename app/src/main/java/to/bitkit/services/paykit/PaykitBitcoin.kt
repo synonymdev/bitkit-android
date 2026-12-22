@@ -60,11 +60,16 @@ object PaykitBitcoin {
         runCatching { AddressScript.of(address).toHex() }.getOrNull()
     }
 
-    /** Every endpoint the wallet pays, each with the fraction digits its rail carries. */
+    /**
+     * Every endpoint the wallet pays, each with the fraction digits its rail carries. A bitcoin payment doesn't show
+     * who made it.
+     */
     fun endpointSupport(network: Network = Env.network): List<EndpointSupport> = listOf(
-        EndpointSupport(LIGHTNING_BOLT11, LIGHTNING_FRACTION_DIGITS.toUInt()),
-        EndpointSupport(LIGHTNING_LNURL, LIGHTNING_FRACTION_DIGITS.toUInt()),
-    ) + onchainIdentifiers(network).map { EndpointSupport(it, ONCHAIN_FRACTION_DIGITS.toUInt()) }
+        EndpointSupport(LIGHTNING_BOLT11, LIGHTNING_FRACTION_DIGITS.toUInt(), statesPayer = false),
+        EndpointSupport(LIGHTNING_LNURL, LIGHTNING_FRACTION_DIGITS.toUInt(), statesPayer = false),
+    ) + onchainIdentifiers(network).map {
+        EndpointSupport(it, ONCHAIN_FRACTION_DIGITS.toUInt(), statesPayer = false)
+    }
 
     private fun networkSegment(network: Network): String = when (network) {
         Network.BITCOIN -> "bitcoin"

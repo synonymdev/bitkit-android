@@ -11,6 +11,7 @@ import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.MethodProof
 import com.synonym.paykit.MethodTransfer
+import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.SelectedEndpoints
 import kotlinx.coroutines.CoroutineScope
@@ -344,10 +345,10 @@ class PaykitWalletPaymentMethod(
     private val lightningPoll: Duration = LIGHTNING_POLL,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
-     * Told of each USDT transfer to this wallet that [verify] finds signed for an attempt, also one below the amount
-     * asked for, and again each time Paykit asks again.
+     * Told of each USDT transfer to this wallet that [verify] finds signed by a payer, 32 bytes, also one of another
+     * amount than the payment's, and again each time Paykit asks again.
      */
-    private val onUsdtReceived: (attemptId: String, PaykitUsdtReceived) -> Unit = { _, _ -> },
+    private val onUsdtReceived: (attemptId: String, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
      * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
@@ -713,6 +714,10 @@ class PaykitWalletPaymentMethod(
     private suspend fun payUsdt(payment: MethodPayment): MethodOutcome {
         val usdt = usdt ?: throw MethodException.NotSubmitted("unsupported endpoint")
         val units = PaykitUsdtProfile.units(payment.amount) ?: throw MethodException.NotSubmitted("unsupported amount")
+        // Without both no proof could be made for a payment that went out.
+        val payer = PaykitUsdtProfile.pubkyId(payment.payer)
+        val payee = PaykitUsdtProfile.pubkyId(payment.payee)
+        if (payer == null || payee == null) throw MethodException.NotSubmitted("unsupported identity")
         val plan = planFor(PaykitMethodAttempt.Rail.USDT, payment)
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
@@ -724,6 +729,8 @@ class PaykitWalletPaymentMethod(
             paysFor = plan?.request?.key,
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
+            usdtPayer = payer,
+            usdtPayee = payee,
         )
         if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
@@ -851,8 +858,9 @@ class PaykitWalletPaymentMethod(
             PaykitUsdtTransfer.Status.FAILED -> endUnpaid(lookup, "usdt transfer failed")
             PaykitUsdtTransfer.Status.PENDING -> MethodOutcome.Pending
             PaykitUsdtTransfer.Status.CONFIRMED -> {
-                val address = PaykitUsdtProfile.address(attempt.payload) ?: return MethodOutcome.Pending
-                val proof = runSuspendCatching { usdt.proof(transferId, address, attempt.attemptId) }.getOrNull()
+                val payer = attempt.usdtPayer ?: return MethodOutcome.Pending
+                val payee = attempt.usdtPayee ?: return MethodOutcome.Pending
+                val proof = runSuspendCatching { usdt.proof(transferId, payer, payee) }.getOrNull()
                     ?: return MethodOutcome.Pending
                 saveAfterSend(attempt.attemptId) {
                     it.copy(
@@ -940,23 +948,40 @@ class PaykitWalletPaymentMethod(
         val usdt = usdt ?: return null
         val parsed = PaykitUsdtProfile.Proof.parse(proof.proofJson) ?: return null
         val units = PaykitUsdtProfile.units(proof.amount) ?: return null
+        val payer = PaykitUsdtProfile.pubkyId(proof.payer) ?: return null
+        val payee = PaykitUsdtProfile.pubkyId(proof.payee) ?: return null
         val own = received { usdt.ownAddress().lowercase() }
         val payload = proof.payload
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
-        val verified = received { usdt.verify(own, proof.attemptId, parsed) } ?: return null
+        val verified = received { usdt.verify(payer, payee, parsed) } ?: return null
         if (verified.recipient.lowercase() != own) return null
         val receivedAtMs = verified.timestampSeconds * MS_PER_SECOND
         val received = PaykitUsdtReceived(verified.transferId.lowercase(), verified.units, receivedAtMs)
-        runCatching { onUsdtReceived(proof.attemptId, received) }
+        runCatching { onUsdtReceived(proof.attemptId, proof.payer, received) }
             .onFailure { Logger.warn("Failed to report a received USDT transfer", it, context = TAG) }
-        // At least the amount, also for a payment without a request: nothing here tells whose amount it is.
-        if (verified.units < units) return null
+        // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as
+        // the amount paid, so the transfer must be exactly that.
+        val isPaid = if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
+        if (!isPaid) return null
         onVerified(proof.attemptId, listOf(received.transfer))
         return receivedAtMs.toULong()
     }
 
+    /**
+     * Whether [sender] made a payment without a request that [verify] confirmed. For USDT it did so only with the
+     * sending account's signature over the payer's identity, so nobody else paid it. No other endpoint shows who paid.
+     */
+    override suspend fun paidBy(proof: MethodProof, sender: ByteArray): Boolean {
+        if (proof.endpoint != PaykitUsdtProfile.IDENTIFIER) throw MethodException.Unknown("payer not shown")
+        return proof.payer.contentEquals(sender)
+    }
+
     override fun settlementId(endpoint: String, proofJson: ByteArray): ByteArray? =
-        PaykitBitcoin.Proof.parse(proofJson)?.settlementId ?: PaykitUsdtProfile.Proof.parse(proofJson)?.settlementId
+        if (endpoint == PaykitUsdtProfile.IDENTIFIER) {
+            PaykitUsdtProfile.Proof.parse(proofJson)?.settlementId
+        } else {
+            PaykitBitcoin.Proof.parse(proofJson)?.settlementId
+        }
 
     // endregion
 
