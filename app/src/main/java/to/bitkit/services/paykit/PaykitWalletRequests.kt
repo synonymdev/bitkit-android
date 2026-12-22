@@ -225,6 +225,9 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
+    @Volatile
+    private var blockedAtRead: BlockList? = null
+
     // Read once for the many payments a wallet sync goes through, until the orders change or their file is deleted.
     private var receivedContacts: PaykitReceivedPaymentContacts? = null
     private val outcomesMutex = Mutex()
@@ -309,6 +312,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     private class FeedRead(val wallet: NativeWallet, val atMs: Long)
+
+    private class BlockList(val wallet: NativeWallet, val peers: Set<String>)
 
     // The endpoint of an on-chain payment from spending says savings, so the wallet's own attempt goes first.
     private fun paymentRails(payments: List<PaymentEntry>): Map<String, PaykitMethodAttempt.Rail?> {
@@ -684,6 +689,17 @@ class PaykitWalletRequests internal constructor(
     private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
         wallet.blockedCounterparties().map { it.toHex() }.toSet()
 
+    // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
+    private suspend fun isBlockListChanged(wallet: NativeWallet): Boolean {
+        val blocked = runSuspendCatching { blockedPeers(wallet) }.getOrElse {
+            Logger.warn("Failed to read who is blocked: '${PaykitWalletService.describe(it)}'", context = TAG)
+            return false
+        }
+        val before = blockedAtRead?.takeIf { it.wallet === wallet }?.peers.orEmpty()
+        blockedAtRead = BlockList(wallet, blocked)
+        return blocked != before
+    }
+
     // endregion
 
     // region Payee
@@ -915,8 +931,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-     * orders' records and credits each payment that arrived. [hasEvents] tells the lists to reload, as events can bring
-     * incoming requests or change their status.
+     * orders' records and credits each payment that arrived. The lists reload when it brought events, as [hasEvents]
+     * tells, which can bring incoming requests or change their status, and when someone was blocked or unblocked.
      */
     suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
         runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
@@ -940,7 +956,7 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { receipts.refresh(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        if (hasEvents) notifyChanged()
+        if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
     }
 
     /**
@@ -968,7 +984,7 @@ class PaykitWalletRequests internal constructor(
                 context = TAG,
             )
         }
-        if (hasEvents) notifyChanged()
+        if (isBlockListChanged(wallet) || hasEvents) notifyChanged()
         return end
     }
 

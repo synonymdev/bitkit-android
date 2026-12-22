@@ -1601,6 +1601,27 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request leaves the list once its payee is blocked, also when that read brings no event`() = runTest {
+        val expired = request(1, OneTimeRequestStatus.EXPIRED)
+        whenever(wallet.requests()).thenReturn(listOf(expired))
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        var listed = emptyList<PaykitIncomingRequest>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.collect { listed = sut.incomingRequests() }
+        }
+
+        // Another app's block arrives as an event before Paykit's own list has it.
+        sut.afterReceive(wallet, hasEvents = true)
+        assertEquals(listOf(expired.id), listed.map { it.id })
+
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        sut.afterReceive(wallet, hasEvents = false)
+
+        assertTrue(listed.isEmpty())
+    }
+
+    @Test
     fun `a record read owed is retried after a receive`() = runTest {
         var calls = 0
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
