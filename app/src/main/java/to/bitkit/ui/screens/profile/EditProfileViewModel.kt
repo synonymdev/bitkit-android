@@ -428,7 +428,6 @@ data class EditProfileUiState(
     val isDeleting: Boolean = false,
     val showDeleteDialog: Boolean = false,
     val showDeleteFailureDialog: Boolean = false,
-    /** Replaces the removal's own failure text, as when the deletion waits for the user to open Contacts. */
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
 ) {
