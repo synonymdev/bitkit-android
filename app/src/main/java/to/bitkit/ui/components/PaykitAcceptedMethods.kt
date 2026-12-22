@@ -41,8 +41,8 @@ fun PaykitAcceptedMethods(
                     val selected = endpoints.any { it in selectedMethods }
                     NumberPadActionButton(
                         text = when (option) {
-                            PaykitPaymentOption.Savings -> stringResource(R.string.lightning__savings)
-                            PaykitPaymentOption.Spending -> stringResource(R.string.lightning__spending)
+                            PaykitPaymentOption.Savings -> stringResource(R.string.wallet__savings__title)
+                            PaykitPaymentOption.Spending -> stringResource(R.string.wallet__spending__title)
                             PaykitPaymentOption.Usdt -> "USDT"
                         },
                         color = when (option) {
