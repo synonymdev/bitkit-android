@@ -45,6 +45,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMs
@@ -97,6 +98,7 @@ class PaykitWalletRequests internal constructor(
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
+    private val onBackupChanged: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -167,6 +169,7 @@ class PaykitWalletRequests internal constructor(
         activityRepo: Lazy<ActivityRepo>,
         receipts: PaykitReceipts,
         usdtPreferences: Lazy<UsdtPreferencesRepo>,
+        walletBackup: PaykitWalletBackupStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -207,6 +210,7 @@ class PaykitWalletRequests internal constructor(
         rails = { rails.get() },
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
+        onBackupChanged = walletBackup::onRecordsChanged,
     )
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -909,6 +913,21 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** The sent requests for the wallet's backup, by ID; throws when they can't be read. */
+    fun backup(): Map<String, PaykitBackedUpRequest> = backedUp(synchronized(ordersLock) { orders.load() })
+
+    /** Adds a backup's [requests] missing here. The feed finds their records by request hash. */
+    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet) {
+        val isChanged = mutateOrders(wallet) { orders ->
+            val known = orders.mapTo(mutableSetOf()) { it.id }
+            orders + requests.filter { it.id !in known }
+        }
+        if (isChanged) notifyChanged()
+    }
+
+    private fun backedUp(orders: List<PaykitSentRequest>): Map<String, PaykitBackedUpRequest> =
+        orders.mapNotNull { order -> PaykitBackedUpRequest.of(order)?.let { order.id to it } }.toMap()
+
     // endregion
 
     // region Feed
@@ -1173,12 +1192,13 @@ class PaykitWalletRequests internal constructor(
         val current = orders.load()
         val changed = change(current)
         // Only while [wallet] is still the open one, checked under the lock the store's deletion takes.
-        (changed != current).also { if (it) save(changed) { wallet() === wallet } }
+        (changed != current).also { if (it) save(current, changed) { wallet() === wallet } }
     }
 
-    private fun save(changed: List<PaykitSentRequest>, canWrite: () -> Boolean) {
+    private fun save(current: List<PaykitSentRequest>, changed: List<PaykitSentRequest>, canWrite: () -> Boolean) {
         orders.save(changed, canWrite)
         receivedContacts = null
+        if (backedUp(changed) != backedUp(current)) onBackupChanged()
     }
 
     // A shutdown clears the open wallet before it closes the one sending, so the unsent order is dropped while its file
@@ -1187,7 +1207,7 @@ class PaykitWalletRequests internal constructor(
         val current = orders.load()
         val changed = current.filterNot { it.id == order.id }
         (changed != current).also { isDropped ->
-            if (isDropped) save(changed) { orders.load().any { it.id == order.id } }
+            if (isDropped) save(current, changed) { orders.load().any { it.id == order.id } }
         }
     }
 

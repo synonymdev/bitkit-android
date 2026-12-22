@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -101,6 +102,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
+    private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -681,6 +683,56 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replaced store's records are kept for the wallet backup while its marker says whose they are`() = test {
+        whenever(store.exists).thenReturn(true)
+        val replaced = listOf(PaykitEnrollmentState.SCOPES to BOB, "pay" to ALICE)
+        for ((index, marker) in replaced.withIndex()) {
+            val (scopes, identity) = marker
+            val stateStore =
+                MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes, identity))
+            var keptFor: String? = null
+            whenever(backedUpRecords.keep()).doSuspendableAnswer { keptFor = stateStore.load()?.identity }
+
+            assertNull(sut.resumableEnrollment(stateStore, ALICE))
+
+            assertEquals(identity, keptFor)
+            verifyBlocking(backedUpRecords, times(index + 1)) { keep() }
+            verify(store, times(index + 1)).delete()
+        }
+        val order = inOrder(backedUpRecords, store)
+        order.verify(backedUpRecords).keep()
+        order.verify(store).delete()
+    }
+
+    @Test
+    fun `a store that nothing says whose it is leaves no records, and one that can't be read is replaced`() = test {
+        whenever(store.exists).thenReturn(true)
+
+        assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
+
+        verifyBlocking(backedUpRecords, never()) { keep() }
+        whenever(backedUpRecords.keep()).thenThrow(IllegalStateException("unreadable"))
+        val other = PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, BOB)
+        assertNull(sut.resumableEnrollment(MemoryStateStore(other), ALICE))
+        verify(store, times(2)).delete()
+    }
+
+    @Test
+    fun `an opened wallet has the backed up records before it reads its feed`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+
+        service.runWallet(wallet)
+        runCurrent()
+
+        val order = inOrder(backedUpRecords, wallet)
+        order.verify(backedUpRecords).restore(wallet)
+        order.verify(wallet).receive()
+        service.shutdown()
+    }
+
+    @Test
     fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
         val stateStore = MemoryStateStore(
             PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE),
@@ -1176,6 +1228,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
+        backedUpRecords = Lazy { backedUpRecords },
         ioDispatcher = ioDispatcher,
     )
 }

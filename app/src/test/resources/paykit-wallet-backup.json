@@ -1,0 +1,90 @@
+{
+  "signerIds": {
+    "0404040404040404040404040404040404040404040404040404040404040404": {
+      "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "at": 1766361600000
+    },
+    "0505050505050505050505050505050505050505050505050505050505050505": {
+      "id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "at": 1766275200000
+    }
+  },
+  "usdtContacts": {
+    "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c:12": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+    "0x8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d:3": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo"
+  },
+  "receipts": [
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c:12"
+  ],
+  "sentRequests": {
+    "0404040404040404040404040404040404040404040404040404040404040404": {
+      "0f8fad5b-d9cb-469f-a165-70867728950e": {
+        "payer": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+        "sats": 1500,
+        "note": "Coffee",
+        "createdAt": 1766361600123,
+        "expiresAt": 1766448000123,
+        "invoice": "lnbcrt15u1request",
+        "address": "bcrt1qrequest",
+        "requestHash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "status": "accepted",
+        "paidAt": 1766365200000
+      },
+      "7c9e6679-7425-40de-944b-e07fc1f90ae7": {
+        "payer": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo",
+        "sats": 5123,
+        "usdCents": 500,
+        "usdtUnits": 5000000,
+        "note": "",
+        "createdAt": 1766361700456,
+        "expiresAt": 1766448100456,
+        "address": "bcrt1qother",
+        "requestHash": "3333333333333333333333333333333333333333333333333333333333333333",
+        "status": "paid",
+        "usdtReceived": {
+          "transfer": "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c:12",
+          "units": 5000000,
+          "receivedAt": 1766361900000
+        }
+      },
+      "9b2d7c1e-3f4a-4b5c-8d6e-7f8091a2b3c4": {
+        "payer": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+        "sats": 0,
+        "usdtUnits": 2500000,
+        "note": "In USDT",
+        "createdAt": 1766361800000,
+        "requestHash": "4444444444444444444444444444444444444444444444444444444444444444",
+        "status": "requested",
+        "laterField": {
+          "kept": true
+        }
+      },
+      "c56a4180-65aa-42ec-a945-5fd21dec0538": {
+        "payer": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+        "sats": 700,
+        "note": "",
+        "createdAt": 1766361900000,
+        "requestHash": "5555555555555555555555555555555555555555555555555555555555555555",
+        "status": "laterStatus"
+      }
+    },
+    "0505050505050505050505050505050505050505050505050505050505050505": {
+      "e02fd0e4-00fd-090a-ca30-0d00a0038ba0": {
+        "payer": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+        "sats": 21,
+        "note": "Another identity",
+        "createdAt": 1766275200000,
+        "requestHash": "6666666666666666666666666666666666666666666666666666666666666666",
+        "status": "declined"
+      }
+    }
+  },
+  "laterPart": {
+    "kept": [
+      1,
+      "two",
+      null
+    ]
+  }
+}

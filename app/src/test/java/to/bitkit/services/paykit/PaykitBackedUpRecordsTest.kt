@@ -1,0 +1,298 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.NativeWallet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.PaykitWalletBackup
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+
+/** `resources/paykit-wallet-backup.json` is the same file in bitkit-ios, with entries of both apps and a later one. */
+class PaykitBackedUpRecordsTest {
+    private companion object {
+        val IDENTITY = ByteArray(32) { 4 }
+        val OTHER_IDENTITY = ByteArray(32) { 5 }
+        const val IOS_REQUEST = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        const val DOLLAR_REQUEST = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val wallet = mock<NativeWallet>()
+    private val keychain = memoryKeychain()
+    private val saved = PaykitWalletBackupStore(keychain, Json)
+    private val sample = Json.parseToJsonElement(
+        requireNotNull(javaClass.getResourceAsStream("/paykit-wallet-backup.json")).bufferedReader().readText()
+    ).jsonObject
+    private lateinit var usdtContacts: PaykitUsdtContacts
+    private lateinit var receipts: PaykitReceipts
+    private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
+    private lateinit var requests: PaykitWalletRequests
+    private lateinit var sut: PaykitBackedUpRecords
+
+    @Before
+    fun setUp() {
+        openStore()
+        sut = PaykitBackedUpRecords(saved, { usdtContacts }, { receipts }, { requests }, keychain, Json)
+    }
+
+    private fun openStore() {
+        fun file(name: String) = File(folder.root, name)
+        usdtContacts = PaykitUsdtContacts(
+            PaykitJsonFile(file("contacts.json"), MapSerializer(String.serializer(), String.serializer())) {
+                emptyMap()
+            },
+            saved::onRecordsChanged,
+        )
+        receipts = PaykitReceipts(
+            PaykitJsonFile(file("receipts.json"), ListSerializer(PaykitReceipt.serializer())) { emptyList() },
+            saved::onRecordsChanged,
+        )
+        orders = PaykitJsonFile(file("sent.json"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() }
+        requests = PaykitWalletRequests(
+            wallet = { wallet },
+            orders = orders,
+            journal = PaykitMethodJournal(
+                PaykitJsonFile(file("journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
+            ),
+            ledger = PaykitJsonFile(
+                file("outcomes.json"),
+                MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
+            ) { emptyMap() },
+            dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
+            plans = PaykitPaymentPlans(),
+            effects = { null },
+            usdtAddress = { "0xabc" },
+            orderPayments = mock(),
+            receipts = receipts,
+            rails = { mock() },
+            ioDispatcher = Dispatchers.Unconfined,
+            onBackupChanged = saved::onRecordsChanged,
+        )
+    }
+
+    private suspend fun enroll(identity: ByteArray) {
+        val state = PaykitEnrollmentState(
+            "ref",
+            "key",
+            "auth",
+            appId = "app",
+            PaykitEnrollmentState.SCOPES,
+            identity = PubkyPublicKeyFormat.fromBytes(identity),
+        )
+        keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, Json.encodeToString(state))
+    }
+
+    private fun backup(vararg parts: Pair<String, JsonElement>) = PaykitWalletBackup(JsonObject(mapOf(*parts)))
+
+    private fun json(backup: PaykitWalletBackup) = Json.encodeToJsonElement(backup).jsonObject
+
+    private fun JsonObject.sent(identity: ByteArray = IDENTITY) =
+        getValue("sentRequests").jsonObject.getValue(identity.joinToString("") { "%02x".format(it) }).jsonObject
+
+    private fun sampleOrders() = sample.sent().getValue(IOS_REQUEST).jsonObject.let { ios ->
+        val dollar = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        fun JsonObject.text(name: String) = (getValue(name) as JsonPrimitive).content
+        listOf(
+            PaykitSentRequest(
+                id = IOS_REQUEST,
+                payer = ios.text("payer"),
+                sats = 1500uL,
+                note = "Coffee",
+                createdAtMs = 1766361600123,
+                expiresAtMs = 1766448000123,
+                invoice = "lnbcrt15u1request",
+                address = "bcrt1qrequest",
+                requestHash = "22".repeat(32),
+                status = PaykitSentRequest.Status.PAID,
+                paidAtMs = 1766365200000,
+            ),
+            PaykitSentRequest(
+                id = DOLLAR_REQUEST,
+                payer = dollar.text("payer"),
+                sats = 5123uL,
+                note = "",
+                createdAtMs = 1766361700456,
+                expiresAtMs = 1766448100456,
+                address = "bcrt1qother",
+                requestHash = "33".repeat(32),
+                status = PaykitSentRequest.Status.PAID,
+                usdCents = 500uL,
+                usdtUnits = 5_000_000uL,
+                usdtReceived = PaykitUsdtReceived(sample.transfer(), 5_000_000uL, 1766361900000),
+            ),
+        )
+    }
+
+    private fun JsonObject.transfer() = getValue("usdtContacts").jsonObject.keys.first()
+
+    @Test
+    fun `both apps' records come back and the next backup carries every part on`() = runTest {
+        enroll(IDENTITY)
+        saved.update { it + PaykitWalletBackup(sample) }
+
+        sut.restore(wallet)
+
+        val contacts = sample.getValue("usdtContacts").jsonObject.mapValues { (it.value as JsonPrimitive).content }
+        assertEquals(contacts, usdtContacts.backup())
+        assertEquals(setOf("11".repeat(32), sample.transfer()), receipts.backup().toSet())
+        assertEquals(sampleOrders(), orders.load())
+        // A payment without a proof is this app's paid status; all else stays as written, also what it can't show.
+        val expected = JsonObject(sample.sent().getValue(IOS_REQUEST).jsonObject + ("status" to JsonPrimitive("paid")))
+        val snapshot = json(sut.snapshot())
+        assertEquals(sample - "sentRequests" - "receipts", snapshot - "sentRequests" - "receipts")
+        assertEquals(sample.sent() + (IOS_REQUEST to expected), snapshot.sent().toMap())
+        assertEquals(sample.sent(OTHER_IDENTITY), snapshot.sent(OTHER_IDENTITY))
+    }
+
+    @Test
+    fun `this phone's records are written as the other app reads them`() = runTest {
+        enroll(IDENTITY)
+        val dollar = sampleOrders().last()
+        usdtContacts.set("transfer", "contact")
+        receipts.restore(listOf("HASH"))
+        val unclear = dollar.copy(id = "unclear", requestHash = null, status = PaykitSentRequest.Status.SENDING)
+        orders.save(listOf(dollar, unclear))
+
+        val snapshot = json(sut.snapshot())
+
+        assertEquals(Json.parseToJsonElement("""{"transfer":"contact"}"""), snapshot["usdtContacts"])
+        assertEquals(Json.parseToJsonElement("""["hash"]"""), snapshot["receipts"])
+        assertEquals(mapOf(DOLLAR_REQUEST to sample.sent()[DOLLAR_REQUEST]), snapshot.sent().toMap())
+    }
+
+    @Test
+    fun `a restore replaces nothing this phone has`() = runTest {
+        enroll(IDENTITY)
+        val here = sampleOrders().first().copy(note = "Here", status = PaykitSentRequest.Status.CANCELLED)
+        orders.save(listOf(here))
+        usdtContacts.set(sample.transfer(), "here")
+        saved.update { PaykitWalletBackup(sample) }
+
+        sut.restore(wallet)
+        sut.restore(wallet)
+
+        assertEquals("here", usdtContacts.contact(sample.transfer()))
+        assertEquals(listOf(here, sampleOrders().last()), orders.load())
+        assertEquals(JsonPrimitive("Here"), json(sut.snapshot()).sent().getValue(IOS_REQUEST).jsonObject["note"])
+    }
+
+    @Test
+    fun `missing and unreadable parts restore nothing`() = runTest {
+        enroll(IDENTITY)
+        listOf(
+            backup(),
+            backup("usdtContacts" to JsonPrimitive(1), "receipts" to JsonPrimitive(2)),
+            backup("sentRequests" to JsonObject(emptyMap())),
+        ).forEach {
+            saved.update { _ -> it }
+            sut.restore(wallet)
+
+            assertEquals(emptyMap(), usdtContacts.backup())
+            assertEquals(emptyList(), receipts.backup())
+            assertEquals(emptyList(), orders.load())
+        }
+        saved.update { PaykitWalletBackup() }
+        assertEquals(PaykitWalletBackup(), sut.snapshot())
+    }
+
+    @Test
+    fun `another identity's requests stay in the backup and are not shown`() = runTest {
+        enroll(OTHER_IDENTITY)
+        saved.update { PaykitWalletBackup(sample) }
+
+        sut.restore(wallet)
+
+        assertEquals(listOf("Another identity"), orders.load().map { it.note })
+        assertEquals(sample.sent(), json(sut.snapshot()).sent())
+    }
+
+    @Test
+    fun `the records of a store that is deleted stay in the wallet backup`() = runTest {
+        enroll(IDENTITY)
+        orders.save(sampleOrders())
+        usdtContacts.set("transfer", "contact")
+        val before = sut.snapshot()
+
+        sut.keep()
+        folder.root.listFiles().orEmpty().forEach { it.delete() }
+        openStore()
+        enroll(OTHER_IDENTITY)
+
+        assertEquals(before, sut.snapshot())
+        enroll(IDENTITY)
+        sut.restore(wallet)
+        assertEquals(sampleOrders(), orders.load())
+    }
+
+    @Test
+    fun `another phone's backup is kept only for what this phone lacks`() = runTest {
+        enroll(IDENTITY)
+        saved.update { PaykitWalletBackup(sample) }
+        sut.restore(wallet)
+        val version = saved.backupStateVersion.value
+
+        sut.add(PaykitWalletBackup(sample))
+        assertEquals(version, saved.backupStateVersion.value, "Nothing is new, so no backup is asked for")
+
+        sut.add(backup("receipts" to Json.parseToJsonElement("""["there"]""")))
+        assertEquals(version + 1, saved.backupStateVersion.value)
+        assertEquals(listOf("there"), sut.snapshot().receipts.filter { it == "there" })
+    }
+
+    @Test
+    fun `each change of a backed up record asks for a backup, and no other change does`() = runTest {
+        enroll(IDENTITY)
+        fun version() = saved.backupStateVersion.value
+        usdtContacts.set("transfer", "contact")
+        usdtContacts.set("transfer", "contact")
+        assertEquals(1, version())
+
+        receipts.add("msg", listOf("hash"))
+        assertEquals(1, version(), "Paykit withdraws a receipt still on its way at a restore")
+        whenever(wallet.messageDelivery("msg")).thenReturn(MessageDelivery.Accepted(1uL))
+        receipts.refresh(wallet)
+        assertEquals(2, version())
+
+        val order = sampleOrders().last().copy(attemptId = "attempt", usdtReceived = null)
+        requests.restore(listOf(order), wallet)
+        requests.restore(listOf(order), wallet)
+        assertEquals(3, version())
+        requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
+        assertEquals(4, version())
+        val sending = order.copy(id = "sending", requestHash = null, status = PaykitSentRequest.Status.SENDING)
+        requests.restore(listOf(sending), wallet)
+        assertEquals(4, version(), "A request whose send may have failed isn't backed up")
+    }
+
+    @Test
+    fun `records that can't be read fail the backup instead of leaving it empty`() = runTest {
+        enroll(IDENTITY)
+        File(folder.root, "sent.json").writeText("not json")
+
+        assertFails { sut.snapshot() }
+    }
+}

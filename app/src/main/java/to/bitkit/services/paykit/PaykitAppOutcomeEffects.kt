@@ -15,6 +15,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.R
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -241,16 +242,20 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
  * next to the Paykit store, so it goes with the store.
  */
 @Singleton
-class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<Map<String, String>>) {
+class PaykitUsdtContacts internal constructor(
+    private val file: PaykitJsonFile<Map<String, String>>,
+    private val onBackupChanged: () -> Unit = {},
+) {
     companion object {
         private const val FILE = "usdt-contacts.json"
     }
 
     @Inject
-    constructor(store: PaykitWalletStore) : this(
+    constructor(store: PaykitWalletStore, walletBackup: PaykitWalletBackupStore) : this(
         PaykitJsonFile(store.file(FILE), MapSerializer(String.serializer(), String.serializer()), store = store) {
             emptyMap()
         },
+        walletBackup::onRecordsChanged,
     )
 
     private val lock = Any()
@@ -275,7 +280,10 @@ class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<M
     private fun change(change: (Map<String, String>) -> Map<String, String>) = synchronized(lock) {
         val current = file.load()
         val changed = change(current)
-        if (changed != current) file.save(changed)
+        if (changed != current) {
+            file.save(changed)
+            onBackupChanged()
+        }
         state.update { changed }
     }
 }
