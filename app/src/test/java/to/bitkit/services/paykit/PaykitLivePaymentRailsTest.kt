@@ -7,6 +7,8 @@ import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.Scanner
+import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Test
@@ -49,6 +52,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -65,6 +69,7 @@ import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -77,15 +82,18 @@ import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.OnchainService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 class PaykitLivePaymentRailsTest {
@@ -360,6 +368,59 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailOnchainStatus.Failed, status(canceled, null, payment(confirmed, txid = REPLACEMENT)))
         // A try that confirmed after all paid it, whatever was canceled.
         assertEquals(PaykitRailOnchainStatus.Sent(TXID), status(canceled, null, payment(confirmed, txid = TXID)))
+    }
+
+    @Test
+    fun `an interrupted savings payment ends paid by its retry, or unpaid once its cancellation confirmed`() = runTest {
+        for (isCanceled in listOf(false, true)) {
+            val repo = mock<LightningRepo>()
+            // The wallet lost sight of the transaction right as it went out.
+            stubPreparedSend(repo) {
+                it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
+                Result.failure(OnchainSendPendingError(AppError("connection lost"), TXID))
+            }
+            val sut = rails(repo, store = sendsStore())
+            val request = openRequest()
+            val journal = journalOf(request)
+            val requests = mock<PaykitWalletRequests>()
+            whenever(requests.journal).thenReturn(journal)
+            whenever(requests.incomingRequests()).thenReturn(listOf(request))
+            val scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest")
+            val method = PaykitWalletPaymentMethod(sut, usdt = null, journal = journal, scope = scope)
+            val retry = PaykitSavingsRetry(requests, sut, repo, Clock.System)
+            suspend fun outcome(held: OnchainSendAttempt?, vararg payments: PaymentDetails): MethodOutcome? {
+                whenever(repo.currentOnchainSendAttempt()).thenReturn(held)
+                whenever(repo.listPaymentsOrNull()).thenReturn(payments.toList())
+                return method.payment(ATTEMPT)
+            }
+
+            assertFailsWith<PaykitRailInDoubt> {
+                sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+            }
+            val refused = attempt(TXID, listOf(TXID), OnchainSendEvidence.Rejected).copy(address = ADDRESS)
+            assertEquals(MethodOutcome.Pending, outcome(refused))
+            assertTrue(retry.isOffered(refused))
+
+            val confirmed = confirmed(height = 1u, timestamp = 1uL)
+            if (isCanceled) {
+                val canceled = refused.copy(releaseApproved = true, releaseTxid = REPLACEMENT)
+                retry.noteReleased(canceled)
+
+                assertFalse(retry.isOffered(canceled))
+                assertEquals(MethodOutcome.Pending, outcome(canceled))
+                val unconfirmed = payment(ConfirmationStatus.Unconfirmed, txid = REPLACEMENT)
+                assertEquals(MethodOutcome.Pending, outcome(null, unconfirmed))
+                assertEquals(MethodOutcome.Failed, outcome(null, payment(confirmed, txid = REPLACEMENT)))
+            } else {
+                val again = refused.copy(txid = REPLACEMENT, candidateTxids = listOf(TXID, REPLACEMENT))
+                retry.authorize(again)
+
+                assertEquals(MethodOutcome.Pending, outcome(again))
+                assertIs<MethodOutcome.Paid>(outcome(null, payment(confirmed, txid = REPLACEMENT)))
+                assertEquals(REPLACEMENT, journal.attempt(ATTEMPT)?.txid)
+            }
+            assertFalse(retry.isOffered(refused), "an ended payment never goes out again")
+        }
     }
 
     @Test
@@ -956,6 +1017,37 @@ class PaykitLivePaymentRailsTest {
 
         prepared.await()
         send.cancelAndJoin()
+    }
+
+    private fun openRequest() = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32)),
+        payee = "pubky",
+        amount = PaykitBitcoin.amount(1_000uL),
+        note = "",
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.BEING_PAID,
+        manualOnly = false,
+    )
+
+    private fun journalOf(request: PaykitIncomingRequest): PaykitMethodJournal {
+        val file = File.createTempFile("method-journal", ".json").apply {
+            delete()
+            deleteOnExit()
+        }
+        val attempts = PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() }
+        return PaykitMethodJournal(attempts).also {
+            it.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT,
+                    endpoint = PaykitBitcoin.onchainIdentifiers(Env.network).first(),
+                    payload = ADDRESS,
+                    amountValue = request.amount.value,
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0L,
+                    paysFor = request.key,
+                ),
+            )
+        }
     }
 
     private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {

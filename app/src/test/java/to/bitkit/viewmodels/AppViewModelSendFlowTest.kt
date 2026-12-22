@@ -14633,16 +14633,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val usdt = usdtDestination(5_000_000u)
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
         openRequest(request, usdt)
-        val quote = UsdtQuote(
-            id = "quote",
-            recipient = USDT_ADDRESS,
-            destination = UsdtDestination.ARBITRUM,
-            bridgeProvider = null,
-            amount = 5_000_000u,
-            receivedAmount = 5_000_000u,
-            maximumFee = 20u,
-            expiresAt = 0u,
-        )
+        val quote = usdtQuote(amount = 5_000_000u, maximumFee = 20u)
         // One that something may have paid already is on its way too, never "not sent".
         whenever { payReviewedRequest() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
 
@@ -14937,6 +14928,122 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a mixed contact below its lnurl minimum is paid on-chain from spending`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openContact(private = { listOf(limitedLnurlDestination(), onchainDestination(1u)) })
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(2_000u), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountChange(2_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid, "spark covers what the lnurl minimum refuses")
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+
+        assertEquals(PaykitRouteUi.SpendingOnchain(feeSats = 300u), sut.sendUiState.value.spendingOnchain)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `an amount outside the limits of a contact's lnurl that nothing else pays names the limit`() = test {
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(5_000uL)).thenReturn("5000")
+        balanceState.value = BalanceState(maxSendLightningSats = 200_000u)
+        openContact(private = { listOf(limitedLnurlDestination()) })
+
+        val refusals = listOf(2_000uL to "LnurlPayAmountTooLowToast", 150_000uL to "LnurlPayAmountTooHighToast")
+        for ((sats, toast) in refusals) {
+            clearInvocations(toastManager)
+            enterContactAmount(sats)
+
+            verify(toastManager).enqueue(check { assertEquals(toast, it.testTag) })
+            assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        }
+    }
+
+    @Test
+    fun `a savings payment to a mixed contact below its lnurl minimum sends on-chain without the lnurl`() = test {
+        val onchain = onchainDestination(1u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(limitedLnurlDestination(), onchain) })
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        enterContactAmount(2_000u)
+        confirmCurrentPayment()
+
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), eq(onchain.paying(PaykitBitcoin.amount(2_000u))), any())
+        }
+    }
+
+    @Test
+    fun `a contact with every endpoint is paid from the asset picked on the amount screen`() = test {
+        val bolt11 = "lnbcrt1contactamountless"
+        val usdt = usdtDestination(1u)
+        stubLightningScan(bolt11, amountSats = 0u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openContact(private = { listOf(lightningDestination(bolt11, 1u), onchainDestination(1u), usdt) })
+        assertEquals(
+            listOf(SendFundingSource.Savings, SendFundingSource.Spending, SendFundingSource.Usdt),
+            sut.sendUiState.value.fundingOptions.map { it.source }.filter { it !is SendFundingSource.Hardware },
+        )
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+        advanceUntilIdle()
+        sut.onUsdtAmountChange("5")
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            assertEquals(SendEffect.NavigateToUsdtReview, awaitItem())
+        }
+        assertFalse(sut.sendUiState.value.canSwitchConfirmFundingSource)
+        whenever { payReviewedContact() }.thenReturn(PaykitPayment(PaykitPayResult.MayBePaid, null))
+        sut.sendPaykitUsdt(usdtQuote(amount = 5_000_000u, maximumFee = 20u))
+
+        val plan = PaykitPaymentPlan(
+            rail = PaykitMethodAttempt.Rail.USDT,
+            usdtUnits = 5_000_000u,
+            usdtFeeCap = 20u,
+            usdtQuoteId = "quote",
+        )
+        verifyBlocking(paykitRequests) {
+            payContact(eq(testPublicKey), eq(plan), eq(usdt.paying(PaykitUsdtProfile.amount(5_000_000u))), any())
+        }
+    }
+
+    @Test
+    fun `hardware mixed contact uses only its onchain endpoint`() = test {
+        val bolt11 = "lnbcrt1contactfixed"
+        stubLightningScan(bolt11, amountSats = 0u)
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(48_000uL))
+        stubContactDestinations(
+            private = { listOf(lightningDestination(bolt11, 1u), onchainDestination(1u), usdtDestination(1u)) },
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.openContactPayment(testPublicKey)
+        advanceUntilIdle()
+
+        assertEquals(HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+        assertFalse(sut.sendUiState.value.paykitUsesUsdt)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+        assertNull(sut.sendUiState.value.usdtRecipient)
+    }
+
+    @Test
     fun `a contact that can't be paid says why and opens nothing`() = test {
         openContact(private = { refuse("waiting_for_list_clock_behind") }, public = { listOf(onchainDestination(1u)) })
 
@@ -14961,6 +15068,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertNull(sut.openingContact.value)
         assertNull(sut.currentSheet.value)
+    }
+
+    /** An LNURL of the contact that takes 5,000 to 100,000 sats. */
+    private fun limitedLnurlDestination(): PaykitDestination {
+        val lnurl = "lnurl1limited"
+        val callback = "https://example.com/callback"
+        val data = LnurlPayData(lnurl, callback, 5_000_000uL, 100_000_000uL, "[]", null, false, null)
+        whenever { coreService.decode(lnurl) }.thenReturn(Scanner.LnurlPay(data))
+        whenever { lightningRepo.canSend(any()) }.thenReturn(true)
+        return paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, lnurl, PaykitBitcoin.amount(1uL))
     }
 
     private fun stubContactDestinations(
@@ -15086,6 +15203,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private fun usdtDestination(units: ULong) =
         paykitDestination(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS, PaykitUsdtProfile.amount(units))
+
+    private fun usdtQuote(amount: ULong, maximumFee: ULong) = UsdtQuote(
+        id = "quote",
+        recipient = USDT_ADDRESS,
+        destination = UsdtDestination.ARBITRUM,
+        bridgeProvider = null,
+        amount = amount,
+        receivedAmount = amount,
+        maximumFee = maximumFee,
+        expiresAt = 0u,
+    )
 
     private fun paykitDestination(endpoint: String, payload: String, amount: Amount) =
         PaykitDestination(appId = "aa", endpoint = endpoint, payload = payload, payloadHash = "bb", amount = amount)
