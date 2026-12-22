@@ -314,7 +314,7 @@ class PaykitContactLists internal constructor(
         // The invoice first: one that fails takes no address.
         val invoice = newInvoice(open)
         if (invoice == null && reason == LIGHTNING_POSSIBLE) return@withLock false
-        val address = addressReservationRepo.get().newListAddress(contact).getOrThrow()
+        val address = addressReservationRepo.get().newContactAddress(contact).getOrThrow()
         val list = PaykitContactList(
             address = address,
             invoice = invoice,

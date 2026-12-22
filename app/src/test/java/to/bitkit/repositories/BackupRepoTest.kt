@@ -6279,9 +6279,9 @@ class BackupRepoTest : BaseUnitTest() {
         val (alice, bob) = "pubky" + "y".repeat(52) to "pubky" + "z".repeat(52)
         val reservationData = MutableStateFlow(PrivatePaykitReservationData())
         val reservations = reservationRepo(reservationData)
-        reservations.newListAddress(alice).getOrThrow()
+        reservations.newContactAddress(alice).getOrThrow()
         val theirs = PaykitGivenAddress("nativeSegwit", 30, "address30")
-        val request = PaykitGivenAddress("nativeSegwit", 31, "address31", PaykitGivenAddress.USE_REQUEST)
+        val request = PaykitGivenAddress("nativeSegwit", 31, "address31")
         val stored = """{"createdAt": 1, "transfers": [], "paykitGivenAddresses": {
             "$alice": [${json.encodeToString(theirs)}, {"laterEntry": 1}],
             "$bob": [${json.encodeToString(request)}]}}""".toByteArray()
@@ -6336,7 +6336,7 @@ class BackupRepoTest : BaseUnitTest() {
         // Receive shows index 12 here, then a contact takes index 13.
         assertEquals("address12", reservations.nextReusableReceiveAddress().getOrThrow())
         val contact = "pubky" + "z".repeat(52)
-        assertEquals("address13", reservations.newListAddress(contact).getOrThrow())
+        assertEquals("address13", reservations.newContactAddress(contact).getOrThrow())
         assertFalse(reservations.isUnavailableForReusableReceive("address12"))
         // The other device gave index 12 to a contact of its own; the rules keep the higher ceiling of the two.
         val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 13}}""".toByteArray()

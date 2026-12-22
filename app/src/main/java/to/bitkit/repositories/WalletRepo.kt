@@ -957,7 +957,7 @@ class WalletRepo @Inject constructor(
     /** An address for one payment request to [contact], which Receive never shows, backed up before it goes out. */
     suspend fun newRequestAddress(contact: String): Result<String> {
         backupRepo.awaitReservationImport()
-        return privatePaykitAddressReservationRepo.newRequestAddress(contact).onSuccess {
+        return privatePaykitAddressReservationRepo.newContactAddress(contact).onSuccess {
             backupRepo.backUpWalletBeforeSending()
         }
     }

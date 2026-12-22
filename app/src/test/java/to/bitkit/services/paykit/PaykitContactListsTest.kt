@@ -113,7 +113,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Before
     fun setUp() = test {
-        whenever(addressReservationRepo.newListAddress(any())).doSuspendableAnswer {
+        whenever(addressReservationRepo.newContactAddress(any())).doSuspendableAnswer {
             steps += "address"
             Result.success("bcrt1qaddress${++addresses}")
         }

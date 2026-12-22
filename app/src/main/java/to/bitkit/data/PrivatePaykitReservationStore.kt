@@ -70,17 +70,7 @@ data class PaykitGivenAddress(
     val receiveIndex: Int,
     /** Null while only its index is known, until the node has worked it out. */
     val address: String? = null,
-    /** Text, so an entry with a use this version doesn't know is kept. */
-    val use: String = USE_LIST,
-) {
-    companion object {
-        /** Given in a private payment list, as was every address 3.2 gave a contact. */
-        const val USE_LIST = "list"
-
-        /** Given in a payment request. */
-        const val USE_REQUEST = "request"
-    }
-}
+)
 
 /** The highest index given of each address type. */
 internal fun Map<String, List<PaykitGivenAddress>>.highestIndexes(): Map<String, Int> =

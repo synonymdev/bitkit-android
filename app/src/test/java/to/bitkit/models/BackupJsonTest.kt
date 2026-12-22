@@ -39,9 +39,9 @@ class BackupJsonTest {
         val key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val text = """
         {"version":1,"createdAt":1,"transfers":[],"paykitGivenAddresses":{"$key":[
-          {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41","use":"list"},
-          {"addressType":"taproot","receiveIndex":3,"address":null,"use":"list"},
-          {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42","use":"request"},
+          {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41"},
+          {"addressType":"taproot","receiveIndex":3,"address":null},
+          {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42"},
           {"addressType":"nativeSegwit","receiveIndex":7}
         ]}}
         """
@@ -51,10 +51,10 @@ class BackupJsonTest {
         assertEquals(
             mapOf(
                 key to listOf(
-                    PaykitGivenAddress("nativeSegwit", 41, "bcrt1q41", "list"),
-                    PaykitGivenAddress("taproot", 3, null, "list"),
-                    PaykitGivenAddress("nativeSegwit", 42, "bcrt1q42", "request"),
-                    PaykitGivenAddress("nativeSegwit", 7, null, "list"),
+                    PaykitGivenAddress("nativeSegwit", 41, "bcrt1q41"),
+                    PaykitGivenAddress("taproot", 3, null),
+                    PaykitGivenAddress("nativeSegwit", 42, "bcrt1q42"),
+                    PaykitGivenAddress("nativeSegwit", 7, null),
                 ),
             ),
             backup.paykitGivenAddresses,
@@ -63,10 +63,10 @@ class BackupJsonTest {
             json.parseToJsonElement(
                 """
                 {"$key":[
-                  {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41","use":"list"},
-                  {"addressType":"taproot","receiveIndex":3,"address":null,"use":"list"},
-                  {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42","use":"request"},
-                  {"addressType":"nativeSegwit","receiveIndex":7,"address":null,"use":"list"}
+                  {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41"},
+                  {"addressType":"taproot","receiveIndex":3,"address":null},
+                  {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42"},
+                  {"addressType":"nativeSegwit","receiveIndex":7,"address":null}
                 ]}
                 """,
             ),

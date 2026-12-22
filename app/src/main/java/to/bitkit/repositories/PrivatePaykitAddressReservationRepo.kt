@@ -303,15 +303,11 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
 
     /**
-     * The address of [contact]'s next private payment list, reserved for good and recorded as theirs before the caller
-     * can send it: they keep it, paid or not, so neither Receive nor another list or request ever offers it again.
+     * An address for [contact]'s next payment list or a request to them, reserved for good and recorded as theirs
+     * before the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever
+     * offers it again.
      */
-    suspend fun newListAddress(contact: String): Result<String> = newAddress(contact, PaykitGivenAddress.USE_LIST)
-
-    /** The address of a payment request sent to [contact], theirs for good as with [newListAddress]. */
-    suspend fun newRequestAddress(contact: String): Result<String> = newAddress(contact, PaykitGivenAddress.USE_REQUEST)
-
-    private suspend fun newAddress(contact: String, use: String): Result<String> = withContext(ioDispatcher) {
+    suspend fun newContactAddress(contact: String): Result<String> = withContext(ioDispatcher) {
         allocationMutex.withLock {
             runSuspendCatching {
                 ensurePublicAddressRestoreComplete()
@@ -323,7 +319,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     ordinaryAddress = cacheStore.data.first().onchainAddress,
                     skipsUsed = true,
                 )
-                val given = PaykitGivenAddress(addressType.toSettingsString(), info.index, info.address, use)
+                val given = PaykitGivenAddress(addressType.toSettingsString(), info.index, info.address)
                 persistAllocation { current ->
                     current.reserving(given.receiveIndex, given.addressType).copy(
                         contactAssignmentHistory = current.contactAssignmentHistory +
