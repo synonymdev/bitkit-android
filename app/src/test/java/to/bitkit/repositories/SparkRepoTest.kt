@@ -1861,6 +1861,28 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit withdrawal recorded after its outcome names the contact kept for it unless detached`() = test {
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        val detached = setOf(scopedActivityId(WalletScope.default, "withdrawal"))
+
+        for ((detachedContacts, contact) in listOf(emptySet<String>() to "pubkycontact", detached to null)) {
+            clearInvocations(activityRepo)
+            cacheData.value = AppCacheData(
+                // A Paykit payment's withdrawal carries no contact of its own.
+                pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null),
+                paykitPaymentContacts = mapOf("withdrawal" to "pubkycontact"),
+                detachedActivityContacts = detachedContacts,
+            )
+
+            journaledSpark()
+
+            val activity = argumentCaptor<Activity>()
+            verify(activityRepo).upsertActivity(activity.capture())
+            assertEquals(contact, assertIs<Activity.Onchain>(activity.firstValue).v1.contact)
+        }
+    }
+
+    @Test
     fun `a pending contact withdrawal is no transfer to savings while its journal is open`() = test {
         cacheData.update {
             it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, "pubkycontact"))
