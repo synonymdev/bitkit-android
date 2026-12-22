@@ -354,7 +354,7 @@ kotlin {
         allWarningsAsErrors = true
         freeCompilerArgs.addAll(
             listOf(
-                // Kotlin 2.5 reports every ignored result, which allWarningsAsErrors turns into an error.
+                // Kotlin 2.5 reports ignored results by default, which allWarningsAsErrors turns into errors.
                 "-Xreturn-value-checker=disable",
                 // Library deprecations stay visible without breaking the build.
                 "-Xwarning-level=DEPRECATION:warning",
@@ -686,7 +686,8 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
-    implementation(libs.compose.runtime.tracing)
+    // Its manifest exports a receiver without a permission, so keep it out of release builds.
+    debugImplementation(libs.compose.runtime.tracing)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)

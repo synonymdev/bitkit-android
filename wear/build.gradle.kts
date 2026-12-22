@@ -227,7 +227,7 @@ kotlin {
         allWarningsAsErrors = true
         freeCompilerArgs.addAll(
             listOf(
-                // Kotlin 2.5 reports every ignored result, which allWarningsAsErrors turns into an error.
+                // Kotlin 2.5 reports ignored results by default, which allWarningsAsErrors turns into errors.
                 "-Xreturn-value-checker=disable",
                 // Library deprecations stay visible without breaking the build.
                 "-Xwarning-level=DEPRECATION:warning",
