@@ -45,9 +45,10 @@ data class ContactPaymentContext(
     fun previewed(ways: List<PaykitDestination>, state: SendUiState): ContactPaymentContext =
         copy(destinations = ways + destinations.filter { it.isUsdt != state.paykitUsesUsdt })
 
-    /** Whether [other] can be paid at the same endpoints, whatever they cost. */
+    /** Whether [other] is paid at the same endpoints, whatever they cost: the first one of each rail, as shown. */
     fun hasSameEndpoints(other: ContactPaymentContext): Boolean {
-        fun ContactPaymentContext.endpoints() = destinations.map { it.endpoint to it.payload }.toSet()
+        fun ContactPaymentContext.endpoints() =
+            destinations.distinctBy { it.rail }.map { it.endpoint to it.payload }.toSet()
         return endpoints() == other.endpoints()
     }
 

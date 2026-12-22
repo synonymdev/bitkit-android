@@ -15454,6 +15454,93 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `of two details a contact lists for one way to pay, the one shown is paid, in whichever order`() = test {
+        val lnurls = listOf(limitedLnurlDestination("lnurl1first"), limitedLnurlDestination("lnurl1second"))
+        val invoices = listOf("lnbcrt1first", "lnbcrt1second").onEach { stubLightningScan(it, 0u) }
+            .map { lightningDestination(it, 1u) }
+        val addresses = listOf(REGTEST_ADDRESS, OTHER_REGTEST_ADDRESS).map { onchainDestination(1u).copy(payload = it) }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val orders = listOf(lnurls, invoices, addresses).flatMap { listOf(it to it, it to it.reversed()) }
+
+        for ((ways, waysForAmount) in orders) {
+            val isOnchain = ways === addresses
+            balanceState.value = BalanceState(
+                maxSendLightningSats = if (isOnchain) 0u else 100_000u,
+                maxSendOnchainSats = if (isOnchain) 100_000u else 0u,
+            )
+            stubContactPaid(if (isOnchain) PaykitMethodAttempt.Rail.ONCHAIN else PaykitMethodAttempt.Rail.LIGHTNING)
+            openContact(private = { ways })
+            stubContactDestinations(private = { waysForAmount })
+            enterContactAmount(6_000u)
+
+            val shown = shownPayload()
+            assertEquals(waysForAmount.first().payload, shown)
+            clearInvocations(paykitRequests)
+            confirmCurrentPayment()
+
+            verifyBlocking(paykitRequests) { payContact(any(), any(), argThat { payload == shown }, any()) }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `an lnurl replaced while it refused the amount is not shown for the one paid`() = test {
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(5_000uL)).thenReturn("5000")
+        balanceState.value = BalanceState(maxSendLightningSats = 200_000u)
+        openContact(private = { listOf(limitedLnurlDestination("lnurl1first")) })
+        val replacement = limitedLnurlDestination("lnurl1second")
+        stubContactDestinations(private = { listOf(replacement) })
+        stubContactPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+
+        enterContactAmount(2_000u)
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        enterContactAmount(6_000u)
+
+        assertEquals(replacement.payload, shownPayload())
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), eq(replacement.copy(amount = PaykitBitcoin.amount(6_000u))), any())
+        }
+    }
+
+    @Test
+    fun `a contact's addresses that change places before the swipe are reviewed again`() = test {
+        val ways = listOf(onchainDestination(1u), onchainDestination(1u).copy(payload = OTHER_REGTEST_ADDRESS))
+        balanceState.value = BalanceState(maxSendOnchainSats = 90_000u, totalOnchainSats = 91_000u)
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(90_000uL))
+        whenever { lightningRepo.estimateSendAllFee(any(), any(), anyOrNull()) }.thenReturn(Result.success(1_000uL))
+        openContact(private = { ways })
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        sut.setSendEvent(SendEvent.AmountMax(90_000u))
+        advanceUntilIdle()
+        // The exact maximum lands on the review, so the swipe asks Paykit once more.
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(89_000uL))
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.address)
+        stubContactDestinations(private = { ways.reversed() })
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        assertEquals(OTHER_REGTEST_ADDRESS, sut.sendUiState.value.address)
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), any(), argThat { payload == OTHER_REGTEST_ADDRESS }, any())
+        }
+    }
+
+    private fun shownPayload(): String? = sut.sendUiState.value.run {
+        if (payMethod == SendMethod.ONCHAIN) return address
+        (lnurl as? LnurlParams.LnurlPay)?.data?.uri ?: decodedInvoice?.bolt11
+    }
+
+    @Test
     fun `a savings payment to a mixed contact below its lnurl minimum sends on-chain without the lnurl`() = test {
         val onchain = onchainDestination(1u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
@@ -15601,8 +15688,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     /** An LNURL of the contact that takes 5,000 to 100,000 sats. */
-    private fun limitedLnurlDestination(): PaykitDestination {
-        val lnurl = "lnurl1limited"
+    private fun limitedLnurlDestination(lnurl: String = "lnurl1limited"): PaykitDestination {
         val callback = "https://example.com/callback"
         val data = LnurlPayData(lnurl, callback, 5_000_000uL, 100_000_000uL, "[]", null, false, null)
         whenever { coreService.decode(lnurl) }.thenReturn(Scanner.LnurlPay(data))
