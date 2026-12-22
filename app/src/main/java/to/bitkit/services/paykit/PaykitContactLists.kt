@@ -32,6 +32,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -65,6 +66,9 @@ class PaykitContactLists internal constructor(
 
         /** A list is valid for as long, and Paykit asks for the next one halfway. */
         private val INVOICE_EXPIRY = 30.days
+
+        /** How long the contacts read last count, as another app of this identity can change them. */
+        private val CONTACTS_MAX_AGE = 15.minutes
 
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
@@ -101,8 +105,8 @@ class PaykitContactLists internal constructor(
 
     /** What is known of a wallet while it is open. */
     private class OpenWallet(val native: NativeWallet) {
-        var contacts = emptyList<String>()
-        var contactsVersion: Long? = null
+        /** What the contacts of this pass are as of, by [contactsVersion]. */
+        var contactsVersion = 0L
 
         /** The activities as of the last look for payments to the lists; null while one it found waits for a list. */
         var checkedActivities: Long? = null
@@ -119,6 +123,12 @@ class PaykitContactLists internal constructor(
 
     // Moved on by each contact saved or removed here.
     private val contactsVersion = AtomicLong(0L)
+
+    // An allow list and what it is as of: from before the read, so one that a change here overtook is read again.
+    private class ReadAllowList(val wallet: NativeWallet, val version: Long, val atMs: Long, val list: AllowList)
+
+    @Volatile
+    private var lastRead: ReadAllowList? = null
 
     // Held while one contact's list is made, sent or withdrawn, so none goes to a contact being removed.
     private val mutex = Mutex()
@@ -147,6 +157,9 @@ class PaykitContactLists internal constructor(
 
     /** The feed was read whole, so Paykit knows which lists were used, and the wallet which were paid without word. */
     fun afterReceive() = passes.update { (it ?: 0L) + 1 }
+
+    /** Reads the allow list of [wallet] from the server, for whatever reason: the next pass takes its contacts too. */
+    suspend fun allowList(wallet: NativeWallet): AllowList = readAllowList(wallet).list
 
     /** Contacts were saved, who hold no list yet. */
     fun contactsSaved() {
@@ -185,7 +198,9 @@ class PaykitContactLists internal constructor(
     private suspend fun pass(open: OpenWallet) {
         lightningRepo.get().lightningState.first { it.hasSyncedSavings }
         if (isHalted()) return
-        val contacts = contacts(open)
+        val allowed = currentAllowList(open.native)
+        open.contactsVersion = allowed.version
+        val contacts = allowed.list.contacts()
         val activities = activityRepo.get().activitiesChanged.value
         val due = dueContacts(open, contacts, hasNewActivities = activities != open.checkedActivities)
         open.checkedActivities = activities.takeIf { makeLists(open, due) }
@@ -195,13 +210,15 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
-    private suspend fun contacts(open: OpenWallet): List<String> {
+    private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
+        lastRead?.takeIf {
+            it.wallet === wallet && it.version == contactsVersion.get() &&
+                clock.nowMs() - it.atMs < CONTACTS_MAX_AGE.inWholeMilliseconds
+        } ?: readAllowList(wallet)
+
+    private suspend fun readAllowList(wallet: NativeWallet): ReadAllowList {
         val version = contactsVersion.get()
-        if (open.contactsVersion != version) {
-            open.contacts = open.native.allowList().contacts()
-            open.contactsVersion = version
-        }
-        return open.contacts
+        return ReadAllowList(wallet, version, clock.nowMs(), wallet.allowList()).also { lastRead = it }
     }
 
     // The new lists, and those a crash or a failure may have kept from going out: the same again sends nothing twice.

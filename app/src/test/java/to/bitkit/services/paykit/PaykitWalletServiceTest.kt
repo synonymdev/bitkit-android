@@ -103,6 +103,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
     private val contactLists = mock<PaykitContactLists> {
+        on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
             it.getArgument<suspend () -> Any?>(2)()
         }

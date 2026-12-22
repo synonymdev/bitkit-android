@@ -560,7 +560,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun allowList(wallet: NativeWallet): AllowList =
-        wallet.allowList().also { requests.get().onDenyListRead(wallet, it.deny) }
+        contactLists.get().allowList(wallet).also { requests.get().onDenyListRead(wallet, it.deny) }
 
     // A stop or sign-out on the way ends a contact change: what is left belongs to no one, or to the next identity.
     private fun requireStillOpen(wallet: NativeWallet) {

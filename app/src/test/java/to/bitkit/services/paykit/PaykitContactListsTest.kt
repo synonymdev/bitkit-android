@@ -36,6 +36,8 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.ext.createChannelDetails
@@ -55,6 +57,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -462,6 +465,30 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         assertEquals(listOf(BOB), seen().map { it.first })
+    }
+
+    @Test
+    fun `the allow list is read again only after a change here or after a while, and any read of it counts`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        read()
+        now += 14.minutes
+        read()
+        verify(wallet, times(1)).allowList()
+
+        now += 1.minutes
+        read()
+        verify(wallet, times(2)).allowList()
+
+        now += 14.minutes
+        sut.allowList(wallet)
+        now += 14.minutes
+        read()
+        verify(wallet, times(3)).allowList()
+
+        sut.contactsSaved()
+        runCurrent()
+        verify(wallet, times(4)).allowList()
     }
 
     @Test

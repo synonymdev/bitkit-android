@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
@@ -97,6 +98,7 @@ class PaykitWalletRequests internal constructor(
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
+    private val readAllowList: suspend (NativeWallet) -> AllowList = { it.allowList() },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -172,6 +174,7 @@ class PaykitWalletRequests internal constructor(
         activityRepo: Lazy<ActivityRepo>,
         receipts: PaykitReceipts,
         usdtPreferences: Lazy<UsdtPreferencesRepo>,
+        contactLists: Lazy<PaykitContactLists>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -212,6 +215,7 @@ class PaykitWalletRequests internal constructor(
         rails = { rails.get() },
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
+        readAllowList = { contactLists.get().allowList(it) },
     )
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -931,7 +935,7 @@ class PaykitWalletRequests internal constructor(
      * incoming requests or change their status.
      */
     suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
-        runSuspendCatching { onDenyListRead(wallet, wallet.allowList().deny) }.onFailure {
+        runSuspendCatching { onDenyListRead(wallet, readAllowList(wallet).deny) }.onFailure {
             Logger.warn("Failed to read who is blocked: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
         runSuspendCatching { closeEndedRequests(wallet) }.onFailure {
