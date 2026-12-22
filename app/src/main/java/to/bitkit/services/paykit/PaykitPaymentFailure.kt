@@ -10,6 +10,7 @@ import to.bitkit.R
 import to.bitkit.ext.toSendFailureDetails
 import to.bitkit.ext.toUserMessage
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.services.SparkError
 import to.bitkit.utils.asNodeException
@@ -17,7 +18,7 @@ import to.bitkit.utils.asNodeException
 /** Why a payment ended unpaid, as the user is told. Kept with its attempt by name, so a name never changes. */
 @Serializable
 enum class PaykitPaymentFailure(
-    @StringRes private val description: Int? = null,
+    @StringRes val description: Int? = null,
     /** The node's own reason, which has its words already. */
     private val nodeReason: PaymentFailureReason? = null,
 ) {
@@ -31,6 +32,9 @@ enum class PaykitPaymentFailure(
     RESTORED_INVOICE(R.string.wallet__payment_restored_invoice),
     BALANCE_TOO_LOW(R.string.wallet__send_amount_exceeded__description),
     FEE_CHANGED(R.string.wallet__send_fee_changed_not_sent),
+
+    /** Savings sends one payment at a time, and the one before isn't settled. */
+    EARLIER_SEND_OPEN(R.string.wallet__send_pending__blocked_new_send),
     USDT_BALANCE_TOO_LOW(R.string.usdt__error_balance),
     USDT_QUOTE_EXPIRED(R.string.usdt__error_expired),
     USDT_PENDING(R.string.usdt__error_pending),
@@ -56,6 +60,7 @@ enum class PaykitPaymentFailure(
             is SparkError.RestoredInvoiceUnverified -> RESTORED_INVOICE
             is SparkError.WithdrawalOverBalance -> BALANCE_TOO_LOW
             is SparkError.WithdrawalFeeChanged, is OnchainSendChangedError -> FEE_CHANGED
+            is OnchainSendBlockedError -> EARLIER_SEND_OPEN
             is UsdtException.InsufficientBalance -> USDT_BALANCE_TOO_LOW
             is UsdtException.QuoteExpired -> USDT_QUOTE_EXPIRED
             is UsdtException.PendingTransfer -> USDT_PENDING

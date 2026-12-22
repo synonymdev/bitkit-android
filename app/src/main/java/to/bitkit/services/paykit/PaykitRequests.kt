@@ -127,6 +127,15 @@ data class PaykitIncomingRequest(
 
     val isUsdt: Boolean get() = amount.asset == PaykitUsdtProfile.ASSET
 
+    /** Whether it can't be paid any more, or not by this wallet. */
+    val isOver: Boolean
+        get() = when (status) {
+            Status.PAYABLE, Status.HELD, Status.BEING_PAID, Status.MAY_BE_PAID -> false
+            Status.HANDLED_ELSEWHERE, Status.PAID, Status.DECLINED, Status.CANCELLED, Status.EXPIRED,
+            Status.UNAVAILABLE,
+            -> true
+        }
+
     /** Whether the user can pay or dismiss it. */
     val isPayable: Boolean get() = status == Status.PAYABLE || status == Status.HELD
 
@@ -148,6 +157,9 @@ sealed interface PaykitPayResult {
     /** Paykit refused: nothing was paid. */
     data class Refused(val code: String) : PaykitPayResult
 }
+
+/** What paying came to, with the attempt that paid: Paykit's own answer doesn't always name it. */
+data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodAttempt?)
 
 /** A public endpoint a payee's app publishes, as the payer reads it. */
 class PaykitPublicEndpoint(val appId: ByteArray, val identifier: String, val payload: String) {
@@ -270,10 +282,19 @@ class PaykitPaymentPlans {
     var current: PaykitPaymentPlan? = null
         private set
 
+    /** The attempt that pays [current], once the payment method began one. */
+    @Volatile
+    var attemptId: String? = null
+        private set
+
     /** Whether Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
     @Volatile
     var isPreviewing: Boolean = false
         private set
+
+    fun began(attemptId: String) {
+        this.attemptId = attemptId
+    }
 
     /** Runs [body], which previews a payment, while no other payment or preview runs. */
     suspend fun <T> previewing(body: suspend () -> T): T = mutex.withLock {
@@ -293,6 +314,7 @@ class PaykitPaymentPlans {
      */
     suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
+            attemptId = null
             current = plan
             try {
                 body()

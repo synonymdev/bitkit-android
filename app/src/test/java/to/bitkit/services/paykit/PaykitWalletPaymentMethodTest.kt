@@ -556,6 +556,19 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the tags and the comment the user gave go with a lightning payment`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
+        rails.plan = PaykitPaymentPlan.spending(sats = 2uL, onchainFeeCapSats = null)
+            .copy(tags = listOf("coffee"), comment = "Thanks")
+
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay", sats = 2uL))
+
+        assertEquals("Thanks", rails.lnurlComment)
+        assertEquals(listOf("coffee"), rails.lightningTags)
+        assertEquals("Thanks", journal.attempt("attempt")?.comment)
+    }
+
+    @Test
     fun `an lnurl without an invoice fails without sending`() = runTest {
         rails.invoiceError = PaykitRailNotSent("no invoice")
 
@@ -1509,6 +1522,7 @@ class PaykitWalletPaymentMethodTest {
     }
 
     private class FakeRails : PaykitPaymentRails {
+        var begun: String? = null
         var spendable = PaykitSpendable(0uL, 0uL)
         var isPreview = false
         var estimate: ULong? = null
@@ -1521,6 +1535,8 @@ class PaykitWalletPaymentMethodTest {
         var onchainError: Throwable? = null
         var onPay: suspend () -> Unit = {}
         var lnurlAsked: Pair<String, ULong>? = null
+        var lnurlComment: String? = null
+        var lightningTags = emptyList<String>()
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
         var onchainSends = 0
@@ -1547,15 +1563,20 @@ class PaykitWalletPaymentMethodTest {
         var onRead: suspend () -> Unit = {}
 
         override fun spendableSats() = spendable
+        override fun began(attemptId: String) {
+            begun = attemptId
+        }
+
         override fun stagedPlan() = plan
         override fun isPreviewing() = isPreview
         override fun estimatedSats(amount: Amount) = estimate
         override fun paymentHash(bolt11: String) = hash
 
-        override suspend fun invoice(lnurl: String, amountMsats: ULong): String {
+        override suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String?): String {
             onInvoice()
             invoiceError?.let { throw it }
             lnurlAsked = lnurl to amountMsats
+            lnurlComment = comment
             return INVOICE
         }
 
@@ -1563,6 +1584,7 @@ class PaykitWalletPaymentMethodTest {
             bolt11: String,
             amountMsats: ULong,
             maxRoutingFeeMsats: ULong?,
+            tags: List<String>,
             beforeSubmit: () -> Unit,
         ) {
             if (isRefusedBeforeSubmit) throw requireNotNull(payError)
@@ -1571,6 +1593,7 @@ class PaykitWalletPaymentMethodTest {
             onPay()
             lightningSends++
             lightningFeeCaps += maxRoutingFeeMsats
+            lightningTags = tags
             payError?.let { throw it }
         }
 

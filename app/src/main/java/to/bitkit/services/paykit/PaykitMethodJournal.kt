@@ -49,6 +49,8 @@ data class PaykitMethodAttempt(
     /** A payment of everything in savings. */
     val sendMax: Boolean = false,
     val tags: List<String> = emptyList(),
+    /** What the user wrote to the payee of an LNURL-pay endpoint. */
+    val comment: String? = null,
     /** The transaction a hardware wallet signed for this payment, the only one it is ever made with. */
     val signedTransaction: PaykitSignedTransaction? = null,
     /** The most a USDT payment may pay in fees, in atomic units, as the user reviewed it. */

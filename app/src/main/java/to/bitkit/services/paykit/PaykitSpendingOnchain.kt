@@ -47,11 +47,16 @@ interface PaykitHoldPayer {
     suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold)
 
     /**
-     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null.
-     * [beforeSubmit] runs right before the payment leaves; when it throws, nothing is sent and this throws the same.
-     * Throws [PaykitRailNotSent] only when nothing went out.
+     * Pays the hold invoice for at most [maxRoutingFeeSats] in routing fees, or the default limit when null, and sets
+     * [tags] on its activity. [beforeSubmit] runs right before the payment leaves; when it throws, nothing is sent and
+     * this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
      */
-    suspend fun payHold(bolt11: String, maxRoutingFeeSats: ULong?, beforeSubmit: () -> Unit)
+    suspend fun payHold(
+        bolt11: String,
+        maxRoutingFeeSats: ULong?,
+        tags: List<String> = emptyList(),
+        beforeSubmit: () -> Unit,
+    )
 }
 
 /**
@@ -124,8 +129,8 @@ class PaykitSpendingOnchain(
 
     /**
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
-     * shows. [beforeSubmit] runs right before money leaves; when it throws, nothing is sent and this throws the same.
-     * Throws [PaykitRailNotSent] only when nothing went out.
+     * shows, and [tags] are those of the activity. [beforeSubmit] runs right before money leaves; when it throws,
+     * nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun send(
@@ -134,20 +139,21 @@ class PaykitSpendingOnchain(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        tags: List<String> = emptyList(),
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
         // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
         val maxDebitSats = maxFeeSats?.let { sats.safe() + it.safe() }
         if (sparkRepo.state.value.canSend(sats)) {
-            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, beforeSubmit, onTxid) }
+            runSuspendCatching { sendThroughSpark(address, sats, maxDebitSats, attemptId, tags, beforeSubmit, onTxid) }
                 .onSuccess { return it }
                 // Only a withdrawal Spark never sent falls back to a swap, so the payee is never paid twice.
                 .onFailure { if (it !is PaykitRailNotSent || !swaps.isEnabled) throw it }
         }
         // Asked here too, so no provider commits a swap for a payment that can't be made any more.
         beforeSubmit()
-        return sendThroughSwap(address, sats, maxFeeSats, attemptId, note, beforeSubmit, onTxid)
+        return sendThroughSwap(address, sats, maxFeeSats, attemptId, note, tags, beforeSubmit, onTxid)
     }
 
     @Suppress("LongParameterList")
@@ -156,6 +162,7 @@ class PaykitSpendingOnchain(
         sats: ULong,
         maxDebitSats: ULong?,
         attemptId: String,
+        tags: List<String>,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -169,6 +176,7 @@ class PaykitSpendingOnchain(
             amountSats = sats,
             contact = null,
             maxDebitSats = maxDebitSats,
+            tags = tags,
             recheckBeforeSend = {
                 refusal = runCatching(beforeSubmit).exceptionOrNull()
                 refusal == null
@@ -203,6 +211,7 @@ class PaykitSpendingOnchain(
         maxFeeSats: ULong?,
         attemptId: String,
         note: String,
+        tags: List<String>,
         beforeSubmit: () -> Unit,
         onTxid: suspend (String) -> Unit,
     ): String {
@@ -235,7 +244,7 @@ class PaykitSpendingOnchain(
         // The hold's routing fee gets what the reviewed fee leaves after the swap's own.
         val maxRoutingFeeSats = maxFeeSats?.let { it.safe() - swapFeeSats.safe() }
         runSuspendCatching {
-            holds.payHold(payment.invoice, maxRoutingFeeSats) {
+            holds.payHold(payment.invoice, maxRoutingFeeSats, tags) {
                 beforeSubmit()
                 persist(attemptId, record.copy(swapId = payment.swapId, holdHash = holdHash))
             }
@@ -299,6 +308,11 @@ class PaykitSpendingOnchain(
 
     /** The hold invoice hash of a swap saved under [attemptId], whose Lightning payment is its activity. */
     fun holdHash(attemptId: String): String? = sends.send(attemptId)?.holdHash
+
+    /** What is kept of the send saved under [attemptId], null for none or an unreadable one. */
+    fun record(attemptId: String): PaykitRailOnchainSend? = runCatching { sends.send(attemptId) }
+        .onFailure { Logger.warn("Failed to read Paykit on-chain send '$attemptId'", it, context = TAG) }
+        .getOrNull()
 
     /**
      * Where a send saved under [attemptId] stands: its txid once known, never sent once its record says the rail

@@ -85,12 +85,14 @@ class PaykitWalletRequests internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
     private val contactPay: () -> PaykitContactPayWallet? = { null },
+    private val destinationWallet: () -> PaykitDestinationWallet? = { null },
     private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
+        private const val NO_DESTINATION = "no_destination"
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
@@ -279,22 +281,102 @@ class PaykitWalletRequests internal constructor(
         }?.note.orEmpty()
     }
 
+    /**
+     * The ways a payment of the request can go now, for its review. Nothing is paid. What the review shows by itself,
+     * such as the price at the rate a request in another currency agreed on, is accepted here and passed on by [pay]
+     * for that way only. Throws the refusal the payment would get, and [PaykitRequestsError.NoDestination] for none.
+     */
+    suspend fun destinations(id: RequestId): List<PaykitDestination> = withContext(ioDispatcher) {
+        openWallet()
+        val payer = openDestinations()
+        preview { payer.requestDestinations(id, it) }.ifEmpty { throw PaykitRequestsError.NoDestination() }
+    }
+
+    /**
+     * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
+     * public endpoints if [isPublic]. Nothing is paid.
+     */
+    suspend fun contactDestinations(
+        publicKey: String,
+        amount: Amount,
+        isPublic: Boolean,
+    ): List<PaykitDestination> = withContext(ioDispatcher) {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
+        val payer = openContactDestinations()
+        preview { payer.contactDestinations(payee, amount, isPublic, it) }.map { it.copy(isPublic = isPublic) }
+    }
+
+    // An amount in another currency than the endpoint takes has no rate, so nothing says what to pay there.
+    private suspend fun preview(
+        accepted: List<PaymentRefusal> = emptyList(),
+        ask: suspend (List<PaymentRefusal>) -> List<PaykitDestination>,
+    ): List<PaykitDestination> {
+        val refusal = try {
+            return plans.previewing { ask(accepted) }.filter { it.isPriced }.map { it.copy(confirmations = accepted) }
+        } catch (error: WalletException) {
+            failure(error)?.refusal()?.takeIf(PaykitDestination::isShownInReview) ?: throw error
+        }
+        // Each is accepted once: one that comes back has no answer here.
+        if (accepted.any { it.kind()::class == refusal.kind()::class }) throw PaykitRequestsError.NoDestination()
+        return preview(accepted + refusal, ask)
+    }
+
+    /** Paykit's code for a payment or preview it refused; null for any other error. */
+    fun refusalCode(error: Throwable): String? = when (error) {
+        is WalletException -> failure(error)?.code()
+        is PaykitRequestsError.NoDestination -> NO_DESTINATION
+        else -> null
+    }
+
+    /**
+     * Pays the request to exactly the reviewed [destination], staging [plan] for the method. [isShown] says whether the
+     * caller still shows how the payment ends; the app tells the user otherwise.
+     */
+    suspend fun pay(
+        id: RequestId,
+        plan: PaykitPaymentPlan,
+        destination: PaykitDestination,
+        isShown: () -> Boolean,
+    ): PaykitPayment = paying(id, plan) { wallet ->
+        val payer = openDestinations()
+        payReviewed(plan.copy(request = reviewed(id, wallet)), wallet, isShown) { payer.payRequest(id, destination) }
+    }
+
     /** Pays the request, staging [plan] for the method. [held] is the request's own, which the user was told about. */
     suspend fun pay(
         id: RequestId,
         plan: PaykitPaymentPlan,
         held: PaymentRefusal? = null,
-    ): PaykitPayResult = withContext(ioDispatcher) {
+    ): PaykitPayResult = paying(id, plan) { wallet -> payRequest(id, plan, held, wallet) }.result
+
+    private suspend fun paying(
+        id: RequestId,
+        plan: PaykitPaymentPlan,
+        pay: suspend (NativeWallet) -> PaykitPayment,
+    ): PaykitPayment = withContext(ioDispatcher) {
         if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(id)
         _paying.update { it + key }
         try {
-            payRequest(id, plan, held, wallet).also { keepIfSentOut(key, it) }
+            pay(wallet).also { keepIfSentOut(key, it.result) }
         } finally {
             _paying.update { it - key }
             notifyChanged()
         }
+    }
+
+    private suspend fun payReviewed(
+        plan: PaykitPaymentPlan,
+        wallet: NativeWallet,
+        isShown: () -> Boolean = { false },
+        pay: suspend () -> PaymentResult,
+    ): PaykitPayment {
+        val (paid, began) = plans.during(plan) { unlessUnknown(pay) to plans.attemptId }
+        val result = paid?.let { decide(it, wallet, isShown) } ?: PaykitPayResult.Pending
+        val decided = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.attemptId(it.outcome) }
+        val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
+        return PaykitPayment(result, attempt)
     }
 
     private suspend fun payRequest(
@@ -302,7 +384,7 @@ class PaykitWalletRequests internal constructor(
         plan: PaykitPaymentPlan,
         held: PaymentRefusal?,
         wallet: NativeWallet,
-    ): PaykitPayResult {
+    ): PaykitPayment {
         val options = PaymentOptions(
             endpoint = null,
             listApp = null,
@@ -310,13 +392,14 @@ class PaykitWalletRequests internal constructor(
             unconfirmedIdentityConfirmed = false,
             confirmedRefusals = listOfNotNull(held),
         )
+        return payReviewed(plan.copy(request = reviewed(id, wallet)), wallet) { wallet.payRequest(id, options) }
+    }
+
+    private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
         val expiresAtMs = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
             ?.proposalExpiresAtMs?.toLong()
-        val reviewed = plan.copy(request = PaykitReviewedRequest(key, expiresAtMs, clock))
-        val result = unlessUnknown { plans.during(reviewed) { wallet.payRequest(id, options) } }
-            ?: return PaykitPayResult.Pending
-        return decide(result, wallet)
+        return PaykitReviewedRequest(key, expiresAtMs, clock)
     }
 
     private fun keepIfSentOut(key: String, result: PaykitPayResult) = synchronized(sentOutLock) {
@@ -362,9 +445,19 @@ class PaykitWalletRequests internal constructor(
             unconfirmedIdentityConfirmed = false,
             confirmedRefusals = emptyList(),
         )
-        val result = unlessUnknown { plans.during(plan) { payer.payWithoutRequest(payee, amount, options) } }
-            ?: return@withContext PaykitPayResult.Pending
-        decide(result, wallet)
+        payReviewed(plan, wallet) { payer.payWithoutRequest(payee, amount, options) }.result
+    }
+
+    /** Pays a contact without a request, to exactly the reviewed [destination]. See [pay] for the rest. */
+    suspend fun payContact(
+        publicKey: String,
+        plan: PaykitPaymentPlan,
+        destination: PaykitDestination,
+        isShown: () -> Boolean,
+    ): PaykitPayment = withContext(ioDispatcher) {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
+        val payer = openContactDestinations()
+        payReviewed(plan, openWallet(), isShown) { payer.payWithoutRequest(payee, destination) }
     }
 
     /** The public endpoints a contact may be paid at now. */
@@ -377,13 +470,14 @@ class PaykitWalletRequests internal constructor(
     private suspend fun decide(
         result: PaymentResult,
         wallet: NativeWallet,
+        isShown: () -> Boolean = { false },
     ): PaykitPayResult = withContext(NonCancellable) {
         notifyChanged()
         when (val decision = result.decision) {
             is PaymentDecision.Outcome -> {
                 // The pay went through: a failure to record it never fails it, and the feed hands the outcome over
                 // again, as it is not acknowledged.
-                runSuspendCatching { handleOutcomes(listOf(decision.outcome), wallet) }.onFailure {
+                runSuspendCatching { handleOutcomes(listOf(decision.outcome), wallet, isShown()) }.onFailure {
                     Logger.warn(
                         "Failed to handle a Paykit payment outcome: '${PaykitWalletService.describe(it)}'",
                         context = TAG,
@@ -606,7 +700,11 @@ class PaykitWalletRequests internal constructor(
     }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
-    suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {
+    suspend fun handleOutcomes(
+        outcomes: List<PaymentOutcome>,
+        wallet: NativeWallet,
+        isShown: Boolean = false,
+    ) = outcomesMutex.withLock {
         // A wallet closed meanwhile, as for a sign-out or wipe, may have its store deleted: nothing of it is written.
         if (outcomes.isEmpty() || wallet() !== wallet) return@withLock
         val payments = wallet.payments()
@@ -617,7 +715,7 @@ class PaykitWalletRequests internal constructor(
                 val attempt = runCatching { journal.attempt(attemptId) }.getOrNull()
                 val payment = payments.firstOrNull { it.attemptId == attemptId }
                 if (PaykitOutcomeRank.of(outcome) == PaykitOutcomeRank.FAILED) releaseFailed(attemptId, payment)
-                effects()?.apply(outcome, payment, attempt)
+                effects()?.apply(outcome, payment, attempt, isShown)
             },
             acknowledge = { wallet.acknowledgePaymentOutcome(it) },
         )
@@ -810,6 +908,12 @@ class PaykitWalletRequests internal constructor(
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
 
+    private fun openDestinations(): PaykitDestinationWallet =
+        destinationWallet() ?: throw PaykitRequestsError.NoDestination()
+
+    private fun openContactDestinations(): PaykitDestinationWallet =
+        destinationWallet()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
+
     private fun openContactPay(): PaykitContactPayWallet =
         contactPay()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
 
@@ -876,11 +980,18 @@ class PaykitWalletRequests internal constructor(
 
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
-    suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?)
+    /** [isShown] says that the user already sees how the payment ended, as on the Send sheet that made it. */
+    suspend fun apply(
+        outcome: PaymentOutcome,
+        payment: PaymentEntry?,
+        attempt: PaykitMethodAttempt?,
+        isShown: Boolean = false,
+    )
 }
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
+    class NoDestination : PaykitRequestsError("No way to pay this request")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")

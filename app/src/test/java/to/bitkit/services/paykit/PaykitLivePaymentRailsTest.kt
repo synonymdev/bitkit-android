@@ -2,7 +2,9 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.BroadcastException
+import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.NetworkType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -41,11 +43,13 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
@@ -55,6 +59,7 @@ import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PaymentPendingException
+import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkReceivedLightning
@@ -97,13 +102,13 @@ class PaykitLivePaymentRailsTest {
         private val COIN = OnchainSendInput(HASH, 1u)
     }
 
-    private fun lnurl(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
+    private fun lnurl(minSendable: ULong, maxSendable: ULong, commentAllowed: UInt? = null) = LnurlPayData(
         uri = "lnurl1payee",
         callback = "https://example.com/pay",
         minSendable = minSendable,
         maxSendable = maxSendable,
         metadataStr = "[]",
-        commentAllowed = null,
+        commentAllowed = commentAllowed,
         allowsNostr = false,
         nostrPubkey = null,
     )
@@ -126,6 +131,78 @@ class PaykitLivePaymentRailsTest {
         assertTrue(PaykitLivePaymentRails.lnurlAccepts(data, 500_500uL))
         assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 500_000uL))
         assertFalse(PaykitLivePaymentRails.lnurlAccepts(data, 501_000uL))
+    }
+
+    @Test
+    fun `an lnurl gets as much of a comment as it takes`() {
+        val data = lnurl(1_000uL, 2_000_000uL, commentAllowed = 5u)
+
+        assertEquals("Thank", PaykitLivePaymentRails.acceptedComment(data, "Thanks a lot"))
+        assertNull(PaykitLivePaymentRails.acceptedComment(data, "     "))
+        assertNull(PaykitLivePaymentRails.acceptedComment(data, null))
+        assertNull(PaykitLivePaymentRails.acceptedComment(lnurl(1_000uL, 2_000_000uL), "Thanks a lot"))
+    }
+
+    @Test
+    fun `a comment shows on the payment unless its invoice says something itself`() = runTest {
+        val activity = mock<ActivityRepo>()
+        val sut = rails(mock(), activity = activity)
+
+        sut.keepComment(invoice(description = "Coffee"), "Thanks")
+        verifyBlocking(activity, never()) { savePendingLightningMessage(any(), any()) }
+
+        sut.keepComment(invoice(description = ""), "Thanks")
+        verifyBlocking(activity) { savePendingLightningMessage("010203", "Thanks") }
+    }
+
+    private fun invoice(description: String) = LightningInvoice(
+        bolt11 = "bolt11",
+        paymentHash = byteArrayOf(1, 2, 3),
+        amountSatoshis = 1_000uL,
+        timestampSeconds = 0uL,
+        expirySeconds = 86_400uL,
+        isExpired = false,
+        description = description,
+        networkType = NetworkType.REGTEST,
+        payeeNodeId = null,
+    )
+
+    @Test
+    fun `the tags and the comment of a payment are taken back only when nothing went out`() = runTest {
+        WalletScope.pushTestOverride("wallet0").use {
+            val activity = mock<ActivityRepo>()
+            val metadata = mock<PreActivityMetadataRepo>()
+            val sut = rails(mock(), activity = activity, metadata = metadata, comments = mapOf(HASH to "Thanks"))
+            val tags = listOf("coffee")
+
+            sut.labelled(HASH, tags) {
+                verifyBlocking(metadata) {
+                    savePreActivityMetadata(
+                        id = eq(HASH),
+                        paymentHash = eq(HASH),
+                        txId = anyOrNull(),
+                        address = eq(""),
+                        isReceive = eq(false),
+                        tags = eq(tags),
+                        feeRate = anyOrNull(),
+                        isTransfer = any(),
+                        channelId = anyOrNull(),
+                        walletId = any(),
+                    )
+                }
+            }
+            verifyBlocking(activity) { setLightningMessageIfEmpty(HASH, "Thanks") }
+
+            assertFailsWith<PaymentPendingException> {
+                sut.labelled(HASH, tags) { throw PaymentPendingException(HASH) }
+            }
+            verifyBlocking(metadata, never()) { deletePreActivityMetadata(any()) }
+            verifyBlocking(activity, never()) { clearPendingLightningMessage(any()) }
+
+            assertFailsWith<PaykitRailNotSent> { sut.labelled(HASH, tags) { throw PaykitRailNotSent("refused") } }
+            verifyBlocking(metadata) { deletePreActivityMetadata(HASH) }
+            verifyBlocking(activity) { clearPendingLightningMessage(HASH) }
+        }
     }
 
     @Test
@@ -792,6 +869,8 @@ class PaykitLivePaymentRailsTest {
         chain: SparkPayoutChain = mock(),
         activity: ActivityRepo = mock(),
         history: ActivityService = mock(),
+        metadata: PreActivityMetadataRepo = mock(),
+        comments: Map<String, String> = emptyMap(),
         events: Flow<Event> = emptyFlow(),
     ): PaykitLivePaymentRails {
         whenever(repo.nodeEvents).thenReturn(events)
@@ -813,8 +892,11 @@ class PaykitLivePaymentRailsTest {
             settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) },
             store = store,
             stage = PaykitPaymentPlanStage(),
-            cacheStore = mock<CacheStore>(),
+            cacheStore = mock<CacheStore> {
+                on { data } doReturn flowOf(AppCacheData(pendingLightningMessages = comments))
+            },
             activityRepo = { activity },
+            preActivityMetadataRepo = { metadata },
             bgDispatcher = Dispatchers.Unconfined,
         )
     }

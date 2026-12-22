@@ -106,25 +106,30 @@ class PaykitAppOutcomeEffects internal constructor(
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
     )
 
-    override suspend fun apply(outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
+    override suspend fun apply(
+        outcome: PaymentOutcome,
+        payment: PaymentEntry?,
+        attempt: PaykitMethodAttempt?,
+        isShown: Boolean,
+    ) {
         val attemptId = PaykitOutcomeRank.attemptId(outcome)
         when (PaykitOutcomeRank.of(outcome)) {
             PaykitOutcomeRank.PAID -> {
                 checks.clear(attemptId)
                 link(payment, attempt)
                 addNote(payment, attempt)
-                notify(Notice.PAID, null)
+                if (!isShown) notify(Notice.PAID, null)
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                notify(Notice.FAILED, attempt?.failure)
+                if (!isShown) notify(Notice.FAILED, attempt?.failure)
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
                 checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
-                notify(Notice.NEEDS_CHECK, null)
+                if (!isShown) notify(Notice.NEEDS_CHECK, null)
             }
 
             PaykitOutcomeRank.OPEN -> Unit

@@ -43,6 +43,9 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
+    /** Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name. */
+    fun began(attemptId: String)
+
     /** Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
     fun isPreviewing(): Boolean
 
@@ -52,19 +55,23 @@ interface PaykitPaymentRails {
     /** The payment hash of a BOLT11 invoice, lowercase hex, read locally; null for a malformed one. */
     fun paymentHash(bolt11: String): String?
 
-    /** The invoice an LNURL-pay endpoint gives for [amountMsats], after checking the amount fits its limits. */
-    suspend fun invoice(lnurl: String, amountMsats: ULong): String
+    /**
+     * The invoice an LNURL-pay endpoint gives for [amountMsats], after checking the amount fits its limits. [comment]
+     * goes along as far as the endpoint takes one, and shows on the payment.
+     */
+    suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String? = null): String
 
     /**
-     * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null.
-     * [beforeSubmit] runs right before this send leaves, never for an invoice an earlier send paid or may still pay,
-     * and when it throws nothing is sent and this throws the same. Throws [PaykitRailNotSent] only when nothing of
-     * this send went out.
+     * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null, and
+     * sets [tags] on its activity. [beforeSubmit] runs right before this send leaves, never for an invoice an earlier
+     * send paid or may still pay, and when it throws nothing is sent and this throws the same. Throws
+     * [PaykitRailNotSent] only when nothing of this send went out.
      */
     suspend fun payLightning(
         bolt11: String,
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
+        tags: List<String> = emptyList(),
         beforeSubmit: () -> Unit,
     )
 
@@ -74,9 +81,9 @@ interface PaykitPaymentRails {
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte] as [savings] says, or
      * with [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most
-     * [maxFeeSats] in fees. [note] is the payment's note, empty for none. [beforeSubmit] runs right before money
-     * leaves, and when it throws nothing is sent. [onTxid] runs with the txid as soon as it is known. Throws
-     * [PaykitRailNotSent] only when nothing went out.
+     * [maxFeeSats] in fees and with only the tags of [savings]. [note] is the payment's note, empty for none.
+     * [beforeSubmit] runs right before money leaves, and when it throws nothing is sent. [onTxid] runs with the txid as
+     * soon as it is known. Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun sendOnchain(
@@ -229,8 +236,10 @@ data class PaykitPaymentPlan(
     val coins: List<OutPoint>? = null,
     /** For a payment from savings of everything in it. Never for a request, whose amount is fixed. */
     val sendMax: Boolean = false,
-    /** For a payment from savings, the tags its activity gets. */
+    /** The tags the payment's activity gets. A hardware wallet's own send sets them itself. */
     val tags: List<String> = emptyList(),
+    /** What the user wrote to the payee of an LNURL-pay endpoint. */
+    val comment: String? = null,
     /** The quote the user reviewed, the only one sent; null to quote the transfer as it is paid. */
     val usdtQuoteId: String? = null,
     /** The payment as the user's hardware wallet signed it: paying only broadcasts it. */
@@ -480,8 +489,10 @@ class PaykitWalletPaymentMethod(
             coins = plan?.coins?.map { OnchainSendInput(it.txid, it.vout) },
             sendMax = plan?.sendMax == true,
             tags = plan?.tags.orEmpty(),
+            comment = plan?.comment,
             signedTransaction = plan?.signedTransaction,
         )
+        if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { attempt ->
             when {
                 // Never paid from a balance the user didn't choose.
@@ -552,7 +563,7 @@ class PaykitWalletPaymentMethod(
         request: PaykitReviewedRequest?,
     ): MethodOutcome {
         val bolt11 = if (attempt.endpoint == PaykitBitcoin.LIGHTNING_LNURL) {
-            runSuspendCatching { rails.invoice(attempt.payload, msats) }.getOrElse {
+            runSuspendCatching { rails.invoice(attempt.payload, msats, attempt.comment) }.getOrElse {
                 return markFailed(attempt, "invoice unavailable", PaykitPaymentFailure.of(it))
             }
         } else {
@@ -560,7 +571,7 @@ class PaykitWalletPaymentMethod(
         }
         val paymentHash = rails.paymentHash(bolt11) ?: return markFailed(attempt, "invalid invoice")
         runSuspendCatching {
-            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats) {
+            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags) {
                 ensurePayable(request)
                 claimInvoice(attempt.attemptId, bolt11, paymentHash)
             }
@@ -647,6 +658,7 @@ class PaykitWalletPaymentMethod(
             usdtFeeCap = plan?.usdtFeeCap,
             usdtQuoteId = plan?.usdtQuoteId,
         )
+        if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { sendUsdt(usdt, it, units, plan?.request) }
     }
 
