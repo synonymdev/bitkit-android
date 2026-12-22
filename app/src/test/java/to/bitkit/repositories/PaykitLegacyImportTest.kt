@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -23,11 +24,18 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.LegacyPaykitBackup
 import to.bitkit.services.paykit.LegacyPaykitBackupException
 import to.bitkit.services.paykit.LegacyPaykitContact
+import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.LegacyPaykitPaymentAttempt
+import to.bitkit.services.paykit.LegacyPaykitPaymentOutcome
 import to.bitkit.services.paykit.LegacyPaykitReader
+import to.bitkit.services.paykit.LegacyPaykitReceipt
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitUsdtContacts
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.legacyAttempt
+import to.bitkit.services.paykit.legacyReceipt
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -48,13 +56,26 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         /** What the last wallet backup held, before one contact was deleted and the other one renamed. */
         val UPLOADED = state(listOf(contact(REMOVED, "Robin"), contact(SAVED, "Alex")), BLOCKED)
-        val CURRENT = state(listOf(contact(SAVED, "Alex work", "Alex public")), REMOVED, BLOCKED)
+        val CURRENT = state(
+            listOf(contact(SAVED, "Alex work", "Alex public")),
+            REMOVED,
+            BLOCKED,
+            attempts = listOf(
+                legacyAttempt("a1", SAVED, "r1"),
+                legacyAttempt("a2", SAVED, "r2", outcome = LegacyPaykitPaymentOutcome.UNRESOLVED),
+            ),
+            receipts = listOf(legacyReceipt("s1", SAVED, "r1")),
+        )
 
         fun contact(key: String, label: String?, displayName: String? = null) =
             LegacyPaykitContact(key.removePrefix("pubky"), label, displayName)
 
-        fun state(contacts: List<LegacyPaykitContact>, vararg blocked: String) =
-            LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") })
+        fun state(
+            contacts: List<LegacyPaykitContact>,
+            vararg blocked: String,
+            attempts: List<LegacyPaykitPaymentAttempt> = emptyList(),
+            receipts: List<LegacyPaykitReceipt> = emptyList(),
+        ) = LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") }, attempts, receipts)
     }
 
     @get:Rule
@@ -67,6 +88,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wallet = mock<PaykitWalletService>()
+    private val requests = mock<PaykitWalletRequests>()
     private val reader = Reader()
     private val list = ContactList()
     private lateinit var usdtContacts: PaykitUsdtContacts
@@ -146,6 +168,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         wallet = wallet,
         walletBackup = walletBackup,
         usdtContacts = usdtContacts,
+        requests = { requests },
         backupRepo = { backupRepo },
         connectivityRepo = connectivityRepo,
         keychain = keychain,
@@ -186,12 +209,15 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         )
         assertEquals(listOf(Triple(ACCOUNT, SECRET_KEY, 3uL)), reader.fetches)
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val row = """"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000"""
+        val rows = """{"a1":{$row,"kind":"paid"},"a2":{$row,"kind":"pending"}}"""
         assertEquals<JsonElement>(
             Json.parseToJsonElement(
-                """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"done":true}}}"""
+                """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"rows":$rows,"done":true}}}"""
             ),
             Json.encodeToJsonElement(walletBackup.load()),
         )
+        verify(requests).notifyChanged()
         assertTrue(sut.areBlocksIn())
         // Nothing was paid, sent, accepted or withdrawn: the wallet itself was only asked who is on its list.
         assertEquals(setOf("getOpenToken", "peers"), mockingDetails(wallet).invocations.map { it.method.name }.toSet())
@@ -420,6 +446,34 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(keys.toSet(), list.contacts)
         assertEquals(listOf(0, 11, 22, 28), list.changes.indices.filter { list.changes[it] == "reload" })
+    }
+
+    @Test
+    fun `the payments are kept even when no contact is, and those of people blocked now don't show`() = test {
+        val received = legacyReceipt("s2", REMOVED, preparedLocally = true)
+        reader.server = { state(emptyList(), attempts = CURRENT.paymentAttempts, receipts = listOf(received)) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf("a1", "a2", "s2"), sut.payments(ACCOUNT).keys)
+        assertEquals(LegacyPaykitPayment.Kind.RECEIVED, sut.payments(ACCOUNT).getValue("s2").kind)
+        assertEquals(emptyMap(), sut.payments(SAVED), "Another identity's are never this one's")
+
+        list.blocked = setOf(SAVED)
+        assertEquals(setOf("s2"), sut.payments(ACCOUNT).keys)
+    }
+
+    @Test
+    fun `a payment of a kind this version doesn't know is kept and not shown`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val later = Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"later"}""")
+        walletBackup.update { it.withLegacyRows(identity, mapOf("later" to later)) }
+        reader.server = { CURRENT }
+
+        sut.run(list)
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertEquals(later, walletBackup.load().legacyRows(identity)["later"])
     }
 
     @Test

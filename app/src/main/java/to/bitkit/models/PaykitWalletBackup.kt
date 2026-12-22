@@ -33,6 +33,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val SENT_REQUESTS = "sentRequests"
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
+        private const val ROWS = "rows"
         private const val DONE = "done"
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
@@ -88,6 +89,16 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             val all = JsonObject((known + added) - blocked)
             if (all.isEmpty()) saved - NAMES else saved + (NAMES to all)
         }
+
+    /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
+    fun legacyRows(identity: ByteArray): Map<String, JsonElement> =
+        (legacyImport(identity)[ROWS] as? JsonObject).orEmpty()
+
+    /** Adds [rows], each in place of the one with its ID, as a later import can read a newer state. */
+    fun withLegacyRows(identity: ByteArray, rows: Map<String, JsonElement>) = withLegacyImport(identity) { saved ->
+        val all = JsonObject((saved[ROWS] as? JsonObject).orEmpty() + rows)
+        if (all.isEmpty()) saved else saved + (ROWS to all)
+    }
 
     fun withLegacyImportDone(identity: ByteArray) = withLegacyImport(identity) { it + (DONE to JsonPrimitive(true)) }
 

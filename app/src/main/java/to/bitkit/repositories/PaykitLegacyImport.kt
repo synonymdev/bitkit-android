@@ -6,7 +6,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.runSuspendCatching
@@ -15,18 +17,22 @@ import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.LegacyPaykitBackup
 import to.bitkit.services.paykit.LegacyPaykitBackupException
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitUsdtContacts
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.services.paykit.payments
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, and the people deleted there, which it
- * blocked. They come from the homeserver, or from the wallet backup when the homeserver has or tells nothing. Whom the
- * user added, deleted or blocked since stays so, and who is in is skipped, so an import cut short just runs again.
+ * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, the people deleted there, which it blocked,
+ * and the payments for the requests' history. They come from the homeserver, or from the wallet backup when the
+ * homeserver has or tells nothing. Whom the user added, deleted or blocked since stays so, and who is in is skipped, so
+ * an import cut short just runs again.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -34,6 +40,7 @@ class PaykitLegacyImport @Inject constructor(
     private val wallet: PaykitWalletService,
     private val walletBackup: PaykitWalletBackupStore,
     private val usdtContacts: PaykitUsdtContacts,
+    private val requests: Lazy<PaykitWalletRequests>,
     private val backupRepo: Lazy<BackupRepo>,
     private val connectivityRepo: ConnectivityRepo,
     private val keychain: Keychain,
@@ -69,7 +76,8 @@ class PaykitLegacyImport @Inject constructor(
             key(contact.publicKey) to name.orEmpty()
         }
         val blocked = backup?.blockedPublicKeys.orEmpty().map(::key)
-        val isEmpty = contacts.isEmpty() && blocked.isEmpty()
+        val payments = backup?.payments().orEmpty()
+        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
 
         private fun key(publicKey: String) =
             requireNotNull(PubkyPublicKeyFormat.canonicalized(publicKey)) { "Invalid Pubky public key" }
@@ -91,6 +99,22 @@ class PaykitLegacyImport @Inject constructor(
     }.onFailure {
         Logger.warn("Failed to read the names from 3.2: '${describe(it)}'", context = TAG)
     }.getOrDefault(emptyMap())
+
+    /** The payments [publicKey] made and received on 3.2 by their IDs, without those of people blocked now. */
+    suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
+        val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
+        if (rows.isEmpty()) return emptyMap()
+        val blocked = wallet.peers().blocked
+        return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
+            .filter { (_, payment) -> payment.contact !in blocked }.toMap()
+    }
+
+    // Null for a kind of payment this version doesn't know.
+    private fun payment(row: JsonElement): LegacyPaykitPayment? = try {
+        json.decodeFromJsonElement<LegacyPaykitPayment>(row)
+    } catch (_: SerializationException) {
+        null
+    }
 
     /** Runs at most once for each time the wallet opens. False, or an error, when it has to be tried again. */
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
@@ -143,7 +167,7 @@ class PaykitLegacyImport @Inject constructor(
         }
     }
 
-    /** True once everybody is in. [takenOver] is null when the names can't be read, so none are saved either. */
+    /** True once everybody is in. [takenOver] is null when nothing saved can be read, so nothing is saved either. */
     private suspend fun takeOver(
         source: Source,
         contacts: ContactList,
@@ -159,7 +183,11 @@ class PaykitLegacyImport @Inject constructor(
         val before = wallet.peers()
         val wanted = source.contacts - (before.contacts - takenOverKeys) - deleted
         if (takenOver != null) {
-            walletBackup.update { it.withLegacyNames(identity, wanted, blocked = before.blocked) }
+            val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
+            walletBackup.update {
+                it.withLegacyNames(identity, wanted, blocked = before.blocked).withLegacyRows(identity, rows)
+            }
+            if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {

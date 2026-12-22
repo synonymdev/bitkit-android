@@ -23,6 +23,40 @@ class LegacyPaykitBackup(
     /** The saved contacts, none of them blocked. */
     val contacts: List<LegacyPaykitContact>,
     val blockedPublicKeys: List<String>,
+    val paymentAttempts: List<LegacyPaykitPaymentAttempt>,
+    val receipts: List<LegacyPaykitReceipt>,
+)
+
+/** A payment this identity made or tried to make. Times are RFC 3339 texts, as in a receipt. */
+class LegacyPaykitPaymentAttempt(
+    val counterparty: String,
+    val paymentRequestId: String,
+    /** The period of a subscription it paid, null for a one-time request. */
+    val periodStartsAt: String?,
+    val periodEndsAt: String?,
+    val attemptId: String,
+    val amount: String,
+    val asset: String,
+    val admittedAt: String,
+    val outcome: LegacyPaykitPaymentOutcome,
+)
+
+enum class LegacyPaykitPaymentOutcome { UNRESOLVED, SUCCEEDED, FAILED }
+
+class LegacyPaykitReceipt(
+    val counterparty: String,
+    val appId: String,
+    val receiptId: String,
+    val paymentReference: String,
+    val paymentRequestId: String?,
+    val periodStartsAt: String?,
+    val periodEndsAt: String?,
+    val paymentEndpointIdentifier: String?,
+    val amount: String?,
+    val asset: String?,
+    /** Whether this identity wrote it, for a payment it received; else the payee sent it. */
+    val preparedLocally: Boolean,
+    val recordedAt: String,
 )
 
 sealed class LegacyPaykitBackupException : AppError() {

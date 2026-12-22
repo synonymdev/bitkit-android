@@ -161,6 +161,21 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
+        fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
+        val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))
+
+        val newer = older.withLegacyRows(identity, mapOf("a" to row("paid")))
+
+        assertEquals(mapOf("a" to row("paid"), "b" to row("later")), newer.legacyRows(identity))
+        assertEquals(emptyMap(), newer.legacyRows(other))
+        assertTrue(PaykitWalletBackup().withLegacyRows(identity, emptyMap()).isEmpty)
+
+        val stored = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "c" to row("paid")))
+        assertEquals(newer.legacyRows(identity) + ("c" to row("paid")), (newer + stored).legacyRows(identity))
+    }
+
+    @Test
     fun `only a backup without parts is empty`() {
         assertTrue(PaykitWalletBackup().isEmpty)
         assertFalse(PaykitWalletBackup().withSignerId(identity, byteArrayOf(1)).isEmpty)
