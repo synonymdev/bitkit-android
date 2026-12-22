@@ -176,7 +176,6 @@ class PubkyService @Inject constructor(
     suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
         ServiceQueue.PUBKY.background {
             paykitSdkService.signUp(secretKeyHex, homeserverZ32, signupCode)
-            Unit
         }
 
     suspend fun registerIdentity(
@@ -194,7 +193,6 @@ class PubkyService @Inject constructor(
 
     suspend fun signIn(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
         paykitSdkService.signIn(secretKeyHex)
-        Unit
     }
 
     suspend fun hasIdentityRecord(publicKey: String): Boolean = ServiceQueue.PUBKY.background {
@@ -213,13 +211,11 @@ class PubkyService @Inject constructor(
         ServiceQueue.PUBKY.background {
             authorizationUrl?.let { parseLegacyPubkyAuthUrl(it) }
             PaykitPublicKeys.normalize(homeserverPublicKey)
-            Unit
         }
 
     /** Throws unless [publicKey] decodes to an Ed25519 point; `PaykitPublicKeys.normalize` checks only its spelling. */
     suspend fun validatePublicKey(publicKey: String): Unit = ServiceQueue.PUBKY.background {
         normalizePubkyPublicKey(publicKey)
-        Unit
     }
 
     suspend fun approveAuth(

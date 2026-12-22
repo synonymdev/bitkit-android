@@ -194,7 +194,9 @@ val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
 
 android {
     namespace = "to.bitkit"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     requestedNdkVersion?.let { ndkVersion = it }
     defaultConfig {
         applicationId = "to.bitkit"
@@ -352,7 +354,8 @@ kotlin {
         allWarningsAsErrors = true
         freeCompilerArgs.addAll(
             listOf(
-                "-Xannotation-default-target=param-property",
+                // Kotlin 2.5 reports every ignored result, which allWarningsAsErrors turns into an error.
+                "-Xreturn-value-checker=disable",
                 // Library deprecations stay visible without breaking the build.
                 "-Xwarning-level=DEPRECATION:warning",
             )
@@ -607,6 +610,11 @@ configurations.configureEach {
     if (isCanBeResolved && (name.endsWith("CompileClasspath") || name.endsWith("RuntimeClasspath"))) {
         attributes.attribute(singleRustlsVerifier, true)
     }
+}
+
+configurations.configureEach {
+    // Hilt 2.61 brings a kotlin-metadata-jvm that cannot read Kotlin 2.5 classes; see google/dagger#5415.
+    resolutionStrategy.force(libs.kotlin.metadata.jvm)
 }
 
 dependencies {

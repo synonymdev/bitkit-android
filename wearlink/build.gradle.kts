@@ -20,6 +20,8 @@ kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_11
         allWarningsAsErrors = true
+        // Kotlin 2.5 reports every ignored result, which allWarningsAsErrors turns into an error.
+        freeCompilerArgs.add("-Xreturn-value-checker=disable")
     }
 }
 
