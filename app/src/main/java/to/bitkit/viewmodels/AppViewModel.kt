@@ -2789,7 +2789,7 @@ class AppViewModel @Inject constructor(
     private suspend fun awaitDestinations(sheet: Sheet.Send, request: PaykitIncomingRequest): List<PaykitDestination>? {
         var attempt = 0
         while (currentSheet.value === sheet) {
-            val refusal = runSuspendCatching { paykitRequests.destinations(request.id) }.fold(
+            val refusal = runSuspendCatching { paykitRequests.destinations(request.id, request.held) }.fold(
                 onSuccess = { return it },
                 onFailure = {
                     Logger.warn("Failed to read where a payment request is paid", it, context = TAG)
@@ -3499,7 +3499,7 @@ class AppViewModel @Inject constructor(
             }
         } else {
             _sendUiState.update { it.copy(isLoading = true) }
-            val destinations = runSuspendCatching { paykitRequests.destinations(request.id) }.getOrElse {
+            val destinations = runSuspendCatching { paykitRequests.destinations(request.id, request.held) }.getOrElse {
                 Logger.warn("Failed to read where a payment request is paid now", it, context = TAG)
                 if (session == sendSession) {
                     hideSheet()
