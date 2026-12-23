@@ -2059,13 +2059,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             // Real time, in which a close that doesn't wait would end.
             withContext(Dispatchers.IO) { delay(200.milliseconds) }
             assertTrue(closing.isActive)
-            verify(store, never()).delete()
+            verify(store, never()).wipe()
 
             approval.complete(Unit)
             closing.join()
             assertTrue(hasEnded)
         }
-        verify(store).delete()
+        verify(store).wipe()
     }
 
     @Test
@@ -2099,7 +2099,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(PaykitSigningWallet.CLOSE_LIMIT, waited)
         inOrder(store) {
             verify(store).release("signer", owner)
-            verify(store).delete()
+            verify(store).wipe()
         }
         network.complete(Unit)
         assertFalse(approval.await())
