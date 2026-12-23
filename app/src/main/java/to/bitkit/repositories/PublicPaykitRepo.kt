@@ -309,7 +309,11 @@ class PublicPaykitRepo @Inject constructor(
         isWithdrawalOwed = true
         pass?.cancel()
         try {
-            mutex.withLock { withdrawLocked(wallet, isRunning) }
+            mutex.withLock {
+                // An empty offer Paykit held unsigned before goes to it again: this is the last chance to sign it.
+                pendingOffer = null
+                withdrawLocked(wallet, isRunning)
+            }
         } finally {
             // Dropped even when the withdrawal fails or runs out of time, so no invoice outlives the profile.
             forgetOffer()

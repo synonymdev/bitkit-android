@@ -387,6 +387,24 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a teardown withdraws although an earlier withdrawal still waits for its signing`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+        sut.syncIfOwed(wallet)
+
+        sut.withdraw(wallet, isRunning = false)
+
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
+    }
+
+    @Test
     fun `an open after a pending change offers afresh`() = test {
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
             .thenAnswer { throw WalletException.NeedsUser(failure("public_endpoint_change_pending")) }
