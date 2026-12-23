@@ -198,19 +198,23 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
 
     /**
-     * Those of [addresses], each given to a contact here, that another phone on this wallet gave away or took too. An
-     * address is above every index another copy reserved when it is given, so one at or below them was reserved there
-     * as well.
+     * Whether another phone on this wallet took [address] too, which [contact] was given here. It is above every index
+     * another copy reserved when it is given, so one that reaches it later says so. Once it [isBackedUp], the other
+     * phone counts it among its own, and only a contact that phone gave it to tells.
      */
-    suspend fun addressesTakenElsewhere(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
-        locked { current ->
-            val ceilings = current.restoredReservedReceiveIndexCeilingsByAddressType
-            val reservedElsewhere = current.contactAssignmentHistory.values.flatten()
-                .filter { it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
-                .mapNotNull { it.address }
-            addresses.toSet() intersect (current.quarantinedPublicAddresses + reservedElsewhere)
+    suspend fun isTakenElsewhere(contact: String, address: String, isBackedUp: Boolean): Boolean =
+        withContext(ioDispatcher) {
+            val contactKey = normalizedPublicKey(contact)
+            locked { current ->
+                val history = current.contactAssignmentHistory
+                val given = history[contactKey]?.lastOrNull { it.address == address } ?: return@locked true
+                val ceiling = current.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType] ?: -1
+                val isGivenToAnother = (history - contactKey).values.flatten()
+                    .any { it.assignmentKey() == given.assignmentKey() }
+                address in current.quarantinedPublicAddresses || isGivenToAnother ||
+                    (!isBackedUp && given.receiveIndex <= ceiling)
+            }
         }
-    }
 
     /** The highest index per address type that another copy of this wallet reserved. */
     suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {

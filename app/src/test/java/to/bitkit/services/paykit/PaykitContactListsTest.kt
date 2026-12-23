@@ -109,7 +109,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isRestoring = false
     private var isBackupUploaded = true
     private var isBackupStuck = false
-    private val takenElsewhere = mutableSetOf<String>()
+
+    /** The addresses another phone reserved as well, and those it gave to someone else. */
+    private val reservedElsewhere = mutableSetOf<String>()
+    private val givenElsewhere = mutableSetOf<String>()
     private var now = NOW
     private val refusals = ArrayDeque<String>()
     private var addresses = 0
@@ -138,8 +141,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
-        whenever(addressReservationRepo.addressesTakenElsewhere(any()))
-            .thenAnswer { it.getArgument<Collection<String>>(0).filter(takenElsewhere::contains).toSet() }
+        whenever(addressReservationRepo.isTakenElsewhere(any(), any(), any())).thenAnswer {
+            val address = it.getArgument<String>(1)
+            address in givenElsewhere || (!it.getArgument<Boolean>(2) && address in reservedElsewhere)
+        }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
         whenever(lightningRepo.getChannels())
@@ -527,7 +532,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             folder.root.resolve("contact-lists.json").delete()
             steps.clear()
             isBackupUploaded = uploaded
-            takenElsewhere += "bcrt1qaddress${addresses + 1}"
+            reservedElsewhere += "bcrt1qaddress${addresses + 1}"
             val number = addresses
 
             val job = open(createSut())
@@ -540,15 +545,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a list in the backup keeps its address, whatever another phone's copy says later`() = test {
-        refusals += "transport"
-        open()
-        takenElsewhere += "bcrt1qaddress1"
+    fun `a list in the backup is replaced only once another phone gave its address to someone else`() = test {
+        refusals += listOf("transport", "transport")
+        val first = open()
+        reservedElsewhere += "bcrt1qaddress1"
         now += 1.minutes
-
         read()
+        // The second try was refused too, so the list was still the first one.
+        assertEquals(0, refusals.size)
+        assertEquals(1, addresses)
+        close(first)
+        givenElsewhere += "bcrt1qaddress1"
 
-        assertEquals(listOf(ALICE to list(1)), seen())
+        open(createSut())
+
+        assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test
