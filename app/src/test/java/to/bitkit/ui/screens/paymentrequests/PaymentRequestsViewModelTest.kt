@@ -192,6 +192,52 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `the list leaves out what an allowance pays now, and shows what it can't pay yet or the user pays`() = test {
+        val paying = MutableStateFlow(emptySet<String>())
+        val waiting = OPEN.copy(awaitsAutomaticPayment = true)
+        val beingPaid = OTHER.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = true)
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.paying).thenReturn(paying)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(waiting, beingPaid))
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        assertEquals(listOf(waiting.key, beingPaid.key), sut.uiState.value.items.map { it.key })
+        assertEquals(waiting, sut.uiState.value.listed.single().payable)
+
+        paying.value = setOf(waiting.key)
+        advanceUntilIdle()
+
+        val paid = sut.uiState.value.listed.single()
+        assertEquals(waiting.key, paid.key)
+        assertFalse(paid.isActive)
+    }
+
+    @Test
+    fun `a request the list shows leaves it once an allowance pays it`() = test {
+        val paying = MutableStateFlow(emptySet<String>())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.paying).thenReturn(paying)
+        whenever(requests.isPayingAutomatically(OPEN.key)).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN.copy(awaitsAutomaticPayment = true), OTHER))
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(listOf(OPEN.key, OTHER.key), sut.uiState.value.listed.map { it.key })
+
+        paying.value = setOf(OPEN.key, OTHER.key)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OTHER.key), sut.uiState.value.listed.map { it.key })
+    }
+
+    @Test
     fun `a subscription's period being paid can't be paid again either`() = test {
         val paying = MutableStateFlow(emptySet<String>())
         val periods = listOf(BillingPeriod(0uL, 10uL), BillingPeriod(10uL, 20uL))

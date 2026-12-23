@@ -9,7 +9,7 @@
   <actions>
     <action>Launch Bitkit built with PaykitFeatureFlags.arePaymentsAvailable set to true, with one incoming Payment Request payable and one outgoing Payment Request awaiting the recipient</action>
     <action>Open the drawer menu and tap Subscriptions (testTag "DrawerSubscriptions")</action>
-    <action>Verify the Payments tab (testTag "Tab-payments") follows Overview and shows a badge with the payable incoming count, rendered immediately after the label with a 6.dp gap, the label still centred in the tab, and its indicator level with the other tabs</action>
+    <action>Verify the Payments tab (testTag "Tab-payments") follows Overview and Allowances and shows a badge with the payable incoming count, rendered immediately after the label with a 6.dp gap, the label still centred in the tab, and its indicator level with the other tabs</action>
     <action>Tap the Payments tab</action>
     <action>Verify the payment requests list (testTag "PaymentRequestsScreen") appears under the PAYMENT REQUESTS header, with no second top bar above it</action>
     <action>Verify the incoming request card (testTag "PaymentRequestRow-&lt;requestHash&gt;") shows Dismiss (testTag "PaymentRequestDismiss-&lt;requestHash&gt;") and Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>

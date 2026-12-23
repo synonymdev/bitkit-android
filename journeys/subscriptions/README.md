@@ -31,7 +31,7 @@ These v0.1 journeys were removed:
 ## Identifiers used
 
 - Screen root: `SubscriptionsScreen`
-- Tabs: `Tab-overview`, `Tab-payments`
+- Tabs: `Tab-overview`, `Tab-allowances`, `Tab-payments`
 - Subscription row: `SubscriptionRow-<requestKey>` for an incoming one, `SubscriptionRow-<sentId>` for
   a created one
 - Sheets: `SubscriptionSheet`, subscribe `SubscriptionSubscribeSwipe`, cancel or delete

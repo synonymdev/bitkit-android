@@ -111,6 +111,7 @@ import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
+import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -158,6 +159,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val rails = mock<PaykitLivePaymentRails>()
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val allowances = mock<PaykitWalletAllowances> {
+        onBlocking { activeCounterparties() } doReturn emptySet()
+        onBlocking { refresh() } doReturn Result.success(Unit)
+    }
+    private val automaticPayments = mock<PaykitAutomaticPayments>()
     private val reminders = mock<PaykitSubscriptionReminders>()
     private val receipts = mock<PaykitReceipts>()
     private val locksReaders = mock<PaykitLocksReaders>()
@@ -227,25 +233,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sign-out and wipe each forget the identity's reminders`() = test {
+    fun `sign-out and wipe each forget the identity's reminders and allowance state`() = test {
         sut.signOut()
         sut.wipe()
 
         verify(reminders, times(2)).removeAll()
+        verify(allowances, times(2)).reset()
     }
 
     @Test
-    fun `a close forgets the reminders, which lead nowhere`() = test {
+    fun `a close forgets the reminders, which lead nowhere, and keeps the allowance state`() = test {
         sut.close()
 
         verify(reminders).removeAll()
+        verify(allowances, never()).reset()
     }
 
     @Test
-    fun `a shutdown before the revocation keeps the identity's reminders`() = test {
+    fun `a shutdown before the revocation forgets none of the identity's state`() = test {
         sut.shutdown()
 
         verify(reminders, never()).removeAll()
+        verify(allowances, never()).reset()
     }
 
     @Test
@@ -895,6 +904,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe deletes the store only after the automatic payments have stopped`() = test {
+        val inPayments = CompletableDeferred<Unit>()
+        var hasStopped = false
+        var hadStopped: Boolean? = null
+        whenever { automaticPayments.follow() }.doSuspendableAnswer {
+            inPayments.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) { delay(50) }
+                hasStopped = true
+            }
+        }
+        doAnswer { hadStopped = hasStopped }.whenever(store).delete()
+        runningWallet()
+        inPayments.await()
+
+        sut.wipe()
+
+        assertEquals(true, hadStopped)
+    }
+
+    @Test
+    fun `automatic payments that fail don't end the feed`() = test {
+        whenever { automaticPayments.follow() }.doSuspendableAnswer { throw IOException("settings") }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var isReading = false
+
+        runningWallet(service, receive = {
+            isReading = true
+            try {
+                awaitCancellation()
+            } finally {
+                isReading = false
+            }
+        })
+        runCurrent()
+
+        assertTrue(isReading)
+    }
+
+    @Test
     fun `a feed whose wallet was closed under it stops reading`() = test {
         // On the test's clock, so a feed that kept retrying would read again within the minute.
         val service = createSut(StandardTestDispatcher(testScheduler))
@@ -1262,6 +1313,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet) { shutdown() }
         verify(keychain, never()).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(service.nativeWallet)
+    }
+
+    @Test
+    fun `a shutdown tells the allowance screens to reload, as the open did`() = test {
+        runningWallet()
+        verify(allowances).reload()
+
+        sut.shutdown()
+
+        verify(allowances, times(2)).reload()
     }
 
     @Test
@@ -1712,11 +1773,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact with an active subscription stays, and others can still be deleted`() = test {
+    fun `a contact with an active subscription or allowance stays, and others can still be deleted`() = test {
         val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, true, null), AllowedPeer(BOB_BYTES, true, null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         whenever(requests.activeSubscriptions()).thenReturn(setOf(ALICE))
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
+        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        whenever(allowances.activeCounterparties()).thenReturn(setOf(ALICE))
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
@@ -1726,7 +1791,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
         // Once ended, nothing pays the contact any more and it goes.
-        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        whenever(allowances.activeCounterparties()).thenReturn(emptySet())
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
@@ -2275,8 +2340,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
 
-        repeat(6) { sut.readFeedOnce(wallet) }
+        // What automatic payments go by, which ask Paykit nothing themselves.
+        val states = List(6) {
+            sut.readFeedOnce(wallet)
+            sut.reconciliation(wallet)
+        }
 
+        val expected = listOf(PaykitReconciliation.OPEN, PaykitReconciliation.OPEN, PaykitReconciliation.NEEDS_USER) +
+            List(3) { PaykitReconciliation.DONE }
+        assertEquals(expected, states)
+        assertEquals(PaykitReconciliation.OPEN, sut.reconciliation(mock()))
         verifyBlocking(wallet, times(6)) { receive() }
         verifyBlocking(wallet, times(4)) { finishReconciliation() }
     }
@@ -2566,6 +2639,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         locksReaders = Lazy { locksReaders },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         publicEndpoints = Lazy { publicEndpoints },
+        allowances = Lazy { allowances },
+        automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         sharedPubkyClient = sharedPubkyClient,

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,9 +20,11 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSubscription
+import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.destinationsOf
@@ -37,12 +40,14 @@ import kotlin.time.Clock
  * every requests change once the wallet has read its feed, so a request that arrives while the app is in use opens as
  * master's does. A request whose sheet was visible, opened by itself or from the list, never opens by itself again: the
  * shown ones are kept per identity in [PaykitShownRequests], so they last across launches and identity switches,
- * trimmed to the requests the wallet still lists. The payment of a tapped reminder opens first, shown before or not. A
- * subscription a contact proposes opens the same way, before the requests.
+ * trimmed to the requests the wallet still lists. The payment of a tapped reminder opens first, shown before or not. An
+ * Allowance a contact asks this wallet to pay under and a subscription a contact proposes open the same way, before
+ * the requests.
  */
 @Singleton
 class PaymentRequestPresenter internal constructor(
     private val requests: PaykitWalletRequests,
+    private val allowances: PaykitWalletAllowances,
     private val shownRequests: PaykitShownRequests,
     private val clock: Clock = Clock.System,
     private val identity: () -> String?,
@@ -50,24 +55,29 @@ class PaymentRequestPresenter internal constructor(
     @Inject
     constructor(
         requests: PaykitWalletRequests,
+        allowances: PaykitWalletAllowances,
         shownRequests: PaykitShownRequests,
         pubkyRepo: PubkyRepo,
     ) : this(
         requests,
+        allowances,
         shownRequests,
         identity = { pubkyRepo.publicKey.value },
     )
 
     companion object {
         private const val TAG = "PaymentRequestPresenter"
+        private const val ALLOWANCE = "allowance:"
         private const val SUBSCRIPTION = "subscription:"
 
         /**
-         * The requests nothing has paid yet that weren't shown before. A request that may already be paid waits in the
-         * list, where the user opens it on purpose.
+         * The requests nothing has paid yet that weren't shown before. A request that may already be paid, or that an
+         * Allowance may still pay, waits in the list, where the user opens it on purpose.
          */
         fun unshown(requests: List<PaykitIncomingRequest>, presented: Set<String>): List<PaykitIncomingRequest> =
-            requests.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.key !in presented }
+            requests.filter {
+                it.status == PaykitIncomingRequest.Status.PAYABLE && !it.awaitsAutomaticPayment && it.key !in presented
+            }
     }
 
     private val lock = Any()
@@ -97,8 +107,8 @@ class PaymentRequestPresenter internal constructor(
     /** The requests that expired since the last check, before the user paid or dismissed them. */
     val expired: SharedFlow<List<PaykitIncomingRequest>> = _expired.asSharedFlow()
 
-    /** Request changes, and the wallet opening or closing, so the badge and the next request follow. */
-    val changes = requests.changes
+    /** Request and Allowance changes, and the wallet opening or closing, so the badge and the next request follow. */
+    val changes = merge(requests.changes, allowances.updates)
 
     /** Opens the payment [key] names next, also when it was shown before; other requests wait for it. */
     fun open(key: String) = synchronized(lock) { requested = key }
@@ -136,7 +146,7 @@ class PaymentRequestPresenter internal constructor(
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
             val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || it.startsWith(SUBSCRIPTION) }
+            val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || isProposal(it) }
             if (stillListed != shownBefore) saveShown(identity, started, stillListed)
             for (request in unshown(incoming, stillListed)) {
                 if (!canPresent()) return
@@ -151,28 +161,52 @@ class PaymentRequestPresenter internal constructor(
         }
     }
 
+    /**
+     * Presents the next Allowance this wallet is asked to pay under that was never shown, and returns whether it did.
+     * An offered one costs this wallet nothing, so it needs no answer.
+     */
+    suspend fun presentNextAllowance(
+        canPresent: suspend () -> Boolean,
+        present: (PaykitAllowance) -> Unit,
+    ): Boolean = presentNextProposal(ALLOWANCE, canPresent, { it.id }, present) {
+        allowances.allowances().filter { it.isAnswerable && it.isAllower }
+    }
+
     /** Presents the next proposed subscription the user can answer that was never shown, and returns whether it did. */
     suspend fun presentNextSubscription(
         canPresent: suspend () -> Boolean,
         present: (PaykitSubscription) -> Unit,
+    ): Boolean = presentNextProposal(SUBSCRIPTION, canPresent, { it.id }, present) {
+        val now = clock.now()
+        requests.recurringRequests().mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
+    }
+
+    private suspend fun <T> presentNextProposal(
+        prefix: String,
+        canPresent: suspend () -> Boolean,
+        key: (T) -> String,
+        present: (T) -> Unit,
+        load: suspend () -> List<T>,
     ): Boolean = checkMutex.withLock {
         val started = synchronized(lock) { if (requested != null) return false else generation }
         val identity = identity() ?: return false
         if (!requests.isSynced) return false
-        val proposals = runSuspendCatching { requests.recurringRequests() }.getOrElse {
+        val asked = runSuspendCatching { load() }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load proposals", it, context = TAG)
             return false
-        }.mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(clock.now()) }
+        }
         val shownBefore = loadShown(identity, started) ?: return false
-        val listed = proposals.map { SUBSCRIPTION + it.id }
-        val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || !it.startsWith(SUBSCRIPTION) }
+        val listed = asked.map { prefix + key(it) }
+        val stillListed = shownBefore.filterTo(mutableSetOf()) { it in listed || !it.startsWith(prefix) }
         if (stillListed != shownBefore) saveShown(identity, started, stillListed)
-        val next = proposals.firstOrNull { SUBSCRIPTION + it.id !in stillListed } ?: return false
+        val next = asked.firstOrNull { prefix + key(it) !in stillListed } ?: return false
         if (!canPresent()) return false
         val isCurrent = synchronized(lock) { generation == started }
         if (isCurrent) present(next)
         return isCurrent
     }
+
+    private fun isProposal(key: String) = key.startsWith(ALLOWANCE) || key.startsWith(SUBSCRIPTION)
 
     /**
      * Whether a tapped reminder holds the other requests back: its payment opens from what the wallet stored, and one
@@ -202,6 +236,9 @@ class PaymentRequestPresenter internal constructor(
      * again.
      */
     suspend fun markShown(request: PaykitIncomingRequest) = markShown(request.key)
+
+    /** Marks the Allowance [id] names shown once its sheet is visible. */
+    suspend fun markAllowanceShown(id: String) = markShown(ALLOWANCE + id)
 
     /** Marks the proposed subscription [id] names shown once its sheet is visible. */
     suspend fun markSubscriptionShown(id: String) = markShown(SUBSCRIPTION + id)

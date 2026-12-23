@@ -343,6 +343,65 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the feed is read before a payment under an allowance, unless it was just read to its end`() = runTest {
+        val clock = mock<Clock>()
+        fun at(ms: Long) = whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(ms))
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val sut = createSut(clock = clock)
+        suspend fun reads(): Int {
+            clearInvocations(wallet)
+            sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+            val calls = mockingDetails(wallet).invocations.map { it.method.name }
+            return calls.take(calls.indexOf("payUnderAllowance")).count { it == "receive" }
+        }
+
+        at(1_000L)
+        sut.onRead(wallet, receiveReport())
+        at(5_999L)
+        assertEquals(0, reads())
+        at(6_000L)
+        assertEquals(1, reads())
+    }
+
+    @Test
+    fun `nothing is paid under an allowance while more of the feed waits or it is stopped`() = runTest {
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val end = receiveReport()
+        val parts = listOf(
+            receiveReport(more = true),
+            receiveReport(stopped = true),
+            receiveReport(recordsUnlisted = "listing"),
+        )
+        suspend fun pay() = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+
+        parts.forEach { part ->
+            sut.onRead(wallet, end)
+            sut.onRead(wallet, part)
+            whenever(wallet.receive()).thenReturn(part)
+            assertEquals(PaykitAutomaticPayResult.WAITING, pay())
+        }
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+        sut.onRead(wallet, end)
+        assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
+        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a payment under an allowance asks right before it goes out, and pays nothing without a yes`() = runTest {
+        sut.onRead(wallet, receiveReport())
+        val id = RequestId(PAYER_BYTES, HASH)
+
+        assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { false })
+        assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { error("unread") })
+
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(emptySet(), sut.paying.value)
+    }
+
+    @Test
     fun `a feed that can't be read doesn't stop a payment`() = runTest {
         whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
         whenever(wallet.payRequest(any(), any()))
@@ -983,6 +1042,13 @@ class PaykitWalletRequestsTest {
         locksReaders = Lazy { mock() },
         walletBackup = mock(),
         publicEndpoints = Lazy { mock() },
+        allowances = Lazy {
+            mock {
+                onBlocking { activeCounterparties() } doReturn emptySet()
+                onBlocking { refresh() } doReturn Result.success(Unit)
+            }
+        },
+        automaticPayments = Lazy { mock() },
         reminders = Lazy { mock() },
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),

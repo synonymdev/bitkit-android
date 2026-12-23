@@ -1,6 +1,10 @@
 package to.bitkit
 
 import android.app.Activity
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
@@ -9,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CurrentActivityTest {
     private val sut = CurrentActivity()
     private val activity = mock<Activity>()
@@ -72,6 +77,21 @@ class CurrentActivityTest {
 
         sut.onActivityStopped(other)
         assertFalse(sut.hasStartedActivity)
+    }
+
+    @Test
+    fun `follows whether any activity is started`() = runTest(UnconfinedTestDispatcher()) {
+        val other = mock<Activity>()
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch { sut.isOnScreen.collect { seen += it } }
+
+        sut.onActivityStarted(activity)
+        sut.onActivityStarted(other)
+        sut.onActivityStopped(activity)
+        assertEquals(listOf(false, true), seen)
+
+        sut.onActivityStopped(other)
+        assertEquals(listOf(false, true, false), seen)
     }
 
     @Test

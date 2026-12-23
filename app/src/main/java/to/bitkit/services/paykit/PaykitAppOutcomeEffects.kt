@@ -45,6 +45,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
     private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
+    private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -74,6 +75,7 @@ class PaykitAppOutcomeEffects internal constructor(
         rails: Lazy<PaykitLivePaymentRails>,
         requests: Lazy<PaykitWalletRequests>,
         pendingPaymentRepo: PendingPaymentRepo,
+        automaticPayments: Lazy<PaykitAutomaticPayments>,
     ) : this(
         checks = checks,
         linkContact = { publicKey, activity ->
@@ -113,6 +115,7 @@ class PaykitAppOutcomeEffects internal constructor(
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
         isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
+        onPaidAutomatically = { publicKey, sats -> automaticPayments.get().onPaid(publicKey, sats) },
     )
 
     override suspend fun apply(
@@ -127,12 +130,18 @@ class PaykitAppOutcomeEffects internal constructor(
                 checks.clear(attemptId)
                 link(payment, attempt)
                 addNote(payment, attempt)
-                if (!isShown && !isToldByApp(attemptId, true)) notify(Notice.PAID, null)
+                when {
+                    attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
+                    !isShown && !isToldByApp(attemptId, true) -> notify(Notice.PAID, null)
+                }
             }
 
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
-                if (!isShown && !isToldByApp(attemptId, false)) notify(Notice.FAILED, attempt)
+                // Nobody waits for an automatic payment: its request asks the user now.
+                if (attempt?.allowance == null && !isShown && !isToldByApp(attemptId, false)) {
+                    notify(Notice.FAILED, attempt)
+                }
             }
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
@@ -152,6 +161,11 @@ class PaykitAppOutcomeEffects internal constructor(
         requestHash: ByteArray?,
         period: BillingPeriod?,
     ) = checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, period, activityOf(attempt)))
+
+    private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {
+        val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
+        onPaidAutomatically(publicKey, attempt.sats ?: return)
+    }
 
     private fun activityOf(attempt: PaykitMethodAttempt): Activity? {
         val send = attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.let { onchainSend(it.attemptId) }

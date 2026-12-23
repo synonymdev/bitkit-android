@@ -104,6 +104,8 @@ class PaykitWalletService @Inject constructor(
     private val locksReaders: Lazy<PaykitLocksReaders>,
     private val walletBackup: PaykitWalletBackupStore,
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
+    private val allowances: Lazy<PaykitWalletAllowances>,
+    private val automaticPayments: Lazy<PaykitAutomaticPayments>,
     private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
@@ -356,8 +358,9 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
-    // The open wallet once Paykit said that nothing of a restore is left to settle.
-    private var reconciledWallet: NativeWallet? = null
+    // What the open wallet last answered on the payments from before it opened.
+    @Volatile
+    private var lastReconciliation: Pair<NativeWallet, PaykitReconciliation>? = null
 
     // The open wallet once its payments resumed, which they do only after its records are listed.
     private val resumedWallet = MutableStateFlow<NativeWallet?>(null)
@@ -680,6 +683,7 @@ class PaykitWalletService @Inject constructor(
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
+        allowances.get().reload()
         publicEndpoints.get().resume()
         _openToken.update { open }
         feedJob = scope.launch {
@@ -691,6 +695,10 @@ class PaykitWalletService @Inject constructor(
             launch {
                 runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
                     .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
+            }
+            launch {
+                runSuspendCatching { automaticPayments.get().follow() }
+                    .onFailure { Logger.warn("Failed to follow the automatic payments", it, context = TAG) }
             }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
@@ -788,12 +796,12 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: it
-     * ends only when the user ends it.
+     * Refuses, as 3.2.0 did, while a subscription or Allowance runs with [publicKey], or with anyone when it is null:
+     * neither ends without the user ending it, and a deleted contact is never paid by itself.
      */
     suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
         whileOpen {
-            val counterparties = requests.get().activeSubscriptions()
+            val counterparties = requests.get().activeSubscriptions() + allowances.get().activeCounterparties()
             val isActive = if (publicKey == null) {
                 counterparties.isNotEmpty()
             } else {
@@ -806,7 +814,7 @@ class PaykitWalletService @Inject constructor(
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
      * until the user adds it back. It is not blocked, so a request it sent before can still be paid. Refused while a
-     * subscription runs with it.
+     * subscription or Allowance runs with it.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
@@ -891,12 +899,14 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun signOut() = endSignIn {
         closeLocked()
+        allowances.get().reset()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = endSignIn {
         closeLocked()
+        allowances.get().reset()
         allowSignerRestore()
         deleteStore()
     }
@@ -1037,8 +1047,9 @@ class PaykitWalletService @Inject constructor(
         signingWallet?.close()
         _openToken.update { 0L }
         if (unreadOpen.getAndSet(0L) != 0L) startsUnderway.update { it - 1 }
-        // Open lists drop what the closed wallet showed.
+        // Open lists and allowance screens drop what the closed wallet showed.
         requests.get().onReset()
+        allowances.get().reload()
         if (wallet != null) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
@@ -1243,6 +1254,8 @@ class PaykitWalletService @Inject constructor(
             runSuspendCatching { restoreMissingSigner(wallet) }
                 .onFailure { Logger.warn("Failed to restore the Paykit signer: '${describe(it)}'", context = TAG) }
         }
+        allowances.get().refresh()
+        allowances.get().refreshLedgerAlarm(wallet)
         val lookups = launch { lookUpOpenPayments(wallet) }
         val lists = launch { contactLists.get().follow(wallet) }
         val readers = launch { locksReaders.get().run(wallet) }
@@ -1340,18 +1353,25 @@ class PaykitWalletService @Inject constructor(
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
      * Where nothing was restored it is done at once.
      */
-    private suspend fun finishReconciliation(wallet: NativeWallet) {
-        if (reconciledWallet === wallet) return
+    private suspend fun finishReconciliation(wallet: NativeWallet, isListed: Boolean) {
+        if (reconciliation(wallet) == PaykitReconciliation.DONE) return
         runSuspendCatching {
-            when (val finish = wallet.finishReconciliation()) {
+            val finish = runSuspendCatching { wallet.finishReconciliation() }.onFailure {
+                val isPassing = it is WalletException.RetryLater || !isListed
+                lastReconciliation =
+                    wallet to if (isPassing) PaykitReconciliation.OPEN else PaykitReconciliation.NEEDS_USER
+            }.getOrThrow()
+            when (finish) {
                 is ReconciliationFinish.Done -> {
                     requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
-                    reconciledWallet = wallet
+                    lastReconciliation = wallet to PaykitReconciliation.DONE
                 }
 
-                is ReconciliationFinish.Later -> Unit
-                is ReconciliationFinish.NeedsUser ->
+                is ReconciliationFinish.Later -> lastReconciliation = wallet to PaykitReconciliation.OPEN
+                is ReconciliationFinish.NeedsUser -> {
+                    lastReconciliation = wallet to PaykitReconciliation.NEEDS_USER
                     Logger.warn("Kept Paykit payments held after a restore: '${finish.needs.cause}'", context = TAG)
+                }
             }
         }.onFailure {
             // A wallet shut down under it has no feed left to read.
@@ -1360,18 +1380,24 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /** Whether [wallet] has accounted for the payments from before it opened, as its last feed read found. */
+    fun reconciliation(wallet: NativeWallet): PaykitReconciliation =
+        lastReconciliation?.takeIf { it.first === wallet }?.second ?: PaykitReconciliation.OPEN
+
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         val end = requests.get().onRead(wallet, report)
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
-        finishReconciliation(wallet)
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
+        finishReconciliation(wallet, isListed)
         val isRead = isListed && (report.stopped || !report.more)
         if (isRead) resumePaymentsAfterRead(wallet)
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
+        allowances.get().afterReceive(wallet)
+        allowances.get().refreshLedgerAlarm(wallet)
         if (end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
         runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
             .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
@@ -1381,10 +1407,13 @@ class PaykitWalletService @Inject constructor(
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
-        if (isListed && !report.more && !report.stopped) {
+        val isAtEnd = isListed && !report.more && !report.stopped
+        if (isAtEnd) {
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
+        // Paykit pays nothing before its records are listed, as after an enrollment.
+        if (isListed) automaticPayments.get().onReceived(isAtEnd)
         val flush = runSuspendCatching { wallet.flush() }
         // Last, since each of its steps can wait for the network, but also after a flush that failed: a withdrawal may
         // be owed.
@@ -1445,3 +1474,14 @@ class PaykitPeers(val contacts: Set<String>, val blocked: Set<String>) {
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")
+
+/** Whether an open wallet has accounted for the payments from before it opened, as after a restore. */
+enum class PaykitReconciliation {
+    /** Not yet: a later read of the feed asks again. */
+    OPEN,
+
+    DONE,
+
+    /** It can't tell what was paid before, so nothing is paid without the user. */
+    NEEDS_USER,
+}

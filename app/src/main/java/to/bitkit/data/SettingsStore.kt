@@ -20,6 +20,7 @@ import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.SettingsSerializer
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.CoinSelectionPreference
@@ -57,6 +58,12 @@ class SettingsStore @Inject constructor(
 
     /** The Dev Settings switch for payments, requests and contacts; see [PaykitFeatureFlags.arePaymentsOn]. */
     val isPaykitSwitchOn: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
+
+    /** Whether Allowances show and pay automatically, see [PaykitFeatureFlags.areAllowancesEnabled]. */
+    val areAllowancesEnabled: Flow<Boolean> = combine(
+        store.data.map { it.isDevModeEnabled },
+        localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
+    ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
 
     /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
     val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
@@ -147,6 +154,10 @@ class SettingsStore @Inject constructor(
 
     internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
 
+    suspend fun setAreAllowancesEnabled(value: Boolean) {
+        localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
+    }
+
     suspend fun setPubkyProfileSetupPending(value: Boolean) {
         localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
     }
@@ -192,6 +203,7 @@ class SettingsStore @Inject constructor(
         private const val TAG = "SettingsStore"
         private const val MAX_LAST_USED_TAGS = 10
         internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
+        private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
         private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")

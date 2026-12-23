@@ -62,6 +62,10 @@ data class PaykitIncomingRequest(
     val paidWith: PaykitMethodAttempt.Rail? = null,
     /** What the payee said when it canceled the request: its own words, which are any text and tell no payment. */
     val stopReason: String? = null,
+    /** This wallet paid it under an Allowance, without asking. */
+    val isAutoPaid: Boolean = false,
+    /** An Allowance pays it by itself, now or once it can, so it never opens on its own. */
+    val awaitsAutomaticPayment: Boolean = false,
     /** A recurring request's periods; null for a one-time request. */
     val recurrence: Recurrence? = null,
     /** The Billing Period a payment now pays: a proposal's first, or the due one a [duePayments] entry is for. */
@@ -161,6 +165,7 @@ data class PaykitIncomingRequest(
             held = request.held,
             isMerchantRequest = request.label != null,
             stopReason = PaykitStopReason.of(request.stopReason),
+            isAutoPaid = request.allowance != null,
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -411,6 +416,30 @@ sealed interface PaykitPayResult {
 
     /** Paykit refused: nothing was paid. */
     data class Refused(val code: String) : PaykitPayResult
+}
+
+/** What paying a request under an Allowance came to. */
+enum class PaykitAutomaticPayResult {
+    /** The payment is on its way, went through or may have gone out. */
+    STARTED,
+
+    /** Nothing was paid: the payee's payment details, a record or more of the feed haven't arrived yet. */
+    WAITING,
+
+    /** Nothing was paid: it is above what the Allowance still pays. */
+    LIMIT_REACHED,
+
+    /** Nothing was paid, for a reason that may pass. */
+    REFUSED,
+
+    /**
+     * Only the user can pay it: the payment failed, the payee's details changed since they were looked up, or an
+     * earlier payment may have gone out.
+     */
+    LEFT_TO_USER,
+
+    /** Nothing was paid: right before it, the user, the Allowance or the app no longer let it go out. */
+    STOPPED,
 }
 
 /** What paying came to, with the attempt that paid: Paykit's own answer doesn't always name it. */

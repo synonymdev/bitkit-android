@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.Amount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +65,8 @@ data class PaykitMethodAttempt(
     val usdtTransferId: String? = null,
     /** The USDT proof's JSON once the transfer confirmed. */
     val usdtProofJson: String? = null,
+    /** The record of the Allowance it was paid under, as hex; null for a payment the user made. */
+    val allowance: String? = null,
 ) {
     @Serializable
     enum class Rail { LIGHTNING, ONCHAIN, USDT }
@@ -77,6 +80,9 @@ data class PaykitMethodAttempt(
         /** Definitively unpaid: the rail refused it before anything went out. */
         FAILED,
     }
+
+    /** The bitcoin amount in whole sats, null for a fraction of a sat. */
+    val sats: ULong? get() = PaykitBitcoin.sats(Amount(PaykitBitcoin.ASSET, amountValue))
 }
 
 /** A JSON file next to the Paykit store, so it goes with the store when the store is deleted. */

@@ -66,6 +66,13 @@ sealed interface SubscriptionRoute {
 }
 
 @Stable
+sealed interface AllowanceRoute {
+    data object Set : AllowanceRoute
+    data class Review(val entryId: String) : AllowanceRoute
+    data class Details(val entryId: String) : AllowanceRoute
+}
+
+@Stable
 sealed interface Sheet {
     data class Send(
         val route: SendRoute = SendRoute.Recipient,
@@ -87,6 +94,12 @@ sealed interface Sheet {
     data class CreateSubscription(val presentationId: String = UUID.randomUUID().toString()) : Sheet
     data class Subscription(
         val route: SubscriptionRoute,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
+
+    /** Setting, answering or ending an Allowance. */
+    data class Allowance(
+        val route: AllowanceRoute,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
 

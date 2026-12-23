@@ -589,6 +589,7 @@ class PaykitWalletPaymentMethod(
             sendMax = plan?.sendMax == true,
             tags = plan?.tags.orEmpty(),
             signedTransaction = plan?.signedTransaction,
+            allowance = payment.allowanceRecordKey?.toHex(),
         )
         if (plan != null) rails.began(payment.attemptId)
         return payOnce(fresh, plan?.request) { attempt ->
