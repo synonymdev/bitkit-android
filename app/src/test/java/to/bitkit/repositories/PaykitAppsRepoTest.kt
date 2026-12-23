@@ -582,17 +582,38 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `one resume runs at a time`() = test {
+    fun `one resume runs at a time, and one more follows however often it was asked for meanwhile`() = test {
         val gate = CompletableDeferred<Unit>()
         signer.resumeGate = gate
-        val first = launch { sut.resumeOnce() }
+        sut.resume()
         runCurrent()
 
-        sut.resumeOnce()
-        gate.complete(Unit)
-        first.join()
-
+        repeat(3) { sut.resume() }
+        runCurrent()
         assertEquals(1, signer.resumes)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, signer.resumes)
+    }
+
+    @Test
+    fun `a wallet that opens while another one's resume waits for the signer is resumed after it`() = test {
+        signer.failures += inUse()
+        sut.resume()
+        runCurrent()
+        assertEquals(1, signer.resumes)
+
+        signInAgain(OTHER)
+        whenever { walletService.withSigner<Any>(eq(wallet), any()) }.doSuspendableAnswer {
+            throw PaykitWalletClosedError()
+        }
+        signer.resumed = resumedApprovals(AppApprovalOutcome.COMPLETED)
+        sut.resume()
+        advanceUntilIdle()
+
+        assertEquals(2, signer.resumes)
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes)
     }
 
     @Test

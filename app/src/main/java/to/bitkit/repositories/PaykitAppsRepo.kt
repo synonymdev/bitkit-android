@@ -12,6 +12,7 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -92,7 +94,7 @@ class PaykitAppsRepo @Inject constructor(
     )
 
     private val scope = appScope(ioDispatcher, TAG)
-    private val resuming = Mutex()
+    private val resumeRequests = Channel<Unit>(Channel.CONFLATED)
 
     // Held for a whole approval and for a whole resume of the approvals, so that each records what it found before the
     // other one starts. Any other use of the signer holds it for its call.
@@ -114,6 +116,12 @@ class PaykitAppsRepo @Inject constructor(
      * in [following] is left to its caller.
      */
     val untoldOutcomes: Flow<AppApprovalOutcome> = _approvals.transform { takeUntold().forEach { emit(it) } }
+
+    init {
+        // One resume runs at a time. However often it was asked for meanwhile, one more follows: the wallet can be
+        // another one by then.
+        scope.launch { resumeRequests.receiveAsFlow().collect { scope.launch { resumeOnce() }.join() } }
+    }
 
     /**
      * Runs [follow], which shows the user the approval of the app [appId] and tells how it ended after [markTold].
@@ -275,7 +283,7 @@ class PaykitAppsRepo @Inject constructor(
      * Finishes the approvals and disconnects a restart or a lost connection cut short, with no screen waiting for it.
      */
     fun resume() {
-        scope.launch { resumeOnce() }
+        resumeRequests.trySend(Unit)
     }
 
     /** As [resume], for the user's return to the app: at most once an hour unless something is still open. */
@@ -303,18 +311,13 @@ class PaykitAppsRepo @Inject constructor(
 
     @VisibleForTesting
     internal suspend fun resumeOnce() {
-        if (!resuming.tryLock()) return
-        try {
-            val signInId = walletService.signInId.value
-            val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
-            val startedAt = clock.nowMs()
-            val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
-            val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
-            if (!areApprovalsFinished || !areDisconnectsFinished) return
-            updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
-        } finally {
-            resuming.unlock()
-        }
+        val signInId = walletService.signInId.value
+        val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
+        val startedAt = clock.nowMs()
+        val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
+        val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
+        if (!areApprovalsFinished || !areDisconnectsFinished) return
+        updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
     }
 
     private fun isCurrent(signInId: Long) = signInId == walletService.signInId.value
