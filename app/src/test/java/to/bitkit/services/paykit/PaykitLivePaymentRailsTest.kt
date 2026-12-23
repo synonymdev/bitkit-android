@@ -711,7 +711,7 @@ class PaykitLivePaymentRailsTest {
         doReturn(HASH).whenever(sut).paymentHash("bolt11")
         doReturn(1_000uL).whenever(sut).invoiceMsats("bolt11")
         val sends = listOf<suspend (() -> Unit) -> Unit>(
-            { check -> sut.payLightning("bolt11", 1_000uL, null, emptyList(), check) },
+            { check -> sut.payLightning("bolt11", 1_000uL, null, emptyList()) { check() } },
             { check -> sut.payHold("bolt11", null, emptyList(), check) },
         )
 
@@ -720,10 +720,10 @@ class PaykitLivePaymentRailsTest {
             var answers = emptyList<Boolean>()
             whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
                 .doSuspendableAnswer {
-                    val mayLeave = it.getArgument<suspend () -> Boolean>(ON_BEFORE_SEND)
-                    answers = listOf(mayLeave(), mayLeave())
+                    val mayLeave = it.getArgument<suspend (LightningRail) -> Boolean>(ON_BEFORE_SEND)
+                    answers = List(2) { mayLeave(LightningRail.Spark) }
                     isEnded = true
-                    answers += mayLeave()
+                    answers += mayLeave(LightningRail.Spark)
                     Result.success(HASH)
                 }
 
@@ -783,6 +783,8 @@ class PaykitLivePaymentRailsTest {
     @Test
     fun `a node payment the app died in ends unpaid only once the node's own record says so`() = runTest {
         val repo = mock<LightningRepo>()
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(repo.lightningState).thenReturn(MutableStateFlow(running))
         val journal = lightningJournal(createdAtMs = 5_000L, LightningRail.Ldk, earlierNodeRecordMs = 7_000L)
         val scope = appScope(Dispatchers.Unconfined, "PaykitLivePaymentRailsTest")
         val method = PaykitWalletPaymentMethod(rails(repo), usdt = null, journal = journal, scope = scope)
@@ -807,6 +809,8 @@ class PaykitLivePaymentRailsTest {
     @Test
     fun `a spark payment the app died in ends unpaid only once both wallets can list and lack it`() = runTest {
         val repo = mock<LightningRepo>()
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(repo.lightningState).thenReturn(MutableStateFlow(running))
         val spark = mock<SparkRepo>()
         whenever(spark.mayLackPayments(madeAt = 5L)).thenReturn(false)
         val journal = lightningJournal(createdAtMs = 5_000L, LightningRail.Spark)
