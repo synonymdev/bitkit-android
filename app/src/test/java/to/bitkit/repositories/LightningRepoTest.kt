@@ -3971,6 +3971,7 @@ class LightningRepoTest : BaseUnitTest() {
             clock = Clock.System,
             coreService = { coreService },
             settingsStore = settingsStore,
+            contactResolver = { mock() },
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
             nodeServiceFgState = NodeServiceFgState(),
@@ -5378,6 +5379,38 @@ class LightningRepoTest : BaseUnitTest() {
         assertFailsWith<CancellationException> { repo.sendOnChain("address", 1_000uL) }
         verify(onchainSendAttemptStore).releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
         verify(onchainSendAttemptStore, never()).broadcastPreparedCandidate(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `onPrepared gets the txid before broadcast, and its failure releases the send undispatched`() = test {
+        val attempt = pendingSendAttempt()
+        val repo = prepareGuardedSend(attempt)
+        val txid = "ab".repeat(32)
+        val events = mutableListOf<String>()
+        var releases = 0
+        fun prepared() = PreparedOnchainSend(
+            OnchainPreparedReceipt(txid, listOf(OnchainSendInput("11".repeat(32), 0u)), "address", 1_000uL),
+            discard = { releases++ },
+        ) {
+            events += "broadcast"
+            it()
+            OnchainSendOutcome.Accepted(txid)
+        }
+        whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+            .thenReturn(prepared(), prepared())
+        whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
+            .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted, txid = txid))
+
+        assertTrue(repo.sendOnChain("address", 1_000uL, onPrepared = { events += "prepared $it" }).isSuccess)
+        assertEquals(listOf("prepared $txid", "broadcast"), events)
+
+        val error = repo.sendOnChain("address", 1_000uL, onPrepared = { throw IllegalStateException("not saved") })
+            .exceptionOrNull()
+
+        assertIs<OnchainSendNotDispatchedError>(error)
+        assertEquals(1, releases)
+        assertEquals(1, events.count { it == "broadcast" })
+        verify(onchainSendAttemptStore).releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
     }
 
     @Test

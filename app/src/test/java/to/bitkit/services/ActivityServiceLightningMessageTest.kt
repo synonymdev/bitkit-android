@@ -173,6 +173,7 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         lightningService = lightningService,
         settingsStore = mock(),
         connectionRecovery = { connectionRecoveryFixture(mock()) },
+        privatePaykitContactResolver = { mock() },
     )
 
     private fun sent(

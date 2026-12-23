@@ -1,8 +1,11 @@
 package to.bitkit.models
 
 import android.net.Uri
+import androidx.core.net.toUri
 
 object PubkyContactLink {
+    private const val SCHEME_PREFIX = "bitkit:"
+
     fun matches(uri: Uri): Boolean =
         uri.scheme.equals("bitkit", ignoreCase = true) && uri.host.equals("contact", ignoreCase = true)
 
@@ -18,5 +21,18 @@ object PubkyContactLink {
             ?.takeIf { it.length <= PubkyPublicKeyFormat.maximumInputLength } ?: return null
 
         return PubkyPublicKeyFormat.canonicalized(key)
+    }
+
+    /** What a key field keeps of [input]: a link resolved to its key or kept whole, else the key input bounded. */
+    fun boundedKeyOrLink(input: String): String {
+        val trimmed = input.trim()
+        if (!trimmed.startsWith(SCHEME_PREFIX, ignoreCase = true)) return PubkyPublicKeyFormat.bounded(trimmed)
+        return publicKeyOrInput(trimmed)
+    }
+
+    /** The key a contact link names, else [input] as given, for flows that take a key or a link. */
+    fun publicKeyOrInput(input: String): String {
+        val uri = input.trim().toUri()
+        return if (matches(uri)) publicKey(uri) ?: input else input
     }
 }

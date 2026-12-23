@@ -80,6 +80,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.MAX_SPARK_SEND_HASHES
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
@@ -88,7 +89,9 @@ import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.debitSat
 import to.bitkit.ext.paykitSats
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.SparkExitBackupV1
+import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
@@ -139,6 +142,7 @@ class SparkRepoTest : BaseUnitTest() {
     private val pendingPaymentRepo = PendingPaymentRepo()
     private val onchainService = mock<OnchainService>()
     private val coreService = mock<CoreService> { on { onchain } doReturn onchainService }
+    private val contactResolver = mock<PrivatePaykitContactResolver>()
     private val payoutChain = mock<SparkPayoutChain>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val watchGuards = FakeWatchGuardState()
@@ -162,6 +166,7 @@ class SparkRepoTest : BaseUnitTest() {
         clock = clock,
         coreService = { coreService },
         settingsStore = settingsStore,
+        contactResolver = { contactResolver },
         payoutChain = payoutChain,
         watchGuards = watchGuards,
         nodeServiceFgState = NodeServiceFgState(),
@@ -1139,6 +1144,26 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark-paid swap hold shows the delivered amount, the swap fee and the payment's note`() = test {
+        cacheData.value = AppCacheData(paykitSwapHolds = mapOf("hash" to PaykitSwapHold(deliveredSats = 100uL, "Swap")))
+        val hold = sentPayment(fees = 2).let {
+            it.copy(details = (it.details as PaymentDetails.Lightning).copy(description = "pubky-swap reverse id"))
+        }
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.thenReturn(Result.success(null))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(hold))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        val row = (activity.firstValue as Activity.Lightning).v1
+        assertEquals(100uL, row.value)
+        assertEquals(30uL, row.fee)
+        assertEquals("Swap", row.message)
+    }
+
+    @Test
     fun `replaying a failed spark attempt never downgrades a payment that succeeded`() = test {
         whenever { activityRepo.getActivity(eq("hash"), any()) }
             .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.SUCCEEDED))))
@@ -1648,6 +1673,28 @@ class SparkRepoTest : BaseUnitTest() {
         verify(activityRepo).upsertActivity(activity.capture())
         assertEquals("pubkycontact", assertIs<Activity.Onchain>(activity.firstValue).v1.contact)
         assertNull(cacheData.value.pendingSparkWithdrawal)
+    }
+
+    @Test
+    fun `a paykit withdrawal recorded after its outcome names the contact kept for it unless detached`() = test {
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        val detached = setOf(scopedActivityId(WalletScope.default, "withdrawal"))
+
+        for ((detachedContacts, contact) in listOf(emptySet<String>() to "pubkycontact", detached to null)) {
+            clearInvocations(activityRepo)
+            cacheData.value = AppCacheData(
+                // A Paykit payment's withdrawal carries no contact of its own.
+                pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null),
+                paykitPaymentContacts = mapOf("withdrawal" to "pubkycontact"),
+                detachedActivityContacts = detachedContacts,
+            )
+
+            journaledSpark()
+
+            val activity = argumentCaptor<Activity>()
+            verify(activityRepo).upsertActivity(activity.capture())
+            assertEquals(contact, assertIs<Activity.Onchain>(activity.firstValue).v1.contact)
+        }
     }
 
     @Test
@@ -3401,6 +3448,75 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a receive recorded without its event gets its paykit contact`() = test {
+        whenever { contactResolver.contactPublicKeyForPrivateInvoicePaymentHash("hash") }.thenReturn("pubky-contact")
+        whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        assertEquals("pubky-contact", (activity.firstValue as Activity.Lightning).v1.contact)
+    }
+
+    @Test
+    fun `a paykit send recorded after its outcome takes the contact and note kept for it`() = test {
+        cacheData.value = AppCacheData(
+            paykitPaymentContacts = mapOf("hash" to "pubky-contact"),
+            paykitRequestNotes = mapOf("hash" to "a long note"),
+        )
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        val row = (activity.firstValue as Activity.Lightning).v1
+        assertEquals("pubky-contact", row.contact)
+        assertEquals("a long note", row.message)
+    }
+
+    @Test
+    fun `a paykit send keeps the contact the user set, or none once detached`() = test {
+        cacheData.value = AppCacheData(paykitPaymentContacts = mapOf("hash" to "pubky-contact"))
+        val stored = storedSend(PaymentState.SUCCEEDED).copy(contact = "other-contact")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(stored)))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        whenever(sparkService.isConnected).thenReturn(true)
+        val activity = argumentCaptor<Activity>()
+
+        createSut().start(0).getOrThrow()
+        verify(activityRepo).upsertActivity(activity.capture())
+        assertEquals("other-contact", (activity.lastValue as Activity.Lightning).v1.contact)
+
+        cacheData.update {
+            it.copy(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "hash")))
+        }
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.thenReturn(Result.success(null))
+        createSut().start(0).getOrThrow()
+        verify(activityRepo, times(2)).upsertActivity(activity.capture())
+        assertNull((activity.lastValue as Activity.Lightning).v1.contact)
+    }
+
+    @Test
+    fun `a receive whose contact the user detached stays without one`() = test {
+        cacheData.value = AppCacheData(detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "hash")))
+        whenever { contactResolver.contactPublicKeyForPrivateInvoicePaymentHash("hash") }.thenReturn("pubky-contact")
+        whenever { sparkService.listPayments() }.thenReturn(listOf(receivedPayment()))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        assertNull((activity.firstValue as Activity.Lightning).v1.contact)
+        verify(contactResolver, never()).contactPublicKeyForPrivateInvoicePaymentHash(any())
+    }
+
+    @Test
     fun `lightning send lookup reads spark's payments and waits until spark has synced them`() = test {
         val sut = createSut()
         assertEquals(SparkLightningSend.Unavailable, sut.lightningSend("hash"))
@@ -3414,7 +3530,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(SparkLightningSend.Unavailable, sut.lightningSend("hash"))
 
         sparkEvents.emit(SdkEvent.Synced)
-        assertEquals(SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage"), sut.lightningSend("HASH"))
+        assertEquals(SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage", 1uL), sut.lightningSend("HASH"))
         assertEquals(SparkLightningSend.NotFound, sut.lightningSend("other"))
 
         whenever { sparkService.listPayments() }.thenAnswer { throw SdkException.Generic("offline") }

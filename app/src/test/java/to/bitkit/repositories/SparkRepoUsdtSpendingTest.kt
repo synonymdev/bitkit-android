@@ -90,6 +90,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         clock = clock,
         coreService = { mock<CoreService>() },
         settingsStore = settingsStore,
+        contactResolver = { mock() },
         payoutChain = mock<SparkPayoutChain>(),
         watchGuards = mock(),
         nodeServiceFgState = NodeServiceFgState(),

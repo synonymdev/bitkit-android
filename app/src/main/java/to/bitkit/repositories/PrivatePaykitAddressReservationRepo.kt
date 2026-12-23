@@ -316,6 +316,23 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             }
         }
 
+    /**
+     * A fresh address for one payment request, which the payment is told apart by. It stays reserved for good, also
+     * after a restore, so neither Receive nor another request or contact ever gets it.
+     */
+    suspend fun newRequestAddress(): Result<String> = withContext(ioDispatcher) {
+        allocationMutex.withLock {
+            runSuspendCatching {
+                ensurePublicAddressRestoreComplete()
+                quarantineLegacyPublicAddress()
+                val addressType = selectedAddressType()
+                val info = nextAvailableAddress(addressType, ordinaryAddress = cacheStore.data.first().onchainAddress)
+                reserve(info.index, addressType.toSettingsString())
+                info.address
+            }
+        }
+    }
+
     suspend fun reconcileReservedIndexesWithLdk(): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             locked { reservationCeilings(it) }.forEach { (addressTypeKey, highestReserved) ->
@@ -508,12 +525,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 address = addressInfo.address,
             )
             locked { current ->
-                val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + addressInfo.index
                 val history = current.contactAssignmentHistory[assignmentKey].orEmpty()
                     .let { if (assignment in it) it else it + assignment }
-                val next = current.copy(
-                    reservedReceiveIndexesByAddressType = current.reservedReceiveIndexesByAddressType +
-                        (addressTypeKey to reserved),
+                val next = current.reserving(addressInfo.index, addressTypeKey).copy(
                     publicAssignments = if (isPublic) {
                         current.publicAssignments + (assignmentKey to assignment)
                     } else {
@@ -609,22 +623,24 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             previousIndex = candidate.index
             val quarantined = isQuarantinedPublicAddress(candidate.address)
             if (!quarantined && candidate.address != ordinaryAddress) return candidate
-            if (quarantined) {
-                locked { current ->
-                    val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() +
-                        candidate.index
-                    val next = current.copy(
-                        reservedReceiveIndexesByAddressType = current.reservedReceiveIndexesByAddressType +
-                            (addressTypeKey to reserved),
-                    )
-                    persist(next)
-                    ledger = next
-                }
-                notifyBackupStateChanged()
-            }
+            if (quarantined) reserve(candidate.index, addressTypeKey)
             lightningRepo.revealReceiveAddresses(candidate.index, addressType).getOrThrow()
         }
     }
+
+    private suspend fun reserve(receiveIndex: Int, addressTypeKey: String) {
+        locked { current ->
+            val next = current.reserving(receiveIndex, addressTypeKey)
+            persist(next)
+            ledger = next
+        }
+        notifyBackupStateChanged()
+    }
+
+    private fun PrivatePaykitReservationData.reserving(receiveIndex: Int, addressTypeKey: String) = copy(
+        reservedReceiveIndexesByAddressType = reservedReceiveIndexesByAddressType +
+            (addressTypeKey to reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + receiveIndex),
+    )
 
     private suspend fun isQuarantinedPublicAddress(address: String): Boolean =
         locked { address in it.quarantinedPublicAddresses }

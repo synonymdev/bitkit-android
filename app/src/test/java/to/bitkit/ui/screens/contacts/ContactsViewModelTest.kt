@@ -1,0 +1,269 @@
+package to.bitkit.ui.screens.contacts
+
+import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Before
+import org.junit.Test
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContactsViewModelTest : BaseUnitTest() {
+    private companion object {
+        const val CONTACT_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+    }
+
+    private val context: Context = mock()
+    private val pubkyRepo: PubkyRepo = mock()
+    private val pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+    private val paykitWalletService: PaykitWalletService = mock()
+    private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+    private val isLoadingContacts = MutableStateFlow(false)
+    private val walletStarts = MutableStateFlow(0)
+    private val contactsLoadVersion = MutableStateFlow(0L)
+
+    @Before
+    fun setUp() {
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(pubkyRepo.isLoadingContacts).thenReturn(isLoadingContacts)
+        whenever(pubkyRepo.contactsLoadVersion).thenReturn(contactsLoadVersion)
+        whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.displayName).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))
+        whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
+        whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+    }
+
+    @Test
+    fun `full screen loading stays while the wallet opens after a load it closed`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        walletStarts.value = 1
+        isLoadingContacts.value = false
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isEmpty)
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isEmpty)
+    }
+
+    @Test
+    fun `full screen loading shows only until the saved records first load`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        isLoadingContacts.value = true
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isEmpty)
+
+        contactsLoadVersion.value = 1L
+        isLoadingContacts.value = false
+        advanceUntilIdle()
+        isLoadingContacts.value = true
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isLoading)
+        assertTrue(sut.uiState.value.isEmpty)
+
+        contacts.value = listOf(PubkyProfile.placeholder("pubkyalice"))
+        advanceUntilIdle()
+        assertEquals(listOf("pubkyalice"), sut.uiState.value.contacts.map { it.publicKey })
+    }
+
+    @Test
+    fun `an empty list counts as unread until the contacts were read once`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        walletStarts.value = 1
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isUnread)
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertTrue(sut.uiState.value.isUnread)
+
+        contactsLoadVersion.value = 1L
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isEmpty)
+        assertFalse(sut.uiState.value.isUnread)
+    }
+
+    @Test
+    fun `search keeps the spaces typed and matches without them`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        contacts.value = listOf(PubkyProfile.placeholder("pubkyalice").copy(name = "Alice Smith"))
+
+        sut.onSearchTextChange("alice ")
+        advanceUntilIdle()
+
+        assertEquals("alice ", sut.uiState.value.searchText)
+        assertEquals(listOf("pubkyalice"), sut.uiState.value.contacts.map { it.publicKey })
+    }
+
+    @Test
+    fun `refresh reloads contacts, which readies the wallet, and starts none itself`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        verify(paykitWalletService, never()).launchStart()
+        verify(pubkyRepo).loadContacts()
+    }
+
+    @Test
+    fun `the identity counts as checked only once refresh checks it`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isIdentityChecked)
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+    }
+
+    @Test
+    fun `refresh shows loading, never the empty state, from the identity check until contacts load`() = test {
+        val load = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.loadContacts() }.doSuspendableAnswer { load.await() }
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        assertFalse(sut.uiState.value.canAddContact)
+        contactsLoadVersion.value = 1L
+        load.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.isEmpty)
+    }
+
+    @Test
+    fun `refresh checks for a Ring identity only once the repository has initialized`() = test {
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+        verifyBlocking(pubkyRepo, never()) { isRingAdoptedIdentity() }
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+    }
+
+    @Test
+    fun `a pubky ring identity loads the contacts bitkit keeps`() = test {
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertTrue(sut.uiState.value.canAddContact)
+        verify(pubkyRepo).loadContacts()
+    }
+
+    @Test
+    fun `a contact is added only once checked and loaded`() {
+        val ready = ContactsUiState(isIdentityChecked = true)
+
+        assertTrue(ready.canAddContact)
+        assertFalse(ContactsUiState().canAddContact)
+        assertFalse(ready.copy(isLoading = true).canAddContact)
+    }
+
+    @Test
+    fun `a ring identity imports from pubky and opens the import once its follows are found`() = test {
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        whenever { pubkyRepo.prepareImport() }.doSuspendableAnswer {
+            pendingImportContacts.value = listOf(PubkyProfile.placeholder(CONTACT_KEY))
+            Result.success(Unit)
+        }
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        val effects = mutableListOf<ContactsEffect>()
+        backgroundScope.launch { sut.effects.collect { effects.add(it) } }
+        sut.refresh()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canImportFromPubky)
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertEquals(listOf<ContactsEffect>(ContactsEffect.OpenImport), effects)
+        assertFalse(sut.uiState.value.isPreparingImport)
+    }
+
+    @Test
+    fun `a failed follows lookup opens no import`() = test {
+        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(AppError("follows failed")))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        val effects = mutableListOf<ContactsEffect>()
+        backgroundScope.launch { sut.effects.collect { effects.add(it) } }
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
+        assertEquals("follows failed", toasts.single().description)
+    }
+
+    @Test
+    fun `a follows lookup ended by the sign-in moving on shows no toast`() = test {
+        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService)
+        val effects = mutableListOf<ContactsEffect>()
+        backgroundScope.launch { sut.effects.collect { effects.add(it) } }
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertTrue(effects.isEmpty())
+        assertTrue(toasts.isEmpty())
+        assertFalse(sut.uiState.value.isPreparingImport)
+    }
+}

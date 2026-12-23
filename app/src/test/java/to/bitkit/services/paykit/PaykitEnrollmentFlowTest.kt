@@ -53,12 +53,13 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(setOf(saved.authSecret), steps.authSecrets.toSet())
         assertEquals(setOf("/pub/app/record:rw"), steps.capabilities.toSet())
         assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+        assertEquals(PaykitEnrollmentState.SCOPES, stateStore.state?.scopes)
     }
 
     @Test
     fun `an enrollment left by another identity, or naming none, is dropped and never resumed`() = test {
         val left = listOf(
-            PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex(), OTHER_IDENTITY),
+            PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex(), identity = OTHER_IDENTITY),
             PaykitEnrollmentState("aa", "bb", "cc", APP_ID.toHex()),
         )
         for (state in left) {
@@ -144,6 +145,19 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         assertIs<CancellationException>(thrown)
         assertEquals(listOf("wallet"), steps.closed)
+    }
+
+    @Test
+    fun `bitkit asks once for every scope its paykit flows use`() {
+        val scopes = bitkitWalletScopes
+
+        assertTrue(scopes.pay && scopes.request && scopes.allowance && scopes.allowanceExecute)
+        assertTrue(scopes.contacts && scopes.manageContacts && scopes.recovery)
+        assertTrue(scopes.requestLabels.isEmpty() && scopes.extensions.isEmpty())
+        assertEquals(
+            "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery",
+            PaykitEnrollmentState.SCOPES,
+        )
     }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {

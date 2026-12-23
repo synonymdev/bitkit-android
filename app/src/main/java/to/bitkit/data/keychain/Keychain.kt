@@ -371,6 +371,7 @@ class Keychain @Inject constructor(
         HW_RETAINED_SEND,
         WAKE_CREDENTIALS,
         WAKE_REGISTRATION,
+        PAYKIT_SHOWN_PAYMENT_REQUESTS,
     }
 }
 

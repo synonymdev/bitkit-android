@@ -179,17 +179,19 @@ private fun Content(
                 onAddTag = onAddTag,
                 onSave = onSave,
                 onCancel = onBackClick,
-                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() && !uiState.isBusy,
+                isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() &&
+                    !uiState.isBusy && !uiState.isRestoring,
                 topBar = topBar,
                 isSaving = uiState.isSaving,
                 isDeleting = uiState.isDeleting,
+                isEditable = !uiState.isRestoring,
                 maxLinks = PROFILE_LINKS_MAX_COUNT,
                 avatarContent = {
                     AvatarSection(
                         imageUrl = uiState.imageUrl,
                         newAvatarUri = uiState.newAvatarUri,
                         onClick = launchPhotoPicker,
-                        enabled = !uiState.isBusy,
+                        enabled = !uiState.isBusy && !uiState.isRestoring,
                     )
                 },
                 onDelete = onDelete,

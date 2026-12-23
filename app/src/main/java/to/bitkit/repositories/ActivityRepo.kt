@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -109,6 +110,12 @@ class ActivityRepo @Inject constructor(
         _state.update { ActivityState() }
         notifyActivitiesChanged()
         Logger.debug("Activity state reset", context = TAG)
+    }
+
+    suspend fun backfillPaykitContacts(): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            if (coreService.activity.backfillPaykitContacts()) notifyActivitiesChanged()
+        }.onFailure { Logger.warn("Failed to backfill Paykit activity contacts", it, context = TAG) }
     }
 
     suspend fun syncActivities(requireFresh: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
@@ -669,7 +676,8 @@ class ActivityRepo @Inject constructor(
         return getActivityByPaymentId(forPaymentId, walletId)
     }
 
-    private suspend fun getActivityByPaymentId(
+    /** The activity for [forPaymentId], a payment hash, activity ID or on-chain txid. */
+    suspend fun getActivityByPaymentId(
         forPaymentId: String,
         walletId: String = WalletScope.default,
     ): Activity? = coreService.activity.getActivity(forPaymentId, walletId)
@@ -690,6 +698,46 @@ class ActivityRepo @Inject constructor(
             Logger.error("Failed to save pending message for payment '$paymentHash'", it, context = TAG)
         }
     }
+
+    /** Keeps [note] for the payment of [invoice], whose description had no room for it, so its activity shows it. */
+    suspend fun keepRequestNote(invoice: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(Bolt11Invoice.fromStr(invoice).paymentHash(), note)
+        }.onFailure {
+            Logger.warn("Failed to keep the note of a payment request", it, context = TAG)
+        }
+    }
+
+    /** Shows [note], a paid request's, on the payment [paymentHash], whose invoice may have had no room for it. */
+    suspend fun setRequestNote(paymentHash: String, note: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            cacheStore.addPaykitRequestNote(paymentHash, note)
+            if (coreService.activity.setStoredNoteIfEmpty(paymentHash, WalletScope.default, note)) {
+                notifyActivitiesChanged()
+            }
+        }.onFailure {
+            Logger.warn("Failed to show the note of a paid request", it, context = TAG)
+        }
+    }
+
+    /**
+     * Shows [publicKey] on the activity of [paymentId], a payment made through Paykit. Spark can record its row only
+     * after Paykit reports the payment, so the contact of a payment without a row yet is kept for it. A contact the
+     * user set or removed stays as it is.
+     */
+    suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            // Kept before the link, so a row recorded between the two has its contact either way.
+            when (val activity = getActivityByPaymentId(paymentId)) {
+                null -> cacheStore.addPaykitPaymentContact(paymentId, publicKey)
+                else -> if (activity.contact() != null || isContactDetached(activity)) return@runSuspendCatching
+            }
+            setContact(publicKey, forPaymentId = paymentId).getOrThrow()
+        }
+    }
+
+    private suspend fun isContactDetached(activity: Activity): Boolean =
+        cacheStore.data.first().isContactDetached(activity.rawId(), activity.walletId())
 
     suspend fun clearPendingLightningMessage(paymentHash: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {

@@ -831,6 +831,49 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `each payment request gets an address of its own that Receive never shows, also after a restore`() = test {
+        cacheData.value = AppCacheData(onchainAddress = "bcrt1qreceive")
+        var revealed = -1
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+            revealed++
+            val address = if (revealed == 0) "bcrt1qreceive" else "bcrt1q$revealed"
+            Result.success(AddressDerivationInfo(address, revealed))
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+            revealed = maxOf(revealed, it.getArgument(0))
+            Result.success(Unit)
+        }
+
+        val first = sut.newRequestAddress().getOrThrow()
+        val second = sut.newRequestAddress().getOrThrow()
+
+        assertEquals(listOf("bcrt1q1", "bcrt1q2"), listOf(first, second))
+        assertEquals("bcrt1q3", sut.nextReusableReceiveAddress().getOrThrow())
+
+        val backup = sut.backupSnapshot().getOrThrow()
+        assertEquals(mapOf("nativeSegwit" to 2), backup)
+        reservationData.value = PrivatePaykitReservationData()
+        cacheData.value = AppCacheData()
+        revealed = -1
+        sut = PrivatePaykitAddressReservationRepo(
+            testDispatcher, reservationStore, settingsStore, coreService, lightningRepo, cacheStore, keychain,
+        )
+        sut.restoreBackup(backup).getOrThrow()
+
+        assertEquals("bcrt1q3", sut.newRequestAddress().getOrThrow())
+        assertEquals("bcrt1q4", sut.nextReusableReceiveAddress().getOrThrow())
+    }
+
+    @Test
+    fun `a payment request gets no address while its reservation can't be saved`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
+            .thenReturn(Result.success(AddressDerivationInfo("bcrt1qrequest", 1)))
+        whenever(reservationStore.update(any())).thenAnswer { error("disk unavailable") }
+
+        assertTrue(sut.newRequestAddress().isFailure)
+    }
+
+    @Test
     fun `reservation derivation failure propagates and remains retryable`() = test {
         reservationData.value = PrivatePaykitReservationData(
             contactAssignments = mapOf(

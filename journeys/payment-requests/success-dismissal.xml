@@ -1,0 +1,18 @@
+<journey name="Payment Request Success Dismissal">
+  <description>
+    Verifies that a paid Lightning Payment Request closes its sheet without an error toast or duplicate payment, and that closing a later unpaid request sends nothing and leaves it pending. Requires two disposable regtest wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, with the payer funded for 11,007 sats plus fees and channel reserves so 5,000 sats remain spendable after the first payment. Never use real funds. Observe or record the screen because a toast may disappear before the next UI snapshot.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a Lightning Payment Request for 6,007 sats</action>
+    <action>On the payer, verify the Payment Request sheet (testTag "PaymentRequestSheet") shows 6,007 sats and Spending is selected (testTag "PaymentRequestPayFrom-spending")</action>
+    <action>Tap Pay (testTag "PaymentRequestConfirmPay") and complete authorization if requested</action>
+    <action>Verify the sheet closes by itself and the toast "Your payment went through." (testTag "PaymentRequestPaidToast") appears, with no error toast</action>
+    <action>Verify the payer's Activity contains exactly one outgoing payment for this request</action>
+    <action>On the requester, verify the request's card shows Paid</action>
+    <action>On the payer, relaunch the app and verify the completed request sends no other payment and is not presented again</action>
+    <action>On the requester, send the payer a new Lightning Payment Request for 5,000 sats</action>
+    <action>On the payer, verify the sheet shows the new amount, then close it with Back without paying and observe the screen for five seconds</action>
+    <action>Verify no error toast appears, no payment was made, and the request is still listed as pending under the bell</action>
+    <action>Open it from the bell and tap Dismiss (testTag "PaymentRequestDecline"); on the requester, verify its card shows "Rejected"</action>
+  </actions>
+</journey>

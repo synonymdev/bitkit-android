@@ -31,9 +31,12 @@ class PaykitEnrollmentState(
     val clientKey: String,
     val authSecret: String,
     val appId: String? = null,
+    val scopes: String? = null,
     val identity: String? = null,
 ) {
     companion object {
+        /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
+        const val SCOPES = "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery"
         private const val REFERENCE_BYTES = 16
         private const val AUTH_BYTES = 32
 
@@ -41,13 +44,15 @@ class PaykitEnrollmentState(
             reference = random(REFERENCE_BYTES).toHex(),
             clientKey = random(AUTH_BYTES).toHex(),
             authSecret = random(AUTH_BYTES).toHex(),
+            scopes = SCOPES,
             identity = identity,
         )
 
         fun secureRandom(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
     }
 
-    fun installed(appId: ByteArray) = PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), identity)
+    fun installed(appId: ByteArray) =
+        PaykitEnrollmentState(reference, clientKey, authSecret, appId.toHex(), scopes, identity)
 }
 
 interface PaykitEnrollmentStateStore {
@@ -112,6 +117,21 @@ interface PaykitEnrollmentSteps<W> {
     suspend fun close(wallet: W)
 }
 
+/**
+ * Everything Bitkit's Paykit flows use, asked for once so no later flow re-enrolls: paying and requesting, Allowances
+ * and running them, keeping contacts on the Dispatch allow list, and recovery reports. No labelled selling or extension
+ * scopes.
+ */
+internal val bitkitWalletScopes = WalletScopes(
+    pay = true,
+    request = true,
+    allowance = true,
+    allowanceExecute = true,
+    contacts = true,
+    manageContacts = true,
+    recovery = true,
+)
+
 class PaykitSdkEnrollmentSteps(
     private val enrollment: WalletEnrollment,
     private val host: WalletHost,
@@ -124,7 +144,7 @@ class PaykitSdkEnrollmentSteps(
         clientKey: ByteArray,
         capabilities: String,
         authSecret: ByteArray,
-    ) = enrollment.prepareEnrollment(reference, clientId, clientKey, capabilities, authSecret, WalletScopes(pay = true))
+    ) = enrollment.prepareEnrollment(reference, clientId, clientKey, capabilities, authSecret, bitkitWalletScopes)
 
     override suspend fun approveOwn(
         identitySecret: ByteArray,

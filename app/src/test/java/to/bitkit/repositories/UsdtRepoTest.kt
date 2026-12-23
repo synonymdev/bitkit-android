@@ -396,6 +396,23 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `failed quoted send publishes its durably queued transfer and preserves the error`() = test {
+        val error = UsdtException.BackupUnavailable()
+        val queued = incoming("queued").copy(
+            isIncoming = false,
+            status = UsdtTransferStatus.PENDING,
+            txHash = null,
+        )
+        whenever(service.send("quote-id", null)).thenAnswer { throw error }
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.history()).thenReturn(listOf(queued))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+
+        assertEquals(error, repo.sendQuoted("quote-id").exceptionOrNull())
+        assertEquals(listOf(queued), repo.state.value.transfers)
+    }
+
+    @Test
     fun `fee quote expiration while waiting for wallet work prevents submission`() = test {
         var now = Instant.fromEpochSeconds(1_800_000_000)
         val clock = object : Clock { override fun now() = now }

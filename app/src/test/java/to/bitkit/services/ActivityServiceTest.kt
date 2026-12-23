@@ -70,6 +70,7 @@ class ActivityServiceTest : BaseUnitTest() {
             lightningService = lightningService,
             settingsStore = mock(),
             connectionRecovery = { connectionRecoveryFixture(mock()) },
+            privatePaykitContactResolver = { mock() },
         )
     }
 

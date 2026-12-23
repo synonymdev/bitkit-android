@@ -85,6 +85,7 @@ fun ProfileEditForm(
     modifier: Modifier = Modifier,
     isSaving: Boolean = false,
     isDeleting: Boolean = false,
+    isEditable: Boolean = true,
     maxLinks: Int? = null,
     linkErrors: ImmutableMap<Int, String> = persistentMapOf(),
     avatarContent: @Composable () -> Unit = {},
@@ -99,6 +100,7 @@ fun ProfileEditForm(
     additionalActions: @Composable () -> Unit = {},
 ) {
     val isBusy = isSaving || isDeleting
+    val canEdit = isEditable && !isBusy
     val resolvedPublicKeyLabel = publicKeyLabel ?: stringResource(R.string.profile__your_pubky)
     val resolvedBioPlaceholder = bioPlaceholder ?: stringResource(R.string.profile__edit_bio_placeholder)
     val resolvedFooterNote = footerNote ?: stringResource(R.string.profile__edit_public_note)
@@ -126,7 +128,7 @@ fun ProfileEditForm(
                 publicKeyLabel = resolvedPublicKeyLabel,
                 avatarContent = avatarContent,
                 nameTestTag = "ProfileEditName",
-                enabled = !isBusy,
+                enabled = canEdit,
             )
             VerticalSpacer(16.dp)
 
@@ -137,7 +139,7 @@ fun ProfileEditForm(
                 HorizontalDivider()
                 FieldLabel(text = stringResource(R.string.profile__edit_bio)) {
                     TextInput(
-                        enabled = !isBusy,
+                        enabled = canEdit,
                         colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(),
                         value = bio,
                         onValueChange = { onBioChange(it.takeCodePoints(BIO_MAX_LENGTH)) },
@@ -155,7 +157,7 @@ fun ProfileEditForm(
                     val linkError = linkErrors[index]
                     FieldLabel(text = link.label) {
                         TextInput(
-                            enabled = !isBusy,
+                            enabled = canEdit,
                             colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(linkError != null),
                             value = link.url,
                             onValueChange = { onLinkUrlChange(index, it) },
@@ -174,7 +176,7 @@ fun ProfileEditForm(
                             trailingIcon = {
                                 IconButton(
                                     onClick = { onRemoveLink(index) },
-                                    enabled = !isBusy,
+                                    enabled = canEdit,
                                     modifier = Modifier.testTag("ProfileEditLinkRemove_$index")
                                 ) {
                                     Icon(
@@ -194,7 +196,7 @@ fun ProfileEditForm(
                 if (maxLinks == null || links.size < maxLinks) {
                     PrimaryButton(
                         text = stringResource(R.string.profile__add_link),
-                        enabled = !isBusy,
+                        enabled = canEdit,
                         onClick = {
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
@@ -224,7 +226,7 @@ fun ProfileEditForm(
                             tags.forEachIndexed { index, tag ->
                                 TagButton(
                                     text = tag,
-                                    onClick = if (isBusy) null else ({ onRemoveTag(index) }),
+                                    onClick = if (canEdit) ({ onRemoveTag(index) }) else null,
                                     displayIconClose = true,
                                 )
                             }
@@ -232,7 +234,7 @@ fun ProfileEditForm(
                     }
                     PrimaryButton(
                         text = stringResource(R.string.profile__add_tag),
-                        enabled = !isBusy,
+                        enabled = canEdit,
                         onClick = {
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()

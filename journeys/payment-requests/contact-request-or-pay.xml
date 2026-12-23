@@ -1,0 +1,15 @@
+<journey name="Contact Request Or Pay">
+  <description>
+    Verifies the two payment actions on a linked contact's detail screen on Paykit v0.2: Request opens the Payment Request amount screen for that contact, and Pay opens the contact payment sheet, which pays the contact's private list first. Requires two Bitkit instances saved as each other's contacts and linked as identities, with the payer funded; see README.md. Pay needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true and a Paykit release that carries pay-without-request (pubky/paykit-rs#956); with the flag off, as in every release build today, Pay is hidden: verify that instead and skip the Pay steps. Open the contact with adb shell am start -a android.intent.action.VIEW -d "bitkit://contact?pubky=&lt;requester-public-key&gt;" to.bitkit.dev.
+  </description>
+  <actions>
+    <action>Open bitkit://contact?pubky=&lt;requester-public-key&gt; on the payer</action>
+    <action>Verify Contact Detail opens with the requester's name (testTag "ContactViewName") and a Request action (testTag "ContactRequest")</action>
+    <action>Tap Request (testTag "ContactRequest") and verify the Payment Request amount screen (testTag "PaymentRequestAmount") opens for that contact; go back</action>
+    <action>With canPayWithoutRequest off, verify Pay (testTag "ContactPay") is not shown and stop here</action>
+    <action>Tap Pay (testTag "ContactPay") and verify the contact payment sheet (testTag "ContactPaymentSheet") opens on its amount step</action>
+    <action>Enter 1000 and continue; verify the review shows the amount (testTag "ContactPaymentReviewAmount") and Spending selected (testTag "ContactPaymentPayFrom-spending")</action>
+    <action>Tap Pay (testTag "ContactPaymentPay") and verify the payment completes: the sheet closes and the requester's wallet shows 1000 received</action>
+    <action>Open Send and choose Contact; verify the contact picker (testTag "SendContactSelectScreen") lists the requester (testTag "SendContact_" followed by its pubky), tap it and verify the contact payment sheet opens; close it without paying</action>
+  </actions>
+</journey>
