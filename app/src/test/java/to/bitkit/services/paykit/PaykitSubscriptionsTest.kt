@@ -177,6 +177,40 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
+    fun `a period that may already be paid needs a check, and one an attempt here is open for is pending`() = withDays {
+        val now = (START + DAY + DAY / 2uL).toLong()
+
+        val payments = incoming(
+            RecurringRequestStatus.SUBSCRIBED,
+            emptyList(),
+            now,
+            acceptedAtMs = 0L,
+            attempted = setOf(day(1uL)),
+            mayBePaid = listOf(day(0uL), day(1uL)),
+        ).duePayments()
+
+        assertEquals(
+            listOf(PaykitIncomingRequest.Status.MAY_BE_PAID, PaykitIncomingRequest.Status.BEING_PAID),
+            payments.map { it.status },
+        )
+        assertFalse(payments.any { it.isPayable || it.isOver })
+    }
+
+    @Test
+    fun `a subscription whose record is divergent is unavailable and isn't reminded`() = withDays {
+        val now = (START + DAY / 2uL).toLong()
+
+        val divergent = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
+        val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now, acceptedAtMs = 0L)
+
+        assertEquals(true, divergent.toSubscription()?.isUnavailable)
+        assertEquals(false, running.toSubscription()?.isUnavailable)
+        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
+        assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
+        assertTrue(divergent.isRunning)
+    }
+
+    @Test
     fun `an ended subscription's unpaid periods stay due, a canceled one's don't`() = withDays {
         val now = (START + DAY + DAY / 2uL).toLong()
 
@@ -317,6 +351,18 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription Paykit pays nothing of loses its reminders`() = withDays {
+        runTest {
+            val now = START.toLong()
+            reminders.schedule(listOf(incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now)), now)
+
+            reminders.schedule(listOf(incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now)), now)
+
+            verify(workManager, times(PaykitSubscriptionReminders.MAX_REMINDERS)).cancelUniqueWork(any())
+        }
+    }
+
+    @Test
     fun `nothing is scheduled while Bitkit's notifications are off`() = withDays {
         runTest {
             settings.value = SettingsData(notificationsGranted = false)
@@ -441,6 +487,7 @@ class PaykitSubscriptionsTest {
         proposalExpiresAt: ULong? = null,
         acceptedAtMs: Long = nowMs,
         attempted: Set<BillingPeriod> = emptySet(),
+        mayBePaid: List<BillingPeriod> = emptyList(),
     ) =
         PaykitIncomingRequest.from(
             RecurringRequest(
@@ -465,12 +512,23 @@ class PaykitSubscriptionsTest {
                 recurrence = recurrence,
                 destination = RequestDestination.Any,
                 perPeriodEndpoints = false,
-                periods = paid.map { PeriodView(ByteArray(0), it, emptyList(), true, false, false, null, null) },
+                periods = paid.map { periodView(it, isPaid = true) } + mayBePaid.map { periodView(it, isPaid = false) },
             ),
             payee = "payee",
             nowMs = nowMs,
             attempted = attempted,
         )
+
+    private fun periodView(period: BillingPeriod, isPaid: Boolean) = PeriodView(
+        record = ByteArray(0),
+        billingPeriod = period,
+        details = emptyList(),
+        paid = isPaid,
+        mayBePaid = !isPaid,
+        credited = false,
+        receipt = null,
+        allowance = null,
+    )
 
     /** Paykit's `billingPeriodAt` as whole days from [START]; [stuckAt] answers itself again for its end. */
     private fun withDays(stuckAt: BillingPeriod? = null, block: () -> Unit) {

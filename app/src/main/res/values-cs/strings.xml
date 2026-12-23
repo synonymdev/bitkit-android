@@ -1082,6 +1082,7 @@
     <string name="subscriptions__cancel">Zrušit</string>
     <string name="subscriptions__cancel_subscription">Zrušit předplatné</string>
     <string name="subscriptions__choose_recipient">Vybrat příjemce</string>
+    <string name="subscriptions__content_too_long">Zkraťte název nebo popis předplatného a zkuste to znovu.</string>
     <string name="subscriptions__create">Vytvořit</string>
     <string name="subscriptions__create_subscription">Vytvořit předplatné</string>
     <string name="subscriptions__created">Vytvořeno</string>

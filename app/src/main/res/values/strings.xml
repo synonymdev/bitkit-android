@@ -1396,6 +1396,7 @@
     <string name="subscriptions__cancel">Cancel</string>
     <string name="subscriptions__cancel_subscription">Cancel Subscription</string>
     <string name="subscriptions__choose_recipient">Choose Recipient</string>
+    <string name="subscriptions__content_too_long">Shorten the subscription name or description and try again.</string>
     <string name="subscriptions__create">Create</string>
     <string name="subscriptions__create_subscription">Create Subscription</string>
     <string name="subscriptions__created">Created</string>

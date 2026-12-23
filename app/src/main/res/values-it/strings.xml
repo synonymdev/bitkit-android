@@ -1078,6 +1078,7 @@
     <string name="subscriptions__cancel">Annulla</string>
     <string name="subscriptions__cancel_subscription">Annulla Abbonamento</string>
     <string name="subscriptions__choose_recipient">Scegli Destinatario</string>
+    <string name="subscriptions__content_too_long">Accorcia il nome o la descrizione dell\'abbonamento e riprova.</string>
     <string name="subscriptions__create">Crea</string>
     <string name="subscriptions__create_subscription">Crea Abbonamento</string>
     <string name="subscriptions__created">Creati</string>

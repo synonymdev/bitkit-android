@@ -242,7 +242,7 @@ internal fun SubscriptionsContent(
                     item {
                         SubscriptionMetrics(
                             monthlyCosts = subscriptionMonthlyCosts(subscriptions, now).toImmutableList(),
-                            activeCount = sections.active.size,
+                            activeCount = sections.active.count { !it.isUnavailable },
                             createdCount = sections.created.size,
                         )
                     }
@@ -778,21 +778,23 @@ fun SubscriptionSheet(
     onClose: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
     onLockChange: (Boolean) -> Unit,
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     var isAccepting by remember(initialRoute) { mutableStateOf(false) }
+    // The payment's sheet takes this one's place, and closing this one would stop it from opening.
+    var isOpeningPayment by remember(initialRoute) { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
 
     LaunchedEffect(isAccepting) { onLockChange(isAccepting) }
     LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
-        if (uiState.hasLoaded && !isAccepting && proposalIsUnavailable) onClose()
+        if (uiState.hasLoaded && !isAccepting && !isOpeningPayment && proposalIsUnavailable) onClose()
     }
 
     Box(
@@ -822,7 +824,12 @@ fun SubscriptionSheet(
                     isAccepting = true
                     val result = viewModel.subscribe(subscription)
                     result.onSuccess { due ->
-                        if (due != null) onPay(due) else route = SubscriptionRoute.Success(subscription.id)
+                        if (due != null) {
+                            isOpeningPayment = true
+                            onPay(due)
+                        } else {
+                            route = SubscriptionRoute.Success(subscription.id)
+                        }
                     }
                     isAccepting = false
                     result.isSuccess
@@ -933,7 +940,7 @@ internal fun SubscriptionReview(
         if (loading || subscription.isProposalActionable(now)) {
             SwipeToConfirm(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
-                color = if (subscription.amount.asset == PaykitAsset.USDT) Colors.Usdt else Colors.Brand,
+                color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
                 loading = loading,
                 onConfirm = {
                     loading = true
@@ -1204,6 +1211,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     isProposalVisible(now) || !isRecurrenceSupported -> null
     runsUntilPaidThrough(now) -> when {
+        isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
         endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
         else -> nextPeriodAfter(now)?.startsAt?.let { R.string.subscriptions__renews_date to it }
     }
@@ -1235,7 +1243,7 @@ private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
 }
 
 internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
-    isActive(now) || expiryDate() != null
+    if (isUnavailable) endsAt != null else isActive(now) || expiryDate() != null
 
 internal fun PaykitSubscription.expiryDate(): Instant? =
     canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
@@ -1250,6 +1258,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     isProposalVisible(now) -> R.string.subscriptions__pending
+    isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired
 }
@@ -1322,7 +1331,7 @@ internal fun subscriptionMonthlyCosts(
     subscriptions: List<PaykitSubscription>,
     now: Instant,
 ): List<PaykitAmount> {
-    val active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) }
+    val active = subscriptions.filter { it.isPayer && !it.isUnavailable && it.runsUntilPaidThrough(now) }
     val assets = active.map { it.amount.asset }.distinct().ifEmpty { listOf(PaykitAsset.BTC) }
     return assets.sortedBy { it.code }.map { asset ->
         val total = active.filter { it.amount.asset == asset }.fold(BigDecimal.ZERO) { total, subscription ->

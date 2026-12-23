@@ -1067,6 +1067,7 @@
     <string name="subscriptions__cancel">Ακύρωση</string>
     <string name="subscriptions__cancel_subscription">Ακύρωση συνδρομής</string>
     <string name="subscriptions__choose_recipient">Επιλογή παραλήπτη</string>
+    <string name="subscriptions__content_too_long">Συντόμευσε το όνομα ή την περιγραφή της συνδρομής και δοκίμασε ξανά.</string>
     <string name="subscriptions__create">Δημιουργία</string>
     <string name="subscriptions__create_subscription">Δημιουργία συνδρομής</string>
     <string name="subscriptions__created">Δημιουργήθηκε</string>

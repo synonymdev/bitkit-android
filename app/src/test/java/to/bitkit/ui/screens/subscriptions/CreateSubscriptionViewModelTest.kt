@@ -200,6 +200,22 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a proposal too long to send asks to shorten it`() = test {
+        whenever(context.getString(R.string.subscriptions__content_too_long)).thenReturn("shorten")
+        whenever(requests.sendSubscription(any(), any()))
+            .thenAnswer { throw PaykitRequestsError.SubscriptionTooLong() }
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.create(draft, PAYER) {}
+            advanceUntilIdle()
+
+            assertEquals("shorten", awaitItem().description)
+        }
+        assertFalse(sut.uiState.value.isCreating)
+    }
+
+    @Test
     fun `a proposal that fails says so and can be tried again`() = test {
         whenever(requests.sendSubscription(any(), any())).thenAnswer { throw PaykitWalletClosedError() }
         val sut = createSut()

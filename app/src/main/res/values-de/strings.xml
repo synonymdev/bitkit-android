@@ -1082,6 +1082,7 @@
     <string name="subscriptions__cancel">Abbrechen</string>
     <string name="subscriptions__cancel_subscription">Abonnement kündigen</string>
     <string name="subscriptions__choose_recipient">Empfänger wählen</string>
+    <string name="subscriptions__content_too_long">Kürze den Namen oder die Beschreibung des Abonnements und versuche es erneut.</string>
     <string name="subscriptions__create">Erstellen</string>
     <string name="subscriptions__create_subscription">Abonnement erstellen</string>
     <string name="subscriptions__created">Erstellt</string>

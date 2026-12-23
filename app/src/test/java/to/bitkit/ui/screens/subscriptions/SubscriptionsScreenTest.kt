@@ -315,6 +315,27 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun `a subscription Paykit pays nothing of reads unavailable, costs nothing and can still be canceled`() {
+        val active = subscription(RecurrenceUnit.MONTH, amountSats = 500u)
+        val unavailable = subscription(RecurrenceUnit.MONTH).copy(id = "unavailable", isUnavailable = true)
+        val ended = unavailable.copy(
+            recurrence = active.recurrence.copy(endsAt = Instant.parse("2027-01-10T08:00:00Z").ms),
+        )
+
+        assertEquals(listOf(active, unavailable), subscriptionSections(listOf(active, unavailable), now).active)
+        assertEquals(R.string.wallet__payment_request_status_unavailable, unavailable.statusRes(now))
+        assertEquals(R.string.wallet__payment_request_status_unavailable to null, unavailable.rowSubtitleSpec(now))
+        assertFalse(unavailable.shouldShowTiming(now))
+        assertTrue(unavailable.canCancel(now))
+        assertEquals(
+            listOf(PaykitAmount(PaykitAsset.BTC, 500u)),
+            subscriptionMonthlyCosts(listOf(active, unavailable), now),
+        )
+        assertEquals(R.string.subscriptions__expired, ended.statusRes(now))
+        assertEquals(listOf(ended), subscriptionSections(listOf(ended), now).expired)
+    }
+
+    @Test
     fun `expired proposal with a future end date does not run until paid through`() {
         val expiredProposal = subscription(RecurrenceUnit.MONTH).let {
             it.copy(

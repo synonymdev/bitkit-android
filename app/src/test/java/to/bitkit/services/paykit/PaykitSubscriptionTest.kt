@@ -2,7 +2,9 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import org.junit.Test
 import org.mockito.kotlin.mock
@@ -15,6 +17,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class PaykitSubscriptionTest {
     companion object {
@@ -126,6 +129,45 @@ class PaykitSubscriptionTest {
         assertEquals(false, usdt.toSubscription(isUsdtEnabled = false)?.isAmountSupported)
         assertEquals(false, usd.toSubscription(isUsdtEnabled = true)?.isAmountSupported)
         assertEquals(PaykitAmount(PaykitAsset.USD, 500uL), usd.toSubscription()?.amount)
+    }
+
+    @Test
+    fun `a dollar proposal like Bitkit's own can be accepted while USDT can pay it`() {
+        val usd = request.copy(
+            amount = Amount("usd", "5"),
+            acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
+            conversion = RequestConversion.Fixed(listOf(ConversionRate(PaykitAsset.USDT.code, "1"))),
+        )
+
+        val shown = assertNotNull(usd.toSubscription(isUsdtEnabled = true))
+
+        assertTrue(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)))
+        assertTrue(shown.takesOnlyUsdt)
+        assertEquals(false, usd.toSubscription(isUsdtEnabled = false)?.isAmountSupported)
+    }
+
+    @Test
+    fun `an amount in another asset is supported only at a rate the payee gives`() {
+        val bolt11 = MethodId.Bolt11.rawValue
+        val usd = request.copy(amount = Amount("usd", "5"), acceptedEndpointIdentifiers = listOf(bolt11))
+        fun rate(asset: String) = RequestConversion.Fixed(listOf(ConversionRate(asset, "0.00001")))
+        fun isSupported(request: PaykitIncomingRequest) =
+            request.toSubscription(isUsdtEnabled = true)?.isAmountSupported
+
+        assertEquals(true, isSupported(usd.copy(conversion = rate("btc"))))
+        assertEquals(true, isSupported(usd.copy(conversion = rate("btc-lightning"))))
+        assertEquals(true, isSupported(usd.copy(conversion = RequestConversion.PerPeriod)))
+        assertEquals(false, isSupported(usd.copy(conversion = rate("btc-regtest"))))
+        assertEquals(false, isSupported(usd.copy(conversion = rate("usdt"))))
+    }
+
+    @Test
+    fun `an amount none of the accepted ways takes is not supported`() {
+        val usdtOnly = request.copy(acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue))
+        val unknown = request.copy(acceptedEndpointIdentifiers = listOf("btc-ark-address"))
+
+        assertEquals(false, usdtOnly.toSubscription(isUsdtEnabled = true)?.isAmountSupported)
+        assertEquals(false, unknown.toSubscription(isUsdtEnabled = true)?.isAmountSupported)
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
@@ -79,12 +80,16 @@ data class PaykitIncomingRequest(
     val acceptedAtMs: Long? = null,
     /** The periods that started since the user subscribed and are neither paid nor dismissed, oldest first. */
     val duePeriods: List<BillingPeriod> = emptyList(),
-    /** The due periods an attempt may already have paid: pending, never offered again. */
+    /** The due periods an attempt may already have paid, never offered again. */
     val unclearPeriods: Set<BillingPeriod> = emptySet(),
+    /** Those of [unclearPeriods] this wallet's own attempt is still open for. */
+    val attemptedPeriods: Set<BillingPeriod> = emptySet(),
     /** How the payee presents a subscription. */
     val metadata: PaykitSubscriptionMetadata = PaykitSubscriptionMetadata(),
     /** The ways to pay a subscription the payee accepts; empty when it takes any. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
+    /** How a subscription's amount is paid in another asset; null when the payee gives no rate for one. */
+    val conversion: RequestConversion? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -239,8 +244,10 @@ data class PaykitIncomingRequest(
                 acceptedAtMs = acceptedAtMs,
                 duePeriods = open,
                 unclearPeriods = open.filterTo(mutableSetOf()) { it in unclear },
+                attemptedPeriods = open.filterTo(mutableSetOf()) { it in attempted },
                 metadata = PaykitSubscriptionMetadata.parse(request.metadataJson?.decodeToString()),
                 acceptedEndpointIdentifiers = request.acceptedEndpointIdentifiers.orEmpty(),
+                conversion = request.conversion,
             )
         }
 
@@ -323,6 +330,9 @@ data class PaykitIncomingRequest(
     /** A subscription the user pays that still runs: accepted, and neither ended nor refused. */
     val isRunning: Boolean get() = isSubscribed && status !in ENDED
 
+    /** Whether its next periods will be the user's to pay: not while Paykit pays nothing of it. */
+    val isRenewing: Boolean get() = isRunning && status != Status.UNAVAILABLE
+
     /**
      * The request's identity, as both payee and request hash name it, and for a subscription's due payment its period.
      */
@@ -335,7 +345,8 @@ data class PaykitIncomingRequest(
         payment(
             of = it,
             status = when {
-                it in unclearPeriods -> Status.BEING_PAID
+                it in attemptedPeriods -> Status.BEING_PAID
+                it in unclearPeriods -> Status.MAY_BE_PAID
                 status == Status.HELD || status == Status.UNAVAILABLE -> status
                 else -> Status.PAYABLE
             },
@@ -353,6 +364,7 @@ data class PaykitIncomingRequest(
         paidWith = paidEndpoints[of]?.let(PaykitWalletPaymentMethod::rail),
         duePeriods = emptyList(),
         unclearPeriods = emptySet(),
+        attemptedPeriods = emptySet(),
         status = status,
     )
 }

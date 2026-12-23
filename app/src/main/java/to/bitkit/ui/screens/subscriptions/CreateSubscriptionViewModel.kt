@@ -121,10 +121,14 @@ class CreateSubscriptionViewModel @Inject constructor(
                     }
                     .onFailure {
                         Logger.error("Failed to propose a subscription", it, context = TAG)
-                        if (it is PaykitRequestsError.RecipientUnavailable) {
-                            toastError(R.string.wallet__payment_request_recipient_unavailable)
-                        } else {
-                            ToastEventBus.send(it)
+                        when (it) {
+                            is PaykitRequestsError.RecipientUnavailable ->
+                                toastError(R.string.wallet__payment_request_recipient_unavailable)
+
+                            is PaykitRequestsError.SubscriptionTooLong ->
+                                toastError(R.string.subscriptions__content_too_long)
+
+                            else -> ToastEventBus.send(it)
                         }
                     }
                 _uiState.update { it.copy(isCreating = false) }

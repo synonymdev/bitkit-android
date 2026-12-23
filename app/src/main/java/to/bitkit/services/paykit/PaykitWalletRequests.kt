@@ -274,9 +274,9 @@ class PaykitWalletRequests internal constructor(
     )
 
     private val scope = appScope(ioDispatcher, TAG)
-    private val incomingExpiry = ExpiryReload()
-    private val dueExpiry = ExpiryReload()
-    private val sentExpiry = ExpiryReload()
+    private val incomingExpiry = TimedReload()
+    private val dueChange = TimedReload()
+    private val sentExpiry = TimedReload()
     private val ordersLock = Any()
     private val subscriptionsLock = Any()
 
@@ -372,7 +372,10 @@ class PaykitWalletRequests internal constructor(
         withPaymentRails(withDismissals(requests), wallet)
     }
 
-    /** The recurring requests contacts sent this identity, with each period due since the user subscribed. */
+    /**
+     * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
+     * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
+     */
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val listed = wallet.recurringRequests()
@@ -388,6 +391,7 @@ class PaykitWalletRequests internal constructor(
                 it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
             }
             val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
+            val isBlocked = request.status == RecurringRequestStatus.BLOCKED
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,
@@ -396,10 +400,17 @@ class PaykitWalletRequests internal constructor(
                 attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
                 paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
                     .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
-            )
+            ).takeUnless { isBlocked && it.unclearPeriods.isEmpty() }
         }
-        dueExpiry.schedule(requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }, nowMs)
+        val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
+        dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
         withDismissals(requests)
+    }
+
+    // When the next unpaid period of a renewing subscription starts, and with it is due.
+    private fun nextStartMs(request: PaykitIncomingRequest, nowMs: Long): Long? {
+        val recurrence = request.recurrence?.takeIf { request.isRenewing } ?: return null
+        return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
     /** Writes only a change to what is kept of the subscriptions. */
@@ -482,13 +493,14 @@ class PaykitWalletRequests internal constructor(
         }.toMap()
     }
 
-    // Nothing arrives when a request expires, so the lists that show it are told at that moment.
-    private inner class ExpiryReload {
+    // Nothing arrives when a request expires or a Billing Period starts, so the lists that show it are told at that
+    // moment.
+    private inner class TimedReload {
         private var job: Job? = null
 
-        fun schedule(expiriesMs: List<Long>, nowMs: Long) = synchronized(this) {
+        fun schedule(changesMs: List<Long>, nowMs: Long) = synchronized(this) {
             job?.cancel()
-            job = expiriesMs.filter { it > nowMs }.minOrNull()?.let {
+            job = changesMs.filter { it > nowMs }.minOrNull()?.let {
                 scope.launch {
                     delay((it - nowMs).milliseconds)
                     notifyChanged()
@@ -1083,7 +1095,15 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        send(order, rates, endpoints = null)
+        runSuspendCatching { send(order, rates, endpoints = null) }
+            .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
+    }
+
+    // Its name goes out as the payment reference, which has a limit of its own.
+    private fun isTooLong(error: Throwable): Boolean = when (error) {
+        is WalletException.InvalidInput -> error.field == "payment_reference"
+        is WalletException -> failure(error)?.code() == "message_too_large"
+        else -> false
     }
 
     private suspend fun send(
@@ -1682,6 +1702,7 @@ sealed class PaykitRequestsError(message: String) : AppError(message) {
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
+    class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }
 
