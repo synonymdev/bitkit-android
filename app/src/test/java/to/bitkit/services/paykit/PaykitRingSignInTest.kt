@@ -360,6 +360,34 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app whose sign-in ended while it was installed is closed and not kept`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { sut.cancel() }
+
+        assertFailsWith<IllegalStateException> { sut.install(IDENTITY) }
+        runCurrent()
+
+        // Its session is revoked, so an app kept with it could never open again.
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertEquals(listOf("wallet"), steps.closed)
+        assertNull(enrollmentStore.state)
+    }
+
+    @Test
+    fun `a cancel in ring that comes as the grant is saved leaves the approved sign-in`() = test {
+        val link = parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))
+        signInStore.afterLoad = { signInStore.state = signInStore.state?.copy(sessionSecret = "session-1") }
+
+        sut.onReturn(link.getValue("x-cancel"))
+        runCurrent()
+
+        assertTrue(relay.revoked.isEmpty())
+        assertIs<PaykitRingSignInResult.Approved>(sut.await())
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -478,8 +506,14 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
     private class MemorySignInStore : PaykitRingSignInStateStore {
         var state: PaykitRingSignInState? = null
+        var afterLoad: (() -> Unit)? = null
 
-        override fun load() = state
+        // What [afterLoad] changes is seen from the next read on.
+        override fun load() = state.also {
+            val change = afterLoad
+            afterLoad = null
+            change?.invoke()
+        }
 
         override suspend fun save(state: PaykitRingSignInState) {
             this.state = state
@@ -611,6 +645,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         var approved: PaykitEnrollmentState? = null
         var completedWith: String? = null
         var acceptError: WalletException? = null
+        var onComplete: suspend () -> Unit = {}
 
         override suspend fun begin(reference: ByteArray): EnrollmentInfo {
             begun++
@@ -650,6 +685,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
             completed += reference.toHex()
             completedWith = approved?.ringSessionOf(IDENTITY)
             assertNull(approved?.ringSessionOf(OTHER_IDENTITY))
+            onComplete()
             return "wallet"
         }
 

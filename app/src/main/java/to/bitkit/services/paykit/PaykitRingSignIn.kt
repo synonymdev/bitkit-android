@@ -190,15 +190,17 @@ class PaykitRingSignIn<W>(
             PaykitRingReturn.REFUSED -> end(state.nonce, PaykitRingSignInResult.Refused)
             PaykitRingReturn.SENT -> {
                 val sentUntilMs = clock.nowMs() + RELAY_LIFETIME.inWholeMilliseconds
-                change(state) { it.copy(expiresAtMs = minOf(it.expiresAtMs, sentUntilMs)) }
-                    ?.let { changed -> wait.update { Wait(changed.nonce, changed.expiresAtMs) } }
+                change(state) { saved ->
+                    saved.copy(expiresAtMs = minOf(saved.expiresAtMs, sentUntilMs))
+                        .also { sent -> wait.update { Wait(sent.nonce, sent.expiresAtMs) } }
+                }
             }
         }
     }
 
     /** Ends the open sign-in, as when the user leaves it, and revokes what Ring granted for it. */
     suspend fun cancel() {
-        signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled) }
+        signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled, endsApproved = true) }
     }
 
     /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
@@ -209,7 +211,15 @@ class PaykitRingSignIn<W>(
         val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
         val approved = state.enrollment.withRingSession(state.sessionSecret ?: return null)
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
-        return steps(approved).install(approved, state.appId.fromHex(), enrollmentStore)
+        return steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
+    }
+
+    // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.
+    private fun installing(nonce: String) = object : PaykitEnrollmentStateStore by enrollmentStore {
+        override suspend fun save(state: PaykitEnrollmentState) = mutex.withLock {
+            check(signInStore.load()?.nonce == nonce) { "The Ring sign-in ended" }
+            enrollmentStore.save(state)
+        }
     }
 
     /**
@@ -311,9 +321,11 @@ class PaykitRingSignIn<W>(
         signInStore.load()?.takeIf { it.nonce == state.nonce }?.let(block)?.also { signInStore.save(it) }
     }
 
-    private suspend fun end(nonce: String, result: PaykitRingSignInResult) {
+    // An answer that comes as Ring's approval is saved leaves that alone; only [cancel] ends an approved sign-in.
+    private suspend fun end(nonce: String, result: PaykitRingSignInResult, endsApproved: Boolean = false) {
         val state = mutex.withLock {
-            val saved = signInStore.load()?.takeIf { it.nonce == nonce } ?: return
+            val saved = signInStore.load()
+                ?.takeIf { it.nonce == nonce && (endsApproved || it.sessionSecret == null) } ?: return
             wait.update { Wait(nonce, saved.expiresAtMs, result) }
             signInStore.delete()
             saved
