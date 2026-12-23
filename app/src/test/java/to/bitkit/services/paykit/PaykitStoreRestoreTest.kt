@@ -240,7 +240,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             AccountEvent.AccountBack to false,
         )
         for ((event, isRemoved) in events) {
-            val wallet = mock<NativeWallet>()
+            val wallet = walletThatRead()
             val report = mock<WalletReceiveReport> {
                 on { this.events } doReturn
                     listOf(WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event)))
@@ -251,18 +251,54 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             assertEquals(isRemoved.takeIf { it }, wallet.isAppRemoved { _, _ -> }, "$event, with more to come")
         }
 
-        val left = mock<NativeWallet>()
+        val left = walletThatRead()
         whenever(left.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
         assertEquals(true, left.isAppRemoved { _, _ -> })
 
-        val gone = mock<NativeWallet>()
+        val gone = walletThatRead()
         whenever(gone.receive()).thenAnswer { throw WalletException.Recovery(failure("gone")) }
         assertFailsWith<WalletException.Recovery> { gone.isAppRemoved { _, _ -> } }
     }
 
     @Test
+    fun `the first read after a restore goes on while there is more, over a few pages at most`() = test {
+        val more = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { this.more } doReturn true
+        }
+        val last = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        val removed = mock<WalletReceiveReport> {
+            on { events } doReturn
+                listOf(WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(AccountEvent.Removed)))
+        }
+        for ((end, isRemoved) in listOf(last to false, removed to true)) {
+            val wallet = walletThatRead()
+            whenever(wallet.receive()).thenReturn(more, more, end)
+            assertEquals(isRemoved, wallet.isAppRemoved { _, _ -> })
+        }
+
+        val long = walletThatRead()
+        whenever(long.receive()).thenReturn(more)
+        assertNull(long.isAppRemoved { _, _ -> })
+        verifyBlocking(long, times(5)) { receive() }
+    }
+
+    @Test
+    fun `a removal an earlier read brought still counts, as paykit reports it only once`() = test {
+        val removed = WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Account(AccountEvent.Removed))
+        val other = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(AccountEvent.AccountBack))
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        for ((events, isRemoved) in listOf(listOf(other, removed) to true, listOf(other) to false)) {
+            val wallet = walletThatRead(events)
+            whenever(wallet.receive()).thenReturn(report)
+
+            assertEquals(isRemoved, wallet.isAppRemoved { _, _ -> })
+        }
+    }
+
+    @Test
     fun `the first read after a restore tells the store's backup where it ended`() = test {
-        val wallet = mock<NativeWallet>()
+        val wallet = walletThatRead()
         val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
         whenever(wallet.receive()).thenReturn(report)
         val reads = mutableListOf<WalletReceiveReport>()
@@ -289,6 +325,12 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     private fun failure(code: String) = mock<WalletFailure> {
         on { code() } doReturn code
         on { context() } doReturn "test"
+    }
+
+    private suspend fun walletThatRead(events: List<WalletEvent> = emptyList()): NativeWallet {
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.unacknowledgedEvents()).thenReturn(events)
+        return wallet
     }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {
