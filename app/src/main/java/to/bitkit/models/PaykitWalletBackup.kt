@@ -1,13 +1,20 @@
 package to.bitkit.models
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.putJsonObject
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.toHex
+import kotlin.time.Clock
 
 /**
  * The wallet backup's `paykitWallet`: what a restored wallet needs to carry on with Paykit where it left off. Any part
@@ -19,6 +26,36 @@ import to.bitkit.ext.toHex
 value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyMap())) {
     companion object {
         private const val SIGNER_IDS = "signerIds"
+        private const val ID = "id"
+        private const val SAVED_AT = "at"
+        private const val USDT_CONTACTS = "usdtContacts"
+        private const val RECEIPTS = "receipts"
+        private const val SENT_REQUESTS = "sentRequests"
+        private const val LEGACY_IMPORT = "legacyImport"
+        private const val NAMES = "names"
+        private const val ROWS = "rows"
+        private const val KIND = "kind"
+        private const val PENDING = "pending"
+        private const val NOTICE = "notice"
+        private const val DONE = "done"
+
+        /** The parts that hold something, with the requests [identity] sent by their IDs. */
+        fun of(
+            usdtContacts: Map<String, String>,
+            receipts: List<String>,
+            sentRequests: Map<String, JsonElement>,
+            identity: ByteArray?,
+        ) = PaykitWalletBackup(
+            buildJsonObject {
+                if (usdtContacts.isNotEmpty()) {
+                    put(USDT_CONTACTS, JsonObject(usdtContacts.mapValues { JsonPrimitive(it.value) }))
+                }
+                if (receipts.isNotEmpty()) put(RECEIPTS, JsonArray(receipts.map { JsonPrimitive(it) }))
+                if (identity != null && sentRequests.isNotEmpty()) {
+                    putJsonObject(SENT_REQUESTS) { put(identity.toHex(), JsonObject(sentRequests)) }
+                }
+            }
+        )
     }
 
     val isEmpty: Boolean get() = parts.isEmpty()
@@ -26,23 +63,158 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     // This wallet's signer ID for each identity it opened, by the identity's public key, both in lowercase hex.
     private val signerIds: JsonObject? get() = parts[SIGNER_IDS] as? JsonObject
 
-    /** Which signer of [identity] this wallet is, null when nothing tells. A restored wallet carries on as it. */
-    fun signerId(identity: ByteArray): ByteArray? = (signerIds?.get(identity.toHex()) as? JsonPrimitive)
-        ?.contentOrNull?.let { runCatching { it.fromHex() }.getOrNull() }
+    /** The public key of the contact each USDT transfer went to or came from, by transfer ID. */
+    val usdtContacts: Map<String, String>
+        get() = (parts[USDT_CONTACTS] as? JsonObject).orEmpty()
+            .mapNotNull { (transfer, contact) -> contact.text?.let { transfer to it } }.toMap()
 
-    fun withSignerId(identity: ByteArray, signerId: ByteArray): PaykitWalletBackup =
-        withSignerIds(signerIds.orEmpty() + (identity.toHex() to JsonPrimitive(signerId.toHex())))
+    /** The received payments whose receipt was sent, by payment hash, transaction ID or USDT transfer ID. */
+    val receipts: List<String> get() = (parts[RECEIPTS] as? JsonArray).orEmpty().mapNotNull { it.text }
 
-    /** Adds the parts of [other] missing here, signer IDs identity by identity. What is here already stays. */
-    operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
-        val all = PaykitWalletBackup(parts.plusMissing(other.parts))
-        val otherSignerIds = other.signerIds ?: return all
-        return all.withSignerIds(all.signerIds?.plusMissing(otherSignerIds) ?: return all)
+    /** The requests [identity] sent, by their IDs. */
+    fun sentRequests(identity: ByteArray): Map<String, JsonElement> =
+        ((parts[SENT_REQUESTS] as? JsonObject)?.get(identity.toHex()) as? JsonObject).orEmpty()
+
+    /** The contacts [identity] had in Bitkit 3.2 that were taken over, each with its name there, `""` for none. */
+    fun legacyNames(identity: ByteArray): Map<String, String> =
+        (legacyImport(identity)[NAMES] as? JsonObject).orEmpty()
+            .mapNotNull { (contact, name) -> name.text?.let { contact to it } }.toMap()
+
+    /** Whether all of what Bitkit 3.2 kept for [identity] was taken over, so it is never read again. */
+    fun isLegacyImportDone(identity: ByteArray): Boolean =
+        (legacyImport(identity)[DONE] as? JsonPrimitive)?.booleanOrNull == true
+
+    /** Adds the [names] of contacts being taken over, each replacing only a missing one, and drops [blocked] ones. */
+    fun withLegacyNames(identity: ByteArray, names: Map<String, String>, blocked: Set<String>) =
+        withLegacyImport(identity) { saved ->
+            val known = (saved[NAMES] as? JsonObject).orEmpty()
+            val added = names.filterKeys { known[it]?.text.isNullOrEmpty() }.mapValues { JsonPrimitive(it.value) }
+            val all = JsonObject((known + added) - blocked)
+            if (all.isEmpty()) saved - NAMES else saved + (NAMES to all)
+        }
+
+    /** The payments [identity] made and received on Bitkit 3.2, by the IDs they had there. */
+    fun legacyRows(identity: ByteArray): Map<String, JsonElement> =
+        (legacyImport(identity)[ROWS] as? JsonObject).orEmpty()
+
+    /**
+     * Adds [rows], each in place of a pending one with its ID, as a later import can read a newer state, and drops the
+     * pending ones that [failed].
+     */
+    fun withLegacyRows(identity: ByteArray, rows: Map<String, JsonElement>, failed: Set<String> = emptySet()) =
+        withLegacyImport(identity) { saved ->
+            val known = (saved[ROWS] as? JsonObject).orEmpty().filter { (id, row) -> id !in failed || !row.isPending() }
+            val all = known.settledBy(rows)
+            if (all.isEmpty()) saved - ROWS else saved + (ROWS to JsonObject(all))
+        }
+
+    /** Whether the user was told that the update ended the subscriptions and allowances of [identity]. */
+    fun isLegacyNoticeShown(identity: ByteArray): Boolean =
+        (legacyImport(identity)[NOTICE] as? JsonPrimitive)?.booleanOrNull == true
+
+    fun withLegacyNoticeShown(identity: ByteArray) =
+        withLegacyImport(identity) { it + (NOTICE to JsonPrimitive(true)) }
+
+    fun withLegacyImportDone(identity: ByteArray) = withLegacyImport(identity) { it + (DONE to JsonPrimitive(true)) }
+
+    private fun legacyImport(identity: ByteArray): JsonObject =
+        (parts[LEGACY_IMPORT] as? JsonObject)?.get(identity.toHex()) as? JsonObject ?: JsonObject(emptyMap())
+
+    private fun withLegacyImport(
+        identity: ByteArray,
+        change: (JsonObject) -> Map<String, JsonElement>,
+    ): PaykitWalletBackup {
+        val key = identity.toHex()
+        val saved = (parts[LEGACY_IMPORT] as? JsonObject).orEmpty()
+        val changed = JsonObject(change(legacyImport(identity)))
+        val identities = if (changed.isEmpty()) saved - key else saved + (key to changed)
+        val others = parts - LEGACY_IMPORT
+        return PaykitWalletBackup(
+            JsonObject(if (identities.isEmpty()) others else others + (LEGACY_IMPORT to JsonObject(identities)))
+        )
     }
 
-    private fun withSignerIds(signerIds: Map<String, JsonElement>) =
-        PaykitWalletBackup(JsonObject(parts + (SIGNER_IDS to JsonObject(signerIds))))
+    /** Which signer of [identity] this wallet is, null when nothing tells. A restored wallet carries on as it. */
+    fun signerId(identity: ByteArray): ByteArray? {
+        val saved = signerIds?.get(identity.toHex())
+        val id = (saved as? JsonObject)?.get(ID) ?: saved
+        return id?.text?.let { runCatching { it.fromHex() }.getOrNull() }
+    }
 
-    private fun JsonObject.plusMissing(other: JsonObject) =
-        JsonObject(this + other.filter { (key, value) -> value !is JsonNull && (this[key] ?: JsonNull) is JsonNull })
+    /** Whether [other] has the same signer ID for every identity. */
+    fun hasSignerIdsOf(other: PaykitWalletBackup) = signerIds.orEmpty() == other.signerIds.orEmpty()
+
+    /** Saves a new signer ID with the time, by which a merge tells which of two phones signs now. */
+    fun withSignerId(
+        identity: ByteArray,
+        signerId: ByteArray,
+        nowMs: Long = Clock.System.nowMs(),
+    ): PaykitWalletBackup {
+        if (signerId.contentEquals(signerId(identity))) return this
+        val key = identity.toHex()
+        val saved = signerIds.orEmpty()
+        // Later than the one it replaces, also when that one came from a phone whose clock is ahead.
+        val savedAt = maxOf(nowMs, saved[key].savedAt() + 1)
+        val entry = JsonObject(mapOf(ID to JsonPrimitive(signerId.toHex()), SAVED_AT to JsonPrimitive(savedAt)))
+        return PaykitWalletBackup(JsonObject(parts + (SIGNER_IDS to JsonObject(saved + (key to entry)))))
+    }
+
+    /**
+     * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
+     * and the one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added
+     * entry by entry and field by field, where a payment pending here ends as it did there, and a part this version
+     * doesn't know as a whole.
+     */
+    operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
+        val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
+            val own = parts[name] ?: JsonNull
+            when {
+                name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
+                name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
+                name in listOf(USDT_CONTACTS, SENT_REQUESTS) -> own.withMissing(theirs)
+                name == LEGACY_IMPORT -> own.withMissing(theirs).withSettledRows(theirs)
+                own is JsonNull -> theirs
+                else -> own
+            }
+        }
+        return PaykitWalletBackup(JsonObject(parts + added))
+    }
+
+    private fun JsonObject.withLater(other: JsonObject) =
+        JsonObject(this + other.filter { (key, value) -> value.savedAt() > this[key].savedAt() })
+
+    private fun JsonElement.withMissing(other: JsonElement): JsonElement = when {
+        this is JsonNull -> other
+        this is JsonObject && other is JsonObject ->
+            JsonObject(this + other.mapValues { (key, theirs) -> this[key]?.withMissing(theirs) ?: theirs })
+        else -> this
+    }
+
+    // What was taken over from Bitkit 3.2, with each payment still pending there as [other] has it.
+    private fun JsonElement.withSettledRows(other: JsonElement): JsonElement {
+        if (this !is JsonObject || other !is JsonObject) return this
+        return JsonObject(
+            mapValues { (identity, saved) ->
+                val rows = (saved as? JsonObject)?.get(ROWS) as? JsonObject
+                val theirs = (other[identity] as? JsonObject)?.get(ROWS) as? JsonObject
+                if (rows == null || theirs == null) return@mapValues saved
+                JsonObject(saved + (ROWS to JsonObject(rows.settledBy(theirs))))
+            }
+        )
+    }
+
+    // The payments of both: one known to have gone through is never pending again, whoever still says so.
+    private fun Map<String, JsonElement>.settledBy(rows: Map<String, JsonElement>) =
+        this + rows.filterKeys { id -> this[id]?.isPending() != false }
+
+    private fun JsonElement.isPending() = (this as? JsonObject)?.get(KIND)?.text == PENDING
+
+    private val JsonElement.text: String? get() = (this as? JsonPrimitive)?.contentOrNull
+
+    // In Unix milliseconds; 0 for one saved without its time.
+    private fun JsonElement?.savedAt(): Long = when (this) {
+        null, JsonNull -> -1
+        is JsonObject -> (this[SAVED_AT] as? JsonPrimitive)?.longOrNull ?: 0
+        else -> 0
+    }
 }

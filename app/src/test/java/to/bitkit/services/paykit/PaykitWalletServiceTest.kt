@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -66,6 +67,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -120,10 +122,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
+    private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val pubkyService = mock<PubkyService>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -364,12 +369,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet can open only with payments on, a dispatch set and bitkit's own key, and a key read error fails`() {
+    fun `a wallet can open only with payments on, a dispatch and bitkit's own key, and a read error fails`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
 
         assertFalse(sut.canOpen(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
         assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = null))
         assertTrue(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+
+        isPaykitSwitchOn.value = false
+        assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+        isPaykitSwitchOn.value = true
 
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
@@ -377,7 +386,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the wallet of a Ring identity can open once its app is installed here`() {
+    fun `the wallet of a Ring identity can open once its app is installed here`() = test {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         val asked = PaykitEnrollmentState("ref", "key", "auth", null, PaykitEnrollmentState.SCOPES, identity = ALICE)
         val installed = asked.installed(byteArrayOf(1, 2))
@@ -399,6 +408,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertTrue(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
             assertFalse(sut.hasSignerKey(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
             assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = null))
+            isPaykitSwitchOn.value = false
+            assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+            isPaykitSwitchOn.value = true
 
             whenever(sharedPubkyClient.ringCredential(RING_PUBKY))
                 .thenReturn(Result.failure(AppError("not installed")))
@@ -413,6 +425,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
         assertFalse(sut.hasSignerKey(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+    }
+
+    @Test
+    fun `with Paykit turned off neither the app nor a wake opens the wallet`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        isPaykitSwitchOn.value = false
+
+        sut.start(DISPATCH_ORIGIN)
+        val requests = sut.openForWake { error("The wallet was opened") }
+
+        assertNull(requests)
+        assertNull(sut.nativeWallet)
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
     }
 
     @Test
@@ -914,6 +939,56 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a replaced store's records are kept for the wallet backup while its marker says whose they are`() = test {
+        whenever(store.exists).thenReturn(true)
+        val replaced = listOf(PaykitEnrollmentState.SCOPES to BOB, "pay" to ALICE)
+        for ((index, marker) in replaced.withIndex()) {
+            val (scopes, identity) = marker
+            val stateStore =
+                MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes, identity))
+            var keptFor: String? = null
+            whenever(backedUpRecords.keep()).doSuspendableAnswer { keptFor = stateStore.load()?.identity }
+
+            assertNull(sut.resumableEnrollment(stateStore, ALICE))
+
+            assertEquals(identity, keptFor)
+            verifyBlocking(backedUpRecords, times(index + 1)) { keep() }
+            verify(store, times(index + 1)).delete()
+        }
+        val order = inOrder(backedUpRecords, store)
+        order.verify(backedUpRecords).keep()
+        order.verify(store).delete()
+    }
+
+    @Test
+    fun `a store that nothing says whose it is leaves no records, and one that can't be read is replaced`() = test {
+        whenever(store.exists).thenReturn(true)
+
+        assertNull(sut.resumableEnrollment(MemoryStateStore(null), ALICE))
+
+        verifyBlocking(backedUpRecords, never()) { keep() }
+        whenever(backedUpRecords.keep()).thenThrow(IllegalStateException("unreadable"))
+        val other = PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, BOB)
+        assertNull(sut.resumableEnrollment(MemoryStateStore(other), ALICE))
+        verify(store, times(2)).delete()
+    }
+
+    @Test
+    fun `an opened wallet has the backed up records before it reads its feed`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+
+        service.runWallet(wallet)
+        runCurrent()
+
+        val order = inOrder(backedUpRecords, wallet)
+        order.verify(backedUpRecords).restore(wallet)
+        order.verify(wallet).receive()
+        service.shutdown()
+    }
+
+    @Test
     fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
         val stateStore = MemoryStateStore(
             PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES, identity = ALICE),
@@ -1020,6 +1095,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet, never()).block(any())
         verify(wallet, never()).removeKeptPeer(any())
         verify(wallet, never()).removeReply(any())
+    }
+
+    @Test
+    fun `an import blocks who isn't blocked yet, but no contact the user added`() = test {
+        val dave = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 9 })!!
+        val list = allowList(
+            peers = listOf(ALICE_BYTES, CAROL_BYTES).map { AllowedPeer(it, kept = true, reply = null) },
+            deny = listOf(BOB_BYTES),
+        )
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.importBlocks(listOf(ALICE, BOB, CAROL, dave), takenOver = setOf(CAROL))
+
+        verify(wallet, never()).block(ALICE_BYTES)
+        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet).block(CAROL_BYTES)
+        verify(wallet).block(ByteArray(32) { 9 })
+        verify(wallet, never()).unblock(any())
+        verify(wallet, never()).removeKeptPeer(any())
     }
 
     @Test
@@ -1634,6 +1728,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         sharedPubkyClient = sharedPubkyClient,
+        backedUpRecords = Lazy { backedUpRecords },
+        settingsStore = settingsStore,
         ioDispatcher = ioDispatcher,
     ).apply { isInUse = true }
 }

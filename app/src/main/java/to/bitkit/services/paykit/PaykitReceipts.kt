@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.Logger
@@ -44,15 +45,19 @@ data class PaykitReceipt(
  * and sends each one as it credits a payment; this keeps which payment it was for and follows its delivery.
  */
 @Singleton
-class PaykitReceipts internal constructor(private val file: PaykitJsonFile<List<PaykitReceipt>>) {
+class PaykitReceipts internal constructor(
+    private val file: PaykitJsonFile<List<PaykitReceipt>>,
+    private val onBackupChanged: () -> Unit = {},
+) {
     companion object {
         private const val TAG = "PaykitReceipts"
         private const val FILE = "receipts.json"
     }
 
     @Inject
-    constructor(store: PaykitWalletStore) : this(
+    constructor(store: PaykitWalletStore, walletBackup: PaykitWalletBackupStore) : this(
         PaykitJsonFile(store.file(FILE), ListSerializer(PaykitReceipt.serializer()), store = store) { emptyList() },
+        walletBackup::onRecordsChanged,
     )
 
     private val lock = Any()
@@ -94,8 +99,7 @@ class PaykitReceipts internal constructor(private val file: PaykitJsonFile<List<
     }
 
     /** The payments whose receipt was sent, for the wallet's backup; throws when they can't be read. */
-    fun backup(): List<String> = synchronized(lock) { file.load() }
-        .filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments }.distinct().sorted()
+    fun backup(): List<String> = sentPayments(synchronized(lock) { file.load() })
 
     /**
      * Adds a backup's [payments]. One this wallet has a receipt for keeps its own. The file goes next to the Paykit
@@ -115,5 +119,9 @@ class PaykitReceipts internal constructor(private val file: PaykitJsonFile<List<
         val changed = change(current)
         if (changed != current) file.save(changed)
         state.update { changed }
+        if (sentPayments(changed) != sentPayments(current)) onBackupChanged()
     }
+
+    private fun sentPayments(receipts: List<PaykitReceipt>) =
+        receipts.filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments }.distinct().sorted()
 }

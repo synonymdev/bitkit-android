@@ -19,6 +19,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
@@ -53,6 +54,10 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val ringSignInRepo = mock<RingSignInRepo>()
     private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
     private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
+    private val signerIdMerges = MutableStateFlow(0)
+    private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
@@ -62,6 +67,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { ringSignInRepo },
             { appsRepo },
             { wipeCoordinator },
+            { settingsStore },
+            { backedUpRecords },
             testDispatcher,
         )
 
@@ -83,6 +90,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("ring", ringSignInRepo),
             lazy("apps", appsRepo),
             lazy("wipe", wipeCoordinator),
+            lazy("settings", settingsStore),
+            lazy("records", backedUpRecords),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -90,7 +99,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe", "settings"), resolved.toSet())
         verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
@@ -110,6 +119,25 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService) { start() }
+    }
+
+    @Test
+    fun `turning Paykit off closes the wallet of the signed-in user and turning it on opens it again`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { shutdown() }
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        isPaykitSwitchOn.value = true
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test
@@ -367,6 +395,34 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         verify(appsRepo, times(1)).resume()
         verify(appsRepo).resumeIfDue()
         verifyBlocking(paykitWalletService, times(1)) { start() }
+    }
+
+    @Test
+    fun `a wallet that did not open opens once another phone's backup brought a signer ID`() = test {
+        started()
+        signerIdMerges.value = 1
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        signerIdMerges.value = 2
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
+
+        // The backup is merged while the open still runs, too late for it.
+        whenever(paykitWalletService.start()).doSuspendableAnswer {
+            signerIdMerges.compareAndSet(2, 3)
+            false
+        }
+        pubkySignIn.value = PubkySignIn("pubky-key", 2)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(4)) { start() }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        signerIdMerges.value = 4
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(4)) { start() }
     }
 
     @Test

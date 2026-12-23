@@ -62,6 +62,7 @@ import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
@@ -94,6 +95,7 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -215,6 +217,7 @@ class PubkyRepo @Inject constructor(
     private val clock: Clock,
     private val profileRemovalStore: ProfileRemovalStore,
     private val vssBackupClient: VssBackupClient,
+    private val paykitLegacyImport: PaykitLegacyImport,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -442,6 +445,8 @@ class PubkyRepo @Inject constructor(
         val label: String?,
         val needsRefresh: Boolean,
         val showsLabelOnly: Boolean = false,
+        /** The name the contact had on Bitkit 3.2, shown when its profile has none. */
+        val legacyName: String? = null,
     )
 
     private class SessionContactProfile(val profile: PubkyProfile, private val resolvedAtMillis: Long) {
@@ -522,8 +527,8 @@ class PubkyRepo @Inject constructor(
             if (!initializationReady.isCompleted) _isRestoringSession.update { false }
             initializationReady.complete(Unit)
         }
-        // Contacts live on the Paykit wallet's allow list, so they load, and Shop sellers import, once it opens. Those
-        // Bitkit kept for a Ring identity move onto it first.
+        // Contacts live on the Paykit wallet's allow list, so they load, and those of Bitkit 3.2 and Shop sellers
+        // import, once it opens. Those Bitkit kept for a Ring identity move onto it first.
         scope.launch {
             paykitWalletService.openToken.collectLatest { open ->
                 if (open == 0L) return@collectLatest
@@ -535,6 +540,7 @@ class PubkyRepo @Inject constructor(
                     contactsReadOpen.update { open }
                     paykitWalletService.markContactsRead(open)
                 }
+                importLegacyContacts()
                 importShopContacts()
             }
         }
@@ -2168,6 +2174,8 @@ class PubkyRepo @Inject constructor(
 
     /** Adds the contacts another device on the same wallet deleted, as its stored metadata backup has them now. */
     private suspend fun readStoredDeletedContacts(signIn: PubkySignIn) {
+        // Without its setup the client would wait for one, and the import with it.
+        vssBackupClient.ensureSetupForUpload()
         val stored = vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow() ?: return
         val deleted = json.decodeFromString<StoredDeletedContacts>(stored.value.decodeToString()).pubkyDeletedContacts
         updateStoreWhile(signIn) { it.withDeletedContacts(deleted.orEmpty()) }
@@ -2180,9 +2188,68 @@ class PubkyRepo @Inject constructor(
         return added
     }
 
+    private inner class LegacyContactList(private val signIn: PubkySignIn) : PaykitLegacyImport.ContactList {
+        override val publicKey = ringKey(signIn.publicKey)
+
+        override suspend fun secretKey(): String? = managedSecretKeyFor(publicKey).also { requireCurrent(signIn) }
+
+        override suspend fun deleted(): Set<String> {
+            readStoredDeletedContacts(signIn)
+            return pubkyStore.data.first().deletedContacts[publicKey].orEmpty()
+        }
+
+        override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
+            contactWriteMutex.withLock {
+                requireContactWritable(signIn)
+                paykitWalletService.importBlocks(publicKeys, takenOver())
+            }
+
+        override suspend fun add(publicKeys: List<String>) = contactWriteMutex.withLock<Unit> {
+            requireContactWritable(signIn)
+            paykitWalletService.importContacts(withoutDeleted(signIn, publicKeys))
+        }
+
+        override suspend fun reload() {
+            loadContactRecords()
+        }
+    }
+
+    /** Takes over the contacts of Bitkit 3.2 once the wallet is open; false when that has to be tried again. */
+    suspend fun importLegacyContacts(): Boolean {
+        val signIn = currentSignIn() ?: return false
+        return runSuspendCatching {
+            withContext(ioDispatcher) { paykitLegacyImport.run(LegacyContactList(signIn)) }
+        }.onFailure {
+            Logger.warn("Failed to import the contacts of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }.getOrDefault(false)
+    }
+
+    /** Whom to tell that the update ended their subscriptions and allowances; null when nobody is left to tell. */
+    val legacyEndedPlans: StateFlow<PaykitLegacyImport.EndedPlans?> get() = paykitLegacyImport.endedPlans
+
+    /** Calls [show] once for [plans], and saves that the user was told. */
+    suspend fun tellLegacyEndedPlans(plans: PaykitLegacyImport.EndedPlans, show: () -> Unit) {
+        runSuspendCatching { paykitLegacyImport.tellEndedPlans(plans, show) }.onFailure {
+            val reason = PaykitWalletService.describe(it)
+            Logger.warn("Failed to save that the user was told of ended plans: '$reason'", context = TAG)
+        }
+    }
+
+    /** The payments of Bitkit 3.2 by their IDs, for the requests' history. */
+    suspend fun legacyPayments(): Map<String, LegacyPaykitPayment> {
+        val signIn = currentSignIn() ?: return emptyMap()
+        return runSuspendCatching {
+            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(signIn.publicKey)) }
+        }.onFailure {
+            Logger.warn("Failed to read the payments of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }.getOrDefault(emptyMap())
+    }
+
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
         withContext<Unit>(ioDispatcher) {
             val signIn = currentSignIn() ?: return@withContext
+            // The Shop also names sellers the user deleted on Bitkit 3.2, whom only the import from there tells.
+            if (!keepsRingContacts() && !paykitLegacyImport.areBlocksIn()) return@withContext
             shopContactImporter.importAll(signIn, refreshContacts = { loadContactRecords() }) { isCurrent(signIn) }
         }
     }.onFailure {
@@ -2339,7 +2406,8 @@ class PubkyRepo @Inject constructor(
                         if (keepsRingContacts()) {
                             data.ringContacts[ringKey(pk)].orEmpty().map { savedRingContact(it, data) }
                         } else {
-                            paykitWalletService.contacts().map { savedContact(it, data) }
+                            val legacyNames = paykitLegacyImport.names(pk)
+                            paykitWalletService.contacts().map { savedContact(it, data, legacyNames[it]) }
                         }
                     }
                 }.onSuccess { savedContacts ->
@@ -3473,14 +3541,20 @@ class PubkyRepo @Inject constructor(
     }.all { it }
 
     // The wallet keeps only a contact's key, so its last seen name shows until its profile is read, as when offline.
-    private fun savedContact(publicKey: String, data: PubkyStoreData): SavedContact {
+    private fun savedContact(publicKey: String, data: PubkyStoreData, legacyName: String? = null): SavedContact {
         val prefixedKey = publicKey.ensurePubkyPrefix()
         data.contactProfileOverrides[prefixedKey]?.let {
             return SavedContact(it.toPubkyProfile(prefixedKey).withNameFallback(), label = null, needsRefresh = false)
         }
-        val name = data.contactNames[prefixedKey]?.takeIf { it.isNotBlank() }
+        val name = data.contactNames[prefixedKey]?.takeIf { it.isNotBlank() } ?: legacyName
         val profile = PubkyProfile.forDisplay(publicKey = prefixedKey, name = name, imageUrl = null)
-        return SavedContact(profile, label = null, needsRefresh = true, showsLabelOnly = true)
+        return SavedContact(
+            profile = profile,
+            label = null,
+            needsRefresh = true,
+            showsLabelOnly = true,
+            legacyName = legacyName,
+        )
     }
 
     // A Ring contact shows the name kept for it, which the user may have edited, over the one its profile has.
@@ -3521,14 +3595,14 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private fun PubkyProfile.withLabel(label: String?): PubkyProfile =
-        if (label.isNullOrBlank()) withNameFallback() else copy(name = label)
+    private fun PubkyProfile.namedAs(contact: SavedContact): PubkyProfile =
+        if (contact.label.isNullOrBlank()) withNameFallback(contact.legacyName) else copy(name = contact.label)
 
     private fun SavedContact.withSessionProfile(owner: String, now: Long): SavedContact {
         if (!needsRefresh) return this
         val cached = sessionContactProfile(owner, profile.publicKey) ?: return this
         return copy(
-            profile = cached.profile.withLabel(label),
+            profile = cached.profile.namedAs(this),
             needsRefresh = !cached.isFresh(now),
             showsLabelOnly = false,
         )
@@ -3566,7 +3640,7 @@ class PubkyRepo @Inject constructor(
         val resolved = resolveContactProfile(publicKey, retry = false)
             .onFailure { Logger.warn("Failed to resolve contact '${redacted(publicKey)}'", it, context = TAG) }
             .getOrNull() ?: return
-        val refreshed = RefreshedContact(contact, resolved.withLabel(contact.label))
+        val refreshed = RefreshedContact(contact, resolved.namedAs(contact))
         synchronized(contactsLock) {
             if (!isCurrent(owner) || !lookup.isActive) return
             cacheSessionContactProfiles(owner, listOf(resolved))
@@ -3712,6 +3786,8 @@ class PubkyRepo @Inject constructor(
             updateRingContacts(signIn) { current -> current.filter { it.publicKey !in keys } + kept }
             return
         }
+        val added = chosen - _contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+        if (added.isNotEmpty()) paykitLegacyImport.forget(key, added)
         // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
         runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
             requireCurrentAfterFailure(signIn)

@@ -1816,11 +1816,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite diário do QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Pague até ${limit} por dia sem introduzir o PIN. A partir daí, confirme cada pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Esta atualização terminou as suas subscrições e pré-aprovações anteriores. Configure-as novamente. Os pedidos de pagamento abertos de antes já não podem ser pagos.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para rever o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de subscrição pendente</string>
     <string name="subscriptions__review_and_subscribe">Rever e subscrever</string>
     <string name="subscriptions__subscription">Subscrição</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para subscrever e pagar</string>
+    <string name="subscriptions__title">Subscrições</string>
     <string name="wallet__activity_details_unavailable">Detalhes da transação indisponíveis.</string>
     <string name="wallet__activity_pending_nav_title">Pagamento pendente</string>
     <string name="wallet__balance_hidden_message">Deslize o saldo da carteira para o voltar a mostrar.</string>

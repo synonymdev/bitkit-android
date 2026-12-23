@@ -18,6 +18,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
@@ -62,6 +63,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn publicKey
         on { contactsLoadVersion } doReturn contactsLoadVersion
+        on { legacyPayments() } doReturn emptyMap()
     }
     private var nowMs = 0L
     private val clock = object : Clock {
@@ -93,6 +95,29 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(2, reads)
         assertEquals(listOf(SENT), sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `the payments of 3_2 are listed with the requests and go with them when the wallet closes`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT))
+        val payment = LegacyPaykitPayment("pubkypayee", "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
+        whenever(pubkyRepo.legacyPayments()).thenReturn(mapOf("old" to payment))
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        assertEquals(listOf(SENT.id, "old"), sut.uiState.value.items.map { it.key })
+
+        whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.items.isEmpty())
     }
 
     @Test
@@ -259,6 +284,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn MutableStateFlow(null)
         on { contactsLoadVersion } doReturn MutableStateFlow(0L)
+        on { legacyPayments() } doReturn emptyMap()
     }
     private val clock = Clock.System
 

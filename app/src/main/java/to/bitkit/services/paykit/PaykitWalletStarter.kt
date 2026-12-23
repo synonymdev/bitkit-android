@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.async.appScope
+import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
@@ -34,10 +35,11 @@ import javax.inject.Singleton
 
 /**
  * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and shuts
- * it down once neither is so. On screen the requests show before the node runs, and also if it never does; the payment
- * method pays nothing and judges no payment until then. Behind the wipe gate it stays shut down. It follows all of
- * this for the whole process, so a node stop with no Activity left still closes the wallet. Its dependencies resolve on
- * its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
+ * it down once neither is so or the user turns Paykit off. On screen the requests show before the node runs, and also
+ * if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe gate it stays
+ * shut down. It follows all of this for the whole process, so a node stop with no Activity left still closes the
+ * wallet. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph
+ * there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -48,6 +50,8 @@ class PaykitWalletStarter @Inject constructor(
     private val ringSignInRepo: Lazy<RingSignInRepo>,
     private val appsRepo: Lazy<PaykitAppsRepo>,
     private val wipeCoordinator: Lazy<WipeCoordinator>,
+    private val settingsStore: Lazy<SettingsStore>,
+    private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -93,8 +97,9 @@ class PaykitWalletStarter @Inject constructor(
             isOnScreen,
             lightning.isRecoveryMode,
             wipeCoordinator.get().state,
-        ) { isRunning, isShown, isRecovery, wipe ->
-            !wipe.isGateUp && (isRunning || isShown && !isRecovery)
+            settingsStore.get().isPaykitSwitchOn,
+        ) { isRunning, isShown, isRecovery, wipe, isSwitchOn ->
+            isSwitchOn && !wipe.isGateUp && (isRunning || isShown && !isRecovery)
         }.onEach { paykitWalletService.isInUse = it }
         combine(isInUse, pubkyRepo.get().signIn) { isUsed, signIn -> isUsed to signIn.takeIf { isUsed } }
             .distinctUntilChanged()
@@ -107,15 +112,19 @@ class PaykitWalletStarter @Inject constructor(
                 }
                 mayBeOpen = true
                 val wasNodeRunning = isNodeRunning.first()
+                val signerIdMerges = backedUpRecords.get().signerIdMerges
+                val merged = signerIdMerges.value
                 open(paykitWalletService)
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns, the app comes back or the node starts, a few times; a newer sign-in takes over.
+                // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
                 val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
                 // Also a start during the open, which failed without the node.
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
+                val merges = signerIdMerges.filter { it != merged }
                 coroutineScope {
                     launch { appsRepo.get().followPendingApprovals() }
-                    merge(reconnects.map {}, foregrounds, nodeStarts.map {})
+                    merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
                         .filter { paykitWalletService.nativeWallet == null }
                         .take(START_RETRIES)
                         .collect { open(paykitWalletService) }

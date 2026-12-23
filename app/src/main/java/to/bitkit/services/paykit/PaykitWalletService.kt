@@ -1,7 +1,9 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.bitkitcore.LegacyPaykitBackupException
 import com.synonym.paykit.AccountEvent
+import com.synonym.paykit.AllowList
 import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
@@ -42,6 +44,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -90,6 +93,8 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val sharedPubkyClient: SharedPubkyClient,
+    private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val settingsStore: SettingsStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -271,6 +276,13 @@ class PaykitWalletService @Inject constructor(
                 is HomeserverException.Unavailable -> "homeserver unavailable"
             }
 
+            is LegacyPaykitBackupException -> when (error) {
+                is LegacyPaykitBackupException.InvalidBackup -> "legacy_backup invalid"
+                is LegacyPaykitBackupException.UnsupportedVersion -> "legacy_backup unsupported_version"
+                is LegacyPaykitBackupException.IdentityMismatch -> "legacy_backup identity_mismatch"
+                is LegacyPaykitBackupException.StateUnavailable -> "legacy_backup unavailable"
+            }
+
             else -> "unexpected"
         }
 
@@ -369,11 +381,11 @@ class PaykitWalletService @Inject constructor(
      * Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key, or for a
      * Ring identity, which Ring may have to approve first, an app installed here.
      */
-    fun canOpen(): Boolean = canOpen(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+    suspend fun canOpen(): Boolean = canOpen(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
 
     @VisibleForTesting
-    internal fun canOpen(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean {
-        if (!paymentsAvailable || dispatchOrigin == null) return false
+    internal suspend fun canOpen(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean {
+        if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) return false
         // A key that can't be read fails the caller, never counts as none.
         val ringPubky = ringPubky() ?: return keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) != null
         return KeychainPaykitEnrollmentStateStore(keychain, json).load()
@@ -390,7 +402,10 @@ class PaykitWalletService @Inject constructor(
 
     @VisibleForTesting
     internal suspend fun hasSignerKey(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
-        withContext(ioDispatcher) { paymentsAvailable && dispatchOrigin != null && identityKey() != null }
+        withContext(ioDispatcher) {
+            paymentsAvailable && dispatchOrigin != null && settingsStore.isPaykitSwitchOn.first() &&
+                identityKey() != null
+        }
 
     private val startsUnderway = MutableStateFlow(0)
 
@@ -426,6 +441,7 @@ class PaykitWalletService @Inject constructor(
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
         if (isRunning || !isInUse || isTearingDown || isWipeOrRestorePending()) return null
+        if (!settingsStore.isPaykitSwitchOn.first()) return null
         val key = identityKey() ?: return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
@@ -490,6 +506,7 @@ class PaykitWalletService @Inject constructor(
             if (nativeWallet != null || isTearingDown || keychain.isWipePendingOrUnreadable()) {
                 return@withContext null
             }
+            if (!settingsStore.isPaykitSwitchOn.first()) return@withContext null
             val key = identityKey() ?: return@withContext null
             val enrollment = wakeEnrollment(key.secretKeyHex) ?: return@withContext null
             val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -640,13 +657,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** The identities this one keeps as contacts on its Dispatch allow list. */
-    suspend fun contacts(): List<String> = withContext(ioDispatcher) {
-        whileOpen {
-            val list = openWallet().allowList()
-            list.peers
-                .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
-                .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
-        }
+    suspend fun contacts(): List<String> = peers().contacts.toList()
+
+    /** The contacts, and everyone blocked, on the Dispatch allow list. */
+    suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
+        whileOpen { openWallet().allowList().toPeers() }
+    }
+
+    private fun AllowList.toPeers(): PaykitPeers {
+        val blocked = deny.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet()
+        val kept = peers.filter { it.kept }.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }.toSet()
+        return PaykitPeers(contacts = kept - blocked, blocked = blocked)
     }
 
     /**
@@ -679,6 +700,17 @@ class PaykitWalletService @Inject constructor(
                 requireStillOpen(wallet)
                 wallet.keepPeer(peer)
                 PubkyPublicKeyFormat.fromBytes(peer)
+            }
+        }
+    }
+
+    /** Blocks the [PaykitPeers.missingBlocks] of [publicKeys]. */
+    suspend fun importBlocks(publicKeys: List<String>, takenOver: Set<String>) = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            wallet.allowList().toPeers().missingBlocks(publicKeys, takenOver).map(::peer).forEach { peer ->
+                requireStillOpen(wallet)
+                wallet.block(peer)
             }
         }
     }
@@ -833,6 +865,7 @@ class PaykitWalletService @Inject constructor(
         stateStore: PaykitEnrollmentStateStore,
         identity: String,
     ): PaykitEnrollmentState? {
+        keepRecordsUnlessResumable(stateStore.load(), identity)
         val loaded = stateStore.loadFor(identity)
         // An enrollment for other scopes, even half done, is dropped and Bitkit enrolls anew with its own.
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
@@ -862,6 +895,16 @@ class PaykitWalletService @Inject constructor(
 
     /** Has Pubky Ring approve a shop for a pubky it manages. */
     val ringShop: PaykitRingShopApproval by lazy { PaykitRingShopApproval(keychain, json, ::ringPubky) }
+
+    // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
+    // marker goes, which says whose the requests are.
+    private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
+        if (marker == null || !store.exists) return
+        val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
+        if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
+        runSuspendCatching { backedUpRecords.get().keep() }
+            .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
+    }
 
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
     private fun paymentMethod() = PaykitWalletPaymentMethod(
@@ -920,6 +963,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) = coroutineScope {
+        runSuspendCatching { backedUpRecords.get().restore(wallet) }
+            .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
         val lookups = launch { lookUpOpenPayments(wallet) }
         readFeed(wallet)
         lookups.cancel()
@@ -1049,6 +1094,13 @@ class PaykitWalletService @Inject constructor(
 
 /** Who signs for the signed-in identity when Bitkit doesn't: Pubky Ring, or for Bitkit's own key another device. */
 internal enum class OtherSigner { RING, UNKNOWN }
+
+/** The identities on the allow list as `pubky` and z32: the [contacts], none of them blocked, and the [blocked]. */
+class PaykitPeers(val contacts: Set<String>, val blocked: Set<String>) {
+    /** Those of [publicKeys] an import has to block. A contact not [takenOver] by it stays: the user added that one. */
+    fun missingBlocks(publicKeys: List<String>, takenOver: Set<String>): Set<String> =
+        publicKeys.toSet() - blocked - (contacts - takenOver)
+}
 
 /** Contacts live on the wallet's allow list, which is reachable only while the wallet is open. */
 class PaykitWalletClosedError : AppError("Paykit wallet is not open")

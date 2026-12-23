@@ -1840,11 +1840,13 @@
     <string name="settings__quickpay__settings__daily_label">Дневной лимит QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Платите до ${limit} в день без ввода PIN-кода. После этого подтверждайте каждый платёж.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
     <string name="subscriptions__review_and_subscribe">Проверить и Подписаться</string>
     <string name="subscriptions__subscription">Подписка</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Проведите для Подписки и Оплаты</string>
+    <string name="subscriptions__title">Подписки</string>
     <string name="wallet__activity_details_unavailable">Детали транзакции недоступны.</string>
     <string name="wallet__lnurl_pay__error_max__description">Сумма превышает максимум для этого счёта.</string>
     <string name="wallet__lnurl_pay__error_max__title">Слишком Большая Сумма</string>
