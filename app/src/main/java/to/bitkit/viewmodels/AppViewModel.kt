@@ -3119,12 +3119,14 @@ class AppViewModel @Inject constructor(
     /** After another balance was picked: shows how it pays, and its own review when the asset changed. */
     private suspend fun onContactPaymentSourceChanged(previous: SendUiState) {
         val payment = activeContactPayment ?: return
-        if (isContactPaymentReviewed && previewContactPayment(payment, sendSession) == null) {
-            _sendUiState.update { it.copy(isAmountInputValid = false) }
-        } else {
-            routeSpendingPayment()
-        }
+        val session = sendSession
+        val isShown = !isContactPaymentReviewed || previewContactPayment(payment, session) != null
+        if (isShown) routeSpendingPayment()
+        // Another payment that took Send over meanwhile keeps its own screens.
+        if (session != sendSession) return
+        if (!isShown) _sendUiState.update { it.copy(isAmountInputValid = false) }
         estimateLightningRoutingFeesIfNeeded()
+        if (session != sendSession) return
         val current = _sendUiState.value
         if (!isContactPaymentReviewed || current.paykitUsesUsdt == previous.paykitUsesUsdt) return
         if (!current.isAmountInputValid) {

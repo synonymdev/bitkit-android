@@ -15144,6 +15144,57 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
         }
 
+    private suspend fun TestScope.askAgainOnSavings(): CompletableDeferred<List<PaykitDestination>> {
+        val asked = CompletableDeferred<List<PaykitDestination>>()
+        balanceState.value = BalanceState(
+            maxSendOnchainSats = 90_000u,
+            maxSendLightningSats = 100_000u,
+            totalOnchainSats = 91_000u,
+        )
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(90_000uL))
+        whenever { lightningRepo.estimateSendAllFee(any(), any(), anyOrNull()) }.thenReturn(Result.success(1_000uL))
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.AmountMax(90_000u))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        // Back on savings the maximum is another one, so Paykit is asked where it goes, and hasn't answered yet.
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(89_000uL))
+        whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }
+            .doSuspendableAnswer { asked.await() }
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertEquals(89_000uL, sut.sendUiState.value.amount)
+        return asked
+    }
+
+    @Test
+    fun `a late answer for an earlier contact never changes the request opened meanwhile`() = test {
+        val asked = askAgainOnSavings()
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        openRequest(
+            incomingRequest(Amount("usd", "10.00")),
+            onchainDestination(10_000u),
+            usdtDestination(10_000_000u),
+        )
+        val reviewed = sut.sendUiState.value
+        assertTrue(reviewed.paykitUsesUsdt)
+
+        sut.sendEffect.test {
+            asked.complete(listOf(onchainDestination(89_000u)))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(reviewed, sut.sendUiState.value)
+    }
+
     @Test
     fun `a contact left with only a lightning endpoint is reviewed from spending`() = test {
         val bolt11 = "lnbcrt1onlylightning"
