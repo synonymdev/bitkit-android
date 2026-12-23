@@ -10,8 +10,11 @@ import com.synonym.paykit.WalletNotice
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -158,6 +161,11 @@ class PublicPaykitRepo @Inject constructor(
     @Volatile
     private var isWithdrawalOwed = false
 
+    // The pass under way, which a withdrawal ends: making its invoice or reading its address would take up the time a
+    // teardown has.
+    @Volatile
+    private var pass: Job? = null
+
     /** Whether the homeserver took the public endpoints down and nothing was published since. */
     val isTakenDown: Boolean get() = isWithdrawn && !isWithdrawalOwed
 
@@ -228,69 +236,75 @@ class PublicPaykitRepo @Inject constructor(
     /** Runs after each receive: publishes the offer the settings ask for when it is owed or its invoice is due. */
     internal suspend fun syncIfOwed(wallet: NativeWallet) = withContext(ioDispatcher) {
         mutex.withLock {
-            // A sync that waited on the lock for a teardown's withdrawal publishes nothing back. A backup restore
-            // brings the address reservations back late: nothing is offered from them before. A wipe under way
-            // withdraws what is published, so nothing new goes out beside it.
-            if (isWithdrawn && isWithdrawalOwed) {
-                runSuspendCatching { withdrawLocked(wallet) }
-                    .onFailure {
-                        Logger.warn(
-                            "Failed to withdraw public endpoints again: '${PaykitWalletService.describe(it)}'",
-                            context = TAG,
-                        )
-                    }
-                return@withLock
-            }
-            if (isHalted()) return@withLock
-            // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
-            val wasOwed = isSyncOwed.getAndSet(false)
-            val (settings, isSetupPending) = runSuspendCatching {
-                // A profile this wallet deleted shares nothing, as one still being set up.
-                val isDeleted = settingsStore.deletedPubkyProfile.first() != null
-                settingsStore.data.first() to (settingsStore.isPubkyProfileSetupPending.first() || isDeleted)
-            }
-                .onFailure { if (wasOwed) isSyncOwed.set(true) }
-                .getOrThrow()
-            val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
-            val inputs = readInputs(settings)
-            // A profile still being set up shares nothing yet: its owner hasn't chosen to.
-            val shares = settings.sharesPublicPaykitEndpoints && !isSetupPending
-            // An invoice comes due only while it is shared: a withdrawn offer leaves its stale one alone.
-            val isDue = wasOwed || shares != publishedShares ||
-                (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
-                inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
-                inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning
-            if (!isDue) return@withLock
-            // A withdrawal goes out whether the v0.1 endpoints are gone or not.
-            if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
-                isSyncOwed.set(true)
-                return@withLock
-            }
-            runSuspendCatching { sync(wallet, settings, inputs, shares) }
-                .onSuccess {
-                    if (it == null) {
-                        isSyncOwed.set(true)
-                        return@onSuccess
-                    }
-                    // What the offer was made from, so a change since is a change from what was published.
-                    publishedUsdt = it.sharesUsdt
-                    publishedAddressTypes = addressTypes
-                    publishedCanReceive = it.canReceive
-                    publishedNodeRunning = it.isNodeRunning
-                    publishedShares = shares
-                }
-                .onFailure {
-                    isSyncOwed.set(true)
-                    Logger.warn("Failed to sync public endpoints: '${PaykitWalletService.describe(it)}'", context = TAG)
-                }
+            val job = launch(start = CoroutineStart.LAZY) { syncLocked(wallet) }
+            pass = job
+            job.join()
         }
+    }
+
+    private suspend fun syncLocked(wallet: NativeWallet) {
+        // A sync that waited on the lock for a teardown's withdrawal publishes nothing back. A backup restore brings
+        // the address reservations back late: nothing is offered from them before. A wipe under way withdraws what is
+        // published, so nothing new goes out beside it.
+        if (isWithdrawn && isWithdrawalOwed) {
+            runSuspendCatching { withdrawLocked(wallet) }.onFailure {
+                Logger.warn(
+                    "Failed to withdraw public endpoints again: '${PaykitWalletService.describe(it)}'",
+                    context = TAG,
+                )
+            }
+            return
+        }
+        if (isHalted()) return
+        // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
+        val wasOwed = isSyncOwed.getAndSet(false)
+        val (settings, isSetupPending) = runSuspendCatching {
+            // A profile this wallet deleted shares nothing, as one still being set up.
+            val isDeleted = settingsStore.deletedPubkyProfile.first() != null
+            settingsStore.data.first() to (settingsStore.isPubkyProfileSetupPending.first() || isDeleted)
+        }
+            .onFailure { if (wasOwed) isSyncOwed.set(true) }
+            .getOrThrow()
+        val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
+        val inputs = readInputs(settings)
+        // A profile still being set up shares nothing yet: its owner hasn't chosen to.
+        val shares = settings.sharesPublicPaykitEndpoints && !isSetupPending
+        // An invoice comes due only while it is shared: a withdrawn offer leaves its stale one alone.
+        val isDue = wasOwed || shares != publishedShares ||
+            (shares && isPublicBolt11Due(settings, clock.nowMs())) ||
+            inputs.sharesUsdt != publishedUsdt || addressTypes != publishedAddressTypes ||
+            inputs.canReceive != publishedCanReceive || inputs.isNodeRunning != publishedNodeRunning
+        if (!isDue) return
+        // A withdrawal goes out whether the v0.1 endpoints are gone or not.
+        if ((shares && !hasRemovedLegacyEndpoints(wallet)) || isHalted()) {
+            isSyncOwed.set(true)
+            return
+        }
+        runSuspendCatching { sync(wallet, settings, inputs, shares) }
+            .onSuccess {
+                if (it == null) {
+                    isSyncOwed.set(true)
+                    return@onSuccess
+                }
+                // What the offer was made from, so a change since is a change from what was published.
+                publishedUsdt = it.sharesUsdt
+                publishedAddressTypes = addressTypes
+                publishedCanReceive = it.canReceive
+                publishedNodeRunning = it.isNodeRunning
+                publishedShares = shares
+            }
+            .onFailure {
+                isSyncOwed.set(true)
+                Logger.warn("Failed to sync public endpoints: '${PaykitWalletService.describe(it)}'", context = TAG)
+            }
     }
 
     /** Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. */
     internal suspend fun withdraw(wallet: NativeWallet) = withContext(ioDispatcher) {
-        // Marked before the lock, so a pass holding it publishes nothing back even when this gives up waiting.
+        // Marked before the pass ends, so none publishes anything back even when this gives up waiting.
         isWithdrawn = true
         isWithdrawalOwed = true
+        pass?.cancel()
         try {
             mutex.withLock { withdrawLocked(wallet) }
         } finally {

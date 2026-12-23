@@ -57,6 +57,7 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -586,40 +587,40 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pass making its invoice when a withdrawal gives up publishes nothing after it`() = test {
+    fun `a withdrawal ends the pass under way instead of waiting for it`() = test {
+        held = listOf(PublicEndpoint(ONCHAIN, ADDRESS))
         val making = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
         whenever { lightningRepo.createInvoice(anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
             making.complete(Unit)
-            release.await()
-            Result.success(INVOICE)
+            awaitCancellation()
         }
         val pass = launch { sut.syncIfOwed(wallet) }
         making.await()
 
-        assertNull(withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) })
-        release.complete(Unit)
+        assertNotNull(withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) })
         pass.join()
 
+        assertTrue(held.isEmpty())
         assertEquals("", settings.value.publicPaykitBolt11)
-        verify(wallet, never()).setPublicEndpoints(any(), anyOrNull())
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
     }
 
     @Test
-    fun `a withdrawal that gives up waiting for a pass still stops publishing and drops the invoice`() = test {
-        val publishing = CompletableDeferred<Unit>()
-        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer {
-            publishing.complete(Unit)
-            awaitCancellation()
-        }
-        val pass = launch { sut.syncIfOwed(wallet) }
-        publishing.await()
+    fun `a withdrawal that gives up still stops publishing and drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
 
         assertNull(withTimeoutOrNull(1.seconds) { sut.withdraw(wallet) })
 
         assertEquals("", settings.value.publicPaykitBolt11)
-        pass.cancel()
-        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        assertFalse(sut.isTakenDown)
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.thenAnswer {
+            held = it.getArgument(0)
+            PublicationState.Published
+        }
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isEmpty())
+        assertTrue(sut.isTakenDown)
     }
 
     @Test
