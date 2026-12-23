@@ -45,6 +45,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /** The apps the user lets join their identity, as a shop does to request payments. */
@@ -67,6 +68,9 @@ class PaykitAppsRepo @Inject constructor(
 
         /** How long after a resume that left nothing open the user's return to the app starts none. */
         private val RESUME_INTERVAL = 1.hours
+
+        /** How long a pending approval waits before Bitkit goes on with it again. */
+        private val PENDING_INTERVAL = 1.minutes
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -198,6 +202,18 @@ class PaykitAppsRepo @Inject constructor(
         if (isResumeDue()) resume()
     }
 
+    /**
+     * Goes on with pending approvals every minute, for as long as the caller runs it. Paykit drops an approval an hour
+     * after the user's yes, so this needs no end of its own.
+     */
+    suspend fun followPendingApprovals() {
+        while (true) {
+            _outcomes.first { it.pendingApps().isNotEmpty() }
+            delay(PENDING_INTERVAL)
+            if (_outcomes.value.pendingApps().isNotEmpty()) resume()
+        }
+    }
+
     @VisibleForTesting
     internal fun isResumeDue(): Boolean {
         val last = resumedAt ?: return true
@@ -238,11 +254,13 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     private suspend fun finishApprovals(): Boolean {
+        val pendingBefore = _outcomes.value.pendingApps()
         val resumed = withSigner {
             pubkyService.republishIdentityIfNeeded()
             it.resumeAppApprovals()
         }
         report(resumed)
+        forgetEnded(pendingBefore, resumed)
         return resumed.periodicWorkError == null &&
             resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
     }
@@ -326,6 +344,15 @@ class PaykitAppsRepo @Inject constructor(
             if (outcome != previous && outcome != AppApprovalOutcome.PENDING) _resumedOutcomes.trySend(outcome)
         }
     }
+
+    // Paykit names every approval it goes on with. One it no longer names ended unseen, or was another identity's.
+    private fun forgetEnded(pendingBefore: Set<String>, resumed: ResumedAppApprovals) {
+        val ended = pendingBefore - resumed.approvals.map { it.appId.toHex() }.toSet()
+        _outcomes.update { outcomes -> outcomes - ended.intersect(outcomes.pendingApps()) }
+    }
+
+    private fun Map<String, AppApprovalOutcome>.pendingApps(): Set<String> =
+        filterValues { it == AppApprovalOutcome.PENDING }.keys
 
     private suspend fun <T> withSigner(block: suspend (PaykitSigner) -> T): T =
         signerTurn.withLock { callSigner(block) }

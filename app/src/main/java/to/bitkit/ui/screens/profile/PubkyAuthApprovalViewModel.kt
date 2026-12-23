@@ -101,7 +101,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     // The sheet of the approval Bitkit still finishes, for when its link is opened again.
     private var pendingSheet: PubkyAuthApprovalUiState? = null
 
+    // The link of the sheet the user has open, if any.
+    private var openUrl: String? = null
+
     fun load(authUrl: String) {
+        openUrl = authUrl
         inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let { authorization ->
             if (_uiState.value.authUrl != authUrl) {
                 authorization.uiState?.let { authorizingState ->
@@ -309,8 +313,15 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
-    /** The user left the sheet, so Bitkit stops waiting for Ring to approve it before the shop. */
-    fun stopAskingRing(authUrl: String) {
+    /** The user left the sheet. An approval that still runs goes on, and a toast tells how it ended. */
+    fun onSheetClosed(authUrl: String) {
+        cancelLocalAuth(authUrl)
+        stopAskingRing(authUrl)
+        if (openUrl == authUrl) openUrl = null
+    }
+
+    // With the sheet closed nobody waits for Ring to approve Bitkit, so the shop isn't handed to Ring after it.
+    private fun stopAskingRing(authUrl: String) {
         val authorization = inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl } ?: return
         if (!connectShop.isAskingRing.value) return
         authorization.job?.cancel()
@@ -407,7 +418,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         } ?: return showAuthorize(authUrl)
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
         when (outcome) {
-            AppApprovalOutcome.COMPLETED -> showSuccess(authUrl)
+            AppApprovalOutcome.COMPLETED -> {
+                showSuccess(authUrl)
+                if (openUrl != authUrl) outcome.showToast(context)
+            }
 
             AppApprovalOutcome.PENDING -> {
                 showFinishing(authUrl)
