@@ -2144,10 +2144,10 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val adopted = checkNotNull(sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).isSuccess)
+        assertFalse(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).getOrThrow())
         assertEquals(adopted, sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(adopted).isSuccess)
+        assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
         verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }
@@ -2361,6 +2361,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertTrue(sut.adoptedSourceLost.value)
         verifyBlocking(pubkyService) { clearSessionAccess() }
+        // One left open would sign the identity in again once Ring has it back.
+        verifyBlocking(ringSignIn) { cancel() }
     }
 
     @Test
@@ -2571,6 +2573,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         val result = sut.adoptRingIdentity(ringPubky)
+        sut.completeRingAdoption()
 
         assertTrue(result.isSuccess)
         assertTrue(sut.isAuthenticated.value)
@@ -2642,7 +2645,9 @@ class PubkyRepoTest : BaseUnitTest() {
         release.complete(Unit)
         adoption.await()
 
-        // The adoption survives its failed profile load, so the removal runs once it ends.
+        // The adoption survives its failed profile load, but Ring may still take it back.
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+        sut.completeRingAdoption()
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
     }
 
@@ -4408,6 +4413,15 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService, never()).allowSignerRestore()
         verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenAnswer { throw TestAppError("keychain") }
+
+        assertFalse(sut.keepsRingContacts())
     }
 
     @Test
@@ -8270,6 +8284,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         sut.adoptRingIdentity(identity).getOrThrow()
+        sut.completeRingAdoption()
         sut.restoreSessionIfNeeded()
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
