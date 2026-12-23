@@ -456,14 +456,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `endpoints paykit takes no more are replaced by new ones`() = test {
-        refusals += "endpoint_reused"
+    fun `endpoints paykit takes no more are replaced by new ones, which go out after the same pause`() = test {
+        refusals += listOf("endpoint_reused", "endpoint_reused")
         open()
+        repeat(3) { read() }
+        assertEquals(2, addresses)
+
+        now += 1.minutes
+        repeat(3) { read() }
+        assertEquals(3, addresses)
         assertEquals(emptyList(), seen())
 
+        now += 2.minutes
         read()
-
-        assertEquals(listOf(ALICE to list(2)), seen())
+        assertEquals(listOf(ALICE to list(3)), seen())
     }
 
     @Test

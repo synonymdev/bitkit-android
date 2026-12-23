@@ -28,6 +28,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -126,9 +127,6 @@ class PaykitContactLists internal constructor(
         /** What could take Lightning when an invoice showed payers no way to it, so none is made until it changes. */
         var routesWithoutHints: Any? = null
 
-        /** The lists that couldn't be sent, by address, so a contact nobody can reach isn't tried at each pass. */
-        val sendPauses = mutableMapOf<String, SendPause>()
-
         /** Whether whom each address was given to is in the backup, or was given the time to get there. */
         var isBackedUp = false
     }
@@ -144,6 +142,9 @@ class PaykitContactLists internal constructor(
 
     @Volatile
     private var lastRead: ReadAllowList? = null
+
+    // The contacts whose list the open wallet couldn't send, so one nobody can reach isn't tried at each pass.
+    private val sendPauses = ConcurrentHashMap<String, SendPause>()
 
     // Held while one contact's list is made, sent or withdrawn, so none goes to a contact being removed.
     private val mutex = Mutex()
@@ -167,6 +168,7 @@ class PaykitContactLists internal constructor(
             }
         } finally {
             passes.update { null }
+            sendPauses.clear()
         }
     }
 
@@ -188,6 +190,7 @@ class PaykitContactLists internal constructor(
             withdraw(wallet, contact)
             remove()
         } finally {
+            sendPauses.remove(contact)
             contactsVersion.incrementAndGet()
         }
     }
@@ -240,8 +243,7 @@ class PaykitContactLists internal constructor(
     private suspend fun send(open: OpenWallet, contacts: List<String>) {
         val nowMs = clock.nowMs()
         val unsent = contacts.filter { contact ->
-            val list = record().lists[contact]?.takeUnless { it.isSent } ?: return@filter false
-            open.sendPauses[list.address]?.let { it.endsAtMs <= nowMs } != false
+            record().lists[contact]?.isSent == false && sendPauses[contact]?.let { it.endsAtMs <= nowMs } != false
         }
         if (unsent.isEmpty()) return
         if (!open.isBackedUp) backupRepo.get().backUpWalletBeforeSending()
@@ -255,20 +257,20 @@ class PaykitContactLists internal constructor(
         if (list == null || isHalted()) return
         runSuspendCatching { open.native.publishListTo(peer(contact), endpoints(list)) }
             .onSuccess {
-                open.sendPauses.remove(list.address)
+                sendPauses.remove(contact)
                 change { it.copy(lists = it.lists + (contact to list.copy(isSent = true))) }
             }
             .onFailure {
                 if (it is WalletException.Closed) throw it
                 warn("Failed to send a contact their payment list", it)
-                if (requests.get().refusalCode(it) == ENDPOINT_REUSED) forget(contact) else pause(open, list)
+                pauseSending(contact)
+                if (requests.get().refusalCode(it) == ENDPOINT_REUSED) forget(contact)
             }
     }
 
-    private fun pause(open: OpenWallet, list: PaykitContactList) {
-        val length = open.sendPauses[list.address]?.let { (it.length * 2).coerceAtMost(LONGEST_SEND_PAUSE) }
-            ?: FIRST_SEND_PAUSE
-        open.sendPauses[list.address] = SendPause(length, clock.nowMs() + length.inWholeMilliseconds)
+    private fun pauseSending(contact: String) {
+        val length = sendPauses[contact]?.let { (it.length * 2).coerceAtMost(LONGEST_SEND_PAUSE) } ?: FIRST_SEND_PAUSE
+        sendPauses[contact] = SendPause(length, clock.nowMs() + length.inWholeMilliseconds)
     }
 
     private fun endpoints(list: PaykitContactList) = listOfNotNull(
