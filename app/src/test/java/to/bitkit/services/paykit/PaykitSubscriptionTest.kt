@@ -143,6 +143,8 @@ class PaykitSubscriptionTest {
 
         assertTrue(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)))
         assertTrue(shown.takesOnlyUsdt)
+        val withSavings = listOf(MethodId.P2wpkh.rawValue, MethodId.UsdtArbitrum.rawValue)
+        assertEquals(false, shown.copy(acceptedEndpointIdentifiers = withSavings).takesOnlyUsdt)
         assertEquals(false, usd.toSubscription(isUsdtEnabled = false)?.isAmountSupported)
     }
 
