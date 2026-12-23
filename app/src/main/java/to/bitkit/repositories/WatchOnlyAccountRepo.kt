@@ -64,6 +64,10 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
+    // The account being shared with a shop whose own approval hasn't ended yet.
+    @Volatile
+    private var runningSetupId: String? = null
+
     /**
      * Prepares the claim for the approval of [shop], which [shareWith] saves with the account. An unfinished setup for
      * the link goes on first, or one whose account the shop may have. With [reuseAccountId] the claim shares that
@@ -169,13 +173,23 @@ class WatchOnlyAccountRepo @Inject constructor(
         }
     }
 
-    /** Finishes the setup of the account [shop] got, once that shop has joined. */
+    /**
+     * Finishes the setup of the account [shop] got, once that shop has joined. An earlier approval of the shop can end
+     * during a newer setup, so one that runs is left alone until [endSetup].
+     */
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
+            val walletIndex = lightningService.currentWalletIndex
             store.load()
-                .filter { it.shop == shop && it.setupState == WatchOnlyAccountSetupState.Authorizing }
+                .filter { it.walletIndex == walletIndex && it.shop == shop && it.id != runningSetupId }
+                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing }
                 .forEach { store.markActive(it.id) }
         }
+    }
+
+    /** The approval which the setup begun by [beginAuthorization] belongs to has ended, one way or another. */
+    fun endSetup() {
+        runningSetupId = null
     }
 
     suspend fun beginAuthorization(id: String) = withContext(NonCancellable) {
@@ -207,6 +221,7 @@ class WatchOnlyAccountRepo @Inject constructor(
             }.getOrElse {
                 throw WatchOnlyAccountAuthorizationStartError(preserveAuthorizingState, it)
             }
+            runningSetupId = id
             preserveAuthorizingState
         }
     }
@@ -216,6 +231,7 @@ class WatchOnlyAccountRepo @Inject constructor(
         preserveAuthorizingState: Boolean = false,
     ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
+            if (runningSetupId == id) endSetup()
             val current = store.load()
             val account = current.firstOrNull {
                 it.id == id && it.setupState != WatchOnlyAccountSetupState.Active

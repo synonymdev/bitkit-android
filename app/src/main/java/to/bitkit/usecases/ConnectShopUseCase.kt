@@ -206,7 +206,10 @@ class ConnectShopUseCase @Inject constructor(
         }
         // First, so that nothing is shared again once the account counts as set up.
         ringShop.finish(approved.link)
-        if (request.bitkitClaim != null) paykitAppsRepo.finishSetup(shop.appId, approved.pubky)
+        if (request.bitkitClaim != null) {
+            watchOnlyAccountRepo.endSetup()
+            paykitAppsRepo.finishSetup(shop.appId, approved.pubky)
+        }
         return if (approved.step == PaykitRingShopState.Step.UNCONFIRMED) {
             AppApprovalOutcome.UNCONFIRMED
         } else {

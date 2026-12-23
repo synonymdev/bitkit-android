@@ -150,6 +150,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
+            verify(accountRepo).endSetup()
             verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId, SELLER) }
         }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any(), any()) }

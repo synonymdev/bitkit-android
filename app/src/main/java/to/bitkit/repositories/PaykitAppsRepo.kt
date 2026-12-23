@@ -202,6 +202,7 @@ class PaykitAppsRepo @Inject constructor(
                 val outcome = try {
                     approveOnce(wallet, authUrl, shop.appId, clientId)
                 } finally {
+                    watchOnlyAccountRepo.endSetup()
                     // Whatever this approval left open goes on at the next return, though a resume may just have ended.
                     resumeAtNextReturn(wallet.signInId)
                 }

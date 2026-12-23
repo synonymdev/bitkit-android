@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -222,6 +223,23 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         signer.outcome = AppApprovalOutcome.COMPLETED
         approve()
         verifyBlocking(accountRepo, times(2)) { finishSetup(ACCOUNT_SHOP) }
+    }
+
+    @Test
+    fun `an approval ends its own setup before it finishes it, and a resume ends none that runs`() = test {
+        resume(AppApprovalOutcome.COMPLETED)
+        verify(accountRepo, never()).endSetup()
+        clearInvocations(accountRepo)
+
+        approve().getOrThrow()
+        inOrder(accountRepo) {
+            verify(accountRepo).endSetup()
+            verifyBlocking(accountRepo) { finishSetup(ACCOUNT_SHOP) }
+        }
+
+        signer.failures += WalletException.RuntimeUnavailable()
+        assertTrue(approve().isFailure)
+        verify(accountRepo, times(2)).endSetup()
     }
 
     @Test
