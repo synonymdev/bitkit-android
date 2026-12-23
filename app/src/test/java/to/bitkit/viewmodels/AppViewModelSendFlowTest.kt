@@ -33,6 +33,7 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
+import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
@@ -243,12 +244,14 @@ import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
+import to.bitkit.ui.utils.showToast
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
@@ -1288,6 +1291,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val toasts = if (message == null) never() else times(1)
             verify(toastManager, toasts).enqueue(check { assertEquals(message, it.description) })
         }
+    }
+
+    @Test
+    fun `how a shop's approval ended is told once the app is unlocked, and only its last word`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_authorizing)).thenReturn("Authorizing")
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+        advanceUntilIdle()
+        sut.setIsAuthenticated(false)
+
+        AppApprovalOutcome.PENDING.showToast(context)
+        AppApprovalOutcome.COMPLETED.showToast(context)
+        ToastEventBus.send(type = Toast.ToastType.INFO, title = "Any other")
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("Any other", it.title) })
+
+        clearInvocations(toastManager)
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+        verify(toastManager).enqueue(check { assertEquals("Authorized", it.title) })
     }
 
     @Test

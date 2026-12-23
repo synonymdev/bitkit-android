@@ -682,6 +682,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
             description = error.localizedPubkyAuthMessage(context),
+            waitsForUnlock = true,
         )
     }
 

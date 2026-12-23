@@ -155,6 +155,7 @@ class ContactsViewModel @Inject constructor(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.contacts__error_loading),
                     description = context.getString(R.string.contacts__error_unavailable),
+                    waitsForUnlock = true,
                 )
             }.onFailure {
                 Logger.error("Failed to open the wallet of a Ring identity", it, context = TAG)
@@ -162,6 +163,7 @@ class ContactsViewModel @Inject constructor(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.profile__auth_error_title),
                     description = it.toastDescription(context),
+                    waitsForUnlock = true,
                 )
             }
         }

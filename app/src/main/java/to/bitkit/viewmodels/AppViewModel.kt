@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -838,7 +839,14 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            ToastEventBus.events.collect {
+            ToastEventBus.events.filterNot { it.waitsForUnlock }.collect {
+                toast(it)
+            }
+        }
+        viewModelScope.launch {
+            // Only the latest one is kept until the unlock.
+            ToastEventBus.events.filter { it.waitsForUnlock }.collectLatest {
+                isAuthenticated.first { isUnlocked -> isUnlocked }
                 toast(it)
             }
         }
@@ -8131,6 +8139,7 @@ class AppViewModel @Inject constructor(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.profile__auth_error_title),
             description = context.getString(message),
+            waitsForUnlock = true,
         )
         if (answer.ending != PaykitRingShopEnding.FAILED && isShownOrPending(sheet)) hideSheet()
     }
