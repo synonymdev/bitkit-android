@@ -1009,6 +1009,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet, never()).block(any())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a contact saved again while their removal runs stays`() = test {
+        var peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service = service) {
+            whenever(it.allowList()).thenAnswer { allowList(peers) }
+            whenever(it.keepPeer(ALICE_BYTES))
+                .thenAnswer { peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)) }
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { peers = emptyList() }
+        }
+        val withdrawn = CompletableDeferred<Unit>()
+        whenever(contactLists.removing<Any?>(any(), any(), any())).doSuspendableAnswer {
+            withdrawn.await()
+            it.getArgument<suspend () -> Any?>(2)()
+        }
+
+        launch { service.deleteContact(ALICE) }
+        runCurrent()
+        launch { service.keepContacts(listOf(ALICE)) }
+        runCurrent()
+        withdrawn.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, peers.size)
+    }
+
     @Test
     fun `deleting all contacts again finishes a peer whose deletion failed after its reply went`() = test {
         val kept = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
@@ -1290,13 +1317,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     // Stubs land before the feed starts calling the wallet on another thread.
     private suspend fun runningWallet(
         receive: suspend () -> Nothing = { awaitCancellation() },
+        service: PaykitWalletService = sut,
         stub: suspend (NativeWallet) -> Unit = {},
     ): NativeWallet {
         val wallet = mock<NativeWallet>()
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.receive()).doSuspendableAnswer { receive() }
         stub(wallet)
-        sut.runWallet(wallet)
+        service.runWallet(wallet)
         return wallet
     }
 

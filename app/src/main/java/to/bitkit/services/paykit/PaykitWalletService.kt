@@ -294,6 +294,9 @@ class PaykitWalletService @Inject constructor(
 
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
+
+    // Held while contacts are saved or one is removed, so one saved again during their removal stays.
+    private val contactsMutex = Mutex()
     private var feedJob: Job? = null
 
     // Moved on first by every stop (shutdown, sign-out, wipe), so a start that began before it never opens after it.
@@ -542,8 +545,8 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            var denied = allowList(wallet).deny
             savingContacts {
+                var denied = allowList(wallet).deny
                 distinctPeers(publicKeys).forEach { peer ->
                     requireStillOpen(wallet)
                     if (denied.any { it.contentEquals(peer) }) {
@@ -561,9 +564,9 @@ class PaykitWalletService @Inject constructor(
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val list = allowList(wallet)
-            val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
             savingContacts {
+                val list = allowList(wallet)
+                val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
                 distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                     requireStillOpen(wallet)
                     wallet.keepPeer(peer)
@@ -574,10 +577,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Once for all of them, also for those saved before one failed.
-    private suspend fun <T> savingContacts(save: suspend () -> T): T = try {
-        save()
-    } finally {
-        contactLists.get().contactsSaved()
+    private suspend fun <T> savingContacts(save: suspend () -> T): T = contactsMutex.withLock {
+        try {
+            save()
+        } finally {
+            contactLists.get().contactsSaved()
+        }
     }
 
     // One entry per identity, whatever encodings of its key the input holds.
@@ -603,7 +608,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
-    private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
+    private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) = contactsMutex.withLock {
         contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
