@@ -588,16 +588,7 @@ class PaykitWalletSubscriptionsTest {
             verify(wallet).receive()
             asked += it.getArgument<BillingPeriod>(1)
             previews += it.getArgument<PaymentOptions>(2)
-            listOf(
-                ShownDestination(
-                    appId = reviewed.appId.fromHex(),
-                    identifier = reviewed.endpoint,
-                    payload = reviewed.payload,
-                    payloadHash = reviewed.payloadHash.fromHex(),
-                    amount = reviewed.amount,
-                    confirmations = emptyList(),
-                ),
-            )
+            listOf(shown())
         }
         val outcome = PaymentOutcome.Paid("attempt", "message")
         whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
@@ -624,6 +615,23 @@ class PaykitWalletSubscriptionsTest {
             verify(wallet).payPeriod(any(), any(), any())
         }
         verify(wallet, never()).acceptSubscription(any(), anyOrNull())
+    }
+
+    @Test
+    fun `only the preview of a period whose subscription has rates says that it has them`() = runTest {
+        val previews = mutableListOf<PaykitPreview?>()
+        whenever(wallet.periodDestinationPreview(any(), any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown())
+        }
+        val fixed = RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000")))
+
+        for (conversion in listOf(null, fixed, RequestConversion.PerPeriod)) {
+            sut.destinationsOf(duePeriod().copy(conversion = conversion))
+        }
+
+        val rated = PaykitPreview(hasRates = true)
+        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), rated, rated), previews)
     }
 
     @Test
@@ -911,4 +919,13 @@ class PaykitWalletSubscriptionsTest {
     )
 
     private fun duePeriod(period: BillingPeriod = day(0)) = proposal(period).copy(isSubscribed = true)
+
+    private fun shown() = ShownDestination(
+        appId = reviewed.appId.fromHex(),
+        identifier = reviewed.endpoint,
+        payload = reviewed.payload,
+        payloadHash = reviewed.payloadHash.fromHex(),
+        amount = reviewed.amount,
+        confirmations = emptyList(),
+    )
 }

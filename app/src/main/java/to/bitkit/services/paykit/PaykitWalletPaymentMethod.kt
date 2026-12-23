@@ -420,9 +420,13 @@ class PaykitWalletPaymentMethod(
      * nothing.
      */
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
-        val supported = candidates.filter { isPayable(it, amount) }
-        if (rails.preview() != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
-        val plan = rails.stagedPlan()?.takeIf { isSelecting(it, amount) }
+        val preview = rails.preview()
+        val staged = rails.stagedPlan()
+        // The review of a request with rates showed what it comes to in USDT.
+        val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
+        val supported = candidates.filter { isPayable(it, amount, hasRates) }
+        if (preview != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        val plan = staged?.takeIf { isSelecting(it, amount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
         return SelectedEndpoints(
@@ -438,7 +442,11 @@ class PaykitWalletPaymentMethod(
         if (plan.isFor(amount)) return true
         // Paykit works out what each endpoint gets for a price in another currency only after this, and then pays no
         // other amount than the reviewed one.
-        return amount != null && amount.asset !in setOf(PaykitBitcoin.ASSET, PaykitUsdtProfile.ASSET)
+        return when (amount?.asset) {
+            null, PaykitUsdtProfile.ASSET -> false
+            PaykitBitcoin.ASSET -> plan.rail == PaykitMethodAttempt.Rail.USDT
+            else -> true
+        }
     }
 
     // Where a payment can go before the user picks a balance: every endpoint this wallet pays, also one no balance
@@ -457,10 +465,14 @@ class PaykitWalletPaymentMethod(
         return payable.sortedWith(compareBy({ order(it) }, { rank(it.identifier) })).map { it.id }
     }
 
-    private fun isPayable(candidate: EndpointCandidate, amount: Amount?): Boolean {
+    // A price in bitcoin goes to USDT only if its request [hasRates], so any other still has Paykit ask the payee for
+    // details this wallet can pay.
+    private fun isPayable(candidate: EndpointCandidate, amount: Amount?, hasRates: Boolean): Boolean {
         val rail = rail(candidate.identifier)
         val takesAmount = when (amount?.asset) {
-            PaykitBitcoin.ASSET -> rail != PaykitMethodAttempt.Rail.USDT && PaykitBitcoin.msats(amount) != null
+            PaykitBitcoin.ASSET ->
+                (rail != PaykitMethodAttempt.Rail.USDT || hasRates) && PaykitBitcoin.msats(amount) != null
+
             PaykitUsdtProfile.ASSET ->
                 rail == PaykitMethodAttempt.Rail.USDT && PaykitUsdtProfile.units(amount) != null
 
@@ -907,13 +919,10 @@ class PaykitWalletPaymentMethod(
         if (proof.endpoint == PaykitUsdtProfile.IDENTIFIER) return verifyUsdt(proof)
         // Any payment this wallet received would cover zero.
         if (isZero(proof.amount)) return null
-        val received = when (val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)) {
-            is PaykitBitcoin.Proof.Lightning if rail(proof.endpoint) == PaykitMethodAttempt.Rail.LIGHTNING ->
-                receivedLightning(proof, parsed)
-
-            is PaykitBitcoin.Proof.Onchain if rail(proof.endpoint) == PaykitMethodAttempt.Rail.ONCHAIN ->
-                receivedOnchain(proof, parsed)
-
+        val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)?.takeIf { it.isForEndpoint(proof.endpoint) }
+        val received = when (parsed) {
+            is PaykitBitcoin.Proof.Lightning -> receivedLightning(proof, parsed)
+            is PaykitBitcoin.Proof.Onchain if PaykitBitcoin.isOnchain(proof.endpoint) -> receivedOnchain(proof, parsed)
             else -> null
         }
         return received?.toULong()
