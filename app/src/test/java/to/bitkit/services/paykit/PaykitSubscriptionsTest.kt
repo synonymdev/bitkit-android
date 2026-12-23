@@ -220,10 +220,32 @@ class PaykitSubscriptionsTest {
             assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
             assertTrue(divergent.isRunning)
         }
-        // One that reached its end leaves periods Paykit pays no more either.
-        val ended = incoming(RecurringRequestStatus.ENDED, emptyList(), now, acceptedAtMs = 0L, isDivergent = true)
-        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), ended.duePayments().map { it.status })
     }
+
+    @Test
+    fun `an ended subscription whose record is divergent is over, and none of its unpaid periods is asked for`() =
+        withDays {
+            val now = (START + 2uL * DAY + DAY / 2uL).toLong()
+
+            val ended = incoming(
+                status = RecurringRequestStatus.ENDED,
+                paid = listOf(day(0uL)),
+                nowMs = now,
+                acceptedAtMs = 0L,
+                attempted = setOf(day(1uL)),
+                isDivergent = true,
+            )
+
+            assertFalse(ended.isRunning)
+            assertEquals(PaykitSubscription.State.ENDED, ended.toSubscription()?.state)
+            assertEquals(false, ended.toSubscription()?.isUnavailable)
+            assertEquals(listOf(day(0uL)), ended.paidPayments().map { it.period })
+            // The one a payment may have gone out for stays, the one after it doesn't.
+            assertEquals(
+                listOf(day(1uL) to PaykitIncomingRequest.Status.BEING_PAID),
+                ended.duePayments().map { it.period to it.status },
+            )
+        }
 
     @Test
     fun `an ended subscription's unpaid periods stay due, a canceled one's don't`() = withDays {

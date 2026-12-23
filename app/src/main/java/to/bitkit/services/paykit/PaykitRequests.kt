@@ -213,10 +213,12 @@ data class PaykitIncomingRequest(
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
             val unclear = attempted + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val isCanceled = request.status == RecurringRequestStatus.CANCELLED
+            val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
-                isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
                 // It asks for nothing any more, but money may have gone out for these.
-                request.status == RecurringRequestStatus.CANCELLED -> unclear.sortedBy { it.startsAt }
+                isOver -> unclear.sortedBy { it.startsAt }
+                isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
                 else -> emptyList()
             }
             val due = started.filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
@@ -295,11 +297,15 @@ data class PaykitIncomingRequest(
         }
 
         /**
-         * Whether the user is subscribed but Paykit pays nothing of it, as its record contradicts itself: the status
-         * says so only of a proposal.
+         * Whether the user subscribed but Paykit pays nothing of it, as its record contradicts itself: the status says
+         * so only of a proposal.
          */
-        fun isUnavailable(request: RecurringRequest): Boolean =
+        fun isContradictory(request: RecurringRequest): Boolean =
             isSubscribed(request) && (request.divergent || request.status == RecurringRequestStatus.DIVERGENT)
+
+        /** Whether it still runs but [isContradictory]: one that ended is over all the same. */
+        private fun isUnavailable(request: RecurringRequest): Boolean =
+            request.status != RecurringRequestStatus.ENDED && isContradictory(request)
 
         /** A subscription with nothing due is paid up to now, and one whose due periods all wait is being paid. */
         @Suppress("CyclomaticComplexMethod")
@@ -366,8 +372,8 @@ data class PaykitIncomingRequest(
     val key: String get() = if (isSubscribed && period != null) key(id, period) else key(id)
 
     /**
-     * One payment per due period, as each is paid on its own. An ended subscription's stay due, of a canceled one only
-     * those that may have been paid are left.
+     * One payment per due period, as each is paid on its own. An ended subscription's stay due; of a canceled one, and
+     * of an ended one whose record contradicts itself, only those that may have been paid are left.
      */
     fun duePayments(): List<PaykitIncomingRequest> = duePeriods.map {
         payment(
