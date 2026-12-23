@@ -7,6 +7,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.EndpointCandidate
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
@@ -123,6 +124,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -2545,6 +2547,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<MethodException.NotSubmitted> { wake.pay(mock<MethodPayment>()) }
         assertFailsWith<MethodException.NotSubmitted> { wake.transfer("endpoint", "payload", mock<Amount>()) }
+        // Undecided, or the payee would hear that this wallet can use none of them.
+        val selected = wake.selectEndpoints(listOf(EndpointCandidate(3u, "endpoint", "payload")), mock<Amount>())
+        assertEquals(emptyList(), selected.payable)
+        assertIs<MethodException.NotSubmitted>(selected.undecided.single { it.id == 3u }.error)
         assertNull(wake.payment("attempt"))
         verifyBlocking(method) { payment("attempt") }
         verifyBlocking(method, never()) { pay(any()) }
