@@ -124,14 +124,14 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             endpoints.capture(),
         )
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
-        verify(walletRepo, never()).newRequestAddress()
+        verify(walletRepo, never()).newRequestAddress(any())
         assertEquals(sent, sut.uiState.value.sent)
     }
 
     @Test
     fun `each request asks for savings at an address of its own, never the one Receive shows`() = test {
         whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qreceive")
-        whenever(walletRepo.newRequestAddress())
+        whenever(walletRepo.newRequestAddress(PAYER))
             .thenReturn(Result.success("bcrt1qfirst"), Result.success("bcrt1qsecond"))
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
@@ -277,7 +277,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         receivingMethods.update { listOf(USDT, LIGHTNING, ONCHAIN) }
         currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(walletRepo.newRequestAddress()).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
         whenever(requests.usdtEndpoint()).thenReturn(usdt)
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(sent)
         val sut = createSut()
@@ -355,7 +355,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     @Test
     fun `a dollar request is held to the dust limit again as it is built`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(walletRepo.newRequestAddress()).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
         whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 10uL, note = "", createdAtMs = 0),
         )
@@ -372,7 +372,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val endpoints = argumentCaptor<List<ListEndpoint>>()
         verify(requests).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture())
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
-        verify(walletRepo, never()).newRequestAddress()
+        verify(walletRepo, never()).newRequestAddress(any())
     }
 
     @Test

@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.HwWalletRename
+import to.bitkit.data.PaykitGivenAddress
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
@@ -25,6 +26,11 @@ data class WalletBackupV1(
     val transfers: List<TransferEntity>,
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
     val publicPaykitLegacyAddresses: List<String>? = null,
+    /**
+     * Every address each contact got, by public key, so a payment to one is still theirs after a restore. Both apps
+     * write it.
+     */
+    val paykitGivenAddresses: Map<String, List<PaykitGivenAddress>>? = null,
     /** Paykit v0.1's SDK backup, carried unchanged until the v0.2 restore flow migrates it. */
     val paykitSdkBackupState: String? = null,
     val watchOnlyAccounts: List<WatchOnlyAccountRecord>? = null,

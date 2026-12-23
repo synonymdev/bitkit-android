@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.PaykitContactLists
 import to.bitkit.services.paykit.PaykitWalletRequests
 import javax.inject.Inject
 import javax.inject.Provider
@@ -15,12 +16,13 @@ class PrivatePaykitContactResolver @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val addressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val requests: Provider<PaykitWalletRequests>,
+    private val contactLists: Provider<PaykitContactLists>,
 ) {
     internal val reservationVersion: Long
         get() = addressReservationRepo.get().attributionVersion
 
     internal suspend fun receivedPaymentContacts(): PaykitReceivedPaymentContacts = withContext(ioDispatcher) {
-        requests.get().receivedPaymentContacts()
+        requests.get().receivedPaymentContacts().withListInvoices(contactLists.get().contactsByPaymentHash())
     }
 
     suspend fun contactPublicKeyForPrivateInvoicePaymentHash(paymentHash: String): String? {
@@ -28,15 +30,11 @@ class PrivatePaykitContactResolver @Inject constructor(
         return receivedPaymentContacts().contactsForPaymentHash(paymentHash).singleOrNull()
     }
 
-    suspend fun contactPublicKeyForReservedAddress(address: String): String? = withContext(ioDispatcher) {
-        addressReservationRepo.get().contactPublicKeyForReservedAddress(address)
-    }
-
     /** Whether this wallet gave [address] to a contact, with a request or otherwise, so it is one of its own. */
-    suspend fun isGivenAddress(address: String): Boolean =
-        contactPublicKeyForReservedAddress(address) != null || withContext(ioDispatcher) {
+    suspend fun isGivenAddress(address: String): Boolean = withContext(ioDispatcher) {
+        addressReservationRepo.get().contacts(forAddresses = listOf(address)).isNotEmpty() ||
             requests.get().hasRequestAddress(address)
-        }
+    }
 
     /**
      * The contact who was given [receivingAddress], unless one of the transaction's [addresses] was given to another:
@@ -48,14 +46,15 @@ class PrivatePaykitContactResolver @Inject constructor(
     ): String? {
         if (receivingAddress.isNullOrBlank() || receivingAddress !in addresses) return null
         val shared = receivedPaymentContacts()
-        val reserved = addresses.distinct().associateWith { contactPublicKeyForReservedAddress(it) }
-        val receiving = listOfNotNull(reserved[receivingAddress]) +
-            shared.contactsForAddresses(listOf(receivingAddress))
-        val contact = receiving.mapNotNull(PubkyPublicKeyFormat::normalized).distinct().singleOrNull() ?: return null
-        val all = reserved.values.filterNotNull() + shared.contactsForAddresses(addresses)
+        val contact = shared.contactsHolding(listOf(receivingAddress)).singleOrNull() ?: return null
         return contact.takeIf {
-            all.mapNotNull(PubkyPublicKeyFormat::normalized).distinct().singleOrNull() == contact &&
-                receivedPaymentContacts() == shared
+            shared.contactsHolding(addresses).singleOrNull() == contact && receivedPaymentContacts() == shared
         }
+    }
+
+    private suspend fun PaykitReceivedPaymentContacts.contactsHolding(addresses: Collection<String>): Set<String> {
+        val reserved = withContext(ioDispatcher) { addressReservationRepo.get().contacts(forAddresses = addresses) }
+        return (reserved + contactsForAddresses(addresses))
+            .mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::normalized)
     }
 }

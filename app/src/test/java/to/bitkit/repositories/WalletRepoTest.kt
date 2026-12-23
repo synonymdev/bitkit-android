@@ -988,7 +988,8 @@ class WalletRepoTest : BaseUnitTest() {
                 PrivatePaykitReservationData(
                     reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
                     publicAssignments = mapOf(
-                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1, publicAddress),
+                        // Kept without its text, so only the running node can tell it from the saved address.
+                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1),
                     ),
                 ),
             ),
@@ -2639,6 +2640,30 @@ class WalletRepoTest : BaseUnitTest() {
             verifyBlocking(backupRepo) { awaitReservationImport() }
             verifyBlocking(privatePaykitAddressReservationRepo) { nextReusableReceiveAddress() }
         }
+    }
+
+    @Test
+    fun `address types someone holds an address of are kept after a restore`() = test {
+        whenever(privatePaykitAddressReservationRepo.reservedAddressTypes()).thenReturn(setOf("taproot"))
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore(any())).thenReturn(Result.success(Unit))
+
+        sut.pruneEmptyAddressTypesAfterRestore().getOrThrow()
+
+        verifyBlocking(lightningRepo) { pruneEmptyAddressTypesAfterRestore(setOf("taproot")) }
+    }
+
+    @Test
+    fun `a request address waits for the reservation import, but not for a backup`() = test {
+        whenever(privatePaykitAddressReservationRepo.newContactAddress("payer"))
+            .thenReturn(Result.success(ADDRESS))
+
+        assertEquals(ADDRESS, sut.newRequestAddress("payer").getOrThrow())
+        // An import of the other device's reservations is waited for first, so both never give out the same address.
+        inOrder(backupRepo, privatePaykitAddressReservationRepo) {
+            verifyBlocking(backupRepo) { awaitReservationImport() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { newContactAddress("payer") }
+        }
+        verifyBlocking(backupRepo, never()) { backUpWalletBeforeSending() }
     }
 
     @Test

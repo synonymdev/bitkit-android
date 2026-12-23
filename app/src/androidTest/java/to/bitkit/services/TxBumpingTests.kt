@@ -263,15 +263,9 @@ class TxBumpingTests {
         val highFeeRate = 20uL // 20 sat/vbyte (very high for fast confirmation)
         println("Using CPFP to quickly spend from incoming transaction $stuckIncomingTxId with $highFeeRate sat/vbyte")
 
-        // Generate a destination address for the CPFP transaction (where we'll send the funds)
-        println("Generating destination address for CPFP child transaction")
-        val cpfpDestinationAddress = lightningService.newAddress()
-        println("CPFP destination address: $cpfpDestinationAddress")
-
         val childTxId = lightningService.accelerateByCpfp(
             txid = stuckIncomingTxId,
             satsPerVByte = highFeeRate,
-            toAddress = cpfpDestinationAddress,
         )
 
         assertFalse(childTxId.isEmpty(), "CPFP child transaction ID should not be empty")

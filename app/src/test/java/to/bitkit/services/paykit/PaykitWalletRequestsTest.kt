@@ -909,16 +909,27 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         val service = createWalletService(UnconfinedTestDispatcher(testScheduler))
-        service.runWallet(wallet)
+        try {
+            service.runWallet(wallet)
 
-        service.deleteContact(PAYER)
+            service.deleteContact(PAYER)
 
-        assertEquals(emptyList(), service.contacts())
-        val listed = sut.incomingRequests().single()
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, listed.status)
-        val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL))
-        assertEquals(PaykitPayResult.Outcome(outcome), result)
-        service.shutdown()
+            assertEquals(emptyList(), service.contacts())
+            val listed = sut.incomingRequests().single()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, listed.status)
+            val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL))
+            assertEquals(PaykitPayResult.Outcome(outcome), result)
+        } finally {
+            // A feed left open would keep the test's clock running for ever.
+            service.shutdown()
+        }
+    }
+
+    private val contactLists = mock<PaykitContactLists> {
+        on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
+        on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(2)()
+        }
     }
 
     private fun createWalletService(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
@@ -934,6 +945,7 @@ class PaykitWalletRequestsTest {
         paymentChecks = Lazy { mock() },
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
+        contactLists = Lazy { contactLists },
         walletBackup = mock(),
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },

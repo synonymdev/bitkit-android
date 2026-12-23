@@ -133,6 +133,7 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.GivenAddressFixture
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
@@ -190,6 +191,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         private const val EXIT_FUNDING_ADDRESS = "bcrt1qexitfunding"
         private val RELEASE_TXID = "77".repeat(32)
+        private const val SAVINGS_ADDRESS = "bcrt1qsavings"
 
         private val VSS_SCHEMA_V1 = VssItem(key = "vss_schema_version", value = byteArrayOf(1, 0), version = 1)
     }
@@ -212,6 +214,9 @@ class LightningRepoTest : BaseUnitTest() {
     private val electrumProbeService = mock<ElectrumProbeService>()
     private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
     private val nodeStopWork = mock<NodeStopWork>()
+    private var addressReservationRepo = mock<PrivatePaykitAddressReservationRepo> {
+        on { nextSavingsAddress() } doReturn Result.success(SAVINGS_ADDRESS)
+    }
     private val urlValidator = UrlValidator { Result.success(Unit) }
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
@@ -257,6 +262,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
     }
 
@@ -3877,6 +3883,7 @@ class LightningRepoTest : BaseUnitTest() {
         profileRemovalStore = profileRemovalStore,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
         nodeStopWork = nodeStopWork,
+        addressReservationRepo = { addressReservationRepo },
     )
 
     @Test
@@ -4004,6 +4011,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -4089,11 +4097,11 @@ class LightningRepoTest : BaseUnitTest() {
             sut.closeChannel(createChannelDetails()),
             sut.openChannel(mock(), 1000uL),
             sut.bumpFeeByRbf("txid", 1uL),
-            sut.accelerateByCpfp("txid", 1uL, "address"),
+            sut.accelerateByCpfp("txid", 1uL),
         )
         results.forEach { assertIs<WalletBackupRestorePendingError>(it.exceptionOrNull()) }
         assertFailsWith<WalletBackupRestorePendingError> { sut.prepareRelease(pendingSendAttempt()) }
-        verify(lightningService, never()).prepareRelease(any())
+        verify(lightningService, never()).prepareRelease(any(), any())
     }
 
     @Test
@@ -4104,7 +4112,7 @@ class LightningRepoTest : BaseUnitTest() {
             broadcasts++
             OnchainSendOutcome.Accepted("release")
         }
-        whenever(lightningService.prepareRelease(attempt)).thenReturn(native)
+        whenever(lightningService.prepareRelease(attempt, SAVINGS_ADDRESS)).thenReturn(native)
         val prepared = sut.prepareRelease(attempt)
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         repeat(2) {
@@ -5523,6 +5531,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -6140,6 +6149,43 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a release never goes to an address a contact holds`() = test {
+        assertEquals(GivenAddressFixture.PAST_GIVEN, releasedTo(saveError = null))
+    }
+
+    @Test
+    fun `a release still goes out when the reservations can't be saved`() = test {
+        val address = releasedTo(saveError = IOException("disk full"))
+
+        // The node's next address after the one that was found but not reserved.
+        assertEquals("bcrt1q7", address)
+        assertEquals(1, releasesBroadcast)
+    }
+
+    // Releases a stuck send from a node whose next address a contact holds, and tells where its coins went.
+    private suspend fun releasedTo(saveError: Throwable?): String {
+        val (repo, store) = feeReviewRepo()
+        val given = GivenAddressFixture(testDispatcher, repo, saveError)
+        addressReservationRepo = given.reservations
+        whenever(lightningService.newAddress()).doSuspendableAnswer { given.nextAddress().address }
+        whenever(lightningService.newAddressInfoForType(any())).doSuspendableAnswer { given.nextAddress() }
+        whenever(lightningService.revealReceiveAddresses(any(), any())).doSuspendableAnswer {
+            given.revealTo(it.getArgument(0))
+        }
+        startNodeForTesting()
+        val attempt = unconfirmedSend()
+        saveSend(attempt)
+        stubReleaseWallet()
+
+        repo.releaseEndedOnchainSend(attempt, approveRelease = {}).getOrThrow()
+
+        assertNull(store.current())
+        val address = argumentCaptor<String>()
+        verify(lightningService).prepareRelease(any(), address.capture())
+        return address.firstValue
+    }
+
+    @Test
     fun `rejected or unknown release keeps the guard until the wallet sees it`() = test {
         val (repo, store) = feeReviewRepo()
         val outcomes = listOf<(String) -> OnchainSendOutcome>(
@@ -6214,7 +6260,7 @@ class LightningRepoTest : BaseUnitTest() {
     ) {
         whenever(lightningService.walletKnowsNoCandidate(any())).thenReturn(neverReached)
         whenever(lightningService.originalCoinSpentElsewhere(any())).thenReturn(spentElsewhere)
-        whenever(lightningService.prepareRelease(any())).doSuspendableAnswer {
+        whenever(lightningService.prepareRelease(any(), any())).doSuspendableAnswer {
             val attempt = it.getArgument<OnchainSendAttempt>(0)
             releasesPrepared++
             PreparedOnchainSend(
@@ -6323,6 +6369,7 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6730,6 +6777,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6804,6 +6852,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6889,6 +6938,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -8079,6 +8129,7 @@ class LightningRepoTest : BaseUnitTest() {
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
             nodeStopWork = nodeStopWork,
+            addressReservationRepo = { addressReservationRepo },
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
@@ -8901,6 +8952,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `watchMonitoredTypes adds only the types the settings gained since the node started`() = test {
+        startNodeForTesting()
+        val settings = SettingsData(
+            selectedAddressType = "taproot",
+            addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"),
+        )
+        whenever(settingsStore.data).thenReturn(flowOf(settings))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever { lightningService.listMonitoredAddressTypes() }.thenReturn(
+            listOf(AddressType.P2WPKH),
+            listOf(AddressType.P2WPKH, AddressType.P2PKH),
+        )
+
+        val version = sut.monitoredTypesVersion.value
+
+        repeat(2) { sut.watchMonitoredTypes().getOrThrow() }
+
+        verify(lightningService).addAddressTypeToMonitor(any())
+        verify(lightningService).addAddressTypeToMonitor(AddressType.P2PKH)
+        assertEquals(version + 1, sut.monitoredTypesVersion.value)
+    }
+
+    @Test
     fun `setMonitoring should succeed when disabling when allowed`() = test {
         startNodeForTesting()
         whenever(
@@ -9020,13 +9094,45 @@ class LightningRepoTest : BaseUnitTest() {
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2TR)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
         // Selected type (nativeSegwit/P2WPKH) must not be removed
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `pruneEmptyAddressTypesAfterRestore keeps an empty type someone holds an address of`() = test {
+        startNodeForTesting()
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        )
+        whenever(lightningService.getBalanceForAddressType(any()))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore(setOf("taproot")).isSuccess)
+
+        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2TR)
+    }
+
+    @Test
+    fun `a change of the watched address types is announced once the node knows of it`() = test {
+        startNodeForTesting()
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR))
+            .thenThrow(RuntimeException("node refused")).thenReturn(Unit)
+
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isFailure)
+        assertEquals(0, sut.monitoredTypesVersion.value)
+        assertTrue(sut.setMonitoring(AddressType.P2TR, enabled = true).isSuccess)
+        assertEquals(1, sut.monitoredTypesVersion.value)
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+        assertEquals(2, sut.monitoredTypesVersion.value)
     }
 
     @Test
@@ -9043,7 +9149,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
             .thenReturn(AddressTypeBalance(totalSats = 5_000uL, spendableSats = 5_000uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9063,7 +9169,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.getBalanceForAddressType(AddressType.P2WPKH))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())
@@ -9081,7 +9187,7 @@ class LightningRepoTest : BaseUnitTest() {
             )
         )
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, never()).removeAddressTypeFromMonitor(any())
@@ -9106,7 +9212,7 @@ class LightningRepoTest : BaseUnitTest() {
         scope.async { sut.updateAddressType("taproot", listOf("taproot")) }
         testScheduler.advanceUntilIdle()
 
-        val result = sut.pruneEmptyAddressTypesAfterRestore()
+        val result = sut.pruneEmptyAddressTypesAfterRestore(emptySet())
 
         assertTrue(result.isSuccess)
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(any())

@@ -26,6 +26,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
@@ -34,10 +35,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and shuts
- * it down once neither is so or the user turns Paykit off. On screen the requests show before the node runs, and also
- * if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe gate it stays
- * shut down. It follows all of this for the whole process, so a node stop with no Activity left still closes the
+ * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and closes
+ * it once neither is so, the sign-in ends or the user turns Paykit off. On screen the requests show before the node
+ * runs, and also if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe
+ * gate it stays closed. Each node start also reveals the addresses contacts hold, as does a change of the watched
+ * address types. It follows all of this for the whole process, so a node stop with no Activity left still closes the
  * wallet. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph
  * there.
  */
@@ -47,6 +49,7 @@ class PaykitWalletStarter @Inject constructor(
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
+    private val addressReservationRepo: Lazy<PrivatePaykitAddressReservationRepo>,
     private val ringSignInRepo: Lazy<RingSignInRepo>,
     private val appsRepo: Lazy<PaykitAppsRepo>,
     private val wipeCoordinator: Lazy<WipeCoordinator>,
@@ -80,8 +83,25 @@ class PaykitWalletStarter @Inject constructor(
     internal fun start(scope: CoroutineScope) {
         if (!started.compareAndSet(false, true)) return
         scope.launch { followUse() }
+        scope.launch { revealReservedAddresses() }
         scope.launch { ringSignInRepo.get().resume() }
     }
+
+    private suspend fun revealReservedAddresses() {
+        // With or without an identity: an address given to a contact can be paid after a sign-out too.
+        val lightningRepo = lightningRepo.get()
+        combine(
+            lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
+            lightningRepo.monitoredTypesVersion,
+        ) { isRunning, _ -> isRunning }
+            .collectLatest { if (it) addressReservationRepo.get().reconcileReservedIndexesWithLdk() }
+    }
+
+    // A sign-in that ended has its payment lists taken back, also when this closes the wallet before its teardown does,
+    // and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them, and may come with any of
+    // these, so what holds now decides.
+    private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
+        wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
     private suspend fun followUse() {
         // The wallet uses the identity's session, so it opens once the session is active and the wallet is in use, in
@@ -105,7 +125,9 @@ class PaykitWalletStarter @Inject constructor(
             .distinctUntilChanged()
             .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
-                    if (mayBeOpen) paykitWalletService.shutdown()
+                    if (mayBeOpen) {
+                        if (isLeavingPaykit()) paykitWalletService.close() else paykitWalletService.shutdown()
+                    }
                     // A sign-in starts the wallet itself, and the app may be left before that sign-in is seen here.
                     mayBeOpen = isUsed
                     return@collectLatest

@@ -127,6 +127,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -157,9 +158,15 @@ class LightningRepo @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
     private val nodeStopWork: NodeStopWork,
+    private val addressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
+
+    private val _monitoredTypesVersion = MutableStateFlow(0L)
+
+    /** Moves on each time the running node was told to watch other address types. */
+    val monitoredTypesVersion = _monitoredTypesVersion.asStateFlow()
 
     private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
     val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
@@ -1644,6 +1651,7 @@ class LightningRepo @Inject constructor(
             }
             lightningService.setPrimaryAddressType(addressType)
             syncMonitoredTypesFromNode()
+            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
         }.onFailure {
@@ -1660,6 +1668,17 @@ class LightningRepo @Inject constructor(
             changeMonitoring(addressType, enabled)
         } finally {
             isChangingAddressType.set(false)
+        }
+    }
+
+    /** Has the running node watch the types the settings gained since its start, as from a merged backup. */
+    suspend fun watchMonitoredTypes(): Result<Unit> = executeWhenNodeRunning("watchMonitoredTypes") {
+        runSuspendCatching {
+            val settings = settingsStore.data.first()
+            val watched = lightningService.listMonitoredAddressTypes() +
+                listOfNotNull(settings.selectedAddressType.toAddressType())
+            settings.addressTypesToMonitor.mapNotNull { it.toAddressType() }.minus(watched.toSet())
+                .forEach { setMonitoring(it, enabled = true).getOrThrow() }
         }
     }
 
@@ -1684,6 +1703,7 @@ class LightningRepo @Inject constructor(
             } else {
                 lightningService.removeAddressTypeFromMonitor(addressType)
             }
+            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
         }.onFailure {
@@ -1738,7 +1758,10 @@ class LightningRepo @Inject constructor(
         lightningService.listOnchainWalletAccounts().size > 1
     }
 
-    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
+    /** Stops watching the types a restore found empty, but for those in [reservedTypes], which can still be paid. */
+    suspend fun pruneEmptyAddressTypesAfterRestore(
+        reservedTypes: Set<String>,
+    ): Result<Unit> = withContext(bgDispatcher) {
         if (isChangingAddressType.get()) return@withContext Result.success(Unit)
 
         val settings = settingsStore.data.first()
@@ -1747,7 +1770,7 @@ class LightningRepo @Inject constructor(
 
         val toRemove = monitored.filter { typeStr ->
             if (typeStr == DEFAULT_ADDRESS_TYPE_STRING) return@filter false
-            if (typeStr == settings.selectedAddressType) return@filter false
+            if (typeStr == settings.selectedAddressType || typeStr in reservedTypes) return@filter false
             val type = typeStr.toAddressType() ?: return@filter false
             val balance = getBalanceForAddressType(type).getOrNull() ?: return@filter false
             if (balance != 0uL) return@filter false
@@ -3179,7 +3202,8 @@ class LightningRepo @Inject constructor(
 
     override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
         requireWalletRestoreComplete()
-        return guardPreparedBroadcast(lightningService.prepareRelease(attempt))
+        val address = addressReservationRepo.get().nextSavingsAddress().getOrThrow()
+        return guardPreparedBroadcast(lightningService.prepareRelease(attempt, address))
     }
 
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =
@@ -3756,33 +3780,28 @@ class LightningRepo @Inject constructor(
     suspend fun accelerateByCpfp(
         originalTxId: Txid,
         satsPerVByte: ULong,
-        destinationAddress: Address,
     ): Result<Txid> = executeWhenNodeRunning("accelerateByCpfp") {
         requireWalletRestoreComplete()
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
-            require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
 
             val newDestinationTxId = lightningService.accelerateByCpfp(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
-                toAddress = destinationAddress,
             )
             Logger.debug(
                 "accelerateByCpfp success, " +
                     "newDestinationTxId: $newDestinationTxId " +
                     "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte " +
-                    "destinationAddress: $destinationAddress"
+                    "satsPerVByte: $satsPerVByte"
             )
             return@runCatching newDestinationTxId
         }.onFailure {
             Logger.error(
                 "accelerateByCpfp error: " +
                     "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte, " +
-                    "destinationAddress: $destinationAddress",
+                    "satsPerVByte: $satsPerVByte",
                 it,
                 context = TAG,
             )
