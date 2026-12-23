@@ -105,9 +105,9 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { if (it) addressReservationRepo.get().reconcileReservedIndexesWithLdk() }
     }
 
-    // A sign-in that ended has its payment lists taken back, also when this closes the wallet before its teardown does,
-    // and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them, and may come with any of
-    // these, so what holds now decides.
+    // A sign-in that ended has its payment lists and public endpoints taken back, also when this closes the wallet
+    // before its teardown does, and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them,
+    // and may come with any of these, so what holds now decides.
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 

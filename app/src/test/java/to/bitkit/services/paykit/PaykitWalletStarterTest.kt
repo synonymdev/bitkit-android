@@ -206,6 +206,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService) { shutdown() }
+        // A node stop leaves the public endpoints up.
+        verifyBlocking(paykitWalletService, never()) { close() }
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
