@@ -789,10 +789,11 @@ class SparkRepo @Inject constructor(
                         dropUnsentSend()
                         throw SparkError.InvoiceExpired(it)
                     }
-                    // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
-                    // nothing, for instance when an earlier send spent it after the balance was read. Under a key an
-                    // earlier attempt used, it can hide the transfer that attempt committed, so that send stays held.
-                    if (it is SdkException.InsufficientFunds && !isReusedKey) {
+                    // Spark selects leaves again after an operator error, so a short balance can follow a transfer
+                    // this send committed, and only the operators can show it left nothing, for instance when an
+                    // earlier send spent the balance after it was read. Under a key an earlier attempt used, it can
+                    // hide the transfer that attempt committed, so that send stays held.
+                    if (it is SdkException.InsufficientFunds && !isReusedKey && isUnsentPerOperators(bolt11)) {
                         dropUnsentSend()
                         throw SparkError.SendRefused("Spark balance can't cover the payment", it)
                     }
@@ -2566,7 +2567,7 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
             .getOrElse { return false }
         if (status != null && (status != PaymentStatus.FAILED || !isFailedUnsent)) {
-            Logger.info("Found a '$status' Spark operator send of the pre-restore invoice", context = TAG)
+            Logger.info("Found a '$status' Spark operator send of the invoice", context = TAG)
             return false
         }
         // A send preferring Spark pays an invoice's Spark address as a direct transfer.

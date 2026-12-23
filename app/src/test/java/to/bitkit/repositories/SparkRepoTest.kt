@@ -3606,11 +3606,12 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `insufficient funds inside the spark send is a refusal, not pending`() = test {
+    fun `insufficient funds inside the spark send is a refusal while the operators show no send of it`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { null }
         val sut = createSut()
 
         val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
@@ -3620,11 +3621,62 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `insufficient funds inside the spark send stays pending while the operators show a send of it`() = test {
+        listOf(PaymentStatus.PENDING, PaymentStatus.COMPLETED).forEach { status ->
+            whenever(sparkService.isConnected).thenReturn(true)
+            val prepared = unexpiredPrepared()
+            whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+            // Spark selects leaves again after an operator error, so the balance can be short as its transfer went out.
+            whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+            sendStatus = { status }
+            val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+            val sut = createSut(store)
+
+            val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+            assertIs<PaymentPendingException>(error, "a send the operators show as '$status' was refused")
+            assertTrue("hash" in store.data.first().sparkUncertainSends)
+            assertTrue("hash" in store.data.first().sparkSendHashes, "the node could pay the invoice again")
+        }
+    }
+
+    @Test
+    fun `insufficient funds inside the spark send stays pending while the operators can't be asked`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { throw IllegalStateException("operators unreachable") }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+
+        assertTrue("hash" in store.data.first().sparkUncertainSends)
+    }
+
+    @Test
+    fun `insufficient funds inside the spark send is a refusal when every operator send of it failed`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { PaymentStatus.FAILED }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+
+        assertTrue(store.data.first().sparkUncertainSends.isEmpty())
+    }
+
+    @Test
     fun `a spark refusal stays a refusal when dropping the unsent send fails`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = prepared(feeSats = 0uL)
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { null }
         val diskFull = IOException("disk full")
         whenever(cacheStore.dropSparkUnsentSend(any(), any(), anyOrNull())).thenAnswer { throw diskFull }
         val sut = createSut()
@@ -4486,6 +4538,7 @@ class SparkRepoTest : BaseUnitTest() {
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { null }
         val backing = InMemoryDataStore(AppCacheData())
         lateinit var sut: SparkRepo
         val inFlightAtClear = mutableListOf<Boolean>()
@@ -5898,6 +5951,7 @@ class SparkRepoTest : BaseUnitTest() {
         val prepared = unexpiredPrepared()
         whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { null }
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         val sut = createSut(store)
         sut.start(0).getOrThrow()
@@ -5920,6 +5974,7 @@ class SparkRepoTest : BaseUnitTest() {
         val firstFailed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
         whenever(sparkService.listPayments()).thenReturn(listOf(firstFailed))
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        sendStatus = { null }
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         advanceUntilIdle()
