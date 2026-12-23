@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 /** The two states of 3.2 are what bitkit-core reads from its fixtures `uploaded.hex` and `current.hex`. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitLegacyImportTest : BaseUnitTest() {
     private companion object {
         const val ACCOUNT = "pubkytkrq8zmwb8a3m9k15csu3q17qmfgqnp9dskbrg9uq1rydpyxp7qy"
