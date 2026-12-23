@@ -653,6 +653,8 @@ class PaykitWalletRequests internal constructor(
         val key = PaykitIncomingRequest.key(id)
         if (key in _paying.getAndUpdate { it + key }) return@withContext PaykitAutomaticPayResult.REFUSED
         try {
+            // The payee may have cancelled it, or either side ended the Allowance, since the last read.
+            readFeedUnlessFresh(wallet)
             val plan = PaykitPaymentPlan(
                 rail = PaykitMethodAttempt.Rail.LIGHTNING,
                 amountSats = sats,

@@ -335,6 +335,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the feed is read before a payment under an allowance, unless it was just read to its end`() = runTest {
+        val clock = mock<Clock>()
+        fun at(ms: Long) = whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(ms))
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val sut = createSut(clock = clock)
+        suspend fun reads(): Int {
+            clearInvocations(wallet)
+            sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL)
+            val calls = mockingDetails(wallet).invocations.map { it.method.name }
+            return calls.take(calls.indexOf("payUnderAllowance")).count { it == "receive" }
+        }
+
+        at(1_000L)
+        sut.onRead(wallet, receiveReport())
+        at(5_999L)
+        assertEquals(0, reads())
+        at(6_000L)
+        assertEquals(1, reads())
+    }
+
+    @Test
     fun `a feed that can't be read doesn't stop a payment`() = runTest {
         whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
         whenever(wallet.payRequest(any(), any()))
