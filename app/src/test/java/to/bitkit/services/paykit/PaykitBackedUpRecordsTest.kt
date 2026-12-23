@@ -195,6 +195,7 @@ class PaykitBackedUpRecordsTest {
     fun `both apps' records come back and the next backup carries every part on`() = runTest {
         enroll(IDENTITY)
         saved.update { it + PaykitWalletBackup(sample) }
+        assertEquals(setOf("77".repeat(32), "88".repeat(32)), saved.load().locksReaders(IDENTITY))
 
         sut.restore(wallet)
 

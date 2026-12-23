@@ -16,6 +16,7 @@ import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
@@ -149,6 +150,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
+    private val locksReaders = mock<PaykitLocksReaders>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val contactLists = mock<PaykitContactLists> {
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
@@ -1059,6 +1061,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(requests).afterReceive(wallet, hasEvents = false)
         order.verify(requests).onSynced()
         order.verify(contactLists).afterReceive()
+    }
+
+    @Test
+    fun `the Locks readers are checked only after a feed read to its end`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        val sold = listOf(mock<PayeeRequest>())
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+        whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
+        whenever(requests.serviceRecords()).thenReturn(sold)
+        whenever(requests.onRead(any(), any()))
+            .thenReturn(PaykitFeedReadEnd.MORE, PaykitFeedReadEnd.INCOMPLETE, PaykitFeedReadEnd.COMPLETE)
+
+        sut.readFeedOnce(wallet)
+        sut.readFeedOnce(wallet)
+        verify(locksReaders, never()).check(any(), any())
+
+        sut.readFeedOnce(wallet)
+        verify(locksReaders).check(sold, wallet)
+    }
+
+    @Test
+    fun `closing the wallet ends the check of the Locks readers first`() = test {
+        val startedFor = CompletableDeferred<NativeWallet>()
+        val isEnded = CompletableDeferred<Unit>()
+        whenever(locksReaders.run(any())).doSuspendableAnswer {
+            startedFor.complete(it.getArgument(0))
+            try {
+                awaitCancellation()
+            } finally {
+                isEnded.complete(Unit)
+            }
+        }
+        val wallet = runningWallet(receive = { awaitCancellation() })
+        assertEquals(wallet, startedFor.await())
+
+        sut.shutdown()
+
+        assertTrue(isEnded.isCompleted)
     }
 
     @Test
@@ -2125,6 +2168,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtContacts = Lazy { usdtContacts },
         receipts = Lazy { receipts },
         contactLists = Lazy { contactLists },
+        locksReaders = Lazy { locksReaders },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },

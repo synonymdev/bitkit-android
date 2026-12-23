@@ -39,6 +39,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val FAILED = "failed"
         private const val NOTICE = "notice"
         private const val DONE = "done"
+        private const val LOCKS_READERS = "locksReaders"
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
         fun of(
@@ -131,6 +132,16 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         )
     }
 
+    /** The public keys, in hex, of the readers of [seller]'s locked posts that were looked at and never are again. */
+    fun locksReaders(seller: ByteArray): Set<String> =
+        ((parts[LOCKS_READERS] as? JsonObject)?.get(seller.toHex()) as? JsonObject).orEmpty().keys
+
+    fun withLocksReader(seller: ByteArray, reader: ByteArray): PaykitWalletBackup {
+        val added = JsonObject(mapOf(seller.toHex() to JsonObject(mapOf(reader.toHex() to JsonPrimitive(true)))))
+        val readers = (parts[LOCKS_READERS] ?: JsonNull).withMissing(added)
+        return PaykitWalletBackup(JsonObject(parts + (LOCKS_READERS to readers)))
+    }
+
     /** Which signer of [identity] this wallet is, null when nothing tells. A restored wallet carries on as it. */
     fun signerId(identity: ByteArray): ByteArray? {
         val saved = signerIds?.get(identity.toHex())
@@ -158,9 +169,9 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
 
     /**
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
-     * and the one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added
-     * entry by entry and field by field, where a payment ends as the one that knows more of it says, and a part this
-     * version doesn't know as a whole.
+     * and the one saved later stays. USDT contacts, sent requests, Locks readers and what was taken over from Bitkit
+     * 3.2 are added entry by entry and field by field, where a payment ends as the one that knows more of it says, and
+     * a part this version doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -168,7 +179,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name in listOf(USDT_CONTACTS, SENT_REQUESTS) -> own.withMissing(theirs)
+                name in listOf(USDT_CONTACTS, SENT_REQUESTS, LOCKS_READERS) -> own.withMissing(theirs)
                 name == LEGACY_IMPORT -> own.withMissing(theirs).withSettledRows(theirs)
                 own is JsonNull -> theirs
                 else -> own

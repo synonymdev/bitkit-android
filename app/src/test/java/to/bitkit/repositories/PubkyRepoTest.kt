@@ -119,6 +119,7 @@ import to.bitkit.utils.AppError
 import java.io.IOException
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -4177,6 +4178,92 @@ class PubkyRepoTest : BaseUnitTest() {
             val shown = sut.contacts.value.associate { it.publicKey to it.name }
             assertEquals(mapOf(edited to "Edited", public to "Public", blank to "Old", none to "Old"), shown)
         }
+    }
+
+    @Test
+    fun `a Locks reader with a profile is added to the contacts`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).thenReturn(null)
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+
+        assertTrue(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B))
+        verify(paykitWalletService, never()).importContacts(any())
+
+        val bob = createSnapshot(VALID_CONTACT_KEY_B, createPubkyProfile(name = "Bob"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).thenReturn(bob)
+        whenever(paykitWalletService.contacts()).thenReturn(listOf(VALID_CONTACT_KEY_B))
+        sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B)
+
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_B))
+        assertEquals(listOf(VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
+    fun `a Locks reader waits until the people deleted on 3_2 are known`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        stubProfileRead(VALID_CONTACT_KEY_B, name = "Bob")
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+
+        whenever(paykitLegacyImport.areBlocksIn()).thenReturn(false)
+        assertFalse(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B))
+        verify(paykitWalletService, never()).importContacts(any())
+
+        whenever(paykitLegacyImport.areBlocksIn()).thenReturn(true)
+        assertTrue(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B))
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_B))
+    }
+
+    @Test
+    fun `a Locks reader waits for the profile and the deleted contacts`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        assertFailsWith<PubkyContactError.SignInChanged> { sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertFailsWith<PubkyContactError.SignInChanged> {
+            sut.importLocksReader(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        }
+
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B))
+            .thenAnswer { throw TestAppError("offline") }
+        assertFails { sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) }
+
+        val bob = createSnapshot(VALID_CONTACT_KEY_B, createPubkyProfile(name = "Bob"))
+        doReturn(bob).whenever(pubkyService).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.failure(AppError("offline")))
+        assertFails { sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) }
+
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
+    fun `a Locks reader deleted on another phone during the profile look-up stays out`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        val bob = createSnapshot(VALID_CONTACT_KEY_B, createPubkyProfile(name = "Bob"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).doSuspendableAnswer {
+            whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+                .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+            bob
+        }
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+
+        // The second time the reader is known as deleted, which needs neither a look-up nor a read.
+        repeat(2) { assertTrue(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B)) }
+
+        verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
+        verifyBlocking(pubkyService) { fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B) }
+        verifyBlocking(vssBackupClient) { getObject(BackupCategory.METADATA.name) }
     }
 
     @Test
