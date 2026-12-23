@@ -66,12 +66,12 @@ A shop joins a pubky linked from Pubky Ring the same way. Everything signed as t
 
 | Outcome | Meaning | Shown |
 | --- | --- | --- |
-| `COMPLETED` | The shop has joined | The success screen |
+| `COMPLETED` | The shop has joined | The success screen, or a toast once the sheet is closed |
 | `PENDING` | Saved, and finished later without the user | The sheet says that Bitkit finishes it |
 | `UNCONFIRMED` | The grant may have been made | A toast asks to check the service |
 | `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
 
-`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. No screen waits for it.
+`PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. While one is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. No screen waits for it.
 
 ## Repository Layer (`PubkyRepo`)
 
