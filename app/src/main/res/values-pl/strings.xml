@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Kontakty</string>
     <string name="contacts__not_saved">Ten kontakt nie jest już zapisany</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Płacenie kontaktom nie jest jeszcze dostępne dla profilu połączonego z Pubky Ring, który nie może jeszcze zatwierdzać płatności Bitkit.</string>
     <string name="fee__instant__duration">±2 sekundy</string>
     <string name="fee__instant__shortDescription">Natychmiast</string>
     <string name="fee__instant__title">Natychmiast</string>
@@ -1146,7 +1145,6 @@
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Odłącz</string>
     <string name="wallet__contact_pay_clock_behind">Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.</string>
-    <string name="wallet__contact_pay_public_title">Adres publiczny</string>
     <string name="wallet__contact_pay_refused">Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.</string>
     <string name="wallet__drawer__wallet">Portfel</string>
     <string name="wallet__drawer__activity">Aktywność</string>

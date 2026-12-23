@@ -88,7 +88,6 @@ class PaymentRequestsScreenTest {
             incoming = persistentListOf(*incoming.toTypedArray()),
             sent = persistentListOf(*sent.toTypedArray()),
             hasLoaded = true,
-            isIdentityChecked = true,
             loadedAtMs = nowMillis(),
         )
     }
@@ -254,26 +253,6 @@ class PaymentRequestsScreenTest {
         ).assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestCreate").performClick()
         composeTestRule.runOnIdle { assertTrue(requested) }
-    }
-
-    @Test
-    fun pubkyRingProfileGetsNoPayOrRequestAction() {
-        val request = incoming()
-        setContent(loaded(incoming = listOf(request)).copy(isUnavailable = true))
-
-        composeTestRule.onNodeWithTag("PaymentRequestsUnavailable").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestPay-${request.id.requestHash.toHex()}").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("PaymentRequestCreate").assertDoesNotExist()
-    }
-
-    @Test
-    fun noPayOrRequestActionBeforeTheIdentityIsChecked() {
-        val request = incoming()
-        setContent(loaded(incoming = listOf(request)).copy(isIdentityChecked = false))
-
-        composeTestRule.onNodeWithTag("PaymentRequestsLoading").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestPay-${request.id.requestHash.toHex()}").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("PaymentRequestCreate").assertDoesNotExist()
     }
 
     @Test

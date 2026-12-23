@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Επαφές</string>
     <string name="contacts__not_saved">Αυτή η επαφή δεν είναι πλέον αποθηκευμένη</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Η πληρωμή επαφών δεν είναι ακόμη διαθέσιμη για προφίλ συνδεδεμένο από το Pubky Ring, το οποίο δεν μπορεί ακόμη να εγκρίνει πληρωμές Bitkit.</string>
     <string name="fee__custom__description">Εξαρτάται από το τέλος</string>
     <string name="fee__custom__duration">Εξαρτάται από το τέλος</string>
     <string name="fee__custom__shortDescription">Εξαρτάται από το τέλος</string>
@@ -1211,7 +1210,6 @@
     <string name="wallet__boost_swipe">Σύρε για ενίσχυση</string>
     <string name="wallet__boost_title">Ενίσχυση συναλλαγής</string>
     <string name="wallet__contact_pay_clock_behind">Το ρολόι της συσκευής σας πάει πίσω. Διορθώστε το και δοκιμάστε ξανά.</string>
-    <string name="wallet__contact_pay_public_title">Δημόσια διεύθυνση</string>
     <string name="wallet__contact_pay_refused">Αυτή η πληρωμή δεν μπορεί να γίνει αυτή τη στιγμή. Δεν στάλθηκε τίποτα.</string>
     <string name="wallet__details_transfer_subtitle">Εισερχόμενη μεταφορά: </string>
     <string name="wallet__drawer__activity">Δραστηριότητα</string>

@@ -1,6 +1,8 @@
 package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.UsdtException
+import com.synonym.bitkitcore.UsdtPaymentProof
+import com.synonym.bitkitcore.UsdtPaymentProofBinding
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtVerifiedPayment
 import com.synonym.bitkitcore.UsdtWallet
@@ -9,6 +11,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -25,8 +28,23 @@ import kotlin.time.Instant
 
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
     companion object {
-        private const val PAYEE = "0x00000000000000000000000000000000000000bb"
+        private const val OWN_ADDRESS = "0x00000000000000000000000000000000000000bb"
+        private const val PAYER = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"
+        private const val PAYEE = "7p4fn44qoshcwgfndz5grt7fyyz1eycqyduxdqe8o58of1byzodo"
         private val PROOF = PaykitUsdtProfile.Proof("42161", "0x" + "dd".repeat(32), "1", "0xsig")
+
+        // As Paykit's USDT proof fixtures have it.
+        private val BINDING = UsdtPaymentProofBinding(
+            payer = PAYER,
+            payee = PAYEE,
+            paymentAppId = "paykit-v0.2",
+            paymentRequestId = "paykit-v0.2",
+            paymentReference = "paykit-v0.2",
+            paymentEndpointIdentifier = "usdt-arbitrum-address",
+            periodStartsAt = "",
+            periodEndsAt = "",
+            conversionQuoteId = "",
+        )
         private val DEADLINE = Instant.fromEpochMilliseconds(1_800_000_000_123)
     }
 
@@ -59,24 +77,33 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a proof counts for the transfer it names`() = test {
-        val transfer = UsdtVerifiedPayment("id", "transfer", "0xaa", PAYEE, 1_000_000uL, 9uL)
+    fun `a proof counts for the transfer it names, signed for the payer and the payee`() = test {
+        val transfer = UsdtVerifiedPayment("id", "transfer", "0xaa", OWN_ADDRESS, 1_000_000uL, 9uL)
         whenever(service.wallet()).thenReturn(wallet)
-        doReturn(transfer).whenever(wallet).verifyPaymentProof(any(), any())
+        doReturn(transfer).whenever(wallet).verifyPaymentProof(eq(BINDING), any())
 
-        assertEquals(PaykitUsdtVerified("transfer", PAYEE, 1_000_000uL, 9L), sut.verify(PAYEE, "attempt", PROOF))
+        val verified = PaykitUsdtVerified("transfer", OWN_ADDRESS, 1_000_000uL, 9L)
+        assertEquals(verified, sut.verify(PAYER, PAYEE, PROOF))
+    }
+
+    @Test
+    fun `a payment made is signed for the payer and the payee`() = test {
+        val signed = UsdtPaymentProof(PROOF.chainId, PROOF.transactionHash, PROOF.receiptLogIndex, PROOF.signature)
+        whenever(service.paymentProof("transfer", BINDING)).thenReturn(signed)
+
+        assertEquals(PROOF, sut.proof("transfer", PAYER, PAYEE))
     }
 
     @Test
     fun `a wrong proof or a transfer not found proves nothing, and a chain out of reach can't tell`() = test {
         whenever(service.wallet()).thenReturn(wallet)
         doReturn(null).whenever(wallet).verifyPaymentProof(any(), any())
-        assertNull(sut.verify(PAYEE, "attempt", PROOF))
+        assertNull(sut.verify(PAYER, PAYEE, PROOF))
 
         doThrow(UsdtException.InvalidPaymentProof()).whenever(wallet).verifyPaymentProof(any(), any())
-        assertNull(sut.verify(PAYEE, "attempt", PROOF))
+        assertNull(sut.verify(PAYER, PAYEE, PROOF))
 
         doThrow(UsdtException.NetworkUnavailable()).whenever(wallet).verifyPaymentProof(any(), any())
-        assertFailsWith<UsdtException.NetworkUnavailable> { sut.verify(PAYEE, "attempt", PROOF) }
+        assertFailsWith<UsdtException.NetworkUnavailable> { sut.verify(PAYER, PAYEE, PROOF) }
     }
 }

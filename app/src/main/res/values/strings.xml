@@ -148,7 +148,6 @@
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">This contact is no longer saved</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Paying contacts isn\'t available yet for a profile linked from Pubky Ring, which can\'t approve Bitkit payments yet.</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
     <string name="fee__custom__description">Depends on the fee</string>
@@ -1549,7 +1548,6 @@
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
-    <string name="wallet__contact_pay_public_title">Public Address</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
     <string name="wallet__drawer__activity">Activity</string>

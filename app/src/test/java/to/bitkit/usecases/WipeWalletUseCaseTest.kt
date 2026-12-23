@@ -7,6 +7,7 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.AddressType
+import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +80,7 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -316,6 +318,20 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         // The watch is still unpaired while its link keys exist.
         inOrder(watchLinkRepo, keychain) {
             verify(watchLinkRepo).forget()
+            verify(keychain).wipe(retainedKeys)
+        }
+    }
+
+    @Test
+    fun `a sign-in waiting for Ring ends while the keychain still holds it`() = test {
+        val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
+        whenever(paykitWalletService.ringSignIn).thenReturn(ringSignIn)
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        inOrder(paykitWalletService, ringSignIn, keychain) {
+            verify(paykitWalletService).shutdown()
+            verify(ringSignIn).cancel()
             verify(keychain).wipe(retainedKeys)
         }
     }

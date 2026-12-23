@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contactes</string>
     <string name="contacts__not_saved">Aquest contacte ja no està desat</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Pagar contactes encara no està disponible per a un perfil vinculat des de Pubky Ring, que encara no pot aprovar pagaments de Bitkit.</string>
     <string name="fee__custom__description">Depèn de la tarifa</string>
     <string name="fee__custom__duration">Depèn de la tarifa</string>
     <string name="fee__custom__shortDescription">Depèn de la tarifa</string>
@@ -1223,7 +1222,6 @@
     <string name="wallet__boost_swipe">Llisca per impulsar</string>
     <string name="wallet__boost_title">Impulsar transacció</string>
     <string name="wallet__contact_pay_clock_behind">El rellotge del teu dispositiu va endarrerit. Corregeix-lo i torna-ho a provar.</string>
-    <string name="wallet__contact_pay_public_title">Adreça pública</string>
     <string name="wallet__contact_pay_refused">Ara mateix no es pot fer aquest pagament. No s\'ha enviat res.</string>
     <string name="wallet__details_transfer_subtitle">Transferència entrant: </string>
     <string name="wallet__drawer__activity">Activitat</string>

@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contacten</string>
     <string name="contacts__not_saved">Dit contact is niet meer opgeslagen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Contacten betalen is nog niet beschikbaar voor een profiel dat via Pubky Ring is gekoppeld, omdat Pubky Ring nog geen Bitkit-betalingen kan goedkeuren.</string>
     <string name="fee__custom__description">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__duration">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__shortDescription">Afhankelijk van de vergoeding</string>
@@ -1224,7 +1223,6 @@
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
     <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
-    <string name="wallet__contact_pay_public_title">Openbaar adres</string>
     <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
     <string name="wallet__drawer__activity">Activiteit</string>

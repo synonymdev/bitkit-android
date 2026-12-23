@@ -21,6 +21,12 @@ An adopted Ring identity keeps its secret in Pubky Ring: Bitkit stores only the 
 secret just-in-time for signing. Bitkit still acts as an authenticator for incoming `pubkyauth://`
 requests, which are approved from the Pubky auth approval sheet.
 
+Bitkit sets the identity's Paykit wallet up with that shared key. When Paykit answers that another
+installation signs for the identity, Ring manages it: `RingSignInRepo` signs it out again, opens Ring
+with a request to approve Bitkit, and signs in once Ring did. The request survives Back and a restart.
+A return link from Ring only wakes the waiting sign-in; its content is never trusted. Bitkit never
+takes signing over from Ring by itself.
+
 ## Service Layer (`PubkyService`)
 
 Delegates Pubky operations to `PaykitSdkService`, which uses:
@@ -205,7 +211,8 @@ bodies can still be buffered by the Pubky client before Paykit regains control.
 |---|---|
 | `services/PubkyService.kt` | FFI wrapper |
 | `repositories/PubkyRepo.kt` | Session management and identity adoption |
-| `data/sharedpubky/SharedPubkyClient.kt` | Reads Pubky Ring's shared pubky provider |
+| `repositories/RingSignInRepo.kt` | Signs in with a pubky from Pubky Ring, with Ring's approval when Ring manages it |
+| `data/sharedpubky/SharedPubkyClient.kt` | Reads Pubky Ring's shared pubky provider and opens Ring |
 | `data/PubkyImageFetcher.kt` | Coil fetcher for pubky:// URIs, with its cache of failed fetches |
 | `data/PubkyImageCacheEpoch.kt` | Clear counter that keeps in-flight fetches out of a cleared disk cache and resets the failed fetches |
 | `di/ImageModule.kt` | Hilt module providing ImageLoader |

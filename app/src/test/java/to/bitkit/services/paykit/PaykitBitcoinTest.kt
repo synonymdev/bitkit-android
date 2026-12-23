@@ -204,8 +204,16 @@ class PaykitBitcoinTest {
             "{\"script\":\"$SCRIPT\",\"txid\":\"$txid\",\"type\":\"bitcoin-onchain-script\"}",
             hinted.json.decodeToString(),
         )
-        assertEquals(PaykitBitcoin.Proof.Onchain(SCRIPT, txid), PaykitBitcoin.Proof.parse(hinted.json))
         assertContentEquals(PaykitBitcoin.Proof.Onchain(SCRIPT).settlementId, hinted.settlementId)
+    }
+
+    @Test
+    fun `the transaction an on-chain proof names isn't read`() {
+        val hex = "ab".repeat(32)
+        for (txid in listOf("\"$hex\"", "\"${hex.uppercase()}\"", "\"${hex.dropLast(1)}\"", "1", "null", "{}")) {
+            val json = "{\"type\":\"bitcoin-onchain-script\",\"script\":\"$SCRIPT\",\"txid\":$txid}"
+            assertEquals(PaykitBitcoin.Proof.Onchain(SCRIPT), PaykitBitcoin.Proof.parse(json.encodeToByteArray()), txid)
+        }
     }
 
     @Test
@@ -233,8 +241,6 @@ class PaykitBitcoinTest {
             "{\"type\":\"bitcoin-onchain-script\",\"script\":\"${SCRIPT.dropLast(1)}\"}",
             "{\"type\":\"bitcoin-onchain-script\",\"script\":\"${SCRIPT.uppercase()}\"}",
             "{\"type\":\"bitcoin-onchain-script\",\"script\":14}",
-            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"$SCRIPT\",\"txid\":\"${hex.dropLast(1)}\"}",
-            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"$SCRIPT\",\"txid\":\"${hex.uppercase()}\"}",
             "not json",
         )
         bodies.forEach { assertNull(PaykitBitcoin.Proof.parse(it.encodeToByteArray()), it) }

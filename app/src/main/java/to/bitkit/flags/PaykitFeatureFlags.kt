@@ -19,12 +19,6 @@ object PaykitFeatureFlags {
      */
     const val canPayWithoutRequest = false
 
-    /**
-     * Paying a contact that keeps no details for this wallet at its public ones, which stays off until the review says
-     * that the address is public.
-     */
-    const val canPayPublicEndpoints = false
-
     /** Whether Paykit payments are on, with the Dev Settings switch. Off keeps the wallet closed, never the profile. */
     fun arePaymentsOn(isSwitchOn: Boolean): Boolean = arePaymentsAvailable && isUiEnabled(isSwitchOn)
 

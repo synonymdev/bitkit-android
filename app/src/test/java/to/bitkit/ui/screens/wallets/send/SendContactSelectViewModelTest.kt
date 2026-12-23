@@ -27,7 +27,6 @@ class SendContactSelectViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn contactsFlow
         on { isLoadingContacts } doReturn loadingFlow
-        onBlocking { isRingAdoptedIdentity() } doReturn false
     }
     private val paykitWalletService = mock<PaykitWalletService> {
         on { startsInProgress } doReturn startsInProgress
@@ -68,16 +67,6 @@ class SendContactSelectViewModelTest : BaseUnitTest() {
 
         verify(pubkyRepo).loadContacts()
         assertTrue(sut.uiState.value.isIdentityChecked)
-    }
-
-    @Test
-    fun `a Pubky Ring identity's contacts stay unavailable`() = test {
-        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
-        val sut = createSut()
-        advanceUntilIdle()
-
-        verify(pubkyRepo, never()).loadContacts()
-        assertTrue(sut.uiState.value.isUnavailable)
     }
 
     private fun profile(publicKey: String, name: String) = PubkyProfile.placeholder(publicKey).copy(name = name)

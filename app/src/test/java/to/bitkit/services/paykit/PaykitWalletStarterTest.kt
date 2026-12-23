@@ -26,6 +26,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -43,6 +44,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val signerIdMerges = MutableStateFlow(0)
     private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
+    private val ringSignInRepo = mock<RingSignInRepo>()
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
@@ -51,6 +53,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { paykitWalletService },
             { settingsStore },
             { backedUpRecords },
+            { ringSignInRepo },
             testDispatcher,
         )
 
@@ -71,6 +74,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("wallet", paykitWalletService),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
+            lazy("ring", ringSignInRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -78,7 +82,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet", "settings"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "settings", "ring"), resolved.toSet())
+        verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -221,7 +226,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         // The backup is merged while the open still runs, too late for it.
         whenever(paykitWalletService.start()).doSuspendableAnswer {
             signerIdMerges.compareAndSet(2, 3)
-            Unit
+            false
         }
         pubkySignIn.value = PubkySignIn("pubky-key", 2)
         advanceUntilIdle()

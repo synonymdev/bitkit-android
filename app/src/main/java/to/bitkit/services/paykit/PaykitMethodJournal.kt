@@ -57,6 +57,9 @@ data class PaykitMethodAttempt(
     val usdtFeeCap: ULong? = null,
     /** The USDT quote the user reviewed, the only one sent; null when the payment is quoted as it is made. */
     val usdtQuoteId: String? = null,
+    /** The Pubky IDs of who pays and who is paid in USDT, saved before it is sent, as the proof signs them. */
+    val usdtPayer: String? = null,
+    val usdtPayee: String? = null,
     /** The USDT transfer sent, saved before it is sent. */
     val usdtTransferId: String? = null,
     /** The USDT proof's JSON once the transfer confirmed. */
