@@ -76,7 +76,13 @@ data class MetadataBackupV1(
     val tagMetadata: List<PreActivityMetadata>,
     val cache: AppCacheData,
     val pubkySession: PubkySessionBackupV1? = null,
+    /** The edits an older version reads: the signed-in identity's and those of none known, by contact. */
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
+    /**
+     * Every identity's edits of its contacts. Null with none, and in envelopes written before this field. Shared with
+     * bitkit-ios, which spells the key the same way.
+     */
+    val pubkyContactEdits: PubkyContactEdits? = null,
     /** Pubky Ring identities' contacts, keyed by identity, as `PubkyStoreData.ringContacts`. Null with none. */
     val pubkyRingContacts: Map<String, List<RingContact>>? = null,
     /**

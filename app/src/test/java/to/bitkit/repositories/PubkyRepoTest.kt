@@ -75,6 +75,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.mockito.verification.VerificationMode
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyCachedProfile
@@ -92,9 +93,12 @@ import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.isWebLink
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
+import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyContactEdit
+import to.bitkit.models.PubkyContactEdits
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkyProfileDataLink
@@ -136,6 +140,7 @@ class PubkyRepoTest : BaseUnitTest() {
         // Valid 52-char z-base-32 key (+ "pubky" prefix = 57 chars)
         private const val VALID_CONTACT_KEY_A = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val VALID_CONTACT_KEY_B = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        private const val NEW_RING_CONTACT_KEY = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val VALID_SELF_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val NON_CANONICAL_CONTACT_KEY_A = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
 
@@ -2164,11 +2169,12 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `adoptRingIdentity drops contact overrides a sign-out could not clear`() = test {
+    fun `adoptRingIdentity shows no edits a failed sign-out left of another identity`() = test {
         authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
         whenever { paykitWalletService.contacts() }.thenAnswer { throw PaykitWalletClosedError() }
-        val override = PubkyProfileData(name = "Bob", bio = "", tags = emptyList())
-        var stored = PubkyStoreData(contactProfileOverrides = mapOf(VALID_CONTACT_KEY_B to override))
+        val edits = contactEdit(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B, "Bob")
+        var stored = PubkyStoreData(contactEdits = edits)
+        whenever(pubkyStore.data).thenAnswer { flowOf(stored) }
         whenever { pubkyStore.update(any()) }.thenAnswer {
             stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
             Unit
@@ -2182,7 +2188,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
         assertTrue(sut.contacts.value.isEmpty())
-        assertTrue(stored.contactProfileOverrides.isEmpty())
+        assertNull(sut.snapshotContactProfileOverrides().getOrThrow())
+        assertEquals(edits, stored.contactEdits)
     }
 
     @Test
@@ -3874,8 +3881,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `loadContacts publishes saved contacts before their profile lookups finish`() = test {
-        authenticateForTesting()
-        stubContactOverrides(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContactEdits(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
         stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
         val lookup = CompletableDeferred<SdkPubkyProfile?>()
         stubProfileReads(VALID_CONTACT_KEY_A, { lookup.await() })
@@ -4421,7 +4428,9 @@ class PubkyRepoTest : BaseUnitTest() {
         val contacts = listOf(edited, public, blank, none)
         store.data = store.data.copy(
             ownerPublicKey = VALID_SELF_KEY,
-            contactProfileOverrides = mapOf(edited to PubkyProfileData(name = "Edited", bio = "")),
+            contactEdits = mapOf(
+                VALID_SELF_KEY to mapOf(edited to PubkyContactEdit(PubkyProfileData(name = "Edited", bio = ""))),
+            ),
         )
         whenever(paykitLegacyImport.names(VALID_SELF_KEY)).thenReturn(contacts.associateWith { "Old" })
         authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = contacts)
@@ -4607,7 +4616,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `removeContact deletes the contact from the Paykit wallet and drops its override`() = test {
+    fun `removeContact deletes the contact from the Paykit wallet and drops its edit`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
@@ -4621,7 +4630,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService).deleteContact(VALID_CONTACT_KEY_A)
         assertTrue(sut.contacts.value.isEmpty())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
     }
 
     @Test
@@ -4687,11 +4696,11 @@ class PubkyRepoTest : BaseUnitTest() {
         caller.join()
 
         assertTrue(sut.contacts.value.isEmpty())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
     }
 
     @Test
-    fun `an edit of a contact removed meanwhile fails and writes back no override`() = test {
+    fun `an edit of a contact removed meanwhile fails and writes nothing back`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
@@ -4702,12 +4711,12 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
 
         assertEquals(PubkyContactError.NotSaved, result.exceptionOrNull())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
         assertTrue(sut.contacts.value.isEmpty())
     }
 
     @Test
-    fun `an edit that starts while a removal writes waits for it and writes back no override`() = test {
+    fun `an edit that starts while a removal writes waits for it and writes nothing back`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
@@ -4726,11 +4735,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(removal.await().isSuccess)
         assertEquals(PubkyContactError.NotSaved, edit.await().exceptionOrNull())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
     }
 
     @Test
-    fun `an edit that starts while a profile deletion deletes the contacts waits and writes back no override`() =
+    fun `an edit that starts while a profile deletion deletes the contacts waits and writes nothing back`() =
         test {
             val store = stubGatedPubkyStore()
             authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -4755,7 +4764,7 @@ class PubkyRepoTest : BaseUnitTest() {
             deletion.await()
 
             assertTrue(edit.await().isFailure)
-            assertEquals(emptyMap(), store.data.contactProfileOverrides)
+            assertEquals(emptyMap(), store.data.contactEdits)
         }
 
     @Test
@@ -5165,7 +5174,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion stopped by a sign-in switch keeps the next identity's contact overrides`() = test {
+    fun `a profile deletion stopped by a sign-in switch keeps the next identity's contact edits`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer { store.gateNextUpdate = true }
@@ -5173,12 +5182,13 @@ class PubkyRepoTest : BaseUnitTest() {
         store.gatedUpdateStarted.await()
 
         switchToContactB()
-        val nextOverrides = mapOf(VALID_CONTACT_KEY_A to PubkyProfileData(name = "Alice", bio = "", tags = emptyList()))
-        store.data = store.data.copy(contactProfileOverrides = nextOverrides)
+        val edit = PubkyContactEdit(createProfileCopy("Alice"))
+        val nextEdits = mapOf(VALID_CONTACT_KEY_B to mapOf(VALID_CONTACT_KEY_A to edit))
+        store.data = store.data.copy(contactEdits = nextEdits)
         store.releaseGatedUpdate.complete(Unit)
 
         assertEquals(PubkyContactError.SignInChanged, deletion.await().exceptionOrNull())
-        assertEquals(nextOverrides, store.data.contactProfileOverrides)
+        assertEquals(nextEdits, store.data.contactEdits)
         assertEquals(VALID_CONTACT_KEY_B, sut.publicKey.value)
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
     }
@@ -5831,7 +5841,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
         assertTrue(store().ringContacts.isEmpty())
-        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().contactProfileOverrides.mapValues { it.value.name })
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
         assertEquals(listOf("Alice", "Robert"), sut.contacts.value.map { it.name })
 
         closeWallet()
@@ -5879,7 +5889,7 @@ class PubkyRepoTest : BaseUnitTest() {
         openWallet()
         advanceUntilIdle()
 
-        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().contactProfileOverrides.mapValues { it.value.name })
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
         assertEquals(VALID_SELF_KEY, store().ownerPublicKey)
     }
 
@@ -5900,7 +5910,7 @@ class PubkyRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")), store().ringContacts[VALID_SELF_KEY])
-        assertTrue(store().contactProfileOverrides.isEmpty())
+        assertTrue(store().contactEdits.isEmpty())
 
         isOffline = false
         sut.loadContacts()
@@ -5985,6 +5995,174 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `another device's ring contacts and edits join this one's and show`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Mine"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        val stored = metadataBackup(
+            ringContacts = mapOf(
+                VALID_SELF_KEY to listOf(
+                    RingContact(VALID_CONTACT_KEY_A, "Theirs"),
+                    RingContact(VALID_CONTACT_KEY_B, "Bob"),
+                ),
+            ),
+            edits = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_B, "Bobby", updatedAt = 5),
+        )
+
+        sut.mergeStoredContacts(stored).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(
+            mapOf(
+                VALID_SELF_KEY to listOf(
+                    RingContact(VALID_CONTACT_KEY_A, "Mine"),
+                    RingContact(VALID_CONTACT_KEY_B, "Bob"),
+                ),
+            ),
+            sut.snapshotRingContacts().getOrThrow(),
+        )
+        assertEquals(stored.pubkyContactEdits, sut.snapshotContactEdits().getOrThrow())
+        assertEquals(listOf("Bobby", "Mine"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `a contact deleted on either device is not taken from another device's copy`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        sut.loadContacts()
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+        val theirs = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B, NEW_RING_CONTACT_KEY)
+        val stored = metadataBackup(
+            ringContacts = mapOf(VALID_SELF_KEY to theirs.map { RingContact(it, "Theirs") }),
+            edits = mapOf(VALID_SELF_KEY to theirs.associateWith { PubkyContactEdit(createProfileCopy("Theirs"), 0) }),
+            deleted = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, NEW_RING_CONTACT_KEY)),
+        )
+
+        sut.mergeStoredContacts(stored).getOrThrow()
+
+        // This device's own contact stays: the deletion can be older than adding the contact back here.
+        assertEquals(
+            mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"))),
+            sut.snapshotRingContacts().getOrThrow(),
+        )
+        assertNull(sut.snapshotContactEdits().getOrThrow())
+        assertEquals(
+            mapOf(VALID_SELF_KEY to theirs.toSet()),
+            sut.snapshotDeletedContacts().getOrThrow(),
+        )
+    }
+
+    @Test
+    fun `of two devices' edits of a contact the later one stays`() = test {
+        stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        advanceTimeBy(100)
+        editContact(VALID_CONTACT_KEY_A, "First", tags = listOf("friend"))
+        val first = checkNotNull(sut.snapshotContactEdits().getOrThrow())
+        // Undone at the same moment: the later save still counts as the later edit.
+        editContact(VALID_CONTACT_KEY_A, "Alice", tags = emptyList())
+        val undone = sut.snapshotContactEdits().getOrThrow()
+
+        sut.mergeStoredContacts(metadataBackup(edits = first)).getOrThrow()
+        assertEquals(undone, sut.snapshotContactEdits().getOrThrow())
+
+        val later = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_A, "Later", updatedAt = 200)
+        sut.mergeStoredContacts(metadataBackup(edits = later)).getOrThrow()
+        advanceUntilIdle()
+        assertEquals(later, sut.snapshotContactEdits().getOrThrow())
+        assertEquals(listOf("Later"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `an identity's edits outlast its sign-out and never show for another one`() = test {
+        stubRingStore()
+        stubProfileReads(VALID_CONTACT_KEY_A, { null })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        editContact(VALID_CONTACT_KEY_A, "Alice")
+
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(VALID_CONTACT_KEY_B, secret = "next_secret", contacts = listOf(VALID_CONTACT_KEY_A))
+        sut.loadContacts()
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A))
+        sut.loadContacts()
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `edits restored on a clean device show once their Ring identity signs in`() = test {
+        stubRingStore()
+        val backup = metadataBackup(
+            edits = mapOf(
+                VALID_SELF_KEY to mapOf(VALID_CONTACT_KEY_A to PubkyContactEdit(createProfileCopy("Alice"), 5)),
+                VALID_CONTACT_KEY_B to mapOf(VALID_CONTACT_KEY_A to PubkyContactEdit(createProfileCopy("Other"), 9)),
+            ),
+        )
+        sut.restoreContactEdits(backup).getOrThrow()
+        sut.restoreRingContacts(mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "")))).getOrThrow()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        assertTrue(sut.adoptRingIdentity(stubRingCredential()).isSuccess)
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        assertEquals(backup.pubkyContactEdits, sut.snapshotContactEdits().getOrThrow())
+    }
+
+    @Test
+    fun `an older backup's edits belong to the wallet's own identity, whoever signs in`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""), identity = VALID_CONTACT_KEY_B)
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        stubProfileReads(VALID_CONTACT_KEY_A, { null })
+        val backup = metadataBackup(
+            session = PubkySessionBackupV1(PubkySessionBackupKind.LocalSeed),
+            overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice")),
+        )
+
+        // The wallet's own identity can't sign in just now.
+        sut.restoreContactEdits(backup).getOrThrow()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        assertTrue(sut.adoptRingIdentity(stubRingCredential(VALID_CONTACT_KEY_B)).isSuccess)
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+        assertEquals(
+            contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_A, "Alice"),
+            sut.snapshotContactEdits().getOrThrow(),
+        )
+    }
+
+    @Test
+    fun `an older backup's edits of no known identity wait for one that has the contact`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
+        stubProfileReads(VALID_CONTACT_KEY_A, { null })
+        whenever(pubkyService.signIn(any())).thenReturn(Unit)
+        val overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
+        sut.restoreContactEdits(metadataBackup(overrides = overrides)).getOrThrow()
+
+        assertTrue(sut.adoptRingIdentity(stubRingCredential(VALID_CONTACT_KEY_B, secret = "other_secret")).isSuccess)
+        assertEquals(overrides, sut.snapshotContactProfileOverrides().getOrThrow())
+        assertTrue(sut.signOut().isSuccess)
+        assertTrue(sut.adoptRingIdentity(stubRingCredential()).isSuccess)
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        val edits = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_A, "Alice")
+        assertEquals(edits, sut.snapshotContactEdits().getOrThrow())
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.snapshotContactProfileOverrides().getOrThrow())
+        // Another device that never saw it claimed still carries it without its identity.
+        sut.mergeStoredContacts(metadataBackup(overrides = overrides)).getOrThrow()
+        assertEquals(edits, sut.snapshotContactEdits().getOrThrow())
+    }
+
+    @Test
     fun `the ring contacts snapshot leaves out identities without contacts`() = test {
         val kept = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
         val stored = PubkyStoreData(ringContacts = kept + (VALID_CONTACT_KEY_B to emptyList()))
@@ -5994,7 +6172,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contact profile overrides restored after the contacts loaded show at once`() = test {
+    fun `contact edits restored after the contacts loaded show at once`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)
         stubProfileReads(VALID_CONTACT_KEY_A, { awaitCancellation() })
@@ -6002,9 +6180,9 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.loadContacts()
         assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
 
-        val restored = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
-        stubContactOverrides(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
-        assertTrue(sut.restoreContactProfileOverrides(restored).isSuccess)
+        val restored = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_A, "Alice")
+        stubContactEdits(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
+        assertTrue(sut.restoreContactEdits(metadataBackup(edits = restored)).isSuccess)
 
         assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
     }
@@ -6198,7 +6376,7 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
         stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
-        stubContactOverrides(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
+        stubContactEdits(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
         stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
         sut.loadContacts()
         clearInvocations(pubkyService)
@@ -6677,7 +6855,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contact profile overrides keep the cached profile owner of the previous identity`() = test {
+    fun `a contact edit keeps the cached profile owner of the previous identity`() = test {
         var cached = PubkyStoreData()
         whenever { pubkyStore.update(any()) }.thenAnswer {
             cached = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(cached)
@@ -6691,7 +6869,9 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
         assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
-        sut.restoreContactProfileOverrides(emptyMap())
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = alice).isSuccess)
+        editContact(VALID_CONTACT_KEY_B, "Al")
 
         assertEquals(VALID_SELF_KEY, cached.ownerPublicKey)
         assertEquals(VALID_CONTACT_KEY_A, cached.cachedProfileOwner)
@@ -6699,9 +6879,9 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `loadContacts should replace legacy placeholder name in local override while keeping tags`() = test {
+    fun `loadContacts should replace legacy placeholder name in a contact edit while keeping tags`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        stubContactOverrides(
+        stubContactEdits(
             VALID_CONTACT_KEY_A to PubkyProfileData(name = "pubky…yw5xy", bio = "", tags = listOf("vip")),
         )
         stubContacts(VALID_CONTACT_KEY_A)
@@ -6715,9 +6895,9 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `loadContacts should keep custom and other-key names in local override with tags`() = test {
+    fun `loadContacts should keep custom and other-key names in contact edits with tags`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        stubContactOverrides(
+        stubContactEdits(
             VALID_CONTACT_KEY_A to PubkyProfileData(name = "pubky…1abcd", bio = "", tags = listOf("vip")),
             VALID_CONTACT_KEY_B to PubkyProfileData(name = "Alice", bio = "", tags = listOf("work")),
         )
@@ -6750,14 +6930,14 @@ class PubkyRepoTest : BaseUnitTest() {
         )
 
         assertTrue(result.isSuccess)
-        val savedOverride = store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]
-        assertEquals("3rsd...w5xy", savedOverride?.name)
-        assertEquals(listOf("vip"), savedOverride?.tags)
+        val savedEdit = store.data.contactEdits[VALID_SELF_KEY]?.get(VALID_CONTACT_KEY_A)?.profile
+        assertEquals("3rsd...w5xy", savedEdit?.name)
+        assertEquals(listOf("vip"), savedEdit?.tags)
         assertEquals(listOf("3rsd...w5xy" to listOf("vip")), sut.contacts.value.map { it.name to it.tags })
     }
 
     @Test
-    fun `a contact edit saves an override for its own identity`() = test {
+    fun `a contact edit is saved for its own identity`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)
@@ -6768,7 +6948,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
 
         assertTrue(result.isSuccess)
-        assertEquals(listOf("Friend"), store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]?.tags)
+        assertEquals(listOf("Friend"), store.data.contactEdits[VALID_SELF_KEY]?.get(VALID_CONTACT_KEY_A)?.profile?.tags)
         assertEquals(VALID_SELF_KEY, store.data.ownerPublicKey)
         assertEquals(listOf("Alice" to listOf("Friend")), sut.contacts.value.map { it.name to it.tags })
         verify(paykitWalletService, never()).keepContacts(any())
@@ -6788,7 +6968,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertFalse(sut.isCurrent(signIn))
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
         assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
     }
 
@@ -6809,7 +6989,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
         assertFalse(sut.isCurrent(signIn))
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
     }
 
@@ -6827,7 +7007,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
         assertFalse(sut.isCurrent(signIn))
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
         assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
     }
 
@@ -6846,7 +7026,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertTrue(sut.isCurrent(signIn))
-        assertEquals(listOf("Friend"), store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]?.tags)
+        assertEquals(listOf("Friend"), store.data.contactEdits[VALID_SELF_KEY]?.get(VALID_CONTACT_KEY_A)?.profile?.tags)
     }
 
     @Test
@@ -6865,7 +7045,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertTrue(sut.isCurrent(signIn))
-        assertEquals(listOf("Friend"), store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]?.tags)
+        assertEquals(listOf("Friend"), store.data.contactEdits[VALID_SELF_KEY]?.get(VALID_CONTACT_KEY_A)?.profile?.tags)
     }
 
     @Test
@@ -7137,7 +7317,7 @@ class PubkyRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { pubkyStore.reset() }.thenAnswer {
-            stored = PubkyStoreData(ringContacts = stored.ringContacts)
+            stored = stored.signedOut()
             Unit
         }
         return { stored }
@@ -7155,9 +7335,16 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { paykitWalletService.contacts() }.thenReturn(publicKeys.toList())
     }
 
-    private fun stubContactOverrides(vararg overrides: Pair<String, PubkyProfileData>) {
-        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData(contactProfileOverrides = overrides.toMap())))
+    private fun stubContactEdits(vararg profiles: Pair<String, PubkyProfileData>) {
+        val edits = profiles.toMap().mapValues { PubkyContactEdit(it.value) }
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData(contactEdits = mapOf(VALID_SELF_KEY to edits))))
     }
+
+    private fun contactEdit(identity: String, contact: String, name: String, updatedAt: Long = 0): PubkyContactEdits =
+        mapOf(identity to mapOf(contact to PubkyContactEdit(createProfileCopy(name), updatedAt)))
+
+    private fun PubkyStoreData.editedNames(identity: String) =
+        contactEdits[identity].orEmpty().mapValues { it.value.profile.name }
 
     private fun stubProfileRead(publicKey: String, name: String, bio: String = "", image: String? = null) {
         whenever { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
@@ -7995,20 +8182,6 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restored contact overrides begun signed out leave an identity signed in meanwhile alone`() = test {
-        val store = stubGatedPubkyStore()
-        store.gateNextUpdate = true
-        val restore = async { sut.restoreContactProfileOverrides(mapOf(VALID_CONTACT_KEY_A to createProfileCopy("A"))) }
-        store.gatedUpdateStarted.await()
-
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        store.releaseGatedUpdate.complete(Unit)
-
-        assertTrue(restore.await().isSuccess)
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
-    }
-
-    @Test
     fun `avatar migration from a replaced sign-in cannot write even for the same key`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -8743,7 +8916,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertFalse(sut.isCurrent(signIn))
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
-        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(emptyMap(), store.data.contactEdits)
     }
 
     @Test
@@ -9347,6 +9520,28 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         assertEquals("Bitkit Name", sut.profile.value?.name)
     }
+
+    private suspend fun editContact(publicKey: String, name: String, tags: List<String> = emptyList()) {
+        val signIn = checkNotNull(sut.currentSignIn())
+        sut.updateContact(signIn, publicKey, name, "", null, emptyList(), tags).getOrThrow()
+    }
+
+    private fun metadataBackup(
+        session: PubkySessionBackupV1? = null,
+        overrides: Map<String, PubkyProfileData>? = null,
+        edits: PubkyContactEdits? = null,
+        ringContacts: Map<String, List<RingContact>>? = null,
+        deleted: Map<String, Set<String>>? = null,
+    ) = MetadataBackupV1(
+        createdAt = 1,
+        tagMetadata = emptyList(),
+        cache = AppCacheData(),
+        pubkySession = session,
+        pubkyContactProfileOverrides = overrides,
+        pubkyContactEdits = edits,
+        pubkyRingContacts = ringContacts,
+        pubkyDeletedContacts = deleted,
+    )
 
     private fun createProfileCopy(
         name: String,

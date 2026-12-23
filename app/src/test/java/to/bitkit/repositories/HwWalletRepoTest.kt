@@ -164,6 +164,8 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { activityRepo.getWalletIds() }.thenReturn(Result.success(emptySet()))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.getTagMetadataForWallet(any()) }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever { activityRepo.keepHardwareContacts(any()) }.thenReturn(Result.success(Unit))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { hwWalletStore.setPendingName(any(), anyOrNull()) }.thenReturn(Unit)
         whenever { hwRetainedSendRepo.abandon(any()) }.thenReturn(Result.success(Unit))
@@ -2190,6 +2192,23 @@ class HwWalletRepoTest : BaseUnitTest() {
         inOrder(activityRepo, preActivityMetadataRepo) {
             verify(activityRepo).deleteForWallet(HARDWARE_WALLET_ID)
             verify(preActivityMetadataRepo).upsertPreActivityMetadata(tagMetadata)
+        }
+    }
+
+    @Test
+    fun `removeDevice keeping backup data keeps the contacts of the wallet's payments`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        val kept = mapOf("$HARDWARE_WALLET_ID:row" to "pubkyalice")
+        whenever { activityRepo.getHardwareContacts() }
+            .thenReturn(Result.success(kept + ("trezor:other:row" to "pubkybob")))
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        assertTrue(sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true).isSuccess)
+
+        inOrder(activityRepo) {
+            verify(activityRepo).deleteForWallet(HARDWARE_WALLET_ID)
+            verify(activityRepo).keepHardwareContacts(kept)
         }
     }
 

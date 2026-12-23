@@ -7,7 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.PubkyStoreSerializer
-import to.bitkit.models.PubkyProfileData
+import to.bitkit.models.PubkyContactEdits
 import to.bitkit.models.PubkyPublicKeyFormat
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,21 +31,11 @@ class PubkyStore @Inject constructor(
 
     /**
      * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, the
-     * Ring identities' contacts, so signing in again with one shows them, which contacts the user deleted, so no import
-     * brings them back, and what is known of the identities' apps.
+     * Ring identities' contacts and every identity's edits, so signing in again shows them, which contacts the user
+     * deleted, so no import brings them back, and what is known of the identities' apps.
      */
     suspend fun reset() {
-        store.updateData {
-            PubkyStoreData(
-                pubkyAppProfileOwners = it.pubkyAppProfileOwners,
-                pubkyAppAvatarPending = it.pubkyAppAvatarPending,
-                ringContacts = it.ringContacts,
-                deletedContacts = it.deletedContacts,
-                legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
-                appNames = it.appNames,
-                disconnectedApps = it.disconnectedApps,
-            )
-        }
+        store.updateData { it.signedOut() }
     }
 
     /** Empties the whole store, for the wallet wipe only. */
@@ -61,7 +51,8 @@ data class PubkyStoreData(
     val cachedProfileOwner: String? = null,
     val cachedName: String? = null,
     val cachedImageUri: String? = null,
-    val contactProfileOverrides: Map<String, PubkyProfileData> = emptyMap(),
+    /** The contacts' profiles as each identity edited them. */
+    val contactEdits: PubkyContactEdits = emptyMap(),
     /** The contacts last read from the Paykit wallet with the last name seen, shown until it is read again. */
     val contactNames: Map<String, String> = emptyMap(),
     /** Identities Bitkit has seen a pubky.app profile for, so a profile deleted there is not moved back from Bitkit. */
@@ -89,6 +80,18 @@ data class PubkyStoreData(
      */
     val disconnectedApps: Map<String, Set<String>> = emptyMap(),
 ) {
+    /** What stays once the identity signed out, as [PubkyStore.reset] tells. */
+    fun signedOut() = PubkyStoreData(
+        pubkyAppProfileOwners = pubkyAppProfileOwners,
+        pubkyAppAvatarPending = pubkyAppAvatarPending,
+        contactEdits = contactEdits,
+        ringContacts = ringContacts,
+        deletedContacts = deletedContacts,
+        legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved,
+        appNames = appNames,
+        disconnectedApps = disconnectedApps,
+    )
+
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }

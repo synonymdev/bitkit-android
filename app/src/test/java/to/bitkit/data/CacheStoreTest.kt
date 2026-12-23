@@ -61,6 +61,20 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a hardware payment's contact from another device never replaces this one's choice`() = test {
+        val removed = scopedActivityId("trezor:wallet", "removed")
+        val waiting = scopedActivityId("trezor:wallet", "waiting")
+        sut.setActivityContactDetached("removed", "trezor:wallet", detached = true)
+        sut.keepHwActivityContacts(mapOf(waiting to "first"))
+
+        sut.keepHwActivityContacts(mapOf(removed to "theirs", waiting to "theirs"))
+        assertEquals(mapOf(waiting to "first"), sut.data.first().hwActivityContacts)
+
+        sut.setActivityContactDetached("waiting", "trezor:wallet", detached = true)
+        assertEquals(emptyMap(), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
     fun `a wallet reset forgets the own spark invoices`() = test {
         sut.addSparkOwnInvoice("ab12", expiresAt = 2_000, now = 1_000)
 

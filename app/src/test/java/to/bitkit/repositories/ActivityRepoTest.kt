@@ -1033,6 +1033,68 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact a backup brought is set once the hardware wallet shows its payment`() = test {
+        val sent = baseOnchainActivity.copy(id = "sent", txId = "sent", walletId = HARDWARE_WALLET_ID)
+        val received = sent.copy(id = "received", txId = "received", txType = PaymentType.RECEIVED)
+        val removedHere = sent.copy(id = "removed", txId = "removed")
+        val assignedHere = sent.copy(id = "assigned", txId = "assigned", contact = "other-contact")
+        val rows = listOf(sent, received, removedHere, assignedHere)
+        val activities = rows.map { Activity.Onchain(it) }
+        whenever(cacheStore.data).thenReturn(
+            flowOf(
+                AppCacheData(
+                    hwActivityContacts = rows.associate { scopedActivityId(HARDWARE_WALLET_ID, it.id) to PAYEE } +
+                        (scopedActivityId("trezor:other", "elsewhere") to PAYEE),
+                    detachedActivityContacts = setOf(scopedActivityId(HARDWARE_WALLET_ID, "removed")),
+                ),
+            ),
+        )
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        rows.forEach {
+            whenever(coreService.activity.getActivity(it.id, HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(it))
+        }
+
+        sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
+
+        val ids = argumentCaptor<String>()
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity, times(2)).update(ids.capture(), updated.capture())
+        assertEquals(listOf("sent", "received"), ids.allValues)
+        assertEquals(setOf<String?>(PAYEE), updated.allValues.map { (it as Activity.Onchain).v1.contact }.toSet())
+    }
+
+    @Test
+    fun `the hardware contacts to back up are the payments' own and those still waiting for theirs`() = test {
+        val row = baseOnchainActivity.copy(id = "row", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        val own = baseOnchainActivity.copy(id = "own", walletId = WalletScope.default, contact = PAYEE)
+        whenever(
+            coreService.activity.get(
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(listOf(row, row.copy(id = "plain", contact = null), own).map { Activity.Onchain(it) })
+        val waiting = scopedActivityId(HARDWARE_WALLET_ID, "waiting")
+        val shown = scopedActivityId(HARDWARE_WALLET_ID, "row")
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(hwActivityContacts = mapOf(waiting to "kept", shown to "replaced since"))),
+        )
+
+        assertEquals(mapOf(waiting to "kept", shown to PAYEE), sut.getHardwareContacts().getOrThrow())
+    }
+
+    @Test
+    fun `only a hardware payment's contact change calls for a metadata backup`() = test {
+        listOf(WalletScope.default to false, HARDWARE_WALLET_ID to true).forEach { (wallet, expected) ->
+            val row = Activity.Onchain(baseOnchainActivity.copy(id = "row", walletId = wallet, contact = null))
+            whenever(coreService.activity.getActivity("row", wallet)).thenReturn(row)
+            val before = sut.activityTagsChanged.value
+            sut.setContact(PAYEE, "row", syncLdkPayments = false, walletId = wallet).getOrThrow()
+            assertEquals(expected, sut.activityTagsChanged.value != before, "set in '$wallet'")
+        }
+    }
+
+    @Test
     fun `a paid request's note is kept and shown on the payment recorded already`() = test {
         whenever(coreService.activity.setStoredNoteIfEmpty("hash", WalletScope.default, "Dinner")).thenReturn(true)
 

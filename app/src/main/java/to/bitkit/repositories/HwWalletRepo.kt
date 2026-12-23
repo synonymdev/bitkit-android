@@ -48,6 +48,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isHwSessionFailure
 import to.bitkit.ext.isJadeDeviceLocked
+import to.bitkit.ext.ofWallet
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedId
 import to.bitkit.ext.timestamp
@@ -1120,7 +1121,7 @@ class HwWalletRepo @Inject constructor(
      * would leave the tile reappearing through the other transport. Other identities on the same
      * device — the standard wallet, or another passphrase wallet — are left paired.
      *
-     * @param keepBackupData whether to carry the wallet's name and tags in the backup, so re-pairing
+     * @param keepBackupData whether to carry the wallet's name, tags and contacts in the backup, so re-pairing
      * the device restores them. Off by default: only a user removing a wallet is asked, and internal
      * cleanup of a wallet the user never meant to watch must not leave its data behind.
      */
@@ -1146,6 +1147,7 @@ class HwWalletRepo @Inject constructor(
                     runCatching { jadeFundingWalletId(it.xpubs, it.vendor) }.getOrNull()
                 } ?: walletId
                 var keptTagMetadata: List<PreActivityMetadata>
+                var keptContacts: Map<String, String>
                 do {
                     // A tag move a wired connect queued for this wallet lands first, so its tags follow the
                     // keep-or-drop choice: read into the kept rows, or taken by the delete. Run after the delete
@@ -1158,6 +1160,12 @@ class HwWalletRepo @Inject constructor(
                             .getOrElse { throw HwBackupDataUnreadableError(it) }
                             .map { it.copy(walletId = keptWalletId) }
                         else -> emptyList()
+                    }
+                    keptContacts = when {
+                        keepBackupData -> activityRepo.getHardwareContacts()
+                            .getOrElse { throw HwBackupDataUnreadableError(it) }
+                            .ofWallet(walletId, newWalletId = keptWalletId)
+                        else -> emptyMap()
                     }
                 } while (jadeRepo.queuedTagMoves(walletId) != queuedMoves)
                 activeWatchers.toList()
@@ -1188,6 +1196,7 @@ class HwWalletRepo @Inject constructor(
                     // so a failure here loses the tags rather than failing the removal.
                     preActivityMetadataRepo.upsertPreActivityMetadata(keptTagMetadata)
                 }
+                if (keptContacts.isNotEmpty()) activityRepo.keepHardwareContacts(keptContacts)
                 trackedWalletIds -= walletId
                 // The name is stored in the same write that forgets the entries carrying it, so the
                 // store never publishes a device list still holding this wallet. A separate write would,
