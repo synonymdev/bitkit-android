@@ -11,6 +11,7 @@ import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /** The values are the Paykit Server's own fixture for its USDT statement. */
 class PaykitShopMessageTest : BaseUnitTest() {
@@ -49,6 +50,17 @@ class PaykitShopMessageTest : BaseUnitTest() {
         assertEquals("paykit-server/v1/watch-only-account", PaykitShopMessage.ACCOUNT_LABEL)
         assertContentEquals(signed, signedBytes.single())
         assertContentEquals(byteArrayOf(2) + account + sign(signed) + certificate, message)
+    }
+
+    @Test
+    fun `two statements under different certificates make no message`() = test {
+        val certificates = listOf(byteArrayOf(1), byteArrayOf(2)).iterator()
+
+        assertFailsWith<IllegalStateException> {
+            PaykitShopMessage.create(ByteArray(32), ByteArray(32), account, USDT_ADDRESS.fromHex()) { _, _ ->
+                SignedStatement(ByteArray(64), certificates.next())
+            }
+        }
     }
 
     private suspend fun create(usdtAddress: ByteArray?) = PaykitShopMessage.create(

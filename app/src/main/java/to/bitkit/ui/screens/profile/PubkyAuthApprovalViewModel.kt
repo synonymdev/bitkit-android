@@ -45,6 +45,7 @@ import to.bitkit.ui.utils.isRefusedAppLink
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.showToast
 import to.bitkit.usecases.ConnectShopUseCase
+import to.bitkit.usecases.ShopAnswerGoneError
 import to.bitkit.usecases.ShopChoice
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicReference
@@ -172,13 +173,9 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
             val profile = approvalProfile(shownPublicKey)
             val shop = watchOnlyAccountShop(request.shop, shownPublicKey)
-            val existingAccounts = runSuspendCatching {
-                if (request.bitkitClaim != null && !watchOnlyAccountRepo.hasIncompleteSetup(authUrl, shop)) {
-                    watchOnlyAccountRepo.currentWalletAccounts.first()
-                        .filter { it.setupState == WatchOnlyAccountSetupState.Active }
-                } else {
-                    emptyList()
-                }
+            val (answer, existingAccounts) = runSuspendCatching {
+                val answer = connectShop.answerTo(request)
+                answer to if (answer == null) reusableAccounts(request, shop) else emptyList()
             }.getOrElse {
                 if (_uiState.value.authUrl != authUrl) return@launch
                 Logger.error("Failed to load server accounts", it, context = TAG)
@@ -208,12 +205,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     shop = request.shop,
                     profile = profile,
                     isUsdtEnabled = usdtEnabled,
-                    shareUsdt = usdtEnabled,
+                    // A retry sends the same answer again, so nothing in it can be chosen.
+                    isAnswered = answer != null,
+                    shareUsdt = answer?.sharesUsdt ?: usdtEnabled,
                     existingAccounts = existingAccounts.toImmutableList(),
-                    selectedAccountId = existingAccounts.firstOrNull { it.shop != null && it.shop == shop }?.id,
+                    selectedAccountId = existingAccounts.accountOf(shop),
                 )
             }
-            request.shop?.let { showAnswer(it, authUrl) }
             if (usdtEnabled) loadUsdtAddress(authUrl)
             if (request.shop != null) goOnAfterRing(authUrl)
         }
@@ -258,7 +256,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         _uiState.update { it.copy(usdtAddress = null, usdtUnavailable = false) }
         viewModelScope.launch {
             if (!usdtPreferences.enabled.first()) {
-                _uiState.update { if (it.authUrl == authUrl) it.copy(shareUsdt = false) else it }
+                _uiState.update { if (it.authUrl == authUrl && !it.isAnswered) it.copy(shareUsdt = false) else it }
                 return@launch
             }
             val address = usdtRepo.paymentEndpoint().getOrNull()?.value
@@ -417,12 +415,14 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         approvalState: PubkyAuthApprovalUiState,
     ) {
         val authUrl = request.rawUrl
-        val choice = ShopChoice(
+        val choice = approvalState.choice.takeIf { approvalState.isAnswered } ?: ShopChoice(
             accountName = defaultWatchOnlyAccountName(request),
             accountId = approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice },
             usdtAddress = approvalState.usdtAddress.takeIf { approvalState.shareUsdt },
             seller = approvalState.profile?.publicKey,
+            isAsked = !approvalState.isAnswered,
         )
+        if (choice.isAsked) _uiState.update { if (it.authUrl == authUrl) it.copy(choice = choice) else it }
         pendingApproval?.cancel()
         val finishing = viewModelScope.launch {
             delay(FINISHING_DELAY)
@@ -433,16 +433,15 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         } finally {
             finishing.cancel()
         }
-        showAnswer(shop, authUrl)
+        showAnswer(request)
         val outcome = result.getOrElse {
-            handleApprovalFailure(it, authUrl)
+            // Without a toast: the sheet asks what the user hasn't been asked yet.
+            if (it is ShopAnswerGoneError) showAuthorize(authUrl) else handleApprovalFailure(it, authUrl)
             if (it.isRefusedAppLink()) {
                 dismiss(authUrl)
                 return
             }
-            // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
-            dropAccountChoiceIfSetupUnfinished(authUrl, shop)
-            if (choice.usdtAddress != null && !_uiState.value.isAnswered) loadUsdtAddress(authUrl)
+            startOver(request, shop)
             return
         } ?: return showAuthorize(authUrl)
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
@@ -506,16 +505,66 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         _uiState.update { if (it.authUrl == authUrl) it.copy(state = ApprovalState.Success) else it }
 
     /** Shows what the shop may already have for this link, which a retry can't change. */
-    private suspend fun showAnswer(shop: PubkyAuthShop, authUrl: String) {
-        val answer = connectShop.answerTo(shop, _uiState.value.profile?.publicKey) ?: return
+    private suspend fun showAnswer(request: PubkyAuthRequest) {
+        val answer = connectShop.answerTo(request) ?: return
         _uiState.update { state ->
-            if (state.authUrl == authUrl) {
+            if (state.authUrl == request.rawUrl) {
                 state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
             } else {
                 state
             }
         }
     }
+
+    /** Prepares the sheet for a retry after a failed approval, which left it ready to authorize. */
+    private suspend fun startOver(request: PubkyAuthRequest, shop: PubkyAuthShop) {
+        val authUrl = request.rawUrl
+        val shown = _uiState.value.takeIf { it.authUrl == authUrl } ?: return
+        if (!shown.isAnswered) {
+            // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
+            dropAccountChoiceIfSetupUnfinished(authUrl, shop)
+            if (shown.choice?.usdtAddress != null) loadUsdtAddress(authUrl)
+        } else if (connectShop.answerTo(request) == null && !isApprovedByRing(authUrl)) {
+            askAgain(request, watchOnlyAccountShop(shop, shown.profile?.publicKey))
+        }
+    }
+
+    // What the user chose before Ring opened is kept with its approval, so nothing is chosen anew.
+    private suspend fun isApprovedByRing(authUrl: String) =
+        connectShop.sharesUsdtAfterRing(authUrl).map { it != null }.getOrDefault(true)
+
+    // An answer goes with the wallet it was made in. What the user chose on this sheet before still counts. One that
+    // opened with the answer hasn't asked them, so they choose now, and the USDT address is shared only if they say so.
+    private suspend fun askAgain(request: PubkyAuthRequest, shop: WatchOnlyAccountShop?) {
+        val accounts = runSuspendCatching { reusableAccounts(request, shop) }.getOrElse {
+            Logger.error("Failed to load server accounts", it, context = TAG)
+            return
+        }
+        _uiState.update { state ->
+            if (state.authUrl != request.rawUrl) return@update state
+            val choice = state.choice
+            state.copy(
+                state = if (choice == null) ApprovalState.WatchOnlyConsent else state.state,
+                isAnswered = false,
+                shareUsdt = choice?.usdtAddress != null,
+                existingAccounts = accounts.toImmutableList(),
+                selectedAccountId = if (choice == null) accounts.accountOf(shop) else choice.accountId,
+            )
+        }
+        loadUsdtAddress(request.rawUrl)
+    }
+
+    /** The accounts [shop] can get again; none while an unfinished setup goes on. */
+    private suspend fun reusableAccounts(request: PubkyAuthRequest, shop: WatchOnlyAccountShop?) =
+        if (request.bitkitClaim != null && !watchOnlyAccountRepo.hasIncompleteSetup(request.rawUrl, shop)) {
+            watchOnlyAccountRepo.currentWalletAccounts.first()
+                .filter { it.setupState == WatchOnlyAccountSetupState.Active }
+        } else {
+            emptyList()
+        }
+
+    private fun List<WatchOnlyAccountRecord>.accountOf(shop: WatchOnlyAccountShop?) =
+        firstOrNull { it.shop != null && it.shop == shop }?.id
 
     private suspend fun dropAccountChoiceIfSetupUnfinished(authUrl: String, shop: PubkyAuthShop) {
         val shown = _uiState.value
@@ -619,6 +668,8 @@ data class PubkyAuthApprovalUiState(
     val existingAccounts: ImmutableList<WatchOnlyAccountRecord> = persistentListOf(),
     val selectedAccountId: String? = null,
     val isAnswered: Boolean = false,
+    /** What the user chose on this sheet when they last authorized; null while they haven't, or weren't asked. */
+    val choice: ShopChoice? = null,
     val isFinishing: Boolean = false,
 ) {
     val showsAccountChoice: Boolean get() = bitkitClaim != null && existingAccounts.isNotEmpty()

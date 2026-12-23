@@ -3,18 +3,23 @@ package to.bitkit.usecases
 import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.GrantException
+import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SignedStatement
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -44,10 +49,12 @@ import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitRingShopApproval
+import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
+import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -55,6 +62,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ConnectShopUseCaseTest : BaseUnitTest() {
     companion object {
         private const val CLIENT_ID = "paykit.test"
@@ -71,21 +79,37 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
     private val ringShop = PaykitRingShopApproval(memoryKeychain(), Json, ringPubky = { null })
-    private val walletService = mock<PaykitWalletService> { on { ringShop } doReturn ringShop }
+    private val app = mock<NativeWallet>()
+    private val wallet = wallet()
+    private var openWallet: PaykitSigningWallet? = wallet
+    private val walletService = mock<PaykitWalletService> {
+        on { ringShop } doReturn ringShop
+        on { signingWallet() } doAnswer { openWallet ?: throw PaykitWalletClosedError() }
+    }
     private val accounts = MutableStateFlow(listOf(account()))
     private val accountRepo = mock<WatchOnlyAccountRepo> { on { currentWalletAccounts } doReturn accounts }
     private val usdtRepo = mock<UsdtRepo>()
     private val usdtEnabled = MutableStateFlow(true)
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn usdtEnabled }
     private val sent = mutableListOf<ByteArray>()
-    private var sut = createSut()
+    private val sut = ConnectShopUseCase(
+        paykitAppsRepo,
+        pubkyService,
+        walletService,
+        accountRepo,
+        usdtRepo,
+        usdtPreferences,
+        mock(),
+        mock(),
+        testDispatcher,
+    )
 
     @Before
     fun setUp() {
-        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null) }.thenReturn(Result.success(SELLER))
-        whenever { paykitAppsRepo.approve(LINK, SHOP, SELLER) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
-        whenever { walletService.signStatement(eq(SELLER), any(), any()) }.doSuspendableAnswer {
-            SignedStatement(ByteArray(64) { 2 }, CERTIFICATE)
+        openIn(wallet)
+        whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(ByteArray(64) { 2 }, CERTIFICATE))
+        whenever { accountRepo.shareWith(any(), any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(2).invoke()
         }
         whenever { usdtRepo.paymentEndpoint() }
             .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, USDT_ADDRESS, rawPayload = "{}")))
@@ -101,8 +125,9 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
             verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID, null) }
             verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, null) }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
+            verifyBlocking(accountRepo) { shareWith(eq(ACCOUNT_SHOP), eq("account"), any()) }
             verifyBlocking(pubkyService) { deliverCompanionMessage(eq(LINK), eq("watch-only-account-v1"), any()) }
-            verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, SELLER) }
+            verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, wallet) }
         }
         assertContentEquals(byteArrayOf(2) + PAYLOAD + ByteArray(64) { 2 } + CERTIFICATE, sent.single())
         verifyBlocking(accountRepo, never()) { cancelAuthorization(any(), any()) }
@@ -112,22 +137,21 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
     @Test
     fun `the pubky the seller saw is the one that is asked and approves`() = test {
         val seen = "pubky$SELLER"
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, seen)).thenReturn(Result.success(SELLER))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, seen)).thenReturn(Result.success(wallet))
         whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null))
             .thenReturn(Result.failure(PubkyAuthRequestError.RequesterChanged))
 
         connect(request(), ShopChoice("paykit server", seller = seen)).getOrThrow()
 
-        verifyBlocking(paykitAppsRepo) { approve(LINK, SHOP, SELLER) }
+        verifyBlocking(paykitAppsRepo) { approve(LINK, SHOP, wallet) }
     }
 
     @Test
     fun `a link that asks for no receiving details only approves the shop`() = test {
         connect(request(claim = null), ShopChoice("paykit server")).getOrThrow()
 
-        verifyBlocking(paykitAppsRepo) { approve(LINK, SHOP, SELLER) }
-        verifyNoInteractions(accountRepo, pubkyService)
-        verifyBlocking(walletService, never()) { signStatement(any(), any(), any()) }
+        verifyBlocking(paykitAppsRepo) { approve(LINK, SHOP, wallet) }
+        verifyNoInteractions(accountRepo, pubkyService, app)
     }
 
     @Test
@@ -149,15 +173,15 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         connect(request(claim), ShopChoice("paykit server", usdtAddress = USDT_ADDRESS)).getOrThrow()
         assertContentEquals(withUsdt, sent.single())
-        assertTrue(assertNotNull(sut.answerTo(SHOP, SELLER)).sharesUsdt)
+        assertTrue(assertNotNull(sut.answerTo(request(claim))).sharesUsdt)
         verifyBlocking(pubkyService) {
             deliverCompanionMessage(eq(LINK), eq("watch-only-account-v1.usdt-address-v1"), any())
         }
 
-        sut = createSut()
+        openIn(wallet())
         connect(request(claim), ShopChoice("paykit server")).getOrThrow()
         usdtEnabled.value = false
-        sut = createSut()
+        openIn(wallet())
         connect(request(claim), ShopChoice("paykit server", usdtAddress = USDT_ADDRESS)).getOrThrow()
 
         sent.drop(1).forEach { assertContentEquals(withUsdt.copyOf(withUsdt.size - 84), it) }
@@ -175,7 +199,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         connect(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt), choice).getOrThrow()
 
         assertEquals(1 + 84 + 64 + CERTIFICATE.size, sent.single().size)
-        assertEquals(false, sut.answerTo(SHOP, SELLER)?.sharesUsdt)
+        assertEquals(false, sut.answerTo(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt))?.sharesUsdt)
     }
 
     @Test
@@ -184,6 +208,23 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         val result = connect(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt), choice)
 
         assertEquals(PubkyAuthRequestError.InvalidPaymentDetails, result.exceptionOrNull())
+        verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `text that is no USDT address is refused before an account is prepared`() = test {
+        val hex = USDT_ADDRESS.removePrefix("0x")
+        val texts = listOf(hex, "0X$hex", "0x${hex.drop(1)}", "0x${hex}00", "0x${hex.dropLast(1)}g")
+        for (text in texts + "0x${"0".repeat(40)}") {
+            whenever(usdtRepo.paymentEndpoint())
+                .thenReturn(Result.success(Endpoint(MethodId.UsdtArbitrum, text, rawPayload = "{}")))
+            val choice = ShopChoice("paykit server", usdtAddress = text)
+
+            val result = connect(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt), choice)
+
+            assertEquals(PubkyAuthRequestError.InvalidPaymentDetails, result.exceptionOrNull(), text)
+        }
         verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
         assertTrue(sent.isEmpty())
     }
@@ -202,15 +243,14 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
             assertEquals(failure, connect(request(), ShopChoice("paykit server")).exceptionOrNull())
 
             verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = false) }
-            assertNull(sut.answerTo(SHOP, SELLER))
+            assertNull(sut.answerTo(request()))
         }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
     }
 
     @Test
     fun `a statement that can't be signed unloads the new account`() = test {
-        whenever(walletService.signStatement(eq(SELLER), any(), any()))
-            .doSuspendableAnswer { throw PaykitWalletClosedError() }
+        whenever(app.signStatement(any(), any())).doSuspendableAnswer { throw PaykitWalletClosedError() }
 
         assertIs<PaykitWalletClosedError>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
 
@@ -235,10 +275,10 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         assertEquals(2, sent.size)
         assertContentEquals(sent[0], sent[1])
-        verifyBlocking(accountRepo) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "account") }
+        verifyBlocking(accountRepo) { prepareClaimAgain("account") }
         verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(LINK, "paykit server", ACCOUNT_SHOP, "other") }
-        verifyBlocking(walletService, times(2)) { signStatement(any(), any(), any()) }
-        verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, SELLER) }
+        verifyBlocking(app, times(2)) { signStatement(any(), any()) }
+        verifyBlocking(paykitAppsRepo, times(1)) { approve(LINK, SHOP, wallet) }
     }
 
     @Test
@@ -252,7 +292,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         sending.await()
         connecting.cancelAndJoin()
 
-        verifyBlocking(accountRepo, never()) { cancelAuthorization(any(), any()) }
+        verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = true) }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
 
         deliver { }
@@ -264,7 +304,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `an approval that fails after delivery keeps the account and a retry sends nothing again`() = test {
-        whenever(paykitAppsRepo.approve(LINK, SHOP, SELLER)).thenReturn(
+        whenever(paykitAppsRepo.approve(LINK, SHOP, wallet)).thenReturn(
             Result.failure(PaykitWalletClosedError()),
             Result.success(AppApprovalOutcome.COMPLETED),
         )
@@ -274,7 +314,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         connect(request(), ShopChoice("paykit server")).getOrThrow()
 
         assertEquals(1, sent.size)
-        verifyBlocking(paykitAppsRepo, times(2)) { approve(LINK, SHOP, SELLER) }
+        verifyBlocking(paykitAppsRepo, times(2)) { approve(LINK, SHOP, wallet) }
     }
 
     @Test
@@ -284,8 +324,8 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         prepare(account(WatchOnlyAccountSetupState.Authorizing))
         deliver { }
-        sut = createSut()
-        assertNull(sut.answerTo(SHOP, SELLER))
+        openIn(wallet())
+        assertNull(sut.answerTo(request()))
         connect(request(), ShopChoice("paykit server")).getOrThrow()
 
         assertContentEquals(sent[0], sent[1])
@@ -327,7 +367,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         connect(request(), choice)
         deliver { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
         connect(request(), choice)
-        whenever(paykitAppsRepo.approve(LINK, SHOP, SELLER)).thenReturn(Result.failure(GrantException.NotSent()))
+        whenever(paykitAppsRepo.approve(LINK, SHOP, wallet)).thenReturn(Result.failure(GrantException.NotSent()))
         deliver { }
         connect(request(), choice)
 
@@ -355,44 +395,160 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         accounts.value = listOf(account().copy(id = "new wallet"))
 
-        assertNull(sut.answerTo(SHOP, SELLER))
+        assertNull(sut.answerTo(request()))
     }
 
     @Test
-    fun `an answer of one pubky neither shows for nor stands in for the next one's`() = test {
+    fun `accounts that can't be read are no answer and end the approval as any failure`() = test {
         connect(request(), ShopChoice("paykit server")).getOrThrow()
-        assertNotNull(sut.answerTo(SHOP, "pubky$SELLER"))
-        assertNull(sut.answerTo(SHOP, OTHER))
-        assertNull(sut.answerTo(SHOP, null))
+        whenever(accountRepo.currentWalletAccounts).thenReturn(flow { throw IOException("store") })
 
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null)).thenReturn(Result.success(OTHER))
-        whenever(paykitAppsRepo.approve(LINK, SHOP, OTHER)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
-        whenever(walletService.signStatement(eq(OTHER), any(), any()))
-            .thenReturn(SignedStatement(ByteArray(64) { 4 }, CERTIFICATE))
+        assertNull(sut.answerTo(request()))
+        assertIs<IOException>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
+    }
+
+    @Test
+    fun `an answer goes with its wallet and neither shows for nor stands in for the next one's`() = test {
+        connect(request(), ShopChoice("paykit server")).getOrThrow()
+        assertNotNull(sut.answerTo(request()))
+
+        openWallet = null
+        assertNull(sut.answerTo(request()))
+        openIn(wallet(OTHER))
+        assertNull(sut.answerTo(request()))
+        whenever(app.signStatement(any(), any())).thenReturn(SignedStatement(ByteArray(64) { 4 }, CERTIFICATE))
         connect(request(), ShopChoice("paykit server")).getOrThrow()
 
         assertContentEquals(byteArrayOf(2) + PAYLOAD + ByteArray(64) { 4 } + CERTIFICATE, sent.last())
         assertEquals(2, sent.size)
     }
 
+    @Test
+    fun `an answer belongs to what its link asked for`() = test {
+        val withUsdt = request(PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        deliver { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
+        connect(withUsdt, ShopChoice("paykit server", usdtAddress = USDT_ADDRESS))
+        assertNotNull(sut.answerTo(withUsdt))
+        assertNull(sut.answerTo(request()))
+        assertNull(sut.answerTo(request(claim = null)))
+
+        deliver { }
+        connect(request(), ShopChoice("paykit server")).getOrThrow()
+
+        assertContentEquals(byteArrayOf(2) + PAYLOAD + ByteArray(64) { 2 } + CERTIFICATE, sent.last())
+    }
+
+    @Test
+    fun `an answer that names the USDT address is made again without it once USDT is off`() = test {
+        val request = request(PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        deliver { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
+        connect(request, ShopChoice("paykit server", usdtAddress = USDT_ADDRESS))
+        usdtEnabled.value = false
+
+        deliver { }
+        connect(request, ShopChoice("paykit server")).getOrThrow()
+
+        assertContentEquals(byteArrayOf(2) + PAYLOAD + ByteArray(64) { 2 } + CERTIFICATE, sent.last())
+        assertEquals(false, sut.answerTo(request)?.sharesUsdt)
+    }
+
+    @Test
+    fun `an answer that may have arrived stays when sending it again fails before it is sent`() = test {
+        deliver { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
+        connect(request(), ShopChoice("paykit server"))
+        deliver { throw PubkyCompanionClaimException.EncryptionFailure("x") }
+        connect(request(), ShopChoice("paykit server"))
+        assertNotNull(sut.answerTo(request()))
+
+        deliver { }
+        connect(request(), ShopChoice("paykit server")).getOrThrow()
+
+        verifyBlocking(app, times(1)) { signStatement(any(), any()) }
+        verifyBlocking(accountRepo, never()) { cancelAuthorization("account", preserveAuthorizingState = false) }
+    }
+
+    @Test
+    fun `once the wallet of the approval closed nothing is set up, signed or sent`() = test {
+        wallet.close()
+
+        assertIs<PaykitWalletClosedError>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
+
+        verifyBlocking(accountRepo, never()) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
+        verifyNoInteractions(app)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a wallet that closes while the account is tracked or signed sends nothing, though another is open`() = test {
+        whenever(accountRepo.beginAuthorization("account")).doSuspendableAnswer {
+            wallet.close()
+            openWallet = wallet()
+            false
+        }
+        assertIs<PaykitWalletClosedError>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
+        verifyNoInteractions(app)
+
+        val next = wallet()
+        openIn(next)
+        prepare(account())
+        whenever(app.signStatement(any(), any())).doSuspendableAnswer {
+            next.close()
+            SignedStatement(ByteArray(64) { 2 }, CERTIFICATE)
+        }
+        assertIs<PaykitWalletClosedError>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
+
+        assertTrue(sent.isEmpty())
+        assertNull(sut.answerTo(request()))
+        verifyBlocking(accountRepo, times(2)) { cancelAuthorization("account", preserveAuthorizingState = false) }
+    }
+
+    @Test
+    fun `an answer made before isn't sent once the wallet closed`() = test {
+        deliver { throw PubkyCompanionClaimException.RelayDeliveryFailure("x") }
+        connect(request(), ShopChoice("paykit server"))
+        wallet.close()
+
+        assertIs<PaykitWalletClosedError>(connect(request(), ShopChoice("paykit server")).exceptionOrNull())
+
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `a close waits for a message that is being sent`() = test {
+        val delivery = CompletableDeferred<Unit>()
+        deliver { delivery.await() }
+        val connecting = launch { connect(request(), ShopChoice("paykit server")) }
+        runCurrent()
+
+        wallet.close()
+        val closing = launch { wallet.awaitCalls() }
+        runCurrent()
+        assertTrue(closing.isActive)
+
+        delivery.complete(Unit)
+        runCurrent()
+        assertTrue(closing.isCompleted)
+        connecting.join()
+    }
+
     // Only a trip to Ring can lock the app on the way.
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
         sut(request, choice) { error("Waited for an unlock without Ring") }
 
-    private fun createSut() = ConnectShopUseCase(
-        paykitAppsRepo,
-        pubkyService,
-        walletService,
-        accountRepo,
-        usdtRepo,
-        usdtPreferences,
-        mock(),
-        mock(),
-    )
+    private fun wallet(publicKey: String = SELLER) =
+        PaykitSigningWallet(mock(), publicKey, 0) {}.also { it.app = app }
+
+    private fun openIn(wallet: PaykitSigningWallet) {
+        openWallet = wallet
+        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null) }.thenReturn(Result.success(wallet))
+        whenever { paykitAppsRepo.approve(LINK, SHOP, wallet) }
+            .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+    }
 
     private fun prepare(account: WatchOnlyAccountRecord) {
-        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
-            .thenReturn(PreparedWatchOnlyAccountClaim(account, PAYLOAD))
+        val prepared = PreparedWatchOnlyAccountClaim(account, PAYLOAD)
+        whenever { accountRepo.prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }.thenReturn(prepared)
+        whenever { accountRepo.prepareClaimAgain(account.id) }.thenReturn(prepared)
         whenever { accountRepo.beginAuthorization(account.id) }.thenReturn(false)
     }
 
