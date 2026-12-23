@@ -174,6 +174,7 @@ class PubkyRepoTest : BaseUnitTest() {
         settingsFlow.value = SettingsData()
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
+        whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)

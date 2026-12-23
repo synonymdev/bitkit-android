@@ -65,6 +65,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
@@ -130,6 +131,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -370,12 +373,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet can open only with payments on, a dispatch set and bitkit's own key, and a key read error fails`() {
+    fun `a wallet can open only with payments on, a dispatch and bitkit's own key, and a read error fails`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
 
         assertFalse(sut.canOpen(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
         assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = null))
         assertTrue(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+
+        isPaykitSwitchOn.value = false
+        assertFalse(sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+        isPaykitSwitchOn.value = true
 
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
@@ -383,7 +390,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the wallet of a Ring identity can open once its app is installed here`() {
+    fun `the wallet of a Ring identity can open once its app is installed here`() = test {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         val asked = PaykitEnrollmentState("ref", "key", "auth", null, PaykitEnrollmentState.SCOPES, identity = ALICE)
         val installed = asked.installed(byteArrayOf(1, 2))
@@ -395,6 +402,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertEquals(canOpen, sut.canOpen(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
         }
+    }
+
+    @Test
+    fun `with Paykit turned off neither the app nor a wake opens the wallet`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        isPaykitSwitchOn.value = false
+
+        sut.start(DISPATCH_ORIGIN)
+        val requests = sut.openForWake { error("The wallet was opened") }
+
+        assertNull(requests)
+        assertNull(sut.nativeWallet)
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
     }
 
     @Test
@@ -933,6 +953,92 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whom the last read named as blocked stays known through a failed one and goes with the wallet`() = test {
+        var isOffline = false
+        runningWallet {
+            whenever(it.allowList()).thenAnswer {
+                if (isOffline) error("offline")
+                allowList(deny = listOf(BOB_BYTES.copyOf()))
+            }
+        }
+        assertNull(sut.blockedPeers, "Nobody is known to be blocked or not before the first read")
+
+        sut.contacts()
+        sut.contacts()
+        assertEquals(setOf(BOB), sut.blockedPeers)
+        verify(requests).notifyChanged()
+
+        isOffline = true
+        assertFailsWith<IllegalStateException> { sut.contacts() }
+        assertEquals(setOf(BOB), sut.blockedPeers)
+
+        sut.signOut()
+        assertNull(sut.blockedPeers)
+        runningWallet()
+        assertNull(sut.blockedPeers, "The next identity's wallet has read nothing yet")
+    }
+
+    @Test
+    fun `a read that ends after a switch never says whom the next identity blocked`() = test {
+        val answer = CompletableDeferred<Unit>()
+        val asked = CompletableDeferred<Unit>()
+        runningWallet {
+            whenever(it.allowList()).doSuspendableAnswer {
+                asked.complete(Unit)
+                answer.await()
+                allowList(deny = listOf(BOB_BYTES.copyOf()))
+            }
+        }
+        val read = launch { sut.contacts() }
+        asked.await()
+        sut.signOut()
+        runningWallet { whenever(it.allowList()).thenReturn(allowList(deny = listOf(CAROL_BYTES.copyOf()))) }
+        sut.contacts()
+
+        answer.complete(Unit)
+        read.join()
+
+        assertEquals(setOf(CAROL), sut.blockedPeers)
+    }
+
+    @Test
+    fun `whom the app blocks or unblocks counts at once, without another read`() = test {
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(
+                allowList(deny = listOf(BOB_BYTES.copyOf())),
+                allowList(deny = listOf(BOB_BYTES.copyOf(), CAROL_BYTES.copyOf())),
+            )
+        }
+
+        sut.importBlocks(listOf(CAROL), emptySet())
+        assertEquals(setOf(BOB, CAROL), sut.blockedPeers)
+
+        sut.keepContacts(listOf(BOB))
+        assertEquals(setOf(CAROL), sut.blockedPeers)
+        verify(wallet, times(2)).allowList()
+    }
+
+    @Test
+    fun `the feed asks who is blocked only until an answer came`() = test {
+        val wallet = mock<NativeWallet>()
+        val left = ArrayDeque(List(4) { report() })
+        stubReads(wallet, left)
+        var asked = 0
+        whenever(wallet.allowList()).thenAnswer {
+            if (++asked == 1) error("offline")
+            allowList(deny = listOf(BOB_BYTES.copyOf()))
+        }
+        val sut = createSut(StandardTestDispatcher(testScheduler))
+
+        sut.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+
+        assertTrue(left.isEmpty())
+        assertEquals(setOf(BOB), sut.blockedPeers)
+        assertEquals(2, asked)
+    }
+
+    @Test
     fun `an enrollment for other scopes is dropped with its store so the identity enrolls anew`() = test {
         for (scopes in listOf(null, "pay")) {
             val stateStore =
@@ -1032,7 +1138,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(wallet).unblock(BOB_BYTES)
         order.verify(wallet).keepPeer(BOB_BYTES)
         verify(wallet, never()).unblock(ALICE_BYTES)
-        verify(requests).notifyChanged()
+        // Once for who the read says is blocked, and once for who no longer is.
+        verify(requests, times(2)).notifyChanged()
         verify(wallet, never()).allowConnect(any())
     }
 
@@ -1558,6 +1665,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },
+        settingsStore = settingsStore,
         ioDispatcher = ioDispatcher,
     ).apply { isInUse = true }
 }

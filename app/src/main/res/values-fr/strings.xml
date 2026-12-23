@@ -1797,11 +1797,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite QuickPay quotidienne</string>
     <string name="settings__quickpay__settings__daily_text">Payez jusqu\'à ${limit} par jour sans saisir votre PIN. Au-delà, confirmez chaque paiement.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
     <string name="subscriptions__review_and_subscribe">Vérifier et s\'abonner</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Glissez pour vous abonner et payer</string>
+    <string name="subscriptions__title">Abonnements</string>
     <string name="wallet__activity_details_unavailable">Détails de la transaction indisponibles.</string>
     <string name="wallet__lnurl_pay__error_max__description">Le montant dépasse le maximum de cette facture.</string>
     <string name="wallet__lnurl_pay__error_max__title">Montant trop élevé</string>

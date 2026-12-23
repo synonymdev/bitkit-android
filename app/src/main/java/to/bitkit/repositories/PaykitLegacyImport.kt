@@ -3,34 +3,49 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.bitkitcore.LegacyPaykitBackupException
 import dagger.Lazy
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitUsdtContacts
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.services.paykit.hadSubscription
+import to.bitkit.services.paykit.payments
 import to.bitkit.utils.Logger
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Clock
 
 /**
- * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, and the people deleted there, which it
- * blocked. They come from the homeserver, or from the wallet backup when the homeserver has or tells nothing. Whom the
- * user added, deleted or blocked since stays so, and who is in is skipped, so an import cut short just runs again. The
- * backup's copy is older: while the homeserver may still answer, it blocks nobody, as the user can have added someone
- * back on 3.2 after it.
+ * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, the people deleted there, which it blocked,
+ * and the payments for the requests' history. They come from the homeserver, or from the wallet backup when the
+ * homeserver has or tells nothing. Whom the user added, deleted or blocked since stays so, and who is in is skipped, so
+ * an import cut short just runs again. The backup's copy is older: while the homeserver may still answer, it blocks
+ * nobody, as the user can have added someone back on 3.2 after it.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -38,10 +53,12 @@ class PaykitLegacyImport @Inject constructor(
     private val wallet: PaykitWalletService,
     private val walletBackup: PaykitWalletBackupStore,
     private val usdtContacts: PaykitUsdtContacts,
+    private val requests: Lazy<PaykitWalletRequests>,
     private val backupRepo: Lazy<BackupRepo>,
     private val connectivityRepo: ConnectivityRepo,
     private val keychain: Keychain,
     private val json: Json,
+    private val clock: Clock,
 ) {
     companion object {
         private const val TAG = "PaykitLegacyImport"
@@ -72,7 +89,7 @@ class PaykitLegacyImport @Inject constructor(
 
     /** What 3.2 kept for [publicKey]. It [isOutdated] while the homeserver's newer state can't be read. */
     private class Source(
-        backup: LegacyPaykitBackup?,
+        private val backup: LegacyPaykitBackup?,
         publicKey: String,
         val isComplete: Boolean,
         val isOutdated: Boolean = false,
@@ -83,11 +100,22 @@ class PaykitLegacyImport @Inject constructor(
             key(contact.publicKey) to name.orEmpty()
         } - publicKey
         val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
-        val isEmpty = contacts.isEmpty() && blocked.isEmpty()
+        val payments = backup?.payments().orEmpty()
+        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
+
+        fun hadSubscription(now: Instant) = backup?.hadSubscription(now) == true
 
         private fun key(publicKey: String) =
             requireNotNull(PubkyPublicKeyFormat.canonicalized(publicKey)) { "Invalid Pubky public key" }
     }
+
+    /** The update ended subscriptions or allowances of [publicKey], whose user has to be told. */
+    class EndedPlans internal constructor(val publicKey: String, internal val isAllElseIn: Boolean)
+
+    private val _endedPlans = MutableStateFlow<EndedPlans?>(null)
+
+    /** Set until [tellEndedPlans], so an app closed before finds it due again at its next start. */
+    val endedPlans: StateFlow<EndedPlans?> = _endedPlans.asStateFlow()
 
     private val mutex = Mutex()
     private val saving = Mutex()
@@ -119,6 +147,7 @@ class PaykitLegacyImport @Inject constructor(
      */
     suspend fun resetForWipe() = saving.withLock {
         addedHere.update { emptySet() }
+        _endedPlans.value = null
     }
 
     // Runs [save] unless the wallet [open] closed: the user signed out, or the app is being wiped.
@@ -146,6 +175,42 @@ class PaykitLegacyImport @Inject constructor(
     private fun addedHere(publicKey: String): Set<String> =
         addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
+    /**
+     * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
+     * no server; none until the open wallet knows who is blocked, which then tells the request lists to reload.
+     */
+    suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
+        val blocked = wallet.blockedPeers ?: return emptyMap()
+        val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
+        return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
+            .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
+            .toMap()
+    }
+
+    // Null for a kind of payment this version doesn't know.
+    private fun payment(row: JsonElement): LegacyPaykitPayment? = try {
+        json.decodeFromJsonElement<LegacyPaykitPayment>(row)
+    } catch (_: SerializationException) {
+        null
+    }
+
+    /** Calls [show] for [plans] unless it was before, and saves that with whether the import is done. */
+    suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) = saving.withLock {
+        if (_endedPlans.value !== plans) return@withLock
+        val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(plans.publicKey)) { "Invalid Pubky public key" }
+        // The wallet's other phone may have shown it since, which its backup says. While that can't be read it
+        // stays due.
+        val isShown = savedParts()?.isLegacyNoticeShown(identity) == true
+        _endedPlans.value = null
+        if (!isShown) show()
+        withContext(NonCancellable) {
+            walletBackup.update {
+                val told = it.withLegacyNoticeShown(identity)
+                if (plans.isAllElseIn) told.withLegacyImportDone(identity) else told
+            }
+        }
+    }
+
     /** Runs at most once for each time the wallet opens. False, or an error, when it has to be tried again. */
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
         val open = wallet.openToken.value
@@ -161,9 +226,16 @@ class PaykitLegacyImport @Inject constructor(
             val source = read(contacts, kept)
             val isTakenOver =
                 source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
+            val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
+            val hadPlans = source.hadSubscription(Instant.ofEpochMilli(clock.nowMs())) ||
+                hasAcceptedSubscription(kept.getOrNull(), contacts.publicKey) ||
+                hadAllowance(kept.getOrNull(), contacts.publicKey)
             whileOpen(open) {
                 kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
-                if (isTakenOver && source.isComplete && kept.isSuccess && saved != null) {
+                // Read anew: the user can have closed the notice meanwhile.
+                if (hadPlans && savedParts()?.isLegacyNoticeShown(identity) == false) {
+                    _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
+                } else if (isAllIn && saved != null) {
                     walletBackup.update { it.withLegacyImportDone(identity) }
                 }
             }
@@ -229,9 +301,12 @@ class PaykitLegacyImport @Inject constructor(
         val wanted = source.contacts - (before.contacts - takenOver()) - deleted
         whileOpen(open) {
             if (!isSaving) return@whileOpen
+            val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
+                    .withLegacyRows(identity, rows)
             }
+            if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
         if (!source.isOutdated) blockedOpen = open
         contacts.reload()
@@ -256,6 +331,29 @@ class PaykitLegacyImport @Inject constructor(
         usdtContacts.restore(contacts)
     }
 
+    /**
+     * Whether [publicKey] had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it
+     * kept the acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+     */
+    private fun hasAcceptedSubscription(kept: PaykitLegacyBackup?, publicKey: String): Boolean =
+        kept?.paymentState?.subscriptions.orEmpty().any { (identity, subscriptions) ->
+            val acceptances = (subscriptions as? JsonObject)?.get("acceptances") as? JsonArray
+            PubkyPublicKeyFormat.matches(identity, publicKey) && !acceptances.isNullOrEmpty()
+        }
+
+    /** Whether [publicKey] had granted an allowance that hadn't ended. */
+    private fun hadAllowance(kept: PaykitLegacyBackup?, publicKey: String): Boolean {
+        val allowances = kept?.paymentState?.allowances ?: return false
+        return try {
+            json.decodeFromJsonElement<Map<String, JsonElement>>(allowances)
+                .filterKeys { PubkyPublicKeyFormat.matches(it, publicKey) }
+                .any { json.decodeFromJsonElement<LegacyAllowances>(it.value).isAnyLeft() }
+        } catch (e: SerializationException) {
+            Logger.warn("Failed to decode the allowances of 3.2: '${describe(e)}'", context = TAG)
+            false
+        }
+    }
+
     // Null when it can't be decoded, which no later try changes. Any other error is thrown.
     private fun savedParts(): PaykitWalletBackup? = try {
         walletBackup.load()
@@ -269,6 +367,29 @@ class PaykitLegacyImport @Inject constructor(
 
 @Serializable
 private class LegacyExport(val sdkState: String)
+
+/**
+ * The allowances an identity granted: those it proposed are in a group, and one accepted at a payee's request is known
+ * only by the payments it made. An ended one is named with its contact: `<pubky and z32>/<ID>`.
+ */
+@Serializable
+private class LegacyAllowances(
+    val groups: List<Group> = emptyList(),
+    val automaticSpends: List<Spend> = emptyList(),
+    val endedAllowanceIds: Set<String> = emptySet(),
+) {
+    @Serializable
+    class Group(val counterparty: String, val allowanceIds: List<String> = emptyList())
+
+    @Serializable
+    class Spend(val counterparty: String, val allowanceId: String)
+
+    fun isAnyLeft() = groups.any { group -> group.allowanceIds.any { isLeft(group.counterparty, it) } } ||
+        automaticSpends.any { isLeft(it.counterparty, it.allowanceId) }
+
+    private fun isLeft(counterparty: String, id: String) =
+        "${PubkyPublicKeyFormat.normalized(counterparty) ?: counterparty}/$id" !in endedAllowanceIds
+}
 
 /** The USDT payments of every identity: sent ones by their quote, received ones by their transfer. */
 @Serializable

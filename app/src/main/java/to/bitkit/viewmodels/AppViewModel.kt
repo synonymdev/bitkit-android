@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -1856,7 +1857,7 @@ class AppViewModel @Inject constructor(
                             cancelSendVisitScan()
                             hasLeftSendRecipient = true
                             setSendEffect(
-                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitEnabled.first())) {
+                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitSwitchOn.first())) {
                                     SendEffect.NavigateToContacts
                                 } else {
                                     SendEffect.NavigateToComingSoon
@@ -1951,7 +1952,7 @@ class AppViewModel @Inject constructor(
                     delay(ADDRESS_VALIDATION_DEBOUNCE_MS)
                     return@launch showHardwareOnchainOnlyValidationError()
                 }
-                if (isPaykitUiEnabledFromSettings()) _sendUiState.update { it.copy(isAddressInputValid = true) }
+                if (arePaykitPaymentsOn()) _sendUiState.update { it.copy(isAddressInputValid = true) }
             }
             return
         }
@@ -2485,14 +2486,14 @@ class AppViewModel @Inject constructor(
     internal suspend fun pubkyKeyRoute(
         key: String,
         walletGeneration: Long?,
-        isPaykitEnabled: Boolean = PaykitFeatureFlags.arePaymentsAvailable,
+        isPaykitEnabled: Boolean? = null,
     ): PubkyKeyRoute {
         val route = resolvePastedPubkyRoute(
             input = key,
             // While the session restore waits, as offline, the stored identity's key still opens the profile.
             ownPublicKey = pubkyRepo.publicKey.value ?: pubkyRepo.storedIdentityPublicKey(),
             contacts = pubkyRepo.contacts.value,
-            isPaykitEnabled = isPaykitEnabled,
+            isPaykitEnabled = isPaykitEnabled ?: arePaykitPaymentsOn(),
         )
         // After the last wait, so a wallet changed meanwhile gets nothing of this key.
         if (!canPrepareSend(walletGeneration)) return PubkyKeyRoute.Dropped
@@ -2512,7 +2513,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean, key: String?): Boolean {
-        if (!isContactLink || pubkyRepo.publicKey.value == null || !PaykitFeatureFlags.arePaymentsAvailable) return true
+        if (!isContactLink || pubkyRepo.publicKey.value == null || !arePaykitPaymentsOn()) return true
         // The user's own key opens the profile, which needs no contacts: a closed or offline wallet never stops it.
         if (PubkyPublicKeyFormat.matches(key?.let(PubkyPublicKeyFormat::canonicalized), pubkyRepo.publicKey.value)) {
             return true
@@ -2528,6 +2529,9 @@ class AppViewModel @Inject constructor(
 
     private suspend fun isPaykitUiEnabledFromSettings() =
         PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+
+    private suspend fun arePaykitPaymentsOn() =
+        PaykitFeatureFlags.arePaymentsOn(settingsStore.isPaykitSwitchOn.first())
 
     // region Payment requests
 
@@ -2599,7 +2603,7 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun presentNextPaymentRequest() {
-        if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
+        if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
         paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
             openPaymentRequest(request, persistentListOf(), destinations)
@@ -8008,6 +8012,7 @@ class AppViewModel @Inject constructor(
         if (pubkyMaintenanceJob?.isActive == true) return
         pubkyMaintenanceJob = viewModelScope.launch {
             launch { refreshPubkyContactsWhileOnline() }
+            launch { tellEndedPlansOnceUnlocked() }
             isOnline.collectLatest { connectivity ->
                 if (connectivity != ConnectivityState.CONNECTED) return@collectLatest
                 coroutineScope {
@@ -8021,6 +8026,26 @@ class AppViewModel @Inject constructor(
                         pubkyRepo.republishIdentityIfNeeded()
                     }
                 }
+            }
+        }
+    }
+
+    // Stays until closed, and later toasts wait behind it: it is shown once.
+    private suspend fun tellEndedPlansOnceUnlocked() {
+        combine(pubkyRepo.legacyEndedPlans, pubkyRepo.publicKey, isAuthenticated) { plans, publicKey, isUnlocked ->
+            plans?.takeIf { isUnlocked && PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+        }.filterNotNull().collect { plans ->
+            pubkyRepo.tellLegacyEndedPlans(plans) {
+                toast(
+                    Toast(
+                        type = Toast.ToastType.INFO,
+                        title = context.getString(R.string.subscriptions__title),
+                        description = context.getString(R.string.subscriptions__ended_by_update),
+                        autoHide = false,
+                        testTag = "SubscriptionsEndedToast",
+                        interruptible = false,
+                    )
+                )
             }
         }
     }

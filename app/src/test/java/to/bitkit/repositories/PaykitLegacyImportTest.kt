@@ -3,6 +3,9 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.bitkitcore.LegacyPaykitBackupException
 import com.synonym.bitkitcore.LegacyPaykitContact
+import com.synonym.bitkitcore.LegacyPaykitPaymentAttempt
+import com.synonym.bitkitcore.LegacyPaykitPaymentOutcome
+import com.synonym.bitkitcore.LegacyPaykitReceipt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -22,6 +25,7 @@ import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -32,11 +36,15 @@ import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitUsdtContacts
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.legacyAttempt
+import to.bitkit.services.paykit.legacyReceipt
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -44,7 +52,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 /** The two states of 3.2 are what bitkit-core reads from its fixtures `uploaded.hex` and `current.hex`. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -59,13 +70,45 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         /** What the last wallet backup held, before one contact was deleted and the other one renamed. */
         val UPLOADED = state(listOf(contact(REMOVED, "Robin"), contact(SAVED, "Alex")), BLOCKED)
-        val CURRENT = state(listOf(contact(SAVED, "Alex work", "Alex public")), REMOVED, BLOCKED)
+        val CURRENT = state(
+            listOf(contact(SAVED, "Alex work", "Alex public")),
+            REMOVED,
+            BLOCKED,
+            attempts = listOf(
+                legacyAttempt("a1", SAVED, "r1"),
+                legacyAttempt("a2", SAVED, "r2", outcome = LegacyPaykitPaymentOutcome.UNRESOLVED),
+            ),
+            receipts = listOf(legacyReceipt("s1", SAVED, "r1")),
+        )
+        const val NOW = "2026-07-20T12:00:00Z"
+        val JUNE = "2026-06-01T00:00:00Z" to "2026-07-01T00:00:00Z"
 
         fun contact(key: String, label: String?, displayName: String? = null) =
             LegacyPaykitContact(key.removePrefix("pubky"), label, displayName)
 
-        fun state(contacts: List<LegacyPaykitContact>, vararg blocked: String) =
-            LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") }, emptyList(), emptyList())
+        fun state(
+            contacts: List<LegacyPaykitContact>,
+            vararg blocked: String,
+            attempts: List<LegacyPaykitPaymentAttempt> = emptyList(),
+            receipts: List<LegacyPaykitReceipt> = emptyList(),
+        ) = LegacyPaykitBackup(contacts, blocked.map { it.removePrefix("pubky") }, attempts, receipts)
+
+        /**
+         * What 3.2 saved of allowances for one contact: the IDs of those [identity] proposed, a payment of each one
+         * accepted at the contact's request, and the ended ones, each named with its contact.
+         */
+        fun allowances(
+            identity: String = ACCOUNT,
+            ids: List<String> = emptyList(),
+            paid: List<String> = emptyList(),
+            ended: List<String> = emptyList(),
+        ): String {
+            val spends = paid.joinToString {
+                """{"counterparty":"$SAVED","allowanceId":"$it","amountSats":1500,"admittedAt":"$NOW"}"""
+            }
+            return """{"$identity":{"automaticSpends":[$spends],"endedAllowanceIds":${Json.encodeToString(ended)},""" +
+                """"groups":[{"id":"g","counterparty":"$SAVED","allowanceIds":${Json.encodeToString(ids)}}]}}"""
+        }
     }
 
     @get:Rule
@@ -78,6 +121,10 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wallet = mock<PaykitWalletService>()
+    private val requests = mock<PaykitWalletRequests>()
+    private val clock = object : Clock {
+        override fun now() = Instant.parse(NOW)
+    }
     private val reader = Reader()
     private val list = ContactList()
     private lateinit var usdtContacts: PaykitUsdtContacts
@@ -149,6 +196,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(wallet.openToken).thenReturn(openToken)
         whenever { wallet.peers() }.thenAnswer { list.peers() }
+        whenever(wallet.blockedPeers).thenAnswer { list.blocked }
         keep(export = false)
         val serializer = MapSerializer(String.serializer(), String.serializer())
         usdtContacts = PaykitUsdtContacts(PaykitJsonFile(folder.root.resolve("usdt.json"), serializer) { emptyMap() })
@@ -160,15 +208,26 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         wallet = wallet,
         walletBackup = walletBackup,
         usdtContacts = usdtContacts,
+        requests = { requests },
         backupRepo = { backupRepo },
         connectivityRepo = connectivityRepo,
         keychain = keychain,
         json = json,
+        clock = clock,
     )
 
-    private fun keep(export: Boolean, usdt: String? = null) {
+    private fun keep(
+        export: Boolean,
+        usdt: String? = null,
+        allowances: String? = null,
+        subscriptions: Map<String, JsonElement> = emptyMap(),
+    ) {
         val sdkState = """{"sdkState":"00ff","consumedPrivatePaymentListVersions":{}}""".takeIf { export }
-        val payments = usdt?.let { PaykitPaymentStateBackup(usdt = Json.parseToJsonElement(it)) }
+        val payments = PaykitPaymentStateBackup(
+            subscriptions = subscriptions,
+            usdt = usdt?.let(Json::parseToJsonElement),
+            allowances = allowances?.let(Json::parseToJsonElement),
+        )
         whenever { backupRepo.keepPaykitLegacyBackup() }
             .thenReturn(Result.success(PaykitLegacyBackup(sdkState, payments)))
     }
@@ -200,12 +259,15 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         )
         assertEquals(listOf(Triple(ACCOUNT, SECRET_KEY, 3uL)), reader.fetches)
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val row = """"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000"""
+        val rows = """{"a1":{$row,"kind":"paid"},"a2":{$row,"kind":"pending"}}"""
         assertEquals<JsonElement>(
             Json.parseToJsonElement(
-                """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"done":true}}}"""
+                """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"rows":$rows,"done":true}}}"""
             ),
             Json.encodeToJsonElement(walletBackup.load()),
         )
+        verify(requests).notifyChanged()
         assertTrue(sut.areBlocksIn())
         // Nothing was paid, sent, accepted or withdrawn: the wallet itself was only asked who is on its list.
         assertEquals(setOf("getOpenToken", "peers"), mockingDetails(wallet).invocations.map { it.method.name }.toSet())
@@ -631,6 +693,235 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(keys.toSet(), list.contacts)
         assertEquals(listOf(0, 11, 22, 28), list.changes.indices.filter { list.changes[it] == "reload" })
+    }
+
+    @Test
+    fun `the payments are kept even when no contact is, and those of people blocked now don't show`() = test {
+        val received = legacyReceipt("s2", REMOVED, preparedLocally = true)
+        reader.server = { state(emptyList(), attempts = CURRENT.paymentAttempts, receipts = listOf(received)) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf("a1", "a2", "s2"), sut.payments(ACCOUNT).keys)
+        assertEquals(LegacyPaykitPayment.Kind.RECEIVED, sut.payments(ACCOUNT).getValue("s2").kind)
+        assertEquals(emptyMap(), sut.payments(SAVED), "Another identity's are never this one's")
+
+        list.blocked = setOf(SAVED)
+        assertEquals(setOf("s2"), sut.payments(ACCOUNT).keys)
+    }
+
+    @Test
+    fun `the payments are listed without asking the server, once the wallet knows who is blocked`() = test {
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        whenever { wallet.peers() }.thenAnswer { error("offline") }
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+
+        whenever(wallet.blockedPeers).thenReturn(null)
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+    }
+
+    @Test
+    fun `a payment of a kind this version doesn't know is kept and not shown`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val later = Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"later"}""")
+        walletBackup.update { it.withLegacyRows(identity, mapOf("later" to later)) }
+        reader.server = { CURRENT }
+
+        sut.run(list)
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertEquals(later, walletBackup.load().legacyRows(identity)["later"])
+    }
+
+    @Test
+    fun `a payment pending in the older copy ends as the homeserver tells, and a paid one stays paid`() = test {
+        fun payments(vararg outcomes: Pair<String, LegacyPaykitPaymentOutcome>) =
+            state(emptyList(), attempts = outcomes.map { (id, outcome) -> legacyAttempt(id, SAVED, outcome = outcome) })
+        suspend fun kinds() = sut.payments(ACCOUNT).mapValues { it.value.kind }
+        val (paid, open) = LegacyPaykitPaymentOutcome.SUCCEEDED to LegacyPaykitPaymentOutcome.UNRESOLVED
+        keep(export = true)
+        reader.export = { payments("failed" to open, "paid" to open) }
+        reader.server = { unavailable() }
+        sut.run(list)
+        assertEquals(setOf(LegacyPaykitPayment.Kind.PENDING), kinds().values.toSet())
+
+        // The backup can't be read this time, so the import isn't done and runs again.
+        whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("offline")))
+        reader.server = { payments("failed" to LegacyPaykitPaymentOutcome.FAILED, "paid" to paid) }
+        openToken.value = 2
+        sut.run(list)
+        assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
+        assertFalse(isDone())
+
+        // The older copy still says so.
+        keep(export = true)
+        reader.server = { unavailable() }
+        openToken.value = 3
+        sut.run(list)
+        assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
+    }
+
+    @Test
+    fun `only who had a running subscription or allowance is told`() = test {
+        val june = listOf(legacyAttempt("a", SAVED, "r", JUNE))
+        val april = listOf(legacyAttempt("a", SAVED, "r", "2026-04-01T00:00:00Z" to "2026-05-01T00:00:00Z"))
+        fun ended(contact: String) = listOf("$contact/1")
+        val cases = listOf(
+            Triple("nothing", CURRENT, null) to false,
+            Triple("a subscription", state(emptyList(), attempts = june), null) to true,
+            Triple("one that ended", state(emptyList(), attempts = april), null) to false,
+            Triple("an allowance", CURRENT, allowances(ids = listOf("1", "2"), ended = ended(SAVED))) to true,
+            Triple("an ended one", CURRENT, allowances(ids = listOf("1"), ended = ended(SAVED))) to false,
+            Triple("an ID ended with another", CURRENT, allowances(ids = listOf("1"), ended = ended(BLOCKED))) to true,
+            Triple("one the payee asked for", CURRENT, allowances(paid = listOf("1"))) to true,
+            Triple("the same, ended", CURRENT, allowances(paid = listOf("1"), ended = ended(SAVED))) to false,
+            Triple("another identity's", CURRENT, allowances(SAVED, listOf("1"))) to false,
+            Triple("one that can't be decoded", CURRENT, """{"$ACCOUNT":{"groups":1}}""") to false,
+        )
+        cases.forEachIndexed { index, (case, isDue) ->
+            val (name, old, allowances) = case
+            walletBackup.update { PaykitWalletBackup() }
+            keep(export = false, allowances = allowances)
+            reader.server = { old }
+            sut = createSut()
+            openToken.value = index + 1L
+
+            assertTrue(sut.run(list), name)
+
+            assertEquals(isDue, sut.endedPlans.value != null, name)
+            assertEquals(!isDue, isDone(), name)
+            assertTrue(sut.areBlocksIn(), "The Shop import waits for no notice: $name")
+        }
+    }
+
+    @Test
+    fun `who accepted a subscription is told also when its periods were paid by hand, and for open requests nobody`() =
+        test {
+            val request = """{"paymentRequestId":"r","counterparty":"$SAVED"}"""
+            val accepted = """{"acceptances":[{"id":$request,"acceptedAt":"2026-01-19T12:00:00Z"}]}"""
+            val proposed = """{"acceptances":[],"presentedProposalIds":[$request]}"""
+            val cases = listOf(
+                Triple(ACCOUNT, accepted, true),
+                Triple(SAVED, accepted, false),
+                Triple(ACCOUNT, proposed, false),
+                Triple(ACCOUNT, """{"acceptances":1}""", false),
+            )
+            cases.forEachIndexed { index, (identity, subscription, isDue) ->
+                walletBackup.update { PaykitWalletBackup() }
+                keep(export = false, subscriptions = mapOf(identity to Json.parseToJsonElement(subscription)))
+                // One paid request, one still open, and no payment of a period.
+                reader.server = { CURRENT }
+                sut = createSut()
+                openToken.value = index + 1L
+
+                assertTrue(sut.run(list))
+
+                assertEquals(isDue, sut.endedPlans.value != null, "$identity $subscription")
+                assertEquals(!isDue, isDone(), "$identity $subscription")
+            }
+        }
+
+    @Test
+    fun `a notice due is shown once, and the import is done with it`() = test {
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        assertFalse(isDone())
+
+        // The app closed behind the PIN screen: the next start finds it due again.
+        sut = createSut()
+        sut.run(list)
+        val plans = sut.endedPlans.value!!
+        assertEquals(ACCOUNT, plans.publicKey)
+        var shown = 0
+        repeat(2) {
+            sut.tellEndedPlans(plans) {
+                shown++
+                assertFalse(isDone())
+            }
+        }
+
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
+        assertTrue(isDone())
+        assertTrue(walletBackup.load().isLegacyNoticeShown(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!))
+    }
+
+    @Test
+    fun `a notice shown after an import from the older copy isn't shown again when the rest comes in`() = test {
+        keep(export = true, allowances = allowances(ids = listOf("1")))
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+        sut.tellEndedPlans(sut.endedPlans.value!!) {}
+        assertFalse(isDone())
+
+        openToken.value = 2
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+
+        assertNull(sut.endedPlans.value)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice closed while an import runs isn't due again`() = test {
+        keep(export = true, allowances = allowances(ids = listOf("1")))
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        var shown = 0
+        reader.server = {
+            sut.tellEndedPlans(sut.endedPlans.value!!) { shown++ }
+            CURRENT
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice stays due while it can't be read whether it was shown`() = test {
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val key = Keychain.Key.PAYKIT_WALLET_BACKUP.name
+        val saved = keychain.loadString(key)
+        whenever(keychain.loadString(key)).thenThrow(IllegalStateException("locked")).thenReturn(saved)
+        val plans = sut.endedPlans.value!!
+
+        assertFails { sut.tellEndedPlans(plans) { error("The wallet's other phone may have shown it") } }
+        assertEquals(plans, sut.endedPlans.value)
+
+        var shown = 0
+        sut.tellEndedPlans(plans) { shown++ }
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
+    }
+
+    @Test
+    fun `a notice due is dropped when another phone showed it, and by a wipe`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val plans = sut.endedPlans.value!!
+
+        sut.resetForWipe()
+        assertNull(sut.endedPlans.value)
+        sut.tellEndedPlans(plans) { error("Shown after the wipe") }
+        assertFalse(isDone(), "The next wallet still has its own import")
+
+        openToken.value = 2
+        sut.run(list)
+        walletBackup.update { it.withLegacyNoticeShown(identity) }
+        sut.tellEndedPlans(sut.endedPlans.value!!) { error("Shown twice") }
+        assertTrue(isDone())
     }
 
     @Test

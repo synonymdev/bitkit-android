@@ -51,8 +51,11 @@ class SettingsStore @Inject constructor(
 
     val data: Flow<SettingsData> = store.data
 
-    /** Always on: the Dev Settings switch is gone, so an off it stored on 3.2.0 no longer hides Pubky identity. */
+    /** Always on: the Dev Settings switch turns off Paykit payments, never the Pubky identity. */
     val isPaykitEnabled: Flow<Boolean> = localStore.data.map { true }
+
+    /** The Dev Settings switch for payments, requests and contacts; see [PaykitFeatureFlags.arePaymentsOn]. */
+    val isPaykitSwitchOn: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
 
     /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
     val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
@@ -132,6 +135,10 @@ class SettingsStore @Inject constructor(
 
     suspend fun setWatchLinkMainnetOverride(value: Boolean) {
         localStore.edit { it[WATCH_LINK_MAINNET_KEY] = value }
+    }
+
+    suspend fun setPaykitSwitchOn(value: Boolean) {
+        localStore.edit { it[PAYKIT_ENABLED_KEY] = value }
     }
 
     internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true

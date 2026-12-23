@@ -1795,11 +1795,13 @@
     <string name="settings__quickpay__settings__daily_label">Dagelijkse QuickPay-limiet</string>
     <string name="settings__quickpay__settings__daily_text">Betaal tot ${limit} per dag zonder uw PIN in te voeren. Daarna bevestigt u elke betaling.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit om de betaling te bekijken</string>
     <string name="subscriptions__payment_due_title">Abonnementsbetaling verschuldigd</string>
     <string name="subscriptions__review_and_subscribe">Controleren &amp; abonneren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Veeg om te abonneren &amp; betalen</string>
+    <string name="subscriptions__title">Abonnementen</string>
     <string name="wallet__activity_details_unavailable">Transactiegegevens niet beschikbaar.</string>
     <string name="wallet__lnurl_pay__error_max__description">Het bedrag overschrijdt het maximum van deze factuur.</string>
     <string name="wallet__lnurl_pay__error_max__title">Bedrag te hoog</string>

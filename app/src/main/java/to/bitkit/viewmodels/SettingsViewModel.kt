@@ -248,6 +248,17 @@ class SettingsViewModel @Inject constructor(
     val isPaykitStateLoaded = settingsStore.isPaykitEnabled.map { true }
         .asStateFlow(initialValue = false)
 
+    /** Whether payments, requests and contacts are on; null until the store is read. */
+    val arePaykitPaymentsOn = settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) }
+        .asStateFlow(initialValue = null)
+
+    val isPaykitSwitchOn = settingsStore.isPaykitSwitchOn
+        .asStateFlow(initialValue = false)
+
+    fun setPaykitSwitchOn(value: Boolean) {
+        viewModelScope.launch { settingsStore.setPaykitSwitchOn(value) }
+    }
+
     /** Starts with what holds before the stores are read, so off mainnet it never reads as off. */
     val isWatchLinkActive = watchLinkGate.isActive.asStateFlow(
         initialValue = WatchLinkFlags.isEnabled(Env.network, isDevModeEnabled = false, isMainnetOverride = null),

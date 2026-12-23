@@ -6,7 +6,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
@@ -60,7 +59,8 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     }
     private var contactSave = 1L
     private val pubkyService = mock<PubkyService>()
-    private val settingsStore = mock<SettingsStore> { on { isPaykitEnabled } doReturn flowOf(true) }
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
 
     @Before
     fun setUp() {
@@ -163,6 +163,10 @@ class PaykitRequestTargetsRepoTest : BaseUnitTest() {
     fun `offers nobody without Paykit payments or without an identity`() = test {
         save(ANNA)
         assertEquals(NONE, settled(createSut(arePaymentsAvailable = false)))
+
+        isPaykitSwitchOn.value = false
+        assertEquals(NONE, settled(createSut()))
+        isPaykitSwitchOn.value = true
 
         whenever(pubkyRepo.hasIdentity()).thenReturn(false)
         publicKey.update { null }

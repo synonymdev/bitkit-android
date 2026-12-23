@@ -276,7 +276,7 @@ internal fun PaymentRequestsContent(
                                 contact = contacts.contactFor(request.counterparty),
                                 subtitle = stringResource(request.statusRes)
                                     .takeUnless { request.isPaid || request.isUnconfirmed },
-                                onClick = { onDetails(request.key) },
+                                onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
                             )

@@ -4,8 +4,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -16,6 +22,7 @@ import androidx.navigation.NavController
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
 import to.bitkit.env.Env
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.Toast
 import to.bitkit.ui.Routes
 import to.bitkit.ui.activityListViewModel
@@ -43,6 +50,8 @@ fun DevSettingsScreen(
     val context = LocalContext.current
     val isWatchLinkMainnetOverride by settings.isWatchLinkMainnetOverride.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
+    val isPaykitSwitchOn by settings.isPaykitSwitchOn.collectAsStateWithLifecycle()
+    var showPaykitWarning by remember { mutableStateOf(false) }
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
 
     ScreenColumn {
@@ -81,6 +90,27 @@ fun DevSettingsScreen(
 
             SectionHeader("RECOVERY")
             SettingsButtonRow("Legacy Close Recovery") { navController.navigateTo(Routes.LegacyRnRecovery) }
+
+            if (PaykitFeatureFlags.arePaymentsAvailable) {
+                SectionHeader("PAYKIT")
+                SettingsSwitchRow(
+                    title = "Enable Paykit UI",
+                    isChecked = isPaykitSwitchOn,
+                    onClick = {
+                        if (isPaykitSwitchOn) {
+                            settings.setPaykitSwitchOn(false)
+                            app.toast(
+                                type = Toast.ToastType.SUCCESS,
+                                title = "Paykit UI disabled",
+                                testTag = "PaykitUiDisabledToast",
+                            )
+                        } else {
+                            showPaykitWarning = true
+                        }
+                    },
+                    switchTestTag = "PaykitUiToggle",
+                )
+            }
 
             if (Env.isDebug) {
                 SectionHeader("WAKE")
@@ -209,5 +239,33 @@ fun DevSettingsScreen(
                 }
             )
         }
+    }
+
+    if (showPaykitWarning) {
+        AlertDialog(
+            onDismissRequest = { showPaykitWarning = false },
+            title = { Text("Enable Paykit UI?") },
+            text = { Text("Paykit features are experimental and may not work reliably.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        settings.setPaykitSwitchOn(true)
+                        showPaykitWarning = false
+                        app.toast(
+                            type = Toast.ToastType.SUCCESS,
+                            title = "Paykit UI enabled",
+                            testTag = "PaykitUiEnabledToast",
+                        )
+                    },
+                ) {
+                    Text("Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPaykitWarning = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

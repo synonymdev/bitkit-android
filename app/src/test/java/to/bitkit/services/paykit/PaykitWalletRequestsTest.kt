@@ -962,6 +962,7 @@ class PaykitWalletRequestsTest {
         walletBackup = mock(),
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        settingsStore = mock(),
         ioDispatcher = ioDispatcher,
     )
 

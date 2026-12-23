@@ -7,10 +7,13 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +37,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
@@ -95,11 +99,13 @@ class PaymentRequestsViewModel @Inject constructor(
         runSuspendCatching {
             val incoming = requests.incomingRequests()
             val sent = requests.sentRequests()
+            val legacyPayments = pubkyRepo.legacyPayments().toImmutableMap()
             val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
                 it.copy(
                     incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
+                    legacyPayments = legacyPayments,
                     checkedHashes = checked.toImmutableSet(),
                     loadedAtMs = clock.nowMs(),
                 )
@@ -112,7 +118,12 @@ class PaymentRequestsViewModel @Inject constructor(
                 return@onFailure
             }
             _uiState.update {
-                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+                it.copy(
+                    incoming = persistentListOf(),
+                    sent = persistentListOf(),
+                    legacyPayments = persistentMapOf(),
+                    checkedHashes = persistentSetOf(),
+                )
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
@@ -154,6 +165,8 @@ class PaymentRequestsViewModel @Inject constructor(
 data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
+    /** The payments of Bitkit 3.2, by their IDs. */
+    val legacyPayments: ImmutableMap<String, LegacyPaykitPayment> = persistentMapOf(),
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
@@ -173,6 +186,7 @@ data class PaymentRequestsUiState(
                     needsCheck = it.id.requestHash.toHex() in checkedHashes,
                     isBusy = it.key in busyKeys,
                 )
-            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }
+            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
+                legacyPayments.map { (id, payment) -> PaymentRequestItem.from(id, payment) }
             ).toImmutableList()
 }

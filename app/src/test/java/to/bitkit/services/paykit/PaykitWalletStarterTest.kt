@@ -18,6 +18,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
@@ -48,6 +49,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
     private val ringSignInRepo = mock<RingSignInRepo>()
+    private val isPaykitSwitchOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val signerIdMerges = MutableStateFlow(0)
     private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
@@ -59,6 +62,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { connectivityRepo },
             { paykitWalletService },
             { ringSignInRepo },
+            { settingsStore },
             { backedUpRecords },
             { wipeCoordinator },
             testDispatcher,
@@ -80,6 +84,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
             lazy("ring", ringSignInRepo),
+            lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
             lazy("wipe", wipeCoordinator),
             StandardTestDispatcher(testScheduler),
@@ -89,7 +94,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe", "settings"), resolved.toSet())
         verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
@@ -109,6 +114,25 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService) { start() }
+    }
+
+    @Test
+    fun `turning Paykit off closes the wallet of the signed-in user and turning it on opens it again`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { shutdown() }
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        isPaykitSwitchOn.value = true
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test

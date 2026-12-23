@@ -1334,11 +1334,13 @@
     <string name="slashtags__error_pay_not_opened_msg">No compatible payment endpoint is available.</string>
     <string name="slashtags__error_pay_title">Unable To Pay Contact</string>
     <string name="slashtags__error_pay_waiting_msg">Waiting for the contact to update their payment details. Please try again shortly.</string>
+    <string name="subscriptions__ended_by_update">This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
     <string name="subscriptions__payment_due_title">Subscription Payment Due</string>
     <string name="subscriptions__review_and_subscribe">Review &amp; Subscribe</string>
     <string name="subscriptions__subscription">Subscription</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Swipe To Subscribe &amp; Pay</string>
+    <string name="subscriptions__title">Subscriptions</string>
     <string name="usdt__address">Recipient address</string>
     <string name="usdt__amount">Amount</string>
     <string name="usdt__bridge_attention">Bridge needs attention</string>

@@ -96,6 +96,7 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -2222,6 +2223,27 @@ class PubkyRepo @Inject constructor(
         }.onFailure {
             Logger.warn("Failed to import the contacts of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.getOrDefault(false)
+    }
+
+    /** Whom to tell that the update ended their subscriptions and allowances; null when nobody is left to tell. */
+    val legacyEndedPlans: StateFlow<PaykitLegacyImport.EndedPlans?> get() = paykitLegacyImport.endedPlans
+
+    /** Calls [show] once for [plans], and saves that the user was told. */
+    suspend fun tellLegacyEndedPlans(plans: PaykitLegacyImport.EndedPlans, show: () -> Unit) {
+        runSuspendCatching { paykitLegacyImport.tellEndedPlans(plans, show) }.onFailure {
+            val reason = PaykitWalletService.describe(it)
+            Logger.warn("Failed to save that the user was told of ended plans: '$reason'", context = TAG)
+        }
+    }
+
+    /** The payments of Bitkit 3.2 by their IDs, for the requests' history. */
+    suspend fun legacyPayments(): Map<String, LegacyPaykitPayment> {
+        val signIn = currentSignIn() ?: return emptyMap()
+        return runSuspendCatching {
+            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(signIn.publicKey)) }
+        }.onFailure {
+            Logger.warn("Failed to read the payments of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }.getOrDefault(emptyMap())
     }
 
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
