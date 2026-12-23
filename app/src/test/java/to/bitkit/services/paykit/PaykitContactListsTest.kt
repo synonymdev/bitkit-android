@@ -35,6 +35,7 @@ import org.lightningdevkit.ldknode.RouteHintHop
 import org.lightningdevkit.ldknode.RoutingFees
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -100,6 +101,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
     private var hasRouteHints = true
+    private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
     private var channels: List<String>? = listOf("channel")
     private var isInvoiceFailing = false
@@ -114,6 +116,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val lightningRepo = mock<LightningRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val backupRepo = mock<BackupRepo>()
+    private val sparkRepo = mock<SparkRepo> {
+        on { state } doReturn sparkState
+        on { madeInvoice(any(), any()) } doAnswer { isMadeBySpark }
+    }
     private val requests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn suspend { this@PaykitContactListsTest.isUsdtEnabled }
     }
@@ -158,7 +164,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         },
         addressReservationRepo = Lazy { addressReservationRepo },
         lightningRepo = Lazy { lightningRepo },
-        sparkRepo = Lazy { mock<SparkRepo> { on { state } doReturn sparkState } },
+        sparkRepo = Lazy { sparkRepo },
         activityRepo = Lazy { activityRepo },
         backupRepo = Lazy { backupRepo },
         requests = Lazy { requests },
@@ -374,6 +380,16 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         channels = listOf("other")
         read()
         assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `an invoice spark made needs no route hints`() = test {
+        hasRouteHints = false
+        isMadeBySpark = true
+
+        open()
+
+        assertEquals(listOf(ALICE to list(1)), seen())
     }
 
     @Test

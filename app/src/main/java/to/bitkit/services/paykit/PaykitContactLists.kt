@@ -419,16 +419,19 @@ class PaykitContactLists internal constructor(
             isContactEndpoint = true,
         ).getOrThrow()
         val invoice = parseInvoice(bolt11)
+        val paymentHash = invoice.paymentHash().lowercase()
         val hints = invoice.routeHints().flatten().map { it.shortChannelId }
-        open.routesWithoutHints = routes.takeIf { hints.isEmpty() }
-        if (hints.isEmpty()) return null
+        // The node's private channels can't be found without one. Spark's invoice needs none.
+        val hasRoute = hints.isNotEmpty() || sparkRepo.get().madeInvoice(bolt11, paymentHash)
+        open.routesWithoutHints = routes.takeUnless { hasRoute }
+        if (!hasRoute) return null
         val channels = lightning.getChannels().orEmpty().filter { channel ->
             listOfNotNull(channel.inboundScidAlias, channel.shortChannelId).any { it in hints }
         }
         val expiresAt = (invoice.secondsSinceEpoch().safe() + invoice.expiryTimeSeconds().safe()).toLong().seconds
         return PaykitListInvoice(
             bolt11 = bolt11,
-            paymentHash = invoice.paymentHash().lowercase(),
+            paymentHash = paymentHash,
             expiresAtMs = expiresAt.inWholeMilliseconds,
             channelIds = channels.map { it.channelId },
         )
