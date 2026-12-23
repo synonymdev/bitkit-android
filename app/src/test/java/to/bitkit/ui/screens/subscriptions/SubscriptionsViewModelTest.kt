@@ -20,6 +20,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscriptionRole
@@ -108,11 +109,12 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     @Test
     fun `subscribing returns the payment due now`() = test {
         stubLoaded()
-        whenever(requests.subscribe(proposal)).thenReturn(running)
+        val first = PaykitFirstPayment(running)
+        whenever(requests.subscribe(proposal)).thenReturn(first)
         val sut = createSut()
         advanceUntilIdle()
 
-        assertEquals(running, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
+        assertEquals(first, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
     }
 
     @Test

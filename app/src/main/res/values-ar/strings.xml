@@ -1116,6 +1116,8 @@
     <string name="subscriptions__expired">منتهي الصلاحية</string>
     <string name="subscriptions__expires">ينتهي</string>
     <string name="subscriptions__expires_date">ينتهي في %1$s</string>
+    <string name="subscriptions__first_payment_failed">فشلت الدفعة الأولى</string>
+    <string name="subscriptions__first_payment_failed_description">أنت مشترك، لكن لم يتم إرسال دفعتك الأولى.</string>
     <string name="subscriptions__frequency">التكرار</string>
     <string name="subscriptions__icon_error">تعذر تحميل هذه الصورة. اختر صورة أخرى وحاول مرة أخرى.</string>
     <string name="subscriptions__monthly">شهري</string>
@@ -1144,6 +1146,7 @@
     <string name="subscriptions__propose_subscription">اقتراح اشتراك</string>
     <string name="subscriptions__renews">يتجدد</string>
     <string name="subscriptions__renews_date">يتجدد في %1$s</string>
+    <string name="subscriptions__retry_payment">إعادة محاولة الدفع</string>
     <string name="subscriptions__status">الحالة</string>
     <string name="subscriptions__subscribed">مشترك</string>
     <string name="subscriptions__subscribers">المشتركون</string>

@@ -1128,6 +1128,8 @@
     <string name="subscriptions__expired">Verlopen</string>
     <string name="subscriptions__expires">Verloopt</string>
     <string name="subscriptions__expires_date">Verloopt op %1$s</string>
+    <string name="subscriptions__first_payment_failed">Eerste betaling mislukt</string>
+    <string name="subscriptions__first_payment_failed_description">U bent geabonneerd, maar uw eerste betaling is niet verzonden.</string>
     <string name="subscriptions__frequency">Frequentie</string>
     <string name="subscriptions__icon_error">Kon deze afbeelding niet laden. Kies een andere afbeelding en probeer het opnieuw.</string>
     <string name="subscriptions__monthly">Maandelijks</string>
@@ -1156,6 +1158,7 @@
     <string name="subscriptions__propose_subscription">Abonnement voorstellen</string>
     <string name="subscriptions__renews">Wordt verlengd</string>
     <string name="subscriptions__renews_date">Wordt verlengd op %1$s</string>
+    <string name="subscriptions__retry_payment">Betaling opnieuw proberen</string>
     <string name="subscriptions__status">Status</string>
     <string name="subscriptions__subscribed">Geabonneerd</string>
     <string name="subscriptions__subscribers">Abonnees</string>

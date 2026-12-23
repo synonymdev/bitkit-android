@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
@@ -82,7 +83,7 @@ class SubscriptionsViewModel @Inject constructor(
     }
 
     /** Subscribes to [subscription], proposed by a contact, and returns the payment due now, if there is one. */
-    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitIncomingRequest?> =
+    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitFirstPayment?> =
         finish("subscribe to", subscription) { requests.subscribe(received(subscription)) }
 
     /** Ends a subscription the user pays, or withdraws one they created: no later period is due. */

@@ -1129,6 +1129,8 @@
     <string name="subscriptions__expired">Caducada</string>
     <string name="subscriptions__expires">Caduca</string>
     <string name="subscriptions__expires_date">Caduca el %1$s</string>
+    <string name="subscriptions__first_payment_failed">Error en el primer pago</string>
+    <string name="subscriptions__first_payment_failed_description">Te has suscrito, pero tu primer pago no se envió.</string>
     <string name="subscriptions__frequency">Frecuencia</string>
     <string name="subscriptions__icon_error">No se pudo cargar esta imagen. Elige otra imagen e inténtalo de nuevo.</string>
     <string name="subscriptions__monthly">Mensual</string>
@@ -1157,6 +1159,7 @@
     <string name="subscriptions__propose_subscription">Proponer suscripción</string>
     <string name="subscriptions__renews">Se renueva</string>
     <string name="subscriptions__renews_date">Se renueva el %1$s</string>
+    <string name="subscriptions__retry_payment">Reintentar pago</string>
     <string name="subscriptions__status">Estatus</string>
     <string name="subscriptions__subscribed">Suscrito</string>
     <string name="subscriptions__subscribers">Suscriptores</string>

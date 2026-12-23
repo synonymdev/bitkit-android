@@ -229,6 +229,7 @@ import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -541,8 +542,7 @@ class AppViewModel @Inject constructor(
             SendEvent.AmountReset -> amountResets++
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
-            SendEvent.SwipeToPay ->
-                swipedContactWay = activeContactPayment?.let { sendSession to it.reviewedWay(_sendUiState.value) }
+            SendEvent.SwipeToPay -> keepSwipedContactWay()
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -552,6 +552,10 @@ class AppViewModel @Inject constructor(
             else -> Unit
         }
         viewModelScope.launch { sendEvents.emit(event) }
+    }
+
+    private fun keepSwipedContactWay() {
+        swipedContactWay = activeContactPayment?.let { sendSession to it.reviewedWay(_sendUiState.value) }
     }
 
     private val _isAuthenticated = MutableStateFlow(false)
@@ -1903,6 +1907,8 @@ class AppViewModel @Inject constructor(
                             }
                         }
                         SendEvent.SwipeToPay -> onSwipeToPay()
+                        SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
+                        SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
                         is SendEvent.ConfirmAmountWarning -> onConfirmAmountWarning(it.warning)
                         SendEvent.DismissAmountWarning -> onDismissAmountWarning()
                         is SendEvent.EstimateMaxRoutingFee -> estimateMaxAmountRoutingFee(it)
@@ -2686,14 +2692,27 @@ class AppViewModel @Inject constructor(
     fun openPaymentRequest(request: PaykitIncomingRequest, tags: ImmutableList<String> = persistentListOf()) =
         openPaymentRequest(request, tags, known = null)
 
+    /**
+     * Pays what a subscription the user just accepted starts with. That swipe approved it too, so it goes out by itself
+     * at the price the subscription said. Anything else is reviewed first, and so is one that failed.
+     */
+    fun openFirstPayment(payment: PaykitFirstPayment) =
+        openPaymentRequest(payment.request, persistentListOf(), payment.destinations, isFirstPayment = true)
+
     /** Opens [request] with the ways [known] already, or once Paykit has them. */
     @VisibleForTesting
     internal fun openPaymentRequest(
         request: PaykitIncomingRequest,
         tags: ImmutableList<String>,
         known: List<PaykitDestination>?,
+        isFirstPayment: Boolean = false,
     ) {
-        val sheet = Sheet.Send(SendRoute.Confirm, request = request, isPreparing = true)
+        val sheet = Sheet.Send(
+            route = SendRoute.Confirm,
+            request = request,
+            isPreparing = true,
+            isFirstPayment = isFirstPayment,
+        )
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
@@ -2701,7 +2720,7 @@ class AppViewModel @Inject constructor(
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
-            val payment = ContactPaymentContext(request.payee, request, destinations)
+            val payment = ContactPaymentContext(request.payee, request, destinations, isFirstPayment)
             if (!resetSendState(payment = payment, selectedTags = tags, walletGeneration = walletGeneration)) {
                 return@launch
             }
@@ -2933,6 +2952,10 @@ class AppViewModel @Inject constructor(
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         applyPaykitRoute(payment, route)
         val step = contactPaymentStep(payment, sheet, walletGeneration) ?: return
+        _sendUiState.update {
+            val isAsSubscribed = step != SendRoute.Amount && payment.costsAsSubscribed(it)
+            it.copy(requiresAmountReview = payment.isFirstPayment && !isAsSubscribed)
+        }
         showContactPaymentStep(sheet, step, walletGeneration)
         if (_sendUiState.value.paykitUsesUsdt) return
         refreshOnchainSendIfNeeded(walletGeneration)
@@ -5784,6 +5807,50 @@ class AppViewModel @Inject constructor(
         _isSendSwipeRunning.update { sendSwipeRuns.containsKey(sendSession) }
     }
 
+    /** Pays the first payment of a subscription by itself, or leaves its review to the user where it can't tell all. */
+    private fun onStartInitialSubscriptionPayment() {
+        val state = _sendUiState.value
+        if (!takeInitialSubscriptionPaymentStart()) return
+        val session = sendSession
+        viewModelScope.launch {
+            val isFeeKnown = state.payMethod != SendMethod.ONCHAIN || awaitOnchainFee()
+            if (session != sendSession) return@launch
+            // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores.
+            val canPay = isFeeKnown && _sendUiState.value.isAmountInputValid
+            val picksCoins = state.payMethod == SendMethod.ONCHAIN && _sendUiState.value.selectedUtxos == null
+            if (!canPay || picksCoins) {
+                _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
+            }
+            if (!canPay) return@launch
+            keepSwipedContactWay()
+            onSwipeToPay()
+        }
+    }
+
+    /** Whether the payment on review goes out by itself, as the first of a subscription. Said once for each review. */
+    fun takeInitialSubscriptionPaymentStart(): Boolean {
+        val state = _sendUiState.value
+        if (!state.initialSubscriptionPaymentAutoStartPending) return false
+        _sendUiState.update { it.copy(initialSubscriptionPaymentAutoStartPending = false) }
+        return state.shouldAutomaticallyPay
+    }
+
+    private suspend fun awaitOnchainFee(): Boolean {
+        while (true) {
+            val job = onchainSendRefreshJob?.takeIf { it.isActive } ?: break
+            job.join()
+        }
+        val state = _sendUiState.value
+        if (state.onchainFeeUi.sats == null) return false
+        return state.selectedUtxos != null || !settingsStore.data.first().coinSelectAuto
+    }
+
+    /** The user left the PIN or a warning of a subscription's first payment, and is subscribed all the same. */
+    private fun onCancelInitialSubscriptionPayment() {
+        if (!_sendUiState.value.isInitialSubscriptionPayment) return
+        setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt = null)))
+    }
+
     private suspend fun handleSanityChecks(amountSats: ULong, preparedFeeSats: ULong? = null) {
         if (_sendUiState.value.showSanityWarningDialog != null) return
 
@@ -7197,6 +7264,8 @@ class AppViewModel @Inject constructor(
                 isRequestHeldAfterRestore = request?.status == PaykitIncomingRequest.Status.HELD,
                 contactPaymentProfile = payment?.let { to -> contactProfile(to.publicKey) },
                 contactPaymentId = payment?.id,
+                isInitialSubscriptionPayment = payment?.isFirstPayment == true,
+                initialSubscriptionPaymentAutoStartPending = payment?.isFirstPayment == true,
             )
         }
         return true
@@ -7416,7 +7485,7 @@ class AppViewModel @Inject constructor(
             timedSheetManager.cancelPendingCheck()
             val replacedReceive = receiveSheetContext?.takeIf { _currentSheet.value === it.sheet }
             receiveSheetContext = null
-            if (_currentSheet.value != null) {
+            if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
@@ -7439,6 +7508,10 @@ class AppViewModel @Inject constructor(
         previousJob?.cancel()
         nextJob.start()
     }
+
+    /** The first payment of a subscription goes on where the user swiped, with the same review on screen. */
+    private fun continuesSubscription(sheet: Sheet) =
+        sheet is Sheet.Send && sheet.isFirstPayment && _currentSheet.value is Sheet.Subscription
 
     private fun isPubkyAuthSheetShownOrPending() = _currentSheet.value is Sheet.PubkyAuth ||
         (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.PubkyAuth)
@@ -8729,6 +8802,8 @@ sealed interface SendEvent {
     data class CommentChange(val value: String) : SendEvent
 
     data object SwipeToPay : SendEvent
+    data object StartInitialSubscriptionPayment : SendEvent
+    data object CancelInitialSubscriptionPayment : SendEvent
     data object SpeedAndFee : SendEvent
     data object PaymentMethodSwitch : SendEvent
     data class PaymentMethodSelect(val source: SendFundingSource) : SendEvent

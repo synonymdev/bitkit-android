@@ -33,7 +33,11 @@ import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.persistentListOf
@@ -217,6 +221,7 @@ import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -233,6 +238,7 @@ import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
@@ -14812,6 +14818,168 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
         assertEquals(listOf("Lunch"), sut.sendUiState.value.selectedTags)
         verifyBlocking(paykitRequests, times(2)) { destinations(any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `a subscription's first payment goes out by itself where its review was swiped, exactly as shown`() = test {
+        val shown = lightningDestination("lnbcrt1firstpayment")
+        val period = firstPeriod()
+        openFirstPayment(period, shown)
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertTrue(sheet.isFirstPayment)
+        assertEquals(SendRoute.Confirm, sheet.route)
+        verifyBlocking(paykitRequests, never()) { periodDestinations(any()) }
+        assertTrue(sut.sendUiState.value.shouldAutomaticallyPay)
+        startFirstPayment()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRequests) { payPeriod(eq(period), any(), eq(shown), any()) }
+    }
+
+    @Test
+    fun `a subscription's review stays on screen until its first payment takes its place`() = test {
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Review("subscription")))
+        advanceUntilIdle()
+
+        sut.openFirstPayment(PaykitFirstPayment(firstPeriod(), listOf(lightningDestination("lnbcrt1inplace"))))
+        runCurrent()
+
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isFirstPayment)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a first payment goes out by itself only at the price its subscription said`() = test {
+        val bolt11 = "lnbcrt1firstprice"
+        val sats = lightningDestination(bolt11)
+        val rated = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.PricedByRate>() }
+        val dollars = firstPeriod(Amount("usd", "5.00"))
+        usdtState.value = UsdtWalletState(balance = 10_000_000uL)
+        val cases = listOf(
+            Triple(firstPeriod(), sats, true),
+            Triple(firstPeriod().copy(conversion = RequestConversion.PerPeriod), sats, false),
+            Triple(firstPeriod(), sats.copy(confirmations = listOf(rated)), false),
+            Triple(dollars, sats, false),
+            Triple(dollars, usdtDestination(5_000_000u), true),
+            Triple(dollars, usdtDestination(5_100_000u), false),
+            Triple(firstPeriod(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u), true),
+        )
+        for ((period, way, isAutomatic) in cases) {
+            openFirstPayment(period, way)
+
+            assertTrue(sut.sendUiState.value.isInitialSubscriptionPayment)
+            assertEquals(isAutomatic, sut.sendUiState.value.shouldAutomaticallyPay, "$way")
+            // The USDT review takes the start itself.
+            if (!sut.sendUiState.value.paykitUsesUsdt) {
+                startFirstPayment()
+                assertEquals(isAutomatic, sut.sendUiState.value.shouldConfirmPay, "$way")
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `a first payment the balance doesn't cover never goes out by itself`() = test {
+        openFirstPayment(firstPeriod(), lightningDestination("lnbcrt1firstshort"), spendable = 1_000u)
+
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        startFirstPayment()
+
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    @Test
+    fun `a USDT review pays a subscription's first payment by itself once`() = test {
+        usdtState.value = UsdtWalletState(balance = 10_000_000uL)
+        openFirstPayment(firstPeriod(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
+        assertEquals(SendRoute.UsdtReview, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+
+        assertTrue(sut.takeInitialSubscriptionPaymentStart())
+        assertFalse(sut.takeInitialSubscriptionPaymentStart())
+    }
+
+    @Test
+    fun `a first payment from Savings waits for a swipe without a fee, an amount it covers or coins`() = test {
+        val automatic = SendUiState(
+            address = REGTEST_ADDRESS,
+            amount = 1_000u,
+            payMethod = SendMethod.ONCHAIN,
+            isAmountInputValid = true,
+            isInitialSubscriptionPayment = true,
+            initialSubscriptionPaymentAutoStartPending = true,
+            selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        val cases = listOf(
+            automatic.copy(onchainFeeUi = OnchainFeeUi()),
+            // The live maximum, read by the refresh it waited for, is below the amount.
+            automatic.copy(isAmountInputValid = false),
+            automatic.copy(selectedUtxos = null),
+        )
+        for (state in cases) {
+            setSendState(state)
+            startFirstPayment()
+
+            assertTrue(sut.sendUiState.value.initialSubscriptionPaymentNeedsConfirmation)
+            assertFalse(sut.sendUiState.value.shouldAutomaticallyPay)
+            assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        }
+    }
+
+    @Test
+    fun `a first payment left at the PIN says that it wasn't sent, and is reviewed again on a retry`() = test {
+        val shown = lightningDestination("lnbcrt1leftpin")
+        whenever { paykitRequests.periodDestinations(any()) }.thenReturn(listOf(shown))
+        openFirstPayment(firstPeriod(), shown)
+        startFirstPayment()
+        sut.setSendEvent(SendEvent.ClearPayConfirmation)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.CancelInitialSubscriptionPayment)
+            advanceUntilIdle()
+            assertIs<SendEffect.NavigateToError>(expectMostRecentItem())
+        }
+        sut.retryContactPayment()
+        advanceUntilIdle()
+
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isFirstPayment)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        startFirstPayment()
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+        verifyBlocking(paykitRequests, never()) { payPeriod(any(), any(), any(), any()) }
+    }
+
+    private fun firstPeriod(amount: Amount = PaykitBitcoin.amount(2_000u)) = incomingRequest(amount).copy(
+        recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+        period = BillingPeriod(startsAt = 0uL, endsAt = 31.days.inWholeMilliseconds.toULong()),
+        isSubscribed = true,
+    )
+
+    private suspend fun TestScope.openFirstPayment(
+        period: PaykitIncomingRequest,
+        vararg shown: PaykitDestination,
+        spendable: ULong = 100_000u,
+    ) {
+        shown.filter { it.rail == PaykitMethodAttempt.Rail.LIGHTNING }
+            .forEach { stubLightningScan(bolt11 = it.payload, amountSats = 2_000u) }
+        balanceState.value = BalanceState(maxSendLightningSats = spendable)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        whenever { paykitRequests.payPeriod(any(), any(), any(), any()) }
+            .thenReturn(PaykitPayment(PAID, paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")))
+        sut.setIsAuthenticated(true)
+        sut.openFirstPayment(PaykitFirstPayment(period, shown.toList()))
+        advanceUntilIdle()
+    }
+
+    private fun TestScope.startFirstPayment() {
+        sut.setSendEvent(SendEvent.StartInitialSubscriptionPayment)
+        advanceUntilIdle()
     }
 
     @Test

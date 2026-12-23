@@ -76,6 +76,7 @@ import to.bitkit.models.PubkyContactLink
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
+import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.Routes.ExternalConnection
 import to.bitkit.ui.components.AuthCheckScreen
 import to.bitkit.ui.components.BottomSheetOverlayHost
@@ -671,6 +672,9 @@ fun ContentView(
                                     startDestination = sheet.route,
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     preparingRequest = sheet.request.takeIf { sheet.isPreparing },
+                                    startedSubscription = remember(sheet.request, sheet.isFirstPayment) {
+                                        sheet.request?.takeIf { sheet.isFirstPayment }?.toSubscription()
+                                    },
                                     hwSendViewModel = hwSendViewModel,
                                     canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitSwitchOn),
                                     onConfirmLockChange = { isSendConfirmLocked = it },
@@ -715,7 +719,7 @@ fun ContentView(
                             ),
                             initialRoute = sheet.route,
                             onClose = { appViewModel.hideSheet() },
-                            onPay = { appViewModel.openPaymentRequest(it) },
+                            onPay = { appViewModel.openFirstPayment(it) },
                             onLockChange = { isPaymentSheetLocked = it },
                         )
 

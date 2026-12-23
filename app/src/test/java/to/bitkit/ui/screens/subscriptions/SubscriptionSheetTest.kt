@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
@@ -52,12 +53,12 @@ class SubscriptionSheetTest {
         onBlocking { sentRequests() } doReturn emptyList()
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
-            running
+            PaykitFirstPayment(running)
         }
     }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
 
-    private val opened = mutableListOf<PaykitIncomingRequest>()
+    private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
     private var isLocked = false
 
@@ -72,7 +73,7 @@ class SubscriptionSheetTest {
         }
         composeRule.waitForIdle()
 
-        assertEquals(listOf(running), opened)
+        assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
         assertFalse(isLocked)
     }

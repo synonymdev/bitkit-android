@@ -1116,6 +1116,8 @@
     <string name="subscriptions__expired">Έληξε</string>
     <string name="subscriptions__expires">Λήγει</string>
     <string name="subscriptions__expires_date">Λήγει %1$s</string>
+    <string name="subscriptions__first_payment_failed">Η πρώτη πληρωμή απέτυχε</string>
+    <string name="subscriptions__first_payment_failed_description">Έχεις εγγραφεί, αλλά η πρώτη σου πληρωμή δεν στάλθηκε.</string>
     <string name="subscriptions__frequency">Συχνότητα</string>
     <string name="subscriptions__icon_error">Δεν ήταν δυνατή η φόρτωση αυτής της εικόνας. Επίλεξε άλλη εικόνα και δοκίμασε ξανά.</string>
     <string name="subscriptions__monthly">Μηνιαία</string>
@@ -1144,6 +1146,7 @@
     <string name="subscriptions__propose_subscription">Πρόταση συνδρομής</string>
     <string name="subscriptions__renews">Ανανεώνεται</string>
     <string name="subscriptions__renews_date">Ανανεώνεται %1$s</string>
+    <string name="subscriptions__retry_payment">Επανάληψη πληρωμής</string>
     <string name="subscriptions__status">Κατάσταση</string>
     <string name="subscriptions__subscribed">Εγγεγραμμένος</string>
     <string name="subscriptions__subscribers">Συνδρομητές</string>

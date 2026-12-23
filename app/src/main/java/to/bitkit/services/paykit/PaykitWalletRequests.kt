@@ -921,10 +921,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Subscribes to the proposal [request], held after a restore or not, and returns the payment due now, null while
-     * the first period hasn't started. A subscription is accepted without an Allowance, so nothing pays it by itself.
+     * the first period hasn't started. Its ways are read before the acceptance, which approves the payment too, so
+     * Paykit refuses one that changed since. A subscription is accepted without an Allowance, so nothing pays the later
+     * periods by itself.
      */
-    suspend fun subscribe(request: PaykitIncomingRequest): PaykitIncomingRequest? = withContext(ioDispatcher) {
+    suspend fun subscribe(request: PaykitIncomingRequest): PaykitFirstPayment? = withContext(ioDispatcher) {
         val wallet = openWallet()
+        val destinations = proposedDestinations(request)
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         runSuspendCatching {
@@ -942,6 +945,16 @@ class PaykitWalletRequests internal constructor(
         val key = PaykitIncomingRequest.key(request.id)
         recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }?.duePayments()
             ?.firstOrNull { it.isPayable }
+            ?.let { due -> PaykitFirstPayment(due, destinations.takeIf { due.period == request.period }) }
+    }
+
+    /** The ways the first period of the proposal [request] can go now; null before it starts or while none is known. */
+    private suspend fun proposedDestinations(request: PaykitIncomingRequest): List<PaykitDestination>? {
+        val startsAt = request.period?.startsAt?.toLong() ?: return null
+        if (startsAt > clock.nowMs()) return null
+        return runSuspendCatching { periodDestinations(request) }
+            .onFailure { Logger.info("Can't tell yet where a subscription is paid: '${it.message}'", context = TAG) }
+            .getOrNull()
     }
 
     /**

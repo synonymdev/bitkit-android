@@ -1144,6 +1144,8 @@
     <string name="subscriptions__expired">Истекла</string>
     <string name="subscriptions__expires">Истекает</string>
     <string name="subscriptions__expires_date">Истекает %1$s</string>
+    <string name="subscriptions__first_payment_failed">Первый Платёж Не Удался</string>
+    <string name="subscriptions__first_payment_failed_description">Вы подписались, но ваш первый платёж не был отправлен.</string>
     <string name="subscriptions__frequency">Периодичность</string>
     <string name="subscriptions__icon_error">Не удалось загрузить это изображение. Выберите другое изображение и попробуйте снова.</string>
     <string name="subscriptions__monthly">Ежемесячно</string>
@@ -1172,6 +1174,7 @@
     <string name="subscriptions__propose_subscription">Предложить Подписку</string>
     <string name="subscriptions__renews">Продление</string>
     <string name="subscriptions__renews_date">Продление %1$s</string>
+    <string name="subscriptions__retry_payment">Повторить Платёж</string>
     <string name="subscriptions__status">Статус</string>
     <string name="subscriptions__subscribed">Подписка оформлена</string>
     <string name="subscriptions__subscribers">Подписчики</string>

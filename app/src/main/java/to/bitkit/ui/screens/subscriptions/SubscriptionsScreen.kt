@@ -62,6 +62,7 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,7 +81,7 @@ import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
-import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.AllowanceRoute
@@ -776,7 +777,7 @@ fun SubscriptionSheet(
     viewModel: SubscriptionsViewModel,
     initialRoute: SubscriptionRoute,
     onClose: () -> Unit,
-    onPay: (PaykitIncomingRequest) -> Unit,
+    onPay: (PaykitFirstPayment) -> Unit,
     onLockChange: (Boolean) -> Unit,
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
@@ -874,6 +875,24 @@ private fun SubscriptionUnavailable(onClose: () -> Unit) {
     }
 }
 
+/** Keeps the review of an accepted subscription on screen while its first payment is sent. */
+@Composable
+fun SubscriptionFirstPaymentProgress(
+    subscription: PaykitSubscription,
+    contact: PubkyProfile,
+    modifier: Modifier = Modifier,
+) {
+    SubscriptionReview(
+        subscription = subscription,
+        contact = contact,
+        now = rememberSubscriptionNow(persistentListOf(subscription)),
+        onDetails = null,
+        onSubscribe = { true },
+        isPaying = true,
+        modifier = modifier
+    )
+}
+
 @Composable
 internal fun SubscriptionReview(
     subscription: PaykitSubscription,
@@ -882,8 +901,9 @@ internal fun SubscriptionReview(
     onDetails: (() -> Unit)?,
     onSubscribe: suspend () -> Boolean,
     modifier: Modifier = Modifier,
+    isPaying: Boolean = false,
 ) {
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(isPaying) }
     val scope = rememberCoroutineScope()
     Column(
         modifier = modifier
@@ -942,6 +962,7 @@ internal fun SubscriptionReview(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
                 color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
                 loading = loading,
+                confirmed = isPaying,
                 onConfirm = {
                     loading = true
                     scope.launch {

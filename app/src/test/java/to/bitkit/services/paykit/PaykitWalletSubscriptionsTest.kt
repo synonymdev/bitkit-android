@@ -411,11 +411,58 @@ class PaykitWalletSubscriptionsTest {
             val due = sut.subscribe(proposal(day(2)))
 
             verify(wallet).acceptSubscription(any(), isNull())
-            assertEquals(day(2), due?.period)
-            assertEquals(true, due?.isPayable)
+            assertEquals(day(2), due?.request?.period)
+            assertEquals(true, due?.request?.isPayable)
             assertEquals(1, scheduled.size)
             assertTrue(storeChanges > 0, "The subscription asks for a backup of the store")
             verify(wallet, never()).payPeriod(any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `where the first payment goes is read before the acceptance that approves it`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
+
+            val first = sut.subscribe(proposal(day(2)))
+
+            assertEquals(listOf(reviewed), first?.destinations)
+            inOrder(wallet) {
+                verify(wallet).periodDestinationPreview(any(), eq(day(2)), any())
+                verify(wallet).acceptSubscription(any(), isNull())
+            }
+        }
+    }
+
+    @Test
+    fun `a subscription accepted once its next period started reads where that one goes anew`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
+
+            val first = sut.subscribe(proposal(day(1)))
+
+            assertEquals(day(2), first?.request?.period)
+            assertNull(first?.destinations)
+        }
+    }
+
+    @Test
+    fun `a subscription that tells only once accepted where it is paid is accepted all the same`() = runTest {
+        withDays {
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+            whenever(wallet.periodDestinationPreview(any(), any(), any()))
+                .thenAnswer { throw WalletException.NeedsUser(failure("not_subscribed")) }
+
+            val first = sut.subscribe(proposal(day(2)))
+
+            verify(wallet).acceptSubscription(any(), isNull())
+            assertEquals(day(2), first?.request?.period)
+            assertNull(first?.destinations)
         }
     }
 
@@ -537,7 +584,7 @@ class PaykitWalletSubscriptionsTest {
                 .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
 
-            assertEquals(day(0), sut.subscribe(proposal(day(0)))?.period)
+            assertEquals(day(0), sut.subscribe(proposal(day(0)))?.request?.period)
         }
     }
 

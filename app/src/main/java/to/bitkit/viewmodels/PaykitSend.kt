@@ -15,6 +15,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt.Rail
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitUsdtProfile
+import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
 import to.bitkit.utils.AppError
 
 /** The payment to a contact that the Send sheet reviews, with the ways Paykit can make it now. */
@@ -23,6 +24,8 @@ data class ContactPaymentContext(
     /** The contact's request it pays, null for a payment nobody asked for. */
     val request: PaykitIncomingRequest? = null,
     val destinations: List<PaykitDestination> = emptyList(),
+    /** Whether [request] is the first payment of a subscription, approved with it. */
+    val isFirstPayment: Boolean = false,
 ) {
     /** What Paykit pays: the key of the request, or the contact without one. */
     val id: String get() = request?.key ?: publicKey
@@ -42,6 +45,19 @@ data class ContactPaymentContext(
      */
     fun destination(state: SendUiState): PaykitDestination? =
         destinations.firstOrNull { it.rail == state.paykitRail }?.takeIf { it.costsShown(state) }
+
+    /**
+     * Whether the way reviewed in [state] costs what the subscription itself said: the amount asked, or as many USDT as
+     * it asks dollars.
+     */
+    fun costsAsSubscribed(state: SendUiState): Boolean {
+        val way = destination(state) ?: return false
+        val asked = request?.amount?.toPaykitAmount() ?: return false
+        if (asked.asset == PaykitAsset.USD) {
+            return way.amount.toPaykitAmount()?.takeIf { it.asset == PaykitAsset.USDT }?.value == asked.value
+        }
+        return request.conversion == null && way.confirmations.none(PaykitDestination::isShownInReview)
+    }
 
     /** Whether Paykit was asked for the amount [state] shows, and not only for the ways there are to pay. */
     fun isPreviewed(state: SendUiState): Boolean =

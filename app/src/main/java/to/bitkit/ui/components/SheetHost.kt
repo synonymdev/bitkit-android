@@ -83,6 +83,9 @@ sealed interface Sheet {
 
         /** Whether it still waits for where and how [request] is paid. */
         val isPreparing: Boolean = false,
+
+        /** Whether [request] is the first payment of a subscription the user just accepted. */
+        val isFirstPayment: Boolean = false,
     ) : Sheet
     data class Receive(
         val route: ReceiveRoute = ReceiveRoute.QR,

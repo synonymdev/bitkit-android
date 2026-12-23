@@ -1131,6 +1131,8 @@
     <string name="subscriptions__expired">Vypršelo</string>
     <string name="subscriptions__expires">Vyprší</string>
     <string name="subscriptions__expires_date">Vyprší %1$s</string>
+    <string name="subscriptions__first_payment_failed">První platba se nezdařila</string>
+    <string name="subscriptions__first_payment_failed_description">Předplatné je aktivní, ale vaše první platba nebyla odeslána.</string>
     <string name="subscriptions__frequency">Frekvence</string>
     <string name="subscriptions__icon_error">Tento obrázek se nepodařilo načíst. Vyberte jiný obrázek a zkuste to znovu.</string>
     <string name="subscriptions__monthly">Měsíčně</string>
@@ -1159,6 +1161,7 @@
     <string name="subscriptions__propose_subscription">Navrhnout předplatné</string>
     <string name="subscriptions__renews">Obnovuje se</string>
     <string name="subscriptions__renews_date">Obnoví se %1$s</string>
+    <string name="subscriptions__retry_payment">Zopakovat platbu</string>
     <string name="subscriptions__status">Stav</string>
     <string name="subscriptions__subscribed">Předplaceno</string>
     <string name="subscriptions__subscribers">Předplatitelé</string>
