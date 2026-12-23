@@ -1302,6 +1302,15 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
     }
 
+    @Test
+    fun `a payment that fails in the same second as an earlier try of its invoice ends unpaid`() = runTest {
+        rails.nodeRecordMs = 5_000L
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5_000L)
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(1, rails.lightningSends)
+    }
+
     // Pays until [rail] is about to send, where the app dies: then only the journal's file is left.
     private suspend fun CoroutineScope.dieSending(rail: LightningRail, nodeRecordMs: Long? = null) {
         file.delete()
@@ -2216,9 +2225,10 @@ class PaykitWalletPaymentMethodTest {
             payError?.let { throw it }
         }
 
-        override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
+        override suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment? {
             onRead()
-            return lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
+            val listed = lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
+            return listed?.takeIf { it.status != PaykitRailPayment.Status.FAILED || it.rail == rail }
         }
 
         override suspend fun listsSparkPayments(sinceMs: Long) = listsSparkPayments

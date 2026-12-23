@@ -966,12 +966,11 @@ class SparkRepo @Inject constructor(
 
     /**
      * Settles an uncertain send once Spark shows its outcome; true once it is settled, also by another caller. A
-     * failure event for it [isFailureEvent] shows Spark reached the send, as a sync since would. A [listing] just
-     * read from Spark is used instead of reading it again, and then only for the hold [held] taken before it was read.
+     * [listing] just read from Spark is used instead of reading it again, and then only for the hold [held] taken
+     * before it was read and for an outcome it shows, as Spark can have synced since.
      */
     private suspend fun trySettleUncertainSend(
         paymentHash: String,
-        isFailureEvent: Boolean = false,
         listing: List<Payment>? = null,
         held: UncertainSend? = null,
     ): Boolean {
@@ -982,16 +981,19 @@ class SparkRepo @Inject constructor(
         val isSynced = hasSyncedSince(uncertain.failedAt)
         if (isSynced) _state.update { it.copy(hasSynced = true) }
         // Spark keeps a send it committed but didn't finish in a cache no call exposes, and a sync that reached Spark
-        // can still fail to resume it, so only an expired invoice shows a missing send will never go out.
-        val isFinal = (isSynced || isFailureEvent) && clock.now().epochSeconds.toULong() >= uncertain.expiresAt
+        // can still fail to resume it, so only a list read after a sync later than its invoice's expiry shows a missing
+        // send will never go out.
+        val isFinal = isSynced && listing == null && clock.now().epochSeconds.toULong() >= uncertain.expiresAt &&
+            hasSyncedSince(uncertain.expiresAt)
         val send = listedLightningSend(paymentHash, listing)
         val isSettled = when (send) {
-            SparkLightningSend.NotFound -> isFinal
+            SparkLightningSend.NotFound -> isFinal && !isRecordedPaid(paymentHash)
             is SparkLightningSend.Found if send.status == PaymentStatus.COMPLETED -> true
             // A pending send ends with its own payment event, or at its invoice's expiry.
             is SparkLightningSend.Found if send.status == PaymentStatus.PENDING -> isFinal
             // Another attempt's failure is final only when a missing send would be.
-            is SparkLightningSend.Found -> isFinal || hasOwnFailure(paymentHash, uncertain.attemptId, listing)
+            is SparkLightningSend.Found -> hasOwnFailure(paymentHash, uncertain.attemptId, listing) ||
+                isFinal && !isRecordedPaid(paymentHash)
             SparkLightningSend.Unavailable -> false
         }
         // Only the caller that takes the hash off settles it, so its outcome is reported once.
@@ -2461,7 +2463,8 @@ class SparkRepo @Inject constructor(
      * [SparkLightningSend.Unavailable] while Spark is supported but cannot list its payments, so a send it may hold
      * is never read as one it never made. A send Spark may still resume reads as pending: one whose outcome Spark
      * didn't report, unless a row settles it, and a started one with no row whose invoice is unexpired, also while
-     * Spark can't list its payments, so a retry never sends it again.
+     * Spark can't list its payments, so a retry never sends it again. So does one the activity list has as paid, until
+     * Spark lists it so.
      */
     suspend fun lightningSend(paymentHash: String): SparkLightningSend = withContext(bgDispatcher) {
         val hash = paymentHash.lowercase()
@@ -2471,10 +2474,22 @@ class SparkRepo @Inject constructor(
         val send = listedLightningSend(paymentHash)
         val isUncertain = wasUncertain || sendHold(hash) != null
         val isHeld = when (send) {
-            SparkLightningSend.NotFound, SparkLightningSend.Unavailable -> isUncertain || isUnlistedHeld
-            is SparkLightningSend.Found -> isUncertain && send.status == PaymentStatus.FAILED
+            SparkLightningSend.NotFound -> isUncertain || isUnlistedHeld || isRecordedPaid(paymentHash)
+            SparkLightningSend.Unavailable -> isUncertain || isUnlistedHeld
+            is SparkLightningSend.Found ->
+                send.status == PaymentStatus.FAILED && (isUncertain || isRecordedPaid(paymentHash))
         }
         if (isHeld) SparkLightningSend.Found(PaymentStatus.PENDING, null) else send
+    }
+
+    /**
+     * Whether the activity list has the send of [paymentHash] as paid, or can't tell. Spark's success event can come
+     * before its list shows the payment, which then must not read as failed or never sent.
+     */
+    private suspend fun isRecordedPaid(paymentHash: String): Boolean {
+        val stored = activityRepo.get().getActivity(paymentHash).getOrElse { return true }
+        val activity = (stored as? Activity.Lightning)?.v1
+        return activity?.txType == PaymentType.SENT && activity.status == PaymentState.SUCCEEDED
     }
 
     /** Whether [paymentHash] is pending only by a hold on a send under this build's key, which a retry can reuse. */
@@ -2984,7 +2999,7 @@ class SparkRepo @Inject constructor(
         // An earlier attempt's failure, or one during Spark's send call, leaves the send pending until its own outcome,
         // its call's result or its invoice's expiry settles it.
         payment.sendHash(PaymentStatus.FAILED)?.takeIf { isHeldFrom(payment) }?.let {
-            trySettleUncertainSend(it, isFailureEvent = true)
+            trySettleUncertainSend(it)
             return
         }
         // A failure of an attempt that Spark's list shows another attempt deciding, as pending, paid or a later
