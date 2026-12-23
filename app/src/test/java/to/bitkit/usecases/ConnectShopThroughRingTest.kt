@@ -143,7 +143,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
-            verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId) }
+            verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId, SELLER) }
         }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
         assertTrue(saved.isEmpty())
@@ -232,7 +232,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         assertEquals(AppApprovalOutcome.UNCONFIRMED, connect().getOrThrow())
         assertContentEquals(ACCOUNT_MESSAGE, sent.single())
-        verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId) }
+        verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId, SELLER) }
     }
 
     @Test
@@ -243,7 +243,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         assertIs<PubkyCompanionClaimException.RelayDeliveryFailure>(connect().exceptionOrNull())
         verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = true) }
-        verifyBlocking(paykitAppsRepo, never()) { finishSetup(any()) }
+        verifyBlocking(paykitAppsRepo, never()) { finishSetup(any(), any()) }
 
         deliver { }
         assertEquals(AppApprovalOutcome.COMPLETED, connect(ShopChoice("other", accountId = "other")).getOrThrow())

@@ -93,6 +93,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             connectShop.isAskingRing.filter { it }.collect { _uiState.update { it.copy(isFinishing = false) } }
         }
         viewModelScope.launch { connectShop.linksApprovedByRing.collect { goOnAfterRing(it) } }
+        viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
     }
 
     private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
@@ -106,6 +107,21 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
     private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
+
+    // A shop joins the pubky its sheet shows. Once that signed out, neither the sheet nor how its approval ends is for
+    // whoever is here next.
+    private suspend fun dropShops() {
+        pendingApproval?.cancel()
+        pendingSheet = null
+        inFlightAuthorization.get()?.takeIf { it.uiState?.isShop == true }?.let {
+            it.job?.cancel()
+            inFlightAuthorization.compareAndSet(it, null)
+        }
+        val shown = _uiState.value
+        if (!shown.isShop) return
+        dismiss(shown.authUrl)
+        _uiState.compareAndSet(shown, PubkyAuthApprovalUiState())
+    }
 
     fun load(authUrl: String, isUnlocked: Flow<Boolean>) {
         openUrl = authUrl
@@ -138,9 +154,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }?.joinToString(context.getString(R.string.profile__auth_approval_services_separator)) ?: unknownService
             val usdtEnabled = usdtPreferences.enabled.first()
             val identityPublicKey = identityPublicKey()
+            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
+            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val expectedSigner = request.expectedSigner
-            if (expectedSigner != null && identityPublicKey != null &&
-                !PubkyAuthRequest.isExpectedSigner(expectedSigner, identityPublicKey)
+            if (expectedSigner != null && shownPublicKey != null &&
+                !PubkyAuthRequest.isExpectedSigner(expectedSigner, shownPublicKey)
             ) {
                 Logger.warn("Refused auth request for another pubky", context = TAG)
                 ToastEventBus.send(
@@ -152,8 +170,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
-            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
             val profile = approvalProfile(shownPublicKey)
             val shop = watchOnlyAccountShop(request.shop, shownPublicKey)
             val existingAccounts = runSuspendCatching {
@@ -458,7 +474,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     /** Shows an approval Bitkit still finishes as the user left it. They said yes to it, so nothing is asked again. */
     private fun showPendingApproval(authUrl: String): Boolean {
         val sheet = pendingSheet?.takeIf { it.authUrl == authUrl } ?: return false
-        val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes.value[it.appId] == AppApprovalOutcome.PENDING }
+        val shop = sheet.shop?.takeIf { paykitAppsRepo.outcomes[it.appId] == AppApprovalOutcome.PENDING }
             ?: return false
         _uiState.update { sheet }
         pendingApproval?.cancel()
@@ -491,7 +507,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     /** Shows what the shop may already have for this link, which a retry can't change. */
     private suspend fun showAnswer(shop: PubkyAuthShop, authUrl: String) {
-        val answer = connectShop.answerTo(shop) ?: return
+        val answer = connectShop.answerTo(shop, _uiState.value.profile?.publicKey) ?: return
         _uiState.update { state ->
             if (state.authUrl == authUrl) {
                 state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
