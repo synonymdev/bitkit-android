@@ -650,7 +650,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun reviewed(id: RequestId, wallet: NativeWallet): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
         val request = wallet.requests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-        return PaykitReviewedRequest(key, request?.payableUntilMs, clock)
+        return PaykitReviewedRequest(key, request?.payableUntilMs, clock, request?.note.orEmpty())
     }
 
     /**
@@ -658,7 +658,7 @@ class PaykitWalletRequests internal constructor(
      * for as long as the payment keeps it.
      */
     fun review(request: PaykitIncomingRequest): PaykitReviewedRequest {
-        val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock)
+        val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
         synchronized(paidAgain) { paidAgain += reviewed }
         return reviewed
     }
