@@ -2409,6 +2409,10 @@ class BackupRepo @Inject constructor(
         }
         paykitLegacyBackupStore.save(legacy)
         parsed.paykitWallet?.let { stored -> paykitWalletBackupStore.update { it + stored } }
+        // A node that already runs, as in a retried restore, would watch these types only after its next start.
+        if (lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()) {
+            lightningRepo.get().watchMonitoredTypes()
+        }
         addressReservationRepo.reconcileReservedIndexesWithLdk()
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
         // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.

@@ -7951,6 +7951,23 @@ class BackupRepoTest : BaseUnitTest() {
             verifyBlocking(privatePaykitAddressReservationRepo) { monitorReservedAddressTypes() }
             verifyBlocking(privatePaykitAddressReservationRepo) { reconcileReservedIndexesWithLdk() }
         }
+        // Nothing to wait for while no node runs.
+        verifyBlocking(lightningRepo, never()) { watchMonitoredTypes() }
+    }
+
+    @Test
+    fun `full restore has a running node watch the restored address types before it reveals their addresses`() = test {
+        stubWalletBackup()
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        inOrder(privatePaykitAddressReservationRepo, lightningRepo) {
+            verifyBlocking(privatePaykitAddressReservationRepo) { monitorReservedAddressTypes() }
+            verifyBlocking(lightningRepo) { watchMonitoredTypes() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { reconcileReservedIndexesWithLdk() }
+        }
     }
 
     private fun pendingPublicAddressRestoreRecord(type: String): JsonObject {
