@@ -1676,7 +1676,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Gevraagde toestemmingen</string>
     <string name="profile__auth_approval_service">Een service vraagt toestemming om uw &lt;accent&gt;%1$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om betalingen voor je aan te vragen. Het kan je geld niet uitgeven.</string>
+    <string name="profile__auth_approval_service_finishing">Dit duurt iets langer. Bitkit rondt het vanzelf af.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om uw &lt;accent&gt;%2$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Je contacten lezen</string>
+    <string name="profile__auth_approval_service_permission_received">Ontvangen betalingen vastleggen</string>
+    <string name="profile__auth_approval_service_permission_request">Betalingen aanvragen</string>
+    <string name="profile__auth_approval_service_sign_in_again">Log opnieuw in vanuit de service.</string>
+    <string name="profile__auth_approval_service_success">Je hebt geautoriseerd met pubky &lt;accent&gt;%1$s&lt;/accent&gt; en &lt;accent&gt;%2$s&lt;/accent&gt; toestemming gegeven om betalingen voor je aan te vragen.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Controleer de service. Als je niet verbonden bent, log dan opnieuw in vanuit de service.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorisatie niet bevestigd</string>
     <string name="profile__auth_approval_service_unknown">Onbekende service</string>
     <string name="profile__auth_approval_services_separator">" en "</string>
     <string name="profile__auth_approval_share_usdt">Mijn USDT-adres delen</string>
@@ -1759,6 +1768,7 @@
     <string name="pubky_auth__loading_identity_desc">Uw inlogverzoek wordt geopend zodra uw profiel klaar is.</string>
     <string name="pubky_auth__no_identity">Pubky-identiteit vereist</string>
     <string name="pubky_auth__no_identity_desc">Maak een Pubky-identiteit aan in uw profiel om autorisatieverzoeken goed te keuren.</string>
+    <string name="pubky_auth__service_other_signer">Een andere app of een ander apparaat beheert deze pubky. Keur het verzoek daar goed.</string>
     <string name="pubky_auth__signup_description">Maak een nieuwe Pubky-identiteit aan op deze homeserver. Ga alleen verder als u deze vertrouwt.</string>
     <string name="pubky_auth__use_ring">Pubky Ring gebruiken</string>
     <string name="pubky_auth__use_ring_desc">Bitkit kan de sleutel voor deze pubky niet uit Pubky Ring lezen. Open Pubky Ring om dit verzoek goed te keuren.</string>

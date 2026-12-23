@@ -2,11 +2,13 @@ package to.bitkit.repositories
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.annotation.VisibleForTesting
 import androidx.core.graphics.scale
 import coil3.ImageLoader
 import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyProfileSnapshot
 import com.synonym.bitkitcore.PubkyProfileUpdate
+import com.synonym.paykit.AppRequestView
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.post
@@ -77,6 +79,7 @@ import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.HomegateResponse
 import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
@@ -2833,9 +2836,17 @@ class PubkyRepo @Inject constructor(
             !keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name).isNullOrEmpty()
     }
 
-    suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> = runSuspendCatching {
+    suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> =
+        parseAuthUrl(authUrl, PaykitFeatureFlags.arePaymentsAvailable)
+
+    @VisibleForTesting
+    internal suspend fun parseAuthUrl(
+        authUrl: String,
+        arePaymentsAvailable: Boolean,
+    ): Result<PubkyAuthRequest> = runSuspendCatching {
         withContext(ioDispatcher) {
             validatedExpectedSigner(authUrl)
+            val appRequest = appRequest(authUrl, arePaymentsAvailable)
             if (PubkyAuthRequest.isSignupUrl(authUrl) && !PubkyAuthRequest.isGrantSignupUrl(authUrl)) {
                 val request = PubkyAuthRequest.parseSignup(authUrl).getOrThrow()
                 pubkyService.validateSignupRequest(
@@ -2860,8 +2871,26 @@ class PubkyRepo @Inject constructor(
                 clientId = details.clientId.orEmpty(),
                 relay = details.relay.orEmpty(),
                 capabilities = details.capabilities.orEmpty(),
-            ).getOrThrow()
+                appRequest = appRequest,
+            ).getOrThrow().also { request ->
+                // A shop's receiving details can't be sent yet, so its link is refused instead of half approved.
+                request.bitkitClaim?.let { throw PubkyAuthRequestError.UnsupportedBitkitClaim(it.wireValue) }
+            }
         }
+    }
+
+    /** The request of the app [authUrl] would let join the identity, or null for a link that carries none. */
+    private suspend fun appRequest(authUrl: String, arePaymentsAvailable: Boolean): AppRequestView? {
+        if (!PubkyAuthRequest.hasAppRequest(authUrl)) return null
+        // The Paykit wallet that lets an app join never opens then.
+        if (!arePaymentsAvailable || !settingsStore.isPaykitSwitchOn.first()) {
+            throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Paykit payments are off"))
+        }
+        if (PubkyAuthRequest.isSignupUrl(authUrl)) {
+            throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Pubky signup carries an app request"))
+        }
+        return runSuspendCatching { pubkyService.readAppRequest(authUrl) }
+            .getOrElse { throw PubkyAuthRequestError.InvalidUrl(it) }
     }
 
     suspend fun approveSignupAuth(request: PubkyAuthRequest): Result<Unit> = identityChange {
@@ -2943,10 +2972,8 @@ class PubkyRepo @Inject constructor(
         unsignedPayload: ByteArray,
     ): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
-            val claim = PubkyAuthRequest.parseBitkitClaim(
-                authUrl,
-                PubkyAuthClaim.REQUIRED_CAPABILITIES,
-            ).getOrThrow() ?: throw PubkyAuthRequestError.MissingBitkitClaim
+            val claim = PubkyAuthRequest.parseBitkitClaim(authUrl).getOrThrow()
+                ?: throw PubkyAuthRequestError.MissingBitkitClaim
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
@@ -2965,13 +2992,16 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Fails when [authUrl] names a pubky other than the one that would sign it, before anything is prepared. */
-    suspend fun checkExpectedSigner(authUrl: String): Result<Unit> = runSuspendCatching {
+    /**
+     * The pubky that would sign [authUrl]. Fails when the link names another one, before anything is prepared.
+     */
+    suspend fun checkExpectedSigner(authUrl: String): Result<String> = runSuspendCatching {
         withContext(ioDispatcher) {
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
             requireExpectedSigner(authUrl, secretKeyHex)
+            pubkyService.publicKeyFromSecret(secretKeyHex)
         }
     }
 

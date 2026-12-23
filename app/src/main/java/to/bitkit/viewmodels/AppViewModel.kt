@@ -190,6 +190,7 @@ import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.OnchainSendReviewEndedError
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaymentPendingException
 import to.bitkit.repositories.PendingPaymentNotification
@@ -257,6 +258,7 @@ import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.removeAccentTags
+import to.bitkit.ui.utils.showToast
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.utils.AppError
@@ -340,6 +342,7 @@ class AppViewModel @Inject constructor(
     private val paykitRequests: PaykitWalletRequests,
     private val paykitRails: PaykitLivePaymentRails,
     private val paykitSavingsRetry: PaykitSavingsRetry,
+    private val paykitAppsRepo: PaykitAppsRepo,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -818,6 +821,9 @@ class AppViewModel @Inject constructor(
             ToastEventBus.events.collect {
                 toast(it)
             }
+        }
+        viewModelScope.launch {
+            paykitAppsRepo.resumedOutcomes.collect { it.showToast(context) }
         }
         viewModelScope.launch {
             // Delays are required for auth check on launch functionality

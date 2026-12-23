@@ -4,7 +4,9 @@ import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
+import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.FeedWake
+import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListsLeftOut
@@ -20,15 +22,19 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.ResumedAppApprovals
+import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -41,6 +47,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -70,7 +77,9 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
@@ -90,6 +99,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -569,6 +579,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
             whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
             assertFalse(sut.start(DISPATCH_ORIGIN), "$error for bitkit's own identity")
+        }
+    }
+
+    @Test
+    fun `a wallet another signer keeps closed says so for bitkit's own identity too`() = test {
+        val answers = listOf(
+            WalletException.NotSigner() to true,
+            WalletException.SignerRestoreRequired() to true,
+            WalletException.EnrollmentUnavailable() to false,
+            AppError("offline") to false,
+        )
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.success(Unit))
+        var answer: Exception? = null
+        whenever(pubkyService.publicKeyFromSecret(any())).thenAnswer { throw checkNotNull(answer) }
+        for ((error, isManagedElsewhere) in answers) {
+            answer = error
+            stubRingIdentity()
+            assertEquals(OtherSigner.RING.takeIf { isManagedElsewhere }, sut.tryStart(DISPATCH_ORIGIN), "$error")
+
+            whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+            assertEquals(OtherSigner.UNKNOWN.takeIf { isManagedElsewhere }, sut.tryStart(DISPATCH_ORIGIN), "$error")
         }
     }
 
@@ -1508,6 +1540,200 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests).handleOutcomes(listOf(outcome), wallet)
     }
 
+    @Test
+    fun `the signer is there only while the wallet is open`() = test {
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { } }
+
+        val wallet = signingWallet()
+        assertEquals("signed", sut.withSigner { "signed" })
+
+        sut.shutdown()
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { } }
+        assertNull(sut.openSigningWallet)
+
+        // Opened again, the wallet doesn't go on with what began before.
+        signingWallet()
+        assertEquals("signed", sut.withSigner { "signed" })
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner(wallet) { error("signed on a closed wallet") } }
+    }
+
+    @Test
+    fun `a sign-out and a wipe end the sign-in at once, and a shutdown keeps it`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+            signingWallet()
+            val signInId = sut.signInId.value
+            sut.shutdown()
+            assertEquals(signInId, sut.signInId.value)
+
+            signingWallet()
+            val approval = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val caller = launch {
+                sut.withSigner {
+                    started.complete(Unit)
+                    approval.await()
+                }
+            }
+            started.await()
+            val closing = launch(start = CoroutineStart.UNDISPATCHED) { end() }
+            assertEquals(signInId + 1, sut.signInId.value)
+            assertTrue(closing.isActive)
+
+            approval.complete(Unit)
+            joinAll(caller, closing)
+            assertEquals(signInId + 1, sut.signInId.value)
+        }
+    }
+
+    @Test
+    fun `no other pubky's key signs in the open wallet`() = test {
+        signingWallet()
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(BOB)
+
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { error("signed as another pubky") } }
+    }
+
+    @Test
+    fun `a sign-out and a wipe wait for an approval that runs, also when nobody waits for it any more`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+            signingWallet()
+            val started = CompletableDeferred<Unit>()
+            val approval = CompletableDeferred<Unit>()
+            var hasEnded = false
+            val caller = launch {
+                sut.withSigner {
+                    started.complete(Unit)
+                    approval.await()
+                    hasEnded = true
+                }
+            }
+            started.await()
+            caller.cancelAndJoin()
+
+            val closing = launch { end() }
+            while (sut.openSigningWallet != null) yield()
+            assertFailsWith<PaykitWalletClosedError> { sut.withSigner { error("signed while closing") } }
+            // Real time, in which a close that doesn't wait would end.
+            withContext(Dispatchers.IO) { delay(200.milliseconds) }
+            assertTrue(closing.isActive)
+            verify(store, never()).delete()
+
+            approval.complete(Unit)
+            closing.join()
+            assertTrue(hasEnded)
+        }
+        verify(store).delete()
+    }
+
+    @Test
+    fun `a wipe waits only seconds for an approval that never returns, which then writes nothing`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever(store.acquire(any(), any())).thenReturn(true)
+        whenever(store.commitIf(any(), any(), any())).thenReturn(true)
+        val owner = byteArrayOf(1)
+        val handle = PaykitWalletStoreHandle(store)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque())
+        service.runWallet(wallet)
+        service.openSigningWallet = PaykitSigningWallet(mock(), ALICE, 0, handle::revoke)
+        val network = CompletableDeferred<Unit>()
+        val approval = async {
+            service.withSigner {
+                assertTrue(handle.acquire("signer", owner))
+                assertTrue(handle.commitIf("signer", owner, emptyList()))
+                network.await()
+                handle.commitIf("signer", owner, emptyList())
+            }
+        }
+        runCurrent()
+        val startedAt = testScheduler.currentTime
+
+        service.wipe()
+
+        val waited = (testScheduler.currentTime - startedAt).milliseconds
+        assertEquals(PaykitSigningWallet.CLOSE_LIMIT, waited)
+        inOrder(store) {
+            verify(store).release("signer", owner)
+            verify(store).delete()
+        }
+        network.complete(Unit)
+        assertFalse(approval.await())
+        verify(store, times(1)).commitIf(any(), any(), any())
+    }
+
+    @Test
+    fun `a Ring identity signs with the key ring shares, read each time, and not at all once ring is gone`() = test {
+        stubRingIdentity()
+        ringSigningWallet(mock())
+
+        repeat(2) { assertEquals("signed", sut.withSigner { "signed" }) }
+        verifyBlocking(sharedPubkyClient, times(2)) { ringCredential(RING_PUBKY) }
+        verifyBlocking(keychain, never()) { upsertString(any(), any()) }
+
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not installed")))
+        assertFailsWith<PaykitWalletClosedError> { sut.withSigner { error("signed without a key") } }
+    }
+
+    @Test
+    fun `paykit gets the key ring shares for a review, an approval and a resume, wiped after each`() = test {
+        stubRingIdentity()
+        val secrets = mutableListOf<ByteArray>()
+        val keys = mutableListOf<String>()
+        fun use(secret: ByteArray) {
+            secrets += secret
+            keys += secret.toHex()
+        }
+        val review = mock<ReviewedApp>()
+        whenever { review.approve(any(), any()) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            AppApprovalOutcome.COMPLETED
+        }
+        val host = mock<WalletHost>()
+        whenever { host.reviewApp(any(), eq("link")) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            review
+        }
+        whenever { host.resumeAppApprovals(any(), any()) }.doSuspendableAnswer {
+            use(it.getArgument(0))
+            ResumedAppApprovals(emptyList(), null)
+        }
+        ringSigningWallet(host)
+
+        val reviewed = sut.withSigner { it.reviewApp("link") }
+        assertEquals(AppApprovalOutcome.COMPLETED, sut.withSigner { it.approveApp(reviewed) })
+        sut.withSigner { it.resumeAppApprovals() }
+
+        assertEquals(List(3) { RING_KEY }, keys)
+        assertTrue(secrets.all { secret -> secret.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun `the grant of an app is made with ring's key, and not once ring is gone`() = test {
+        stubRingIdentity()
+        val grants = sut.grantApprover(RING_KEY)
+        grants.approveGrant("link", "shop.test", "caps")
+
+        whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not installed")))
+        assertFailsWith<GrantException.NotSent> { grants.approveGrant("link", "shop.test", "caps") }
+
+        verifyBlocking(pubkyService, times(1)) { approveAppGrant(any(), any(), any(), any()) }
+        verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", RING_KEY) }
+    }
+
+    @Test
+    fun `a grant is made only for the identity that approved it`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, "bb", null)
+        val grants = sut.grantApprover(SECRET_KEY)
+
+        grants.approveGrant("link", "shop.test", "caps")
+        repeat(2) { assertFailsWith<GrantException.NotSent> { grants.approveGrant("link", "shop.test", "caps") } }
+
+        verifyBlocking(pubkyService, times(1)) { approveAppGrant(any(), any(), any(), any()) }
+        verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", SECRET_KEY) }
+    }
+
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
 
@@ -1530,6 +1756,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     // Stubs land before the feed starts calling the wallet on another thread.
+    private suspend fun signingWallet(): PaykitSigningWallet {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        runningWallet()
+        return PaykitSigningWallet(mock(), ALICE, 0) {}.also { sut.openSigningWallet = it }
+    }
+
+    private suspend fun ringSigningWallet(host: WalletHost) {
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        runningWallet()
+        sut.openSigningWallet = PaykitSigningWallet(host, ALICE, 0) {}
+    }
+
     private suspend fun runningWallet(
         receive: suspend () -> Nothing = { awaitCancellation() },
         stub: suspend (NativeWallet) -> Unit = {},

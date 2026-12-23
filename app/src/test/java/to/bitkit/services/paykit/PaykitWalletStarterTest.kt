@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -24,6 +25,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.RingSignInRepo
@@ -41,6 +43,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val online = MutableStateFlow(ConnectivityState.CONNECTED)
     private val paykitWalletService = mock<PaykitWalletService>()
+    private val appsRepo = mock<PaykitAppsRepo>()
     private val recoveryMode = MutableStateFlow(false)
     private val lightningRepo = mock<LightningRepo> {
         on { lightningState } doReturn nodeState
@@ -62,6 +65,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { connectivityRepo },
             { paykitWalletService },
             { ringSignInRepo },
+            { appsRepo },
             { settingsStore },
             { backedUpRecords },
             { wipeCoordinator },
@@ -84,6 +88,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
             lazy("ring", ringSignInRepo),
+            lazy("apps", appsRepo),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
             lazy("wipe", wipeCoordinator),
@@ -168,6 +173,31 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
         verifyBlocking(paykitWalletService, times(1)) { shutdown() }
+    }
+
+    @Test
+    fun `pending approvals are followed only while the wallet can be open`() = test {
+        val followed = mutableListOf<String>()
+        whenever { appsRepo.followPendingApprovals() }.doSuspendableAnswer {
+            followed += "followed"
+            try {
+                awaitCancellation()
+            } finally {
+                followed += "ended"
+            }
+        }
+        started()
+        advanceUntilIdle()
+        assertTrue(followed.isEmpty())
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        assertEquals(listOf("followed"), followed)
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        assertEquals(listOf("followed", "ended"), followed)
     }
 
     @Test
@@ -344,6 +374,28 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         online.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(7)) { start() }
+    }
+
+    @Test
+    fun `app approvals resume once the wallet has started and, if due, when the app comes back`() = test {
+        started()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verify(appsRepo, never()).resumeApprovals()
+
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        inOrder(paykitWalletService, appsRepo) {
+            verifyBlocking(paykitWalletService) { start() }
+            verify(appsRepo).resumeApprovals()
+        }
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        sut.onForeground()
+        advanceUntilIdle()
+        verify(appsRepo, times(1)).resumeApprovals()
+        verify(appsRepo).resumeApprovalsIfDue()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 
     @Test

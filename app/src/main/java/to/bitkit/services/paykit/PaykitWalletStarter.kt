@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -24,6 +25,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
@@ -46,6 +48,7 @@ class PaykitWalletStarter @Inject constructor(
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
     private val ringSignInRepo: Lazy<RingSignInRepo>,
+    private val appsRepo: Lazy<PaykitAppsRepo>,
     private val settingsStore: Lazy<SettingsStore>,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
     private val wipeCoordinator: Lazy<WipeCoordinator>,
@@ -64,10 +67,11 @@ class PaykitWalletStarter @Inject constructor(
 
     fun start() = start(scope)
 
-    /** The user opened the app: a wallet that failed to open tries again. */
+    /** The user opened the app: a wallet that failed to open tries again, and app approvals left open go on. */
     fun onForeground() {
         isOnScreen.update { true }
         foregrounds.tryEmit(Unit)
+        scope.launch { appsRepo.get().resumeApprovalsIfDue() }
     }
 
     /** No screen of the app is left. */
@@ -118,10 +122,13 @@ class PaykitWalletStarter @Inject constructor(
                 // Also a start during the open, which failed without the node.
                 val nodeStarts = isNodeRunning.dropWhile { it == wasNodeRunning }.filter { it }
                 val merges = signerIdMerges.filter { it != merged }
-                merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
-                    .filter { paykitWalletService.nativeWallet == null }
-                    .take(START_RETRIES)
-                    .collect { open(paykitWalletService) }
+                coroutineScope {
+                    launch { appsRepo.get().followPendingApprovals() }
+                    merge(reconnects.map {}, foregrounds, nodeStarts.map {}, merges.map {})
+                        .filter { paykitWalletService.nativeWallet == null }
+                        .take(START_RETRIES)
+                        .collect { open(paykitWalletService) }
+                }
             }
     }
 
@@ -129,5 +136,6 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun open(paykitWalletService: PaykitWalletService) {
         if (isOnScreen.value && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
         paykitWalletService.start()
+        appsRepo.get().resumeApprovals()
     }
 }
