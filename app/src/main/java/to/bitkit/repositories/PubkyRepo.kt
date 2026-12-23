@@ -1668,7 +1668,11 @@ class PubkyRepo @Inject constructor(
             }
             requireCurrent(signIn)
         }
-        runSuspendCatching { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }.getOrElse {
+        runSuspendCatching {
+            // The wallet's own list, as the one shown can still be loading.
+            val contacts = whileSignedIn(signIn) { paykitWalletService.contacts() }
+            notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
+        }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             requireCurrentAfterFailure(signIn)
@@ -2507,7 +2511,11 @@ class PubkyRepo @Inject constructor(
                     if (!keepsRingContacts()) {
                         // A sign-out closes the wallet under the removal, which then fails as closed: that is the
                         // sign-out's.
-                        runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
+                        runSuspendCatching {
+                            notingDeletion(signIn, listOf(prefixedKey)) {
+                                paykitWalletService.deleteContact(prefixedKey)
+                            }
+                        }.onFailure {
                             requireCurrentAfterFailure(signIn)
                             throw it
                         }
@@ -3828,6 +3836,29 @@ class PubkyRepo @Inject constructor(
         // the next start, and the user can repeat the change.
         if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
         requireCurrent(signIn)
+    }
+
+    /**
+     * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
+     * end is known all the same. Once it fails, whom the wallet still has is no longer noted.
+     */
+    private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
+        val identity = ringKey(signIn.publicKey)
+        var noted = emptySet<String>()
+        updateStoreWhile(signIn) {
+            noted = publicKeys.toSet() - it.deletedContacts[identity].orEmpty()
+            it.copy(deletedContacts = it.withDeleted(signIn, publicKeys))
+        }
+        runSuspendCatching { delete() }.onFailure {
+            val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
+            if (left.isEmpty()) throw it
+            updateStoreWhile(signIn) { data ->
+                val deleted = data.deletedContacts[identity].orEmpty() - left
+                data.copy(deletedContacts = data.deletedContacts + (identity to deleted))
+            }
+            notifyBackupStateChanged()
+            throw it
+        }
     }
 
     // In one write, or another device's copy merged in between would bring back what is gone already.
