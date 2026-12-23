@@ -307,19 +307,22 @@ class PublicPaykitRepo @Inject constructor(
      * Withdraws every public endpoint and drops the invoice, as every profile teardown and the wipe do. A [wallet] that
      * isn't [isRunning] was opened for this alone: what its feed brings is left to the next one that runs.
      */
-    internal suspend fun withdraw(wallet: NativeWallet, isRunning: Boolean = true) = withContext(ioDispatcher) {
+    internal suspend fun withdraw(wallet: NativeWallet, isRunning: Boolean = true) {
         // Marked before the pass ends, so none publishes anything back even when this gives up waiting.
         isWithdrawn = true
         isWithdrawalOwed = true
         pass?.cancel()
         try {
-            mutex.withLock {
-                // An empty offer Paykit held unsigned before goes to it again: this is the last chance to sign it.
-                pendingOffer = null
-                withdrawLocked(wallet, isRunning)
+            withContext(ioDispatcher) {
+                mutex.withLock {
+                    // An empty offer Paykit held unsigned before goes to it again: this is the last chance to sign it.
+                    pendingOffer = null
+                    withdrawLocked(wallet, isRunning)
+                }
             }
         } finally {
-            // Dropped even when the withdrawal fails or runs out of time, so no invoice outlives the profile.
+            // Dropped even when the withdrawal fails or its time runs out, also before it began, so no invoice outlives
+            // the profile.
             forgetOffer()
         }
     }

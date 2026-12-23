@@ -655,6 +655,25 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal whose time ran out before it began still drops the invoice`() = test {
+        sut.syncIfOwed(wallet)
+        val published = held
+        val opened = CompletableDeferred<Unit>()
+        val teardown = launch {
+            withContext(NonCancellable) { opened.await() }
+            sut.withdraw(wallet, isRunning = false)
+        }
+        yield()
+        teardown.cancel()
+        opened.complete(Unit)
+        teardown.join()
+
+        assertEquals("", settings.value.publicPaykitBolt11)
+        assertEquals(published, held)
+        assertFalse(sut.isTakenDown)
+    }
+
+    @Test
     fun `a withdrawal that gives up still stops publishing and drops the invoice`() = test {
         sut.syncIfOwed(wallet)
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
