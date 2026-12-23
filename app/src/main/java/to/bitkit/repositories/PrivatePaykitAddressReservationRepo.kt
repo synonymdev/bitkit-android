@@ -421,9 +421,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /** After a restore, watches every type someone holds an address of, whatever the backed up settings say. */
-    suspend fun monitorReservedAddressTypes() = withContext(ioDispatcher) {
-        val reserved = reservedAddressTypes()
-        settingsStore.update { it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + reserved).distinct()) }
+    suspend fun monitorReservedAddressTypes() = monitorAddressTypes(reservedAddressTypes())
+
+    /** Keeps [types] as watched, which a node already running needs [LightningRepo.watchMonitoredTypes] for. */
+    suspend fun monitorAddressTypes(types: Set<String>) = withContext(ioDispatcher) {
+        val known = types.filter { it.toAddressType() != null }
+        settingsStore.update { it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + known).distinct()) }
     }
 
     /**

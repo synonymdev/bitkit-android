@@ -8952,6 +8952,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `watchMonitoredTypes adds only the types the settings gained since the node started`() = test {
+        startNodeForTesting()
+        val settings = SettingsData(
+            selectedAddressType = "taproot",
+            addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"),
+        )
+        whenever(settingsStore.data).thenReturn(flowOf(settings))
+        whenever { settingsStore.update(any()) }.thenReturn(Unit)
+        whenever { lightningService.listMonitoredAddressTypes() }.thenReturn(
+            listOf(AddressType.P2WPKH),
+            listOf(AddressType.P2WPKH, AddressType.P2PKH),
+        )
+
+        val version = sut.monitoredTypesVersion.value
+
+        repeat(2) { sut.watchMonitoredTypes().getOrThrow() }
+
+        verify(lightningService).addAddressTypeToMonitor(any())
+        verify(lightningService).addAddressTypeToMonitor(AddressType.P2PKH)
+        assertEquals(version + 1, sut.monitoredTypesVersion.value)
+    }
+
+    @Test
     fun `setMonitoring should succeed when disabling when allowed`() = test {
         startNodeForTesting()
         whenever(

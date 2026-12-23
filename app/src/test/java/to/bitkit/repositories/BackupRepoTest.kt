@@ -303,6 +303,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { transferDao.getAll() }.thenReturn(emptyList())
         whenever(usdtRepo.state).thenReturn(MutableStateFlow(UsdtWalletState()))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever { lightningRepo.watchMonitoredTypes() }.thenReturn(Result.success(Unit))
 
         whenever(privatePaykitAddressReservationRepo.preparePublicAddressRestore()).thenReturn(false)
         whenever { privatePaykitAddressReservationRepo.restoreBackup(anyOrNull(), any(), any()) }
@@ -6307,6 +6308,38 @@ class BackupRepoTest : BaseUnitTest() {
             reservationData.value.restoredReservedReceiveIndexCeilingsByAddressType,
         )
         verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+    }
+
+    @Test
+    fun `wallet merge watches a type the other device gave an address of before the ceilings are saved`() = test {
+        val alice = "pubky" + "y".repeat(52)
+        val known = mapOf("nativeSegwit" to 9, "legacy" to 4)
+        val reservationData = MutableStateFlow(
+            PrivatePaykitReservationData(restoredReservedReceiveIndexCeilingsByAddressType = known)
+        )
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            assertEquals(known, reservationData.value.restoredReservedReceiveIndexCeilingsByAddressType)
+            settingsData.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        val given = PaykitGivenAddress("taproot", 3, "address3")
+        val stored = """{"createdAt": 1, "transfers": [],
+            "privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9, "legacy": 4},
+            "paykitGivenAddresses": {"$alice": [${json.encodeToString(given)}]}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(stored)
+        storeWalletCopy(stored)
+
+        createSut(reservationRepo = reservationRepo(reservationData))
+            .triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        // One this device doesn't watch by choice stays off, as nothing new was given there.
+        assertEquals(listOf("nativeSegwit", "taproot"), settingsData.value.addressTypesToMonitor)
+        assertEquals(
+            known + ("taproot" to 3),
+            reservationData.value.restoredReservedReceiveIndexCeilingsByAddressType,
+        )
+        verifyBlocking(lightningRepo) { watchMonitoredTypes() }
     }
 
     @Test

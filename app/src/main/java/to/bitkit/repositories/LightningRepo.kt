@@ -1671,6 +1671,17 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /** Has the running node watch the types the settings gained since its start, as from a merged backup. */
+    suspend fun watchMonitoredTypes(): Result<Unit> = executeWhenNodeRunning("watchMonitoredTypes") {
+        runSuspendCatching {
+            val settings = settingsStore.data.first()
+            val watched = lightningService.listMonitoredAddressTypes() +
+                listOfNotNull(settings.selectedAddressType.toAddressType())
+            settings.addressTypesToMonitor.mapNotNull { it.toAddressType() }.minus(watched.toSet())
+                .forEach { setMonitoring(it, enabled = true).getOrThrow() }
+        }
+    }
+
     private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> {
         val previousSettings = settingsStore.data.first()
         val oldMonitored = previousSettings.addressTypesToMonitor.toList()

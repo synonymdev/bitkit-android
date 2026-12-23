@@ -1379,9 +1379,8 @@ class BackupRepo @Inject constructor(
         // Compared with the ceilings already restored, not this device's own reservations: an index the other device
         // reserved below this device's own ceiling still retires the address Receive shows.
         val restored = reservations.restoredCeilings()
-        if (reserved.all { (type, index) -> index <= (restored[type] ?: -1) } &&
-            addresses == local.publicPaykitLegacyAddresses.orEmpty().toSet()
-        ) {
+        val raisedTypes = reserved.filter { (type, index) -> index > (restored[type] ?: -1) }.keys
+        if (raisedTypes.isEmpty() && addresses == local.publicPaykitLegacyAddresses.orEmpty().toSet()) {
             if (given.isNotEmpty()) reservations.mergeBackup(reserved, addresses, given).getOrThrow()
             return
         }
@@ -1392,6 +1391,8 @@ class BackupRepo @Inject constructor(
         try {
             cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
             walletRepo.get().clearReceiveAddress()
+            // Before the ceilings too, so a merge cut short never leaves the addresses of a type unwatched for good.
+            reservations.monitorAddressTypes(raisedTypes)
             if (reservations.mergeBackup(reserved, addresses, given).getOrThrow()) {
                 reservations.reconcileReservedIndexesWithLdk()
             }
@@ -1404,7 +1405,11 @@ class BackupRepo @Inject constructor(
         // wipe, restore or stop cancels it.
         currentCoroutineContext().ensureActive()
         receiveAddressJob?.cancel()
-        receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        receiveAddressJob = scope.launch {
+            walletRepo.get().replaceReusableReceiveAddress()
+            // The node takes on a type only between its syncs, and has its reserved addresses revealed after that.
+            lightningRepo.get().watchMonitoredTypes()
+        }
     }
 
     private fun mergeByRules(category: BackupCategory, local: JsonElement, stored: ByteArray): JsonObject {
