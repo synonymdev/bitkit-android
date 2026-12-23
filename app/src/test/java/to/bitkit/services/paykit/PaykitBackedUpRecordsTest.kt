@@ -2,6 +2,8 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeRequest
+import com.synonym.paykit.PayeeStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -26,6 +28,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -44,6 +47,7 @@ class PaykitBackedUpRecordsTest {
     private companion object {
         val IDENTITY = ByteArray(32) { 4 }
         val OTHER_IDENTITY = ByteArray(32) { 5 }
+        val RECORD = ByteArray(32) { 6 }
         const val IOS_REQUEST = "0f8fad5b-d9cb-469f-a165-70867728950e"
         const val DOLLAR_REQUEST = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
     }
@@ -160,6 +164,33 @@ class PaykitBackedUpRecordsTest {
             ),
         )
     }
+
+    // Its record in Paykit, with a payment proof.
+    private fun proven(order: PaykitSentRequest) = PayeeRequest(
+        record = RECORD,
+        payer = OTHER_IDENTITY,
+        requestHash = order.requestHash?.fromHex(),
+        paymentReference = null,
+        destination = null,
+        amount = PaykitBitcoin.amount(order.sats),
+        label = null,
+        attemptId = order.attemptId,
+        status = PayeeStatus.PROOF_RECEIVED,
+        stopReason = null,
+        divergent = false,
+        recurring = false,
+        recurrence = null,
+        perPeriodEndpoints = false,
+        createdAtMs = null,
+        acceptanceCreatedAtMs = null,
+        proposalExpiresAtMs = null,
+        paymentDeadlineMs = null,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        periods = emptyList(),
+    )
 
     private fun JsonObject.contacts() = getValue("usdtContacts").jsonObject.mapValues { (_, contacts) ->
         contacts.jsonObject.mapValues { (it.value as JsonPrimitive).content }
@@ -385,11 +416,17 @@ class PaykitBackedUpRecordsTest {
         receipts.refresh(wallet)
         assertEquals(2, version())
 
-        val order = sampleOrders().last().copy(attemptId = "attempt", usdtReceived = null)
+        val order = sampleOrders().last()
+            .copy(status = PaykitSentRequest.Status.PROOF_RECEIVED, attemptId = "attempt", usdtReceived = null)
         requests.restore(listOf(order), wallet)
         requests.restore(listOf(order), wallet)
         assertEquals(3, version())
-        requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(proven(order)))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
+            null
+        }
+        requests.followOrders(wallet)
         assertEquals(4, version())
         val sending = order.copy(id = "sending", requestHash = null, status = PaykitSentRequest.Status.SENDING)
         requests.restore(listOf(sending), wallet)

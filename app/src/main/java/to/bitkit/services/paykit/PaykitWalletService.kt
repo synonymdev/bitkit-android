@@ -1085,7 +1085,9 @@ class PaykitWalletService @Inject constructor(
                 requests.get().onUsdtReceived(attemptId, received)
                 PubkyPublicKeyFormat.fromBytes(payer)?.let { usdtContacts.get().set(received.transfer, it) }
             },
-            onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
+            onVerified = { attemptId, payments, usdt ->
+                requests.get().onPaymentVerified(attemptId, payments, usdt)
+            },
             isWalletOpen = { closes.get() == closesBefore },
         )
     }

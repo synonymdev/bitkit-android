@@ -356,9 +356,10 @@ class PaykitWalletPaymentMethod(
     private val onUsdtReceived: (attemptId: String, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
-     * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
+     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again.
      */
-    private val onVerified: (attemptId: String, payments: List<String>) -> Unit = { _, _ -> },
+    private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
+        { _, _, _ -> },
     /** Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail. */
     private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
@@ -954,7 +955,9 @@ class PaykitWalletPaymentMethod(
         val hash = parsed.settlementId.toHex()
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         if (rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }?.also { onVerified(proof.attemptId, listOf(hash)) }
+        return received { rails.receivedLightning(hash, msats) }?.also {
+            onVerified(proof.attemptId, listOf(hash), null)
+        }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -964,7 +967,7 @@ class PaykitWalletPaymentMethod(
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
         val received = received { rails.receivedOnchain(script, sats) } ?: return null
-        onVerified(proof.attemptId, received.txids)
+        onVerified(proof.attemptId, received.txids, null)
         return received.confirmedAtMs
     }
 
@@ -995,7 +998,7 @@ class PaykitWalletPaymentMethod(
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
-        onVerified(proof.attemptId, listOf(received.transfer))
+        onVerified(proof.attemptId, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }
 
