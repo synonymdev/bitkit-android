@@ -591,6 +591,34 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment pending in the older copy ends as the homeserver tells, and a paid one stays paid`() = test {
+        fun payments(vararg outcomes: Pair<String, LegacyPaykitPaymentOutcome>) =
+            state(emptyList(), attempts = outcomes.map { (id, outcome) -> legacyAttempt(id, SAVED, outcome = outcome) })
+        fun kinds() = sut.payments(ACCOUNT).mapValues { it.value.kind }
+        val (paid, open) = LegacyPaykitPaymentOutcome.SUCCEEDED to LegacyPaykitPaymentOutcome.UNRESOLVED
+        keep(export = true)
+        reader.export = { payments("failed" to open, "paid" to open) }
+        reader.server = { unavailable() }
+        sut.run(list)
+        assertEquals(setOf(LegacyPaykitPayment.Kind.PENDING), kinds().values.toSet())
+
+        // The backup can't be read this time, so the import isn't done and runs again.
+        whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("offline")))
+        reader.server = { payments("failed" to LegacyPaykitPaymentOutcome.FAILED, "paid" to paid) }
+        openToken.value = 2
+        sut.run(list)
+        assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
+        assertFalse(isDone())
+
+        keep(export = true)
+        reader.export = { payments("paid" to open) }
+        reader.server = { unavailable() }
+        openToken.value = 3
+        sut.run(list)
+        assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
+    }
+
+    @Test
     fun `only who had a running subscription or allowance is told`() = test {
         val june = listOf(legacyAttempt("a", SAVED, "r", JUNE))
         val april = listOf(legacyAttempt("a", SAVED, "r", "2026-04-01T00:00:00Z" to "2026-05-01T00:00:00Z"))

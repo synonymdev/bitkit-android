@@ -54,6 +54,10 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
     return (attempts.map { (attempt, payment) -> attempt.attemptId to payment } + received).asReversed().toMap()
 }
 
+/** The IDs of the attempts that failed, which an older copy can still hold as pending payments. */
+internal fun LegacyPaykitBackup.failedPayments(): Set<String> =
+    paymentAttempts.filter { it.outcome == LegacyPaykitPaymentOutcome.FAILED }.map { it.attemptId }.toSet()
+
 /**
  * Whether a subscription, one the identity paid or its own, still ran at [now]. The old state doesn't tell, so one
  * counts until a whole period went by without a payment.

@@ -176,6 +176,25 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `a payment of 3_2 known to have gone through is never pending again, whoever still says so`() {
+        fun rows(first: String, second: String) = mapOf("a" to first, "b" to second)
+            .mapValues { Json.parseToJsonElement("""{"kind":"${it.value}"}""") }
+        val settled = PaykitWalletBackup().withLegacyRows(identity, rows("paid", "received"))
+        val pending = PaykitWalletBackup().withLegacyRows(identity, rows("pending", "pending"))
+        val finished = settled.withLegacyImportDone(identity)
+
+        val all = listOf(
+            pending + finished,
+            finished + pending,
+            settled.withLegacyRows(identity, pending.legacyRows(identity)),
+            pending.withLegacyRows(identity, settled.legacyRows(identity)),
+        )
+
+        all.forEach { assertEquals(settled.legacyRows(identity), it.legacyRows(identity)) }
+        assertTrue((pending + finished).isLegacyImportDone(identity))
+    }
+
+    @Test
     fun `a notice shown on either phone stays shown`() {
         val told = PaykitWalletBackup().withLegacyNoticeShown(identity)
         val finished = PaykitWalletBackup().withLegacyImportDone(identity)

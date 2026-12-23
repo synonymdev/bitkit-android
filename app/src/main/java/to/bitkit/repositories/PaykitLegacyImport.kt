@@ -30,6 +30,7 @@ import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.services.paykit.failedPayments
 import to.bitkit.services.paykit.hadSubscription
 import to.bitkit.services.paykit.payments
 import to.bitkit.utils.Logger
@@ -96,7 +97,8 @@ class PaykitLegacyImport @Inject constructor(
         } - publicKey
         val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val payments = backup?.payments().orEmpty()
-        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
+        val failedPayments = backup?.failedPayments().orEmpty()
+        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty() && failedPayments.isEmpty()
 
         fun hadSubscription(now: Instant) = backup?.hadSubscription(now) == true
 
@@ -265,9 +267,9 @@ class PaykitLegacyImport @Inject constructor(
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
-                    .withLegacyRows(identity, rows)
+                    .withLegacyRows(identity, rows, failed = source.failedPayments)
             }
-            if (rows.isNotEmpty()) requests.get().notifyChanged()
+            if (rows.isNotEmpty() || source.failedPayments.isNotEmpty()) requests.get().notifyChanged()
         }
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {

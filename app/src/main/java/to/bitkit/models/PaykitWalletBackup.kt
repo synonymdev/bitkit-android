@@ -34,6 +34,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val LEGACY_IMPORT = "legacyImport"
         private const val NAMES = "names"
         private const val ROWS = "rows"
+        private const val KIND = "kind"
+        private const val PENDING = "pending"
         private const val NOTICE = "notice"
         private const val DONE = "done"
 
@@ -95,11 +97,16 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun legacyRows(identity: ByteArray): Map<String, JsonElement> =
         (legacyImport(identity)[ROWS] as? JsonObject).orEmpty()
 
-    /** Adds [rows], each in place of the one with its ID, as a later import can read a newer state. */
-    fun withLegacyRows(identity: ByteArray, rows: Map<String, JsonElement>) = withLegacyImport(identity) { saved ->
-        val all = JsonObject((saved[ROWS] as? JsonObject).orEmpty() + rows)
-        if (all.isEmpty()) saved else saved + (ROWS to all)
-    }
+    /**
+     * Adds [rows], each in place of a pending one with its ID, as a later import can read a newer state, and drops the
+     * pending ones that [failed].
+     */
+    fun withLegacyRows(identity: ByteArray, rows: Map<String, JsonElement>, failed: Set<String> = emptySet()) =
+        withLegacyImport(identity) { saved ->
+            val known = (saved[ROWS] as? JsonObject).orEmpty().filter { (id, row) -> id !in failed || !row.isPending() }
+            val all = known.settledBy(rows)
+            if (all.isEmpty()) saved - ROWS else saved + (ROWS to JsonObject(all))
+        }
 
     /** Whether the user was told that the update ended the subscriptions and allowances of [identity]. */
     fun isLegacyNoticeShown(identity: ByteArray): Boolean =
@@ -155,7 +162,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     /**
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
      * and the one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added
-     * entry by entry and field by field, and a part this version doesn't know as a whole.
+     * entry by entry and field by field, where a payment pending here ends as it did there, and a part this version
+     * doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -163,7 +171,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             when {
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
-                name in listOf(USDT_CONTACTS, SENT_REQUESTS, LEGACY_IMPORT) -> own.withMissing(theirs)
+                name in listOf(USDT_CONTACTS, SENT_REQUESTS) -> own.withMissing(theirs)
+                name == LEGACY_IMPORT -> own.withMissing(theirs).withSettledRows(theirs)
                 own is JsonNull -> theirs
                 else -> own
             }
@@ -180,6 +189,25 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             JsonObject(this + other.mapValues { (key, theirs) -> this[key]?.withMissing(theirs) ?: theirs })
         else -> this
     }
+
+    // What was taken over from Bitkit 3.2, with each payment still pending there as [other] has it.
+    private fun JsonElement.withSettledRows(other: JsonElement): JsonElement {
+        if (this !is JsonObject || other !is JsonObject) return this
+        return JsonObject(
+            mapValues { (identity, saved) ->
+                val rows = (saved as? JsonObject)?.get(ROWS) as? JsonObject
+                val theirs = (other[identity] as? JsonObject)?.get(ROWS) as? JsonObject
+                if (rows == null || theirs == null) return@mapValues saved
+                JsonObject(saved + (ROWS to JsonObject(rows.settledBy(theirs))))
+            }
+        )
+    }
+
+    // The payments of both: one known to have gone through is never pending again, whoever still says so.
+    private fun Map<String, JsonElement>.settledBy(rows: Map<String, JsonElement>) =
+        this + rows.filterKeys { id -> this[id]?.isPending() != false }
+
+    private fun JsonElement.isPending() = (this as? JsonObject)?.get(KIND)?.text == PENDING
 
     private val JsonElement.text: String? get() = (this as? JsonPrimitive)?.contentOrNull
 
