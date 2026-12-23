@@ -135,15 +135,15 @@ class PaykitRingSignIn<W>(
     // What Bitkit Core listens with for the grant of the sign-in with [nonce].
     private class GrantRequest(val nonce: String, val id: String)
 
-    // Held for every change of the saved sign-in and of its enrollment in Paykit's store, so nothing is written for one
-    // that ended, and a [cancel] returns only once nothing is being written.
+    private class Ended(val state: PaykitRingSignInState, val grantRequest: GrantRequest?)
+
+    // Held for every change of the saved sign-in, of its enrollment in Paykit's store and of [grantRequest], so nothing
+    // is written for one that ended, and a [cancel] returns only once nothing is being written.
     private val mutex = Mutex()
     private val wait = MutableStateFlow<Wait?>(null)
 
-    // Counts the calls of [cancel], so a request still being made at one is not saved after it.
+    // Counts the calls of [cancel] and the requests begun, so one still being made at the next is not saved after it.
     private var cancels = 0
-
-    @Volatile
     private var grantRequest: GrantRequest? = null
 
     /**
@@ -154,8 +154,7 @@ class PaykitRingSignIn<W>(
     suspend fun begin(identity: String, dispatchOrigin: String): String? {
         requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
-        val cancelled = mutex.withLock { cancels }
-        endSaved {}
+        val cancelled = endSaved()
         val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
         val info = unlessCancelled(cancelled) { paykit { steps(null).begin(reference) } } ?: return null
         // The relay hands a grant out once, and Bitkit Core listens from the start. Nobody has the link yet, so it
@@ -191,8 +190,8 @@ class PaykitRingSignIn<W>(
         }
     }
 
-    // Null when [cancel] was called since [cancelled] was read. Whole once started, so a caller that stops never leaves
-    // [block] writing after a wipe.
+    // Null when [cancel] was called or another request begun since [cancelled] was read. Whole once started, so a
+    // caller that stops never leaves [block] writing after a wipe.
     private suspend fun <T> unlessCancelled(cancelled: Int, block: suspend () -> T): T? = mutex.withLock {
         if (cancels == cancelled) withContext(NonCancellable) { block() } else null
     }
@@ -211,8 +210,9 @@ class PaykitRingSignIn<W>(
         val result = merge(ending(state.nonce), flow { emit(receive(state)) }).first()
         if (result !is PaykitRingSignInResult.Approved) {
             end(state.nonce, result)
-            // Also when the sign-in ended while the request was still starting.
-            endGrantRequest(state.nonce)
+            // Ring's grant may have been saved just as the time ran out.
+            signInStore.load()?.takeIf { it.nonce == state.nonce }?.sessionSecret
+                ?.let { return PaykitRingSignInResult.Approved(it) }
         }
         return result
     }
@@ -236,16 +236,16 @@ class PaykitRingSignIn<W>(
 
     /** Ends the open sign-in, as when the user leaves it, and revokes what Ring granted for it. */
     suspend fun cancel() {
-        endSaved { cancels++ }
+        endSaved()
     }
 
-    // [onLocked] and the end are one step, so nothing is saved between them.
-    private suspend fun endSaved(onLocked: () -> Unit) {
-        val ended = mutex.withLock {
-            onLocked()
-            signInStore.load()?.also { forget(it, PaykitRingSignInResult.Cancelled) }
+    // The new count of [cancels] and the end are one step, so nothing is saved between them.
+    private suspend fun endSaved(): Int {
+        val (cancelled, ended) = mutex.withLock {
+            ++cancels to signInStore.load()?.let { forget(it, PaykitRingSignInResult.Cancelled) }
         }
         ended?.let { release(it) }
+        return cancelled
     }
 
     /** The identity of the sign-in that is saved, open or approved. */
@@ -337,7 +337,7 @@ class PaykitRingSignIn<W>(
                 paykit { steps(null).accept(state.enrollment.reference.fromHex(), identity, claim) }
             }
         }
-        val session = awaitGrant(state)
+        val session = awaitGrant(state) ?: return PaykitRingSignInResult.Cancelled
         // Ring gives the grant once, so it is saved also when the user just left.
         return withContext(NonCancellable) { saveGrant(state, session) }
     }
@@ -357,7 +357,8 @@ class PaykitRingSignIn<W>(
             PaykitRingSignInResult.Refused
         }
         if (result !is PaykitRingSignInResult.Approved) {
-            revoke(session.sessionSecret)
+            // Asks a server, so nobody waits for it.
+            scope.launch { revoke(session.sessionSecret) }
             end(state.nonce, result)
         }
         return result
@@ -385,14 +386,15 @@ class PaykitRingSignIn<W>(
     }
 
     // A request that is still open or already answered in this process is returned as it is, so nothing is lost when a
-    // wait was cancelled between the grant and its save. Any other failure ends the request.
-    private suspend fun awaitGrant(state: PaykitRingSignInState): PubkyGrantSession {
+    // wait was cancelled between the grant and its save. Any other failure ends the request. Null when the sign-in
+    // ended.
+    private suspend fun awaitGrant(state: PaykitRingSignInState): PubkyGrantSession? {
         while (true) {
-            runSuspendCatching { relay.awaitGrant(startGrantRequest(state)) }
+            runSuspendCatching { startGrantRequest(state)?.let { relay.awaitGrant(it) } }
                 .onSuccess { return it }
                 .onFailure {
                     if (it !is PubkyException.Transport) {
-                        endGrantRequest(state.nonce)
+                        mutex.withLock { takeGrantRequest(state.nonce) }?.let { request -> stopListening(request.id) }
                         throw it
                     }
                 }
@@ -400,20 +402,27 @@ class PaykitRingSignIn<W>(
         }
     }
 
-    // Whole once started, so a wait that is cancelled never leaves a request open that nothing here knows.
-    private suspend fun startGrantRequest(state: PaykitRingSignInState): String = withContext(NonCancellable) {
+    // Whole once started, so a wait that is cancelled never leaves a request open that nothing here knows. Null when
+    // the sign-in ended or was approved meanwhile, and then the request ends here.
+    private suspend fun startGrantRequest(state: PaykitRingSignInState): String? = withContext(NonCancellable) {
         val authSecret = state.enrollment.authSecret.fromHex()
-        val request = relay.startGrant(state.capabilities, clientId, state.clientSecretKey, authSecret)
-        grantRequest = GrantRequest(state.nonce, request.requestId)
-        request.requestId
+        val id = relay.startGrant(state.capabilities, clientId, state.clientSecretKey, authSecret).requestId
+        val isWaiting = mutex.withLock {
+            (signInStore.load()?.takeIf { it.nonce == state.nonce && it.sessionSecret == null } != null)
+                .also { if (it) grantRequest = GrantRequest(state.nonce, id) }
+        }
+        if (!isWaiting) stopListening(id)
+        id.takeIf { isWaiting }
     }
 
+    // Called with [mutex] held.
+    private fun takeGrantRequest(nonce: String): GrantRequest? =
+        grantRequest?.takeIf { it.nonce == nonce }?.also { grantRequest = null }
+
     // Asks a server, so nobody waits for it.
-    private fun endGrantRequest(nonce: String) {
-        val request = grantRequest?.takeIf { it.nonce == nonce } ?: return
-        grantRequest = null
+    private fun stopListening(requestId: String) {
         scope.launch {
-            runSuspendCatching { relay.cancelGrant(request.id) }
+            runSuspendCatching { relay.cancelGrant(requestId) }
                 .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
         }
     }
@@ -430,18 +439,21 @@ class PaykitRingSignIn<W>(
         val ended = mutex.withLock {
             signInStore.load()
                 ?.takeIf { it.nonce == nonce && (endsApproved || it.sessionSecret == null) }
-                ?.also { forget(it, result) }
+                ?.let { forget(it, result) }
         }
         ended?.let { release(it) }
     }
 
-    private suspend fun forget(state: PaykitRingSignInState, result: PaykitRingSignInResult) {
+    // Called with [mutex] held. Whole once started, so a caller that stops still releases what the sign-in held.
+    private suspend fun forget(state: PaykitRingSignInState, result: PaykitRingSignInResult): Ended {
         wait.update { Wait(state.nonce, state.expiresAtMs, result) }
-        signInStore.delete()
+        withContext(NonCancellable) { signInStore.delete() }
+        return Ended(state, takeGrantRequest(state.nonce))
     }
 
-    private fun release(state: PaykitRingSignInState) {
-        endGrantRequest(state.nonce)
+    private fun release(ended: Ended) {
+        ended.grantRequest?.let { stopListening(it.id) }
+        val state = ended.state
         // An app that is installed goes on writing with its session.
         val unusedSession = state.sessionSecret
             ?.takeIf { enrollmentStore.load()?.ringSessionOf(state.identity) != it }

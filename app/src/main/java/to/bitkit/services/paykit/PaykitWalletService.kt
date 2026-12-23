@@ -718,7 +718,7 @@ class PaykitWalletService @Inject constructor(
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
         // marker only once installed.
-        if (state == null && store.exists && !ringSignIn.isApprovedFor(identity)) deleteStore()
+        if (state == null && store.hasFiles && !ringSignIn.isApprovedFor(identity)) deleteStore()
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
         if (state?.appId != null && !store.exists) {
             stateStore.delete()

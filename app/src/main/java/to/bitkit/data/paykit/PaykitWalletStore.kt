@@ -85,6 +85,9 @@ class PaykitWalletStore internal constructor(
     /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
     val exists: Boolean get() = File(directory, DATABASE).exists()
 
+    /** Whether anything of a store is there, as also after a [delete] that failed on a file next to the database. */
+    val hasFiles: Boolean get() = directory.exists()
+
     // Reads hold the store's lock too, so a wipe never closes the database under one or a read reopens it after.
     @Synchronized
     override fun get(namespace: String, key: ByteArray): ByteArray? = storageCall {
