@@ -46,6 +46,8 @@ data class ShopChoice(
     val accountId: String? = null,
     /** The address the seller saw as available when they agreed to share it; null shares none. */
     val usdtAddress: String? = null,
+    /** The pubky the seller saw, the only one the shop joins; null when they saw none. */
+    val seller: String? = null,
 )
 
 /** What a shop's link was answered with. The shop may have it even when sending it failed. */
@@ -115,13 +117,16 @@ class ConnectShopUseCase @Inject constructor(
         val shop = checkNotNull(request.shop) { "Not a shop's link" }
         walletService.ringShop.approved(request.rawUrl)
             ?.let { return@runSuspendCatching finishAfterRing(request, shop, it, awaitUnlock) }
-        val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId).getOrElse {
-            val ringPubky = walletService.ringPubky().takeIf { _ -> it is WalletException.NotSigner } ?: throw it
+        val seller = paykitAppsRepo.open(request.rawUrl, shop, request.clientId, choice.seller).getOrElse {
+            // Only for the pubky the seller saw, though another one may have signed in since.
+            val ringPubky = walletService.ringPubky()?.takeIf { pubky ->
+                it is WalletException.NotSigner && PubkyPublicKeyFormat.matches(pubky, choice.seller)
+            } ?: throw it
             askRing(request, choice, ringPubky, awaitUnlock)
             return@runSuspendCatching null
         }
         request.bitkitClaim?.let { share(request, it, shop, seller, choice) }
-        paykitAppsRepo.approve(request.rawUrl, shop).getOrThrow()
+        paykitAppsRepo.approve(request.rawUrl, shop, seller).getOrThrow()
     }
 
     // Nothing is shared here, and no account set up, so whatever goes wrong in Ring leaves nothing to undo.

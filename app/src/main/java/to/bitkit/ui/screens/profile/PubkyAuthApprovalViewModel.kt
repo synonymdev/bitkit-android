@@ -153,8 +153,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            val profile = approvalProfile(identityPublicKey)
-            val shop = watchOnlyAccountShop(request.shop, identityPublicKey)
+            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
+            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
+            val profile = approvalProfile(shownPublicKey)
+            val shop = watchOnlyAccountShop(request.shop, shownPublicKey)
             val existingAccounts = runSuspendCatching {
                 if (request.bitkitClaim != null && !watchOnlyAccountRepo.hasIncompleteSetup(authUrl, shop)) {
                     watchOnlyAccountRepo.currentWalletAccounts.first()
@@ -404,6 +406,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             accountName = defaultWatchOnlyAccountName(request),
             accountId = approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice },
             usdtAddress = approvalState.usdtAddress.takeIf { approvalState.shareUsdt },
+            seller = approvalState.profile?.publicKey,
         )
         pendingApproval?.cancel()
         val finishing = viewModelScope.launch {
@@ -502,9 +505,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     }
 
     private suspend fun dropAccountChoiceIfSetupUnfinished(authUrl: String, shop: PubkyAuthShop) {
-        if (!_uiState.value.showsAccountChoice) return
+        val shown = _uiState.value
+        if (!shown.showsAccountChoice) return
         val isUnfinished = runSuspendCatching {
-            watchOnlyAccountRepo.hasIncompleteSetup(authUrl, watchOnlyAccountShop(shop, identityPublicKey()))
+            watchOnlyAccountRepo.hasIncompleteSetup(authUrl, watchOnlyAccountShop(shop, shown.profile?.publicKey))
         }.getOrDefault(false)
         if (isUnfinished) _uiState.update { if (it.authUrl == authUrl) it.withoutAccountChoice() else it }
     }

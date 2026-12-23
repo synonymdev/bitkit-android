@@ -111,7 +111,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Before
     fun setUp() {
-        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID) }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER) }
+            .thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { ringSignInRepo.openPaykitWallet() }.thenReturn(Result.success(true))
         whenever { walletService.signStatement(any(), any()) }.doSuspendableAnswer {
             SignedStatement(SIGNATURE, CERTIFICATE)
@@ -143,7 +144,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
             verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId) }
         }
-        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any()) }
+        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
         assertTrue(saved.isEmpty())
     }
 
@@ -152,7 +153,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         connect().getOrThrow()
 
         inOrder(paykitAppsRepo, ringSignInRepo, sharedPubkyClient) {
-            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID, SELLER) }
             verifyBlocking(ringSignInRepo) { openPaykitWallet() }
             verify(sharedPubkyClient).openRing(any())
         }
@@ -284,7 +285,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a link after which ring wouldn't return to bitkit is refused before ring opens at all`() = test {
         for (link in listOf("$LINK&x-success=https%3A%2F%2Fshop.test", "$LINK#shop")) {
-            whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID)).thenReturn(Result.failure(WalletException.NotSigner()))
+            whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID, SELLER))
+                .thenReturn(Result.failure(WalletException.NotSigner()))
 
             val request = request(PubkyAuthClaim.WatchOnlyAccount, link)
             assertIs<PaykitRingLinkError>(connect(request, ShopChoice(ACCOUNT_NAME)).exceptionOrNull(), link)
@@ -351,8 +353,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Test
     fun `a pubky bitkit signs for never opens ring`() = test {
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID)).thenReturn(Result.success(SELLER))
-        whenever(paykitAppsRepo.approve(LINK, SHOP)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.success(SELLER))
+        whenever(paykitAppsRepo.approve(LINK, SHOP, SELLER)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
 
         assertEquals(AppApprovalOutcome.COMPLETED, connect().getOrThrow())
 
@@ -361,10 +363,12 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `another signer of a pubky that isn't ring's is told as before`() = test {
-        whenever(walletService.ringPubky()).thenReturn(null)
+    fun `another signer is told as before when ring has no pubky or another one than shown`() = test {
+        for (pubky in listOf(null, "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo")) {
+            whenever(walletService.ringPubky()).thenReturn(pubky)
 
-        assertIs<WalletException.NotSigner>(connect().exceptionOrNull())
+            assertIs<WalletException.NotSigner>(connect().exceptionOrNull())
+        }
 
         verifyNoInteractions(sharedPubkyClient, ringSignInRepo)
         assertTrue(saved.isEmpty())
@@ -373,7 +377,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky is refused before ring opens`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, connect().exceptionOrNull())
 
@@ -435,7 +439,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     )
 
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
-        sut(request, choice) { isUnlocked.first { it } }
+        sut(request, choice.copy(seller = SELLER)) { isUnlocked.first { it } }
 
     private suspend fun returned(link: String) = walletService.ringShop.onReturn(link)
 
