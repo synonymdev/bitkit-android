@@ -144,6 +144,7 @@ class PaykitWalletSubscriptionsTest {
     private fun createSut(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+        onStoreChanged: () -> Unit = {},
     ) = PaykitWalletRequests(
         wallet = { wallet },
         orders = orders,
@@ -172,6 +173,7 @@ class PaykitWalletSubscriptionsTest {
         rails = { mock() },
         ioDispatcher = ioDispatcher,
         clock = clock,
+        onStoreChanged = onStoreChanged,
         scheduleReminders = scheduleReminders,
     )
 
@@ -846,6 +848,43 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    @Test
+    fun `what this wallet does to a subscription asks for a backup of the store`() = runTest {
+        withDays {
+            nowMs = 1
+            var changes = 0
+            val sut = createSut(onStoreChanged = { changes++ })
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            whenever(wallet.payeeActivity())
+                .thenReturn(listOf(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(periodView(day(0))))))
+            orders.save(
+                listOf(
+                    PaykitSentRequest(
+                        id = "id",
+                        payer = PAYER,
+                        sats = 1uL,
+                        note = "",
+                        createdAtMs = 0L,
+                        requestHash = HASH.toHex(),
+                        record = RECORD.toHex(),
+                        frequency = SubscriptionFrequency.DAILY,
+                    ),
+                ),
+            )
+            val own = listOf<Pair<String, suspend () -> Unit>>(
+                "accepted" to { sut.subscribe(proposal(day(0))) },
+                "ended" to { sut.endSubscription(proposal(day(0)).id) },
+                "ended by the one who asked for it" to { sut.cancelSubscription("id") },
+                "its period credited" to { sut.followOrders(wallet) },
+            )
+            for ((name, change) in own) {
+                changes = 0
+                change()
+                assertTrue(changes > 0, name)
+            }
         }
     }
 

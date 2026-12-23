@@ -64,6 +64,8 @@ class PaykitWalletAllowances internal constructor(
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
+    /** This wallet changed an Allowance itself, which Paykit's own store holds: its feed doesn't always tell. */
+    private val onStoreChanged: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -108,6 +110,7 @@ class PaykitWalletAllowances internal constructor(
         journal: PaykitAllowanceJournal,
         requests: Lazy<PaykitWalletRequests>,
         walletBackup: PaykitWalletBackupStore,
+        storeBackups: PaykitStoreBackups,
         settingsStore: SettingsStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -117,6 +120,7 @@ class PaykitWalletAllowances internal constructor(
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
+        onStoreChanged = storeBackups::onChanged,
     )
 
     private val lock = Any()
@@ -320,7 +324,11 @@ class PaykitWalletAllowances internal constructor(
                 synchronized(lock) { notResumed.remove(view.record.toHex()) }
             }.exceptionOrNull()
         }
-        failures.firstOrNull()?.let { throw it }
+        failures.firstOrNull()?.let {
+            // The others were resumed.
+            onStoreChanged()
+            throw it
+        }
     }
 
     private suspend fun resume(view: AllowanceView, wallet: NativeWallet) {
@@ -370,6 +378,7 @@ class PaykitWalletAllowances internal constructor(
             runSuspendCatching {
                 wallet.resumeAllowanceExecutor(view.record)
                 hasAnswered = true
+                onStoreChanged()
             }.onFailure {
                 if (isNotResumed(it)) {
                     synchronized(lock) { notResumed.add(view.record.toHex()) }
@@ -390,7 +399,7 @@ class PaykitWalletAllowances internal constructor(
         runSuspendCatching {
             journal.update { it.copy(unannouncedOffers = it.unannouncedOffers + offer.id) }
             retrying(wallet) { wallet.acceptAllowance(offer.id.fromHex()) }
-        }.onFailure {
+        }.onSuccess { onStoreChanged() }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
     }
@@ -423,6 +432,7 @@ class PaykitWalletAllowances internal constructor(
     // Whatever the call did, the screens show the Allowances as they are after it.
     private suspend fun act(call: suspend (NativeWallet) -> Unit): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching { call(openWallet()) }
+            .onSuccess { onStoreChanged() }
             .recoverCatching {
                 val isRecipientRefused = it.walletFailure()?.code() in RECIPIENT_REFUSALS
                 throw if (isRecipientRefused) PaykitAllowanceError.ContactNotLinked else it

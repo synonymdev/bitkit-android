@@ -75,6 +75,7 @@ class PaykitWalletAllowancesTest {
         )
     }
     private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+    private var storeChanges = 0
     private val isEnabled = MutableStateFlow(true)
     private var onReceive: suspend () -> Unit = {}
     private val sut by lazy {
@@ -85,6 +86,7 @@ class PaykitWalletAllowancesTest {
             ioDispatcher = Dispatchers.Unconfined,
             isEnabled = isEnabled,
             receive = { onReceive() },
+            onStoreChanged = { storeChanges++ },
         )
     }
 
@@ -143,6 +145,45 @@ class PaykitWalletAllowancesTest {
         verify(wallet, never()).resumeAllowanceExecutor(any())
         verify(wallet, never()).confirmAllowanceResume(any(), any())
         verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        assertEquals(0, storeChanges)
+    }
+
+    @Test
+    fun `what this wallet does to an allowance asks for a backup of the store`() = runTest {
+        val asked = allowance(AllowanceStatus.PROPOSED)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        val unclear = WalletException.OutcomeUnknown(mock())
+        val own = listOf<Triple<String, AllowanceView, suspend () -> Unit>>(
+            Triple("proposed", accepted) { sut.propose(CONTACT, TERMS, LIMITS) },
+            Triple("perhaps proposed", accepted) {
+                doThrow(unclear).whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+                sut.propose(CONTACT, TERMS, LIMITS)
+            },
+            Triple("accepted", asked) { sut.accept(RECORD.toHex()) },
+            Triple("declined", asked) { sut.reject(RECORD.toHex()) },
+            Triple("ended", accepted) { sut.end(RECORD.toHex()) },
+            Triple("resumed", accepted.copy(confirmationNeeded = true)) { sut.resumeAutomaticPayments() },
+            Triple("first grant", accepted) { sut.afterReceive(wallet) },
+            Triple("an offer accepted", offer()) { sut.afterReceive(wallet) },
+        )
+        for ((name, view, change) in own) {
+            whenever(wallet.allowances()).thenReturn(listOf(view))
+            sut.refresh()
+            storeChanges = 0
+            change()
+            assertTrue(storeChanges > 0, name)
+        }
+
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(consented = true)))
+        storeChanges = 0
+        sut.afterReceive(wallet)
+        assertEquals(0, storeChanges, "What the feed brings asks by itself")
+        whenever(wallet.endAllowance(any())).thenThrow(WalletException.Closed())
+        sut.end(RECORD.toHex())
+        assertEquals(0, storeChanges, "Nothing changed")
     }
 
     @Test
