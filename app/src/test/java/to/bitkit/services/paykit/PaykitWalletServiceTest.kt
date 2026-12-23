@@ -530,6 +530,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a wallet is expected while one can open, and none after a sign-out though the key goes last`() = test {
+        val sut = createSut(testDispatcher)
         suspend fun isExpected() = sut.isWalletExpected(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
         assertFalse(isExpected())
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
