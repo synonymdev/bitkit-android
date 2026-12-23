@@ -41,7 +41,10 @@ class PaykitStoreBackups @Inject constructor(
     /** Where a read of an app's feed ended. */
     private data class Cursor(val appId: String, val generation: ULong, val sequence: ULong)
 
-    private class Read(val wallet: NativeWallet, val appId: ByteArray, val cursor: Cursor)
+    private class Read(val wallet: NativeWallet, val appId: ByteArray, val cursor: Cursor) {
+        fun isBefore(other: Read?): Boolean = other?.wallet === wallet &&
+            compareValuesBy(cursor, other.cursor, Cursor::generation, Cursor::sequence) < 0
+    }
 
     private val scope = appScope(ioDispatcher, TAG)
     private val uploadMutex = Mutex()
@@ -52,6 +55,8 @@ class PaykitStoreBackups @Inject constructor(
     val changes: StateFlow<Long> = _changes.asStateFlow()
 
     private val isPayScreenOpen = MutableStateFlow(false)
+
+    private val readLock = Any()
 
     // The last read that reached the end of the feed: a backup is told apart from an older one by where that was.
     @Volatile
@@ -68,18 +73,29 @@ class PaykitStoreBackups @Inject constructor(
     suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport) {
         val isRotated = report.events.any { (it.data as? WalletEventData.Key)?.event is KeyEvent.Rotated }
         val isWhole = report.recordsUnlisted == null && !report.more && !report.stopped
-        if (isWhole) {
+        val read = if (isWhole) {
             val appId = lastRead?.takeIf { it.wallet === wallet }?.appId
                 ?: runSuspendCatching { wallet.appId() }.getOrElse {
                     Logger.warn("Failed to read which Paykit app to back up: '${describe(it)}'", context = TAG)
                     return
                 }
-            lastRead = Read(wallet, appId, Cursor(appId.toHex(), report.generation, report.sequence))
+            Read(wallet, appId, Cursor(appId.toHex(), report.generation, report.sequence))
+        } else {
+            null
         }
-        val cursor = lastRead?.cursor
-        if (!isRotated && (!isWhole || cursor == asked)) return
-        asked = cursor
-        onChanged()
+        val isDue = synchronized(readLock) {
+            // Two reads of a wallet can run at once, and the older one can come here last.
+            if (read != null && !read.isBefore(lastRead)) lastRead = read
+            val cursor = lastRead?.cursor
+            (isRotated || isWhole && cursor != asked).also { if (it) asked = cursor }
+        }
+        if (isDue) onChanged()
+    }
+
+    /** The store is gone, so nothing read of it counts for the next one. */
+    fun onStoreDeleted() = synchronized(readLock) {
+        lastRead = null
+        asked = null
     }
 
     /** No backup starts while the Pay screen is open, so none holds a payment up. */

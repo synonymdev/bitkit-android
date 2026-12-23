@@ -680,6 +680,7 @@ class PaykitWalletService @Inject constructor(
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
             store.delete()
+            storeBackups.onStoreDeleted()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
             requests.get().onReset()

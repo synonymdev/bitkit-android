@@ -133,6 +133,20 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a read that reports late never puts an older place in a newer one's`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(3uL, generation = 2uL))
+
+        assertEquals(false, isAsked { sut.onRead(wallet, report(2uL, generation = 2uL)) }, "An older sequence")
+        assertEquals(false, isAsked { sut.onRead(wallet, report(9uL, generation = 1uL)) }, "An older generation")
+        sut.upload()
+
+        val copy = argumentCaptor<PaykitStoreCopy>()
+        verifyBlocking(remote) { save(any(), copy.capture()) }
+        assertEquals(2uL to 3uL, copy.firstValue.generation to copy.firstValue.sequence)
+    }
+
+    @Test
     fun `an own change asks for a backup`() = test {
         assertEquals(true, isAsked { sut.onChanged() })
     }
@@ -188,6 +202,18 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
 
         assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
         verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `nothing of a deleted store counts for the next one, also when that ends at the same place`() = test {
+        val wallet = wallet()
+        sut.onRead(wallet, report(4uL))
+
+        sut.onStoreDeleted()
+
+        sut.upload()
+        verifyBlocking(wallet, never()) { backup() }
+        assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
     }
 
     @Test
