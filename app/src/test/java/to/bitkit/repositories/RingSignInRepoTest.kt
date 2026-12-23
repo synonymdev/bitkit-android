@@ -60,7 +60,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.success(true))
-        whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(true))
         whenever(pubkyRepo.ringSignInLink(PUBKY)).thenReturn(Result.success(LINK))
         whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.success(Unit))
         whenever(ringSignIn.await()).doSuspendableAnswer { ending ?: approval.await() }
@@ -112,6 +112,20 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
         verify(paykitWalletService).launchStart()
         assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `an adoption that ended while the wallet asked who manages it opens no ring`() = test {
+        whenever(paykitWalletService.start()).thenReturn(true)
+        // A sign-out, a wipe or another identity came first.
+        whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(false))
+        ending = PaykitRingSignInResult.Approved("session")
+
+        assertNull(sut.signIn(PUBKY).getOrThrow())
+
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).launchStart()
     }
 
     @Test

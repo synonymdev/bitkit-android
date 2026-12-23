@@ -2123,10 +2123,10 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val adopted = checkNotNull(sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).isSuccess)
+        assertFalse(sut.abandonRingIdentity(PubkySignIn(VALID_SELF_KEY, adopted.generation + 1)).getOrThrow())
         assertEquals(adopted, sut.currentSignIn())
 
-        assertTrue(sut.abandonRingIdentity(adopted).isSuccess)
+        assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
         verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }

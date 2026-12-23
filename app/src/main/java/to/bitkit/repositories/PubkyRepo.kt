@@ -1114,9 +1114,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. */
-    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Unit> = identityChange {
-        withInitializedLock { if (isCurrent(signIn)) abandonAdoption() }
+    /**
+     * Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. False when that
+     * sign-in has ended, so nothing of it is left to undo.
+     */
+    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Boolean> = identityChange {
+        withInitializedLock { isCurrent(signIn).also { if (it) abandonAdoption() } }
     }
 
     private suspend fun abandonAdoption() = withContext(NonCancellable + ioDispatcher) {
