@@ -43,14 +43,18 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
 
         /** The parts that hold something, with the requests [identity] sent by their IDs. */
         fun of(
-            usdtContacts: Map<String, String>,
+            usdtContacts: Map<String, Map<String, String>>,
             receipts: List<String>,
             sentRequests: Map<String, JsonElement>,
             identity: ByteArray?,
         ) = PaykitWalletBackup(
             buildJsonObject {
                 if (usdtContacts.isNotEmpty()) {
-                    put(USDT_CONTACTS, JsonObject(usdtContacts.mapValues { JsonPrimitive(it.value) }))
+                    putJsonObject(USDT_CONTACTS) {
+                        usdtContacts.forEach { (key, contacts) ->
+                            put(key, JsonObject(contacts.mapValues { JsonPrimitive(it.value) }))
+                        }
+                    }
                 }
                 if (receipts.isNotEmpty()) put(RECEIPTS, JsonArray(receipts.map { JsonPrimitive(it) }))
                 if (identity != null && sentRequests.isNotEmpty()) {
@@ -65,10 +69,15 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     // This wallet's signer ID for each identity it opened, by the identity's public key, both in lowercase hex.
     private val signerIds: JsonObject? get() = parts[SIGNER_IDS] as? JsonObject
 
-    /** The public key of the contact each USDT transfer went to or came from, by transfer ID. */
-    val usdtContacts: Map<String, String>
-        get() = (parts[USDT_CONTACTS] as? JsonObject).orEmpty()
-            .mapNotNull { (transfer, contact) -> contact.text?.let { transfer to it } }.toMap()
+    /**
+     * The public key of the contact each USDT transfer went to or came from, by the identity's public key in lowercase
+     * hex and the transfer ID.
+     */
+    val usdtContacts: Map<String, Map<String, String>>
+        get() = (parts[USDT_CONTACTS] as? JsonObject).orEmpty().mapValues { (_, contacts) ->
+            (contacts as? JsonObject).orEmpty()
+                .mapNotNull { (transfer, contact) -> contact.text?.let { transfer to it } }.toMap()
+        }
 
     /** The received payments whose receipt was sent, by payment hash, transaction ID or USDT transfer ID. */
     val receipts: List<String> get() = (parts[RECEIPTS] as? JsonArray).orEmpty().mapNotNull { it.text }

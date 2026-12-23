@@ -4072,6 +4072,48 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Shop import leaves out a seller deleted on another device while it added an earlier one`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val added = mutableListOf<String>()
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { call ->
+            call.getArgument<List<String>>(0).also { added += it }
+        }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.success(null))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isSuccess)
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), added)
+    }
+
+    @Test
+    fun `the Shop import doesn't add back a listed seller another device deleted`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        stubContacts()
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val added = mutableListOf<String>()
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { call ->
+            call.getArgument<List<String>>(0).also { added += it }
+        }
+        val copy = """{"version":1,"pubkyDeletedContacts":{"$VALID_SELF_KEY":["$VALID_CONTACT_KEY_B"]}}"""
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name))
+            .thenReturn(Result.success(VssItem(BackupCategory.METADATA.name, copy.toByteArray(), 1)))
+
+        assertTrue(sut.importShopContacts().isSuccess)
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), added)
+    }
+
+    @Test
     fun `an import never waits for a backup client that isn't set up to learn who was deleted elsewhere`() = test {
         val store = stubGatedPubkyStore()
         whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
@@ -5748,6 +5790,49 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
         assertEquals(VALID_SELF_KEY, store().ownerPublicKey)
+    }
+
+    @Test
+    fun `a moved ring contact keeps its name when the lookup of its profile gets no answer`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A))
+            .doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).thenAnswer {
+            throw TestAppError("offline")
+        }
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(store().ringContacts.isEmpty())
+        assertTrue(store().contactEdits.isEmpty())
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `the name of a blocked ring contact is not remembered when its profile can't be looked up`() = test {
+        val contacts = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        var stored = PubkyStoreData(ringContacts = mapOf(VALID_SELF_KEY to contacts))
+        val remembered = mutableSetOf<String>()
+        whenever(pubkyStore.data).thenAnswer { flowOf(stored) }
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
+            remembered += stored.contactNames.keys
+            Unit
+        }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        // The wallet leaves out the contact it blocks.
+        stubContacts(VALID_CONTACT_KEY_A)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(any())).thenAnswer { throw TestAppError("offline") }
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(stored.ringContacts.isEmpty())
+        assertEquals(setOf(VALID_CONTACT_KEY_A), remembered)
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
     }
 
     @Test

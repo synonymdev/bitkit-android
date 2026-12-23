@@ -23,6 +23,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitLegacyBackup
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -328,7 +329,7 @@ class PaykitLegacyImport @Inject constructor(
             Logger.warn("Failed to decode the USDT payments of 3.2: '${describe(e)}'", context = TAG)
             return
         }
-        usdtContacts.restore(contacts)
+        PubkyPublicKeyFormat.toBytes(publicKey)?.let { usdtContacts.restore(mapOf(it.toHex() to contacts)) }
     }
 
     /**

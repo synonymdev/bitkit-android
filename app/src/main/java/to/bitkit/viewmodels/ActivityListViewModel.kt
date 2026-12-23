@@ -98,13 +98,14 @@ class ActivityListViewModel @Inject constructor(
         }
     }.stateInScope(null)
 
+    // Collected always, as [usdtContacts] is, so no screen starts with the names of the identity signed in before.
     val contacts: StateFlow<ImmutableList<PubkyProfile>> =
         combine(
             pubkyRepo.contacts,
             settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) },
         ) { contacts, isPaykitEnabled ->
             if (isPaykitEnabled) contacts.toImmutableList() else persistentListOf<PubkyProfile>()
-        }.stateInScope(persistentListOf())
+        }.stateInScope(persistentListOf(), SharingStarted.Eagerly)
 
     private val arePaykitPaymentsOn = settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) }
 
@@ -114,11 +115,19 @@ class ActivityListViewModel @Inject constructor(
             if (isOn) checks.toImmutableList() else persistentListOf()
         }.flowOn(bgDispatcher).stateInScope(persistentListOf())
 
-    /** The contact each USDT transfer paid through Paykit went to, by transfer ID, while Paykit payments are on. */
+    // The saved key counts too while its session can't be restored.
+    private val identity = combine(pubkyRepo.publicKey, pubkyRepo.readOnlyProfile) { publicKey, readOnlyProfile ->
+        publicKey ?: readOnlyProfile?.publicKey
+    }
+
+    /**
+     * The contact each USDT transfer this identity paid through Paykit went to, by transfer ID, while Paykit payments
+     * are on.
+     */
     val usdtContacts: StateFlow<ImmutableMap<String, String>> =
-        combine(paykitUsdtContacts.contacts, arePaykitPaymentsOn) { contacts, isOn ->
+        combine(paykitUsdtContacts.contacts(identity), arePaykitPaymentsOn) { contacts, isOn ->
             if (isOn) contacts.toImmutableMap() else persistentMapOf()
-        }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
+        }.flowOn(bgDispatcher).stateInScope(persistentMapOf(), SharingStarted.Eagerly)
 
     /**
      * How far the receipt of each payment received through Paykit got, by payment hash, on-chain address or USDT

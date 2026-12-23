@@ -2163,15 +2163,25 @@ class PubkyRepo @Inject constructor(
     // region Contact management
 
     private val shopContactImporter = ShopContactImporter(pubkyService) { signIn, keys ->
-        // Before a seller is added, what the user deleted on another device must be known: without it none is added.
-        val known = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
-        if (withoutDeleted(signIn, keys).any { it !in known }) readStoredDeletedContacts(signIn)
-        contactWriteMutex.withLock {
-            requireContactWritable(signIn)
-            val sellers = withoutDeleted(signIn, keys)
-            if (keepsRingContacts()) addRingContacts(signIn, sellers) else paykitWalletService.importContacts(sellers)
+        // One in the list needs no write, and another device may have deleted them since the list was read.
+        val listed = contacts.value.mapTo(mutableSetOf()) { it.publicKey }
+        // Before each seller is added, what the user deleted on another device must be known: without it none is added.
+        withoutDeleted(signIn, keys).filterNot { it in listed }.flatMap {
+            readStoredDeletedContacts(signIn)
+            addSeller(signIn, it)
         }
     }
+
+    private suspend fun addSeller(signIn: PubkySignIn, publicKey: String): List<String> =
+        contactWriteMutex.withLock {
+            requireContactWritable(signIn)
+            val sellers = withoutDeleted(signIn, listOf(publicKey))
+            when {
+                sellers.isEmpty() -> emptyList()
+                keepsRingContacts() -> addRingContacts(signIn, sellers)
+                else -> paykitWalletService.importContacts(sellers)
+            }
+        }
 
     /**
      * Adds [publicKey], who paid for a locked post of [seller], as a contact, unless they have no profile or the user
@@ -2293,7 +2303,7 @@ class PubkyRepo @Inject constructor(
      * enroll, onto the open wallet's allow list, then drops them from the store in one write checked against the
      * sign-in. One the user blocked stays blocked. A failure keeps them for the next load of the contacts, which skips
      * those already moved. A kept name becomes the contact's edit only where the contact has neither an edit, one of no
-     * known identity included, nor a profile.
+     * known identity included, nor a profile; where the lookup of the profile fails, it shows until one is found.
      */
     private suspend fun moveRingContactsToWallet() = ringContactsMoveMutex.withLock {
         val signIn = currentSignIn() ?: return@withLock
@@ -2303,12 +2313,20 @@ class PubkyRepo @Inject constructor(
                 val contacts = pubkyStore.data.first().ringContacts[key].orEmpty()
                 if (contacts.isEmpty()) return@withContext
                 val named = contacts.filter { it.name.isNotBlank() }.associateBy { it.publicKey }
-                val names = lookUpEach(named.keys.toList(), signIn) { it.takeIf { hasNoProfile(it) } }
-                    .filterNotNull()
-                    .associateWith { PubkyContactEdit(PubkyProfileData(name = named.getValue(it).name, bio = "")) }
+                val lookups = lookUpEach(named.keys.toList(), signIn) { it to hasNoProfile(it) }.toMap()
+                val names = lookups.filterValues { it == true }.mapValues { (publicKey, _) ->
+                    PubkyContactEdit(PubkyProfileData(name = named.getValue(publicKey).name, bio = ""))
+                }
+                val unresolved = lookups.filterValues { it == null }.mapValues { named.getValue(it.key).name }
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
                     paykitWalletService.importContacts(contacts.map { it.publicKey })
+                    // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
+                    val kept = if (unresolved.isEmpty()) {
+                        emptySet()
+                    } else {
+                        paykitWalletService.contacts().mapTo(mutableSetOf()) { it.ensurePubkyPrefix() }
+                    }
                     val moved = contacts.mapTo(mutableSetOf()) { it.publicKey }
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
@@ -2319,6 +2337,8 @@ class PubkyRepo @Inject constructor(
                             ownerPublicKey = signIn.publicKey,
                             ringContacts = data.withRingContacts(key, left),
                             contactEdits = data.withEdits(key, unedited + data.contactEdits[key].orEmpty()),
+                            contactNames = data.contactNames +
+                                unresolved.filterKeys { it in kept && data.contactNames[it].isNullOrBlank() },
                         )
                     }
                     requireCurrent(signIn)
@@ -2333,10 +2353,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    // Only a lookup that found no profile counts: a failed one keeps the profile the contact may have.
-    private suspend fun hasNoProfile(publicKey: String): Boolean = withTimeoutOrNull(BULK_PROFILE_LOOKUP_TIMEOUT) {
-        resolveContactProfile(publicKey, retry = false).fold(onSuccess = { it == null }, onFailure = { false })
-    } ?: false
+    // Null when the lookup failed, as the contact may have a profile then.
+    private suspend fun hasNoProfile(publicKey: String): Boolean? = withTimeoutOrNull(BULK_PROFILE_LOOKUP_TIMEOUT) {
+        resolveContactProfile(publicKey, retry = false).fold(onSuccess = { it == null }, onFailure = { null })
+    }
 
     /**
      * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and

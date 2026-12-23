@@ -6480,18 +6480,19 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `wallet merge keeps this phone's own Paykit records and adds the other phone's one by one`() = test {
-        whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("shared" to "mine", "here" to "mine"))
+        whenever(paykitUsdtContacts.backup()).thenReturn(mapOf("me" to mapOf("shared" to "mine", "here" to "mine")))
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
             .thenReturn("""{"createdAt": 1, "transfers": []}""".toByteArray())
-        val stored = """{"usdtContacts": {"shared": "theirs", "there": "theirs"}, "receipts": ["theirs"]}"""
+        val stored = """{"usdtContacts": {"me": {"shared": "theirs", "there": "theirs"}, "other": {"a": "b"}}, """ +
+            """"receipts": ["theirs"]}"""
         storeWalletCopy("""{"createdAt": 1, "transfers": [], "paykitWallet": $stored}""".toByteArray())
 
         sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
 
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
-        val expected = """{"usdtContacts": {"shared": "mine", "here": "mine", "there": "theirs"}, """ +
-            """"receipts": ["theirs"]}"""
+        val expected = """{"usdtContacts": {"me": {"shared": "mine", "here": "mine", "there": "theirs"}, """ +
+            """"other": {"a": "b"}}, "receipts": ["theirs"]}"""
         val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
         assertEquals(json.parseToJsonElement(expected), upload["paykitWallet"])
     }
