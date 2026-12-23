@@ -609,6 +609,7 @@
     <string name="other__shop__intro__description">Vivi al ritmo del Bitcoin. Spendi i tuoi Bitcoin in gift card digitali, eSIM, ricariche telefoniche e altro.</string>
     <string name="other__shop__intro__title">Negozio</string>
     <string name="other__swipe">Swipe Per Confermare</string>
+    <string name="other__try_again">Per favore riprova.</string>
     <string name="other__update_button">Aggiornamento</string>
     <string name="other__update_critical_button">Aggiorna Bitkit</string>
     <string name="other__update_critical_nav_title">Aggiornamento Critico</string>
@@ -1678,7 +1679,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Autorizzazioni richieste</string>
     <string name="profile__auth_approval_service">Un servizio richiede l\'autorizzazione ad accedere e modificare i tuoi dati &lt;accent&gt;%1$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; chiede l\'autorizzazione a richiedere pagamenti per te. Non può spendere i tuoi fondi.</string>
+    <string name="profile__auth_approval_service_finishing">Ci vuole un po\' più di tempo. Bitkit completerà da solo.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; richiede l\'autorizzazione ad accedere e modificare i tuoi dati &lt;accent&gt;%2$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Leggere i tuoi contatti</string>
+    <string name="profile__auth_approval_service_permission_received">Registrare i pagamenti ricevuti</string>
+    <string name="profile__auth_approval_service_permission_request">Richiedere pagamenti</string>
+    <string name="profile__auth_approval_service_sign_in_again">Accedi di nuovo dal servizio.</string>
+    <string name="profile__auth_approval_service_success">Hai autorizzato con pubky &lt;accent&gt;%1$s&lt;/accent&gt; e hai dato a &lt;accent&gt;%2$s&lt;/accent&gt; il permesso di richiedere pagamenti per te.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Controlla il servizio. Se non sei connesso, accedi di nuovo da lì.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorizzazione Non Confermata</string>
     <string name="profile__auth_approval_service_unknown">Servizio sconosciuto</string>
     <string name="profile__auth_approval_services_separator">" e "</string>
     <string name="profile__auth_approval_share_usdt">Condividi indirizzo USDT</string>
@@ -1761,6 +1771,7 @@
     <string name="pubky_auth__loading_identity_desc">La tua richiesta di accesso si aprirà quando il profilo sarà pronto.</string>
     <string name="pubky_auth__no_identity">Identità Pubky Richiesta</string>
     <string name="pubky_auth__no_identity_desc">Crea un\'identità Pubky nel tuo profilo per approvare le richieste di autorizzazione.</string>
+    <string name="pubky_auth__service_other_signer">Un\'altra app o un altro dispositivo gestisce questo pubky. Approva la richiesta da lì.</string>
     <string name="pubky_auth__signup_description">Crea una nuova identità Pubky su questo homeserver. Continua solo se ti fidi.</string>
     <string name="pubky_auth__use_ring">Usa Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit non può leggere la chiave di questo pubky da Pubky Ring. Apri Pubky Ring per approvare questa richiesta.</string>
@@ -1797,11 +1808,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite giornaliero QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Paga fino a ${limit} al giorno senza inserire il PIN. Oltre tale limite, conferma ogni pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo. Le richieste di pagamento aperte in precedenza non possono più essere pagate.</string>
     <string name="subscriptions__payment_due_description">Apri Bitkit per controllare il pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento Abbonamento Dovuto</string>
     <string name="subscriptions__review_and_subscribe">Controlla e Abbonati</string>
     <string name="subscriptions__subscription">Abbonamento</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Scorri Per Abbonarti e Pagare</string>
+    <string name="subscriptions__title">Abbonamenti</string>
     <string name="wallet__activity_details_unavailable">Dettagli della transazione non disponibili.</string>
     <string name="wallet__lnurl_pay__error_max__description">L\'importo supera il massimo di questa fattura.</string>
     <string name="wallet__lnurl_pay__error_max__title">Importo Troppo Alto</string>

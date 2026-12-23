@@ -610,6 +610,7 @@
     <string name="other__shop__intro__description">اجعل حياتك على معيار Bitcoin. أنفق Bitcoin على بطاقات الهدايا الرقمية وشرائح eSIM وشحن الهاتف والمزيد.</string>
     <string name="other__shop__intro__title">تسوّق</string>
     <string name="other__swipe">اسحب للتأكيد</string>
+    <string name="other__try_again">يرجى المحاولة مرة أخرى.</string>
     <string name="other__update_button">تحديث</string>
     <string name="other__update_critical_button">تحديث Bitkit</string>
     <string name="other__update_critical_nav_title">تحديث حرج</string>
@@ -1663,7 +1664,16 @@
     <string name="profile__auth_approval_before_continue">قبل المتابعة</string>
     <string name="profile__auth_approval_permissions">الأذونات المطلوبة</string>
     <string name="profile__auth_approval_service">تطلب خدمة إذنًا للوصول إلى بيانات &lt;accent&gt;%1$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
+    <string name="profile__auth_approval_service_description">يطلب &lt;accent&gt;%1$s&lt;/accent&gt; الإذن لطلب المدفوعات نيابةً عنك. لا يمكنه إنفاق أموالك.</string>
+    <string name="profile__auth_approval_service_finishing">يستغرق هذا وقتًا أطول قليلًا. سيُكمله Bitkit تلقائيًا.</string>
     <string name="profile__auth_approval_service_named">يطلب &lt;accent&gt;%1$s&lt;/accent&gt; إذنًا للوصول إلى بيانات &lt;accent&gt;%2$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
+    <string name="profile__auth_approval_service_permission_contacts">قراءة جهات اتصالك</string>
+    <string name="profile__auth_approval_service_permission_received">تسجيل المدفوعات المستلمة</string>
+    <string name="profile__auth_approval_service_permission_request">طلب المدفوعات</string>
+    <string name="profile__auth_approval_service_sign_in_again">يرجى تسجيل الدخول من الخدمة مرة أخرى.</string>
+    <string name="profile__auth_approval_service_success">لقد فوّضت باستخدام pubky &lt;accent&gt;%1$s&lt;/accent&gt; ومنحت &lt;accent&gt;%2$s&lt;/accent&gt; الإذن لطلب المدفوعات نيابةً عنك.</string>
+    <string name="profile__auth_approval_service_unconfirmed">تحقق من الخدمة. إذا لم تكن متصلًا، فسجّل الدخول منها مرة أخرى.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">لم يتم تأكيد التفويض</string>
     <string name="profile__auth_approval_service_unknown">خدمة غير معروفة</string>
     <string name="profile__auth_approval_services_separator">" و "</string>
     <string name="profile__auth_approval_share_usdt">مشاركة عنوان USDT الخاص بي</string>
@@ -1756,6 +1766,7 @@
     <string name="pubky_auth__loading_identity_desc">سيُفتح طلب تسجيل الدخول عندما يصبح ملفك الشخصي جاهزًا.</string>
     <string name="pubky_auth__no_identity">مطلوب هوية Pubky</string>
     <string name="pubky_auth__no_identity_desc">أنشئ هوية Pubky في ملفك الشخصي للموافقة على طلبات المصادقة.</string>
+    <string name="pubky_auth__service_other_signer">يدير تطبيق أو جهاز آخر هذا الـ pubky. وافق على الطلب هناك.</string>
     <string name="pubky_auth__signup_description">أنشئ هوية Pubky جديدة على هذا الخادم الرئيسي. تابع فقط إذا كنت تثق به.</string>
     <string name="pubky_auth__use_ring">استخدام Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">لا يستطيع Bitkit قراءة مفتاح هذا الـ pubky من Pubky Ring. افتح Pubky Ring للموافقة على هذا الطلب.</string>
@@ -1792,11 +1803,13 @@
     <string name="settings__quickpay__settings__daily_label">حد QuickPay اليومي</string>
     <string name="settings__quickpay__settings__daily_text">ادفع حتى ${limit} يوميًا دون إدخال رمز PIN. بعد ذلك، أكّد كل دفعة.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.</string>
     <string name="subscriptions__payment_due_description">افتح Bitkit لمراجعة الدفعة</string>
     <string name="subscriptions__payment_due_title">دفعة اشتراك مستحقة</string>
     <string name="subscriptions__review_and_subscribe">المراجعة والاشتراك</string>
     <string name="subscriptions__subscription">الاشتراك</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">اسحب للاشتراك والدفع</string>
+    <string name="subscriptions__title">الاشتراكات</string>
     <string name="wallet__activity_details_unavailable">تفاصيل المعاملة غير متاحة.</string>
     <string name="wallet__activity_pending_nav_title">الدفعة معلقة</string>
     <string name="wallet__balance_hidden_message">اسحب رصيد محفظتك لإظهاره مرة أخرى.</string>

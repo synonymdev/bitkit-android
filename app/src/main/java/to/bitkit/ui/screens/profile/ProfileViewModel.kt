@@ -33,6 +33,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
@@ -197,7 +198,7 @@ class ProfileViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__sign_out_title),
-                        description = result.exceptionOrNull()?.message,
+                        description = result.exceptionOrNull()?.toastDescription(context),
                     )
                 }
             } finally {

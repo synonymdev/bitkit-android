@@ -571,6 +571,8 @@ fun ContentView(
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
+        val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+        val isPaykitSwitchOn by settingsViewModel.isPaykitSwitchOn.collectAsStateWithLifecycle()
         val hasSeenContactsIntro by settingsViewModel.hasSeenContactsIntro.collectAsStateWithLifecycle()
         val arePubkyContactsConfirmedEmpty by settingsViewModel.arePubkyContactsConfirmedEmpty
             .collectAsStateWithLifecycle()
@@ -651,7 +653,7 @@ fun ContentView(
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     preparingRequest = sheet.request.takeIf { sheet.isPreparing },
                                     hwSendViewModel = hwSendViewModel,
-                                    canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitEnabled),
+                                    canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitSwitchOn),
                                     onConfirmLockChange = { isSendConfirmLocked = it },
                                 )
                             }
@@ -911,6 +913,7 @@ fun ContentView(
                 isProfileAuthenticated = isProfileAuthenticated,
                 profileIdentityExists = settingsViewModel.pubkyIdentityExists,
                 isPaykitEnabled = isPaykitEnabled,
+                arePaykitPaymentsOn = arePaykitPaymentsOn == true,
                 showWidgets = showWidgets,
                 onOpenWalletHome = navigateToHomeWallet,
                 onOpenWidgetsHome = navigateToHomeWidgets,
@@ -1530,7 +1533,10 @@ private fun ContactsRouteGuard(
     route: Routes? = null,
     content: @Composable () -> Unit,
 ) {
-    if (!PaykitFeatureFlags.arePaymentsAvailable && route?.opensWithoutPaykitPayments() != true) {
+    val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+    if (arePaykitPaymentsOn == null) return
+
+    if (arePaykitPaymentsOn == false && route?.opensWithoutPaykitPayments() != true) {
         ComingSoonScreen(
             onWalletOverviewClick = { navController.navigateToHome() },
             onBackClick = { navController.popBackStack() }

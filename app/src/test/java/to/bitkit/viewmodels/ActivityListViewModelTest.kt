@@ -71,7 +71,9 @@ class ActivityListViewModelTest : BaseUnitTest() {
         }.thenReturn(Result.success(listOf(dbActivity)))
         whenever(hwWalletRepo.activities).thenReturn(hardwareActivities)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(false))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.readOnlyProfile).thenReturn(MutableStateFlow(null))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(false))
     }
 
     private fun createViewModel() = ActivityListViewModel(
@@ -81,7 +83,7 @@ class ActivityListViewModelTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo,
         settingsStore = settingsStore,
         paykitPaymentChecks = mock { on { checks } doReturn flowOf(emptyList()) },
-        paykitUsdtContacts = mock { on { contacts } doReturn flowOf(emptyMap()) },
+        paykitUsdtContacts = mock { on { contacts(any()) } doReturn flowOf(emptyMap()) },
         paykitReceipts = mock { on { statuses } doReturn flowOf(emptyMap()) },
     )
 

@@ -4,6 +4,8 @@ import android.content.Context
 import app.cash.turbine.test
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -296,6 +298,25 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         )
         assertEquals(setOf(INVOICE, "bcrt1qfirst", "0xabc"), endpoints.firstValue.map { it.payload }.toSet())
         verify(lightningRepo).createInvoice(eq(25_000uL), eq(""), any(), any())
+    }
+
+    @Test
+    fun `a request paykit fails to send shows a retry hint`() = test {
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any()))
+            .doSuspendableAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            assertEquals("Please try again.", awaitItem().description)
+        }
     }
 
     @Test

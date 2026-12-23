@@ -53,6 +53,7 @@ class SettingsViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
         whenever { settingsStore.update(any()) }.thenAnswer {

@@ -530,6 +530,7 @@
     <string name="other__scanner_status_qr_bluetooth">Scan QR et Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Scan QR et NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Scan QR, NFC et Bluetooth</string>
+    <string name="other__try_again">Veuillez réessayer.</string>
     <string name="other__update_critical_nav_title">Mise à jour critique</string>
     <string name="other__update_critical_title">Mettre à jour\n&lt;accent&gt;Bitkit maintenant&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Il y a une mise à jour critique pour Bitkit. Vous devez la mettre à jour pour continuer à utiliser Bitkit.</string>
@@ -1677,7 +1678,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Autorisations demandées</string>
     <string name="profile__auth_approval_service">Un service demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%1$s&lt;/accent&gt; et de les modifier.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; demande l\'autorisation de demander des paiements pour vous. Il ne peut pas dépenser vos fonds.</string>
+    <string name="profile__auth_approval_service_finishing">Cela prend un peu plus de temps. Bitkit terminera tout seul.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; demande l\'autorisation d\'accéder à vos données &lt;accent&gt;%2$s&lt;/accent&gt; et de les modifier.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Lire vos contacts</string>
+    <string name="profile__auth_approval_service_permission_received">Enregistrer les paiements reçus</string>
+    <string name="profile__auth_approval_service_permission_request">Demander des paiements</string>
+    <string name="profile__auth_approval_service_sign_in_again">Veuillez vous reconnecter depuis le service.</string>
+    <string name="profile__auth_approval_service_success">Vous avez autorisé avec pubky &lt;accent&gt;%1$s&lt;/accent&gt; et donné à &lt;accent&gt;%2$s&lt;/accent&gt; l\'autorisation de demander des paiements pour vous.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Vérifiez le service. Si vous n\'êtes pas connecté, reconnectez-vous depuis celui-ci.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorisation non confirmée</string>
     <string name="profile__auth_approval_service_unknown">Service inconnu</string>
     <string name="profile__auth_approval_services_separator">" et "</string>
     <string name="profile__auth_approval_share_usdt">Partager mon adresse USDT</string>
@@ -1760,6 +1770,7 @@
     <string name="pubky_auth__loading_identity_desc">Votre demande de connexion s\'ouvrira dès que votre profil sera prêt.</string>
     <string name="pubky_auth__no_identity">Identité Pubky requise</string>
     <string name="pubky_auth__no_identity_desc">Créez une identité Pubky dans votre profil pour approuver les demandes d\'authentification.</string>
+    <string name="pubky_auth__service_other_signer">Une autre application ou un autre appareil gère ce pubky. Approuvez-y la demande.</string>
     <string name="pubky_auth__signup_description">Créez une nouvelle identité Pubky sur ce serveur domestique. Ne continuez que si vous lui faites confiance.</string>
     <string name="pubky_auth__use_ring">Utiliser Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit ne peut pas lire la clé de ce pubky depuis Pubky Ring. Ouvrez Pubky Ring pour approuver cette demande.</string>
@@ -1796,11 +1807,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite QuickPay quotidienne</string>
     <string name="settings__quickpay__settings__daily_text">Payez jusqu\'à ${limit} par jour sans saisir votre PIN. Au-delà, confirmez chaque paiement.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
     <string name="subscriptions__review_and_subscribe">Vérifier et s\'abonner</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Glissez pour vous abonner et payer</string>
+    <string name="subscriptions__title">Abonnements</string>
     <string name="wallet__activity_details_unavailable">Détails de la transaction indisponibles.</string>
     <string name="wallet__lnurl_pay__error_max__description">Le montant dépasse le maximum de cette facture.</string>
     <string name="wallet__lnurl_pay__error_max__title">Montant trop élevé</string>

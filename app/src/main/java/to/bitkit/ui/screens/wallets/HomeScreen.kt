@@ -121,7 +121,6 @@ import to.bitkit.data.dto.price.PriceWidgetData
 import to.bitkit.data.dto.price.TradingPair
 import to.bitkit.data.isUsdtEnabled
 import to.bitkit.env.Env
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
 import to.bitkit.models.BannerItem
@@ -259,8 +258,8 @@ fun HomeScreen(
     val latestActivities by activityListViewModel.latestActivities.collectAsStateWithLifecycle()
     val hardwareIds by activityListViewModel.hardwareIds.collectAsStateWithLifecycle()
     val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
-    val showPaymentRequests =
-        isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable && payableRequestCount > 0
+    val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+    val showPaymentRequests = arePaykitPaymentsOn == true && payableRequestCount > 0
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 

@@ -26,6 +26,7 @@ import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAbandonPendingError
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
@@ -106,6 +107,7 @@ class SendPendingViewModel @Inject constructor(
         viewModelScope.launch {
             lightningRepo.onchainSendAttemptUpdates.collect {
                 runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.onSuccess { current ->
+                    if (_uiState.value.isPaykitSend) showRefusal(original, current)
                     if (current == null || !current.hasPositiveEvidence || !current.localFollowupComplete) {
                         return@onSuccess
                     }
@@ -123,6 +125,14 @@ class SendPendingViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun showRefusal(original: OnchainSendAttempt, current: OnchainSendAttempt?) {
+        // Paykit pays a request by itself, so no send hands its refusal to this screen.
+        val refused = current?.takeIf {
+            it.attemptId == original.attemptId && it.evidence == OnchainSendEvidence.Rejected
+        }
+        _uiState.update { it.copy(refusalReason = refused?.refusalReason) }
     }
 
     private fun OnchainSendAttempt.matchesOriginalRoute(original: OnchainSendAttempt): Boolean {
@@ -367,6 +377,8 @@ data class SendPendingUiState(
     val activityId: String? = null,
     val resolution: PendingPaymentResolution? = null,
     val recoveryAttempt: OnchainSendAttempt? = null,
+    /** Why the network refused the Paykit payment, while that is the last answer to it. */
+    val refusalReason: String? = null,
     val isRecovering: Boolean = false,
     val recoveryApproval: RecoveryApproval? = null,
     val invalidFeeRate: Boolean = false,

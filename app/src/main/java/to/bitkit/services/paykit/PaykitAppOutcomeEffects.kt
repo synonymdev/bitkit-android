@@ -7,6 +7,7 @@ import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
@@ -14,7 +15,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import to.bitkit.R
+import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -36,7 +40,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
     private val notify: suspend (Notice, PaykitMethodAttempt?) -> Unit,
-    private val swapHoldHash: (attemptId: String) -> String? = { null },
+    private val onchainSend: (attemptId: String) -> PaykitRailOnchainSend? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
     private val isToldByApp: suspend (attemptId: String, isPaid: Boolean) -> Boolean = { _, _ -> false },
@@ -104,7 +108,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 testTag = testTag,
             )
         },
-        swapHoldHash = { rails.get().swapHoldHash(it) },
+        onchainSend = { rails.get().onchainRecord(it) },
         requestNote = { requests.get().paidNote(it) },
         showNote = { paymentHash, note -> activityRepo.setRequestNote(paymentHash, note) },
         isToldByApp = { attemptId, isPaid -> pendingPaymentRepo.tellsEnd(attemptId, isPaid) },
@@ -143,12 +147,13 @@ class PaykitAppOutcomeEffects internal constructor(
     override suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?) =
         checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, activityOf(attempt)))
 
-    private fun activityOf(attempt: PaykitMethodAttempt): Activity? =
+    private fun activityOf(attempt: PaykitMethodAttempt): Activity? {
+        val send = attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.let { onchainSend(it.attemptId) }
         // A swap pays on-chain through a Lightning hold payment, which is the row the wallet's activity shows.
-        attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }
-            ?.let { runCatching { swapHoldHash(it.attemptId) }.getOrNull() }
-            ?.let { Activity.Wallet(it) }
-            ?: activity(attempt)
+        send?.holdHash?.let { return Activity.Wallet(it) }
+        // While nobody answered for a send from savings, only its record names the transaction that may have gone out.
+        return activity(attempt) ?: send?.candidateTxid?.let { Activity.Wallet(it) }
+    }
 
     // A missing activity must not hold back the outcome: it is acknowledged either way, and only the link is lost.
     private suspend fun link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) {
@@ -237,45 +242,74 @@ class PaykitPaymentChecks internal constructor(private val file: PaykitJsonFile<
 }
 
 /**
- * The contact each USDT transfer paid through Paykit went to, by transfer ID: USDT transfers carry no contact. Kept
- * next to the Paykit store, so it goes with the store.
+ * The contact each USDT transfer paid through Paykit went to, by transfer ID: USDT transfers carry no contact. Kept by
+ * the identity that paid, its public key in lowercase hex, as another one signed in to this wallet has its own
+ * contacts, and next to the Paykit store, so it goes with the store.
  */
 @Singleton
-class PaykitUsdtContacts internal constructor(private val file: PaykitJsonFile<Map<String, String>>) {
+class PaykitUsdtContacts internal constructor(
+    private val file: PaykitJsonFile<Map<String, Map<String, String>>>,
+    private val identity: () -> String?,
+    private val onBackupChanged: () -> Unit = {},
+) {
     companion object {
         private const val FILE = "usdt-contacts.json"
+        internal val serializer = MapSerializer(
+            String.serializer(),
+            MapSerializer(String.serializer(), String.serializer()),
+        )
     }
 
     @Inject
-    constructor(store: PaykitWalletStore) : this(
-        PaykitJsonFile(store.file(FILE), MapSerializer(String.serializer(), String.serializer()), store = store) {
-            emptyMap()
-        },
+    constructor(
+        store: PaykitWalletStore,
+        walletBackup: PaykitWalletBackupStore,
+        keychain: Keychain,
+        json: Json,
+    ) : this(
+        PaykitJsonFile(store.file(FILE), serializer, store = store) { emptyMap() },
+        { KeychainPaykitEnrollmentStateStore(keychain, json).load()?.identity },
+        walletBackup::onRecordsChanged,
     )
 
     private val lock = Any()
     private val state by lazy { MutableStateFlow(runCatching { file.load() }.getOrDefault(emptyMap())) }
 
-    /** The public key of who was paid or paid, by transfer ID, read from the file on first collection. */
-    val contacts: Flow<Map<String, String>> = flow { emitAll(state) }
-
-    fun contact(transferId: String): String? = synchronized(lock) { file.load()[transferId] }
+    /**
+     * The public key of who was paid or paid, by transfer ID, for the transfers of the identity [publicKey], read from
+     * the file on first collection.
+     */
+    fun contacts(publicKey: Flow<String?>): Flow<Map<String, String>> =
+        combine(flow { emitAll(state) }, publicKey) { contacts, key -> key?.let(::hex)?.let(contacts::get).orEmpty() }
 
     /** Reads the file again once the store it lives in was deleted, so no other wallet's contacts stay on screen. */
     fun reload() = synchronized(lock) { state.update { runCatching { file.load() }.getOrDefault(emptyMap()) } }
 
-    fun set(transferId: String, publicKey: String) = change { it + (transferId to publicKey) }
+    /** Throws without an enrollment, as nothing says then whose transfer it is. */
+    fun set(transferId: String, publicKey: String) {
+        val key = identity()?.let(::hex) ?: throw PaykitWalletClosedError()
+        change { it + (key to (it[key].orEmpty() + (transferId to publicKey))) }
+    }
 
-    /** The contacts for the wallet's backup, by transfer ID; throws when they can't be read. */
-    fun backup(): Map<String, String> = synchronized(lock) { file.load() }
+    /** Every identity's contacts for the wallet's backup; throws when they can't be read. */
+    fun backup(): Map<String, Map<String, String>> = synchronized(lock) { file.load() }
 
     /** Adds a backup's [contacts]. A transfer this wallet already has a contact for keeps it. */
-    fun restore(contacts: Map<String, String>) = change { contacts + it }
+    fun restore(contacts: Map<String, Map<String, String>>) = change { here ->
+        here + contacts.filterValues { it.isNotEmpty() }.mapValues { (key, added) -> added + here[key].orEmpty() }
+    }
 
-    private fun change(change: (Map<String, String>) -> Map<String, String>) = synchronized(lock) {
+    private fun hex(publicKey: String): String? = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex()
+
+    private fun change(
+        change: (Map<String, Map<String, String>>) -> Map<String, Map<String, String>>,
+    ) = synchronized(lock) {
         val current = file.load()
         val changed = change(current)
-        if (changed != current) file.save(changed)
+        if (changed != current) {
+            file.save(changed)
+            onBackupChanged()
+        }
         state.update { changed }
     }
 }

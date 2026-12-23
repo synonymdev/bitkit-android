@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.contacts
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
+import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -227,6 +228,26 @@ class AddContactViewModelTest : BaseUnitTest() {
 
         assertEquals("Failed to save contact", toasts.single().title)
         assertNull(toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save paykit fails shows a retry hint`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(WalletException.Closed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Please try again.", toasts.single().description)
         collectJob.cancel()
     }
 

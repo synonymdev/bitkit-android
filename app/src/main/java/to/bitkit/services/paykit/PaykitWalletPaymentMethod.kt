@@ -39,6 +39,9 @@ import kotlin.time.TimeSource
 
 /** The wallet's rails as the Paykit payment method uses them. The non-suspend reads answer from local state only. */
 interface PaykitPaymentRails {
+    /** Whether the node runs. While it doesn't, no payment is made and none is judged. */
+    fun isNodeRunning(): Boolean
+
     /** What each rail can send now, read from a cache with no network. */
     fun spendableSats(): PaykitSpendable
 
@@ -353,15 +356,18 @@ class PaykitWalletPaymentMethod(
     private val onUsdtReceived: (attemptId: String, payer: ByteArray, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
     /**
      * Told what the payment that [verify] confirms for an attempt is known by: its Lightning payment hash, on-chain
-     * transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
+     * transaction IDs or USDT transfer ID, and with the last the transfer. Told again each time Paykit asks again.
      */
-    private val onVerified: (attemptId: String, payments: List<String>) -> Unit = { _, _ -> },
+    private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
+        { _, _, _ -> },
+    /** Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail. */
+    private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
         private const val UNREVIEWED = "needs the user"
+        private const val NODE_OFF = "the node is off"
         private const val SIGNED_FOR_ANOTHER = "signed transaction pays something else"
-        private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
 
         val LIGHTNING_POLL = 1.seconds
@@ -426,6 +432,7 @@ class PaykitWalletPaymentMethod(
         val hasRates = preview?.hasRates ?: (staged?.rail == PaykitMethodAttempt.Rail.USDT)
         val supported = candidates.filter { isPayable(it, amount, hasRates) }
         if (preview != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
         val plan = staged?.takeIf { isSelecting(it, amount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
@@ -556,6 +563,10 @@ class PaykitWalletPaymentMethod(
         scope.async(start = CoroutineStart.UNDISPATCHED) { payToTheEnd(payment) }.await()
 
     private suspend fun payToTheEnd(payment: MethodPayment): MethodOutcome {
+        // Nothing new is paid, nor journaled, while the node is off. An attempt begun before may have gone out.
+        if (!rails.isNodeRunning()) {
+            throw if (isBegun(payment)) MethodException.Unknown(NODE_OFF) else MethodException.NotSubmitted(NODE_OFF)
+        }
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
         val msats = PaykitBitcoin.msats(payment.amount) ?: throw MethodException.NotSubmitted("unsupported endpoint")
@@ -589,7 +600,7 @@ class PaykitWalletPaymentMethod(
 
                 plan.coins?.isEmpty() == true -> markFailed(attempt, "no coins picked")
                 rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats, plan)
-                else -> payOnchain(attempt, msats, plan)
+                else -> payOnchain(attempt, plan)
             }
         }
     }
@@ -598,15 +609,19 @@ class PaykitWalletPaymentMethod(
     // the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
     private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
         rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }?.let { return it }
-        val isBegun = runCatching { journal.attempt(payment.attemptId) != null }.getOrElse {
-            throw MethodException.Unknown("journal unavailable")
-        }
-        if (!isBegun) throw MethodException.NotSubmitted(UNREVIEWED)
+        if (!isBegun(payment)) throw MethodException.NotSubmitted(UNREVIEWED)
         return null
     }
 
+    private fun isBegun(payment: MethodPayment): Boolean =
+        runCatching { journal.attempt(payment.attemptId) != null }.getOrElse {
+            throw MethodException.Unknown("journal unavailable")
+        }
+
     // The last word before money leaves.
     private fun ensurePayable(request: PaykitReviewedRequest?) {
+        // Preparing a payment goes on after its wallet closed.
+        if (!isWalletOpen()) throw PaykitRailNotSent("wallet closed")
         request?.refusal?.let { throw PaykitRailNotSent("request ended", it) }
     }
 
@@ -673,12 +688,11 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun payOnchain(
         attempt: PaykitMethodAttempt,
-        msats: ULong,
         plan: PaykitPaymentPlan,
     ): MethodOutcome {
-        if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         if (!isAddress(attempt.endpoint, attempt.payload)) return markFailed(attempt, "invalid address")
-        val sats = msats / MSATS_PER_SAT
+        // An address gets whole sats: the reviewed ones, which are the payment's amount rounded up.
+        val sats = plan.amountSats
         val signed = attempt.signedTransaction
         if (signed?.pays(attempt.payload, sats) == false) return markFailed(attempt, SIGNED_FOR_ANOTHER)
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
@@ -783,7 +797,12 @@ class PaykitWalletPaymentMethod(
         return MethodOutcome.Pending
     }
 
-    override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) { lookUp(attemptId) }
+    // Unknown while the node is off, also for an attempt the journal lacks: null or Failed would let Paykit pay it
+    // again.
+    override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) {
+        if (!rails.isNodeRunning()) throw MethodException.Unknown(NODE_OFF)
+        lookUp(attemptId)
+    }
 
     private suspend fun lookUp(attemptId: String): MethodOutcome? {
         val since = running.events()
@@ -885,7 +904,8 @@ class PaykitWalletPaymentMethod(
     }
 
     private fun endUnpaid(lookup: Lookup, reason: String, failure: PaykitPaymentFailure? = null): MethodOutcome {
-        if (isPayMoving(lookup)) return MethodOutcome.Pending
+        // Nor once the node stopped while the rail was asked, as then nothing is judged.
+        if (!rails.isNodeRunning() || isPayMoving(lookup)) return MethodOutcome.Pending
         // Ended only once the journal holds it, so an unsaved end never reads as failed, and only from submitting in
         // the same update, so an attempt that ended meanwhile keeps how it ended.
         val saved = saveAfterSend(lookup.attempt.attemptId) {
@@ -934,7 +954,9 @@ class PaykitWalletPaymentMethod(
         val hash = parsed.settlementId.toHex()
         val msats = PaykitBitcoin.msats(proof.amount) ?: return null
         if (rails.paymentHash(invoice)?.lowercase() != hash) return null
-        return received { rails.receivedLightning(hash, msats) }?.also { onVerified(proof.attemptId, listOf(hash)) }
+        return received { rails.receivedLightning(hash, msats) }?.also {
+            onVerified(proof.attemptId, listOf(hash), null)
+        }
     }
 
     private suspend fun receivedOnchain(proof: MethodProof, parsed: PaykitBitcoin.Proof.Onchain): Long? {
@@ -944,7 +966,7 @@ class PaykitWalletPaymentMethod(
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
         val received = received { rails.receivedOnchain(script, sats) } ?: return null
-        onVerified(proof.attemptId, received.txids)
+        onVerified(proof.attemptId, received.txids, null)
         return received.confirmedAtMs
     }
 
@@ -975,7 +997,7 @@ class PaykitWalletPaymentMethod(
         val isPaid = units > 0uL &&
             if (proof.paidFor == PaidFor.UNREQUESTED) verified.units == units else verified.units >= units
         if (!isPaid) return null
-        onVerified(proof.attemptId, listOf(received.transfer))
+        onVerified(proof.attemptId, listOf(received.transfer), received)
         return receivedAtMs.toULong()
     }
 

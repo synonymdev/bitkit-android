@@ -42,6 +42,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -82,6 +83,7 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningState
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -91,6 +93,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -101,6 +104,7 @@ class PaykitWalletRequestsTest {
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
         private val HASH = ByteArray(32) { 9 }
         private val RECORD = ByteArray(8) { 7 }
+        private val OTHER_HASH = ByteArray(32) { 10 }
     }
 
     @get:Rule
@@ -114,6 +118,8 @@ class PaykitWalletRequestsTest {
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var dismissals: PaykitJsonFile<Set<String>>
+    private var storeChanges = 0
+    private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
     private lateinit var sut: PaykitWalletRequests
 
     @Before
@@ -199,6 +205,8 @@ class PaykitWalletRequestsTest {
         ioDispatcher = ioDispatcher,
         clock = clock,
         canPayWithoutRequest = canPayWithoutRequest,
+        onStoreChanged = { storeChanges++ },
+        onStoreRead = { wallet, report -> storeReads += wallet to report },
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -959,7 +967,7 @@ class PaykitWalletRequestsTest {
         keychain = mock(),
         json = Json,
         pubkyRepo = Lazy { mock() },
-        lightningRepo = Lazy { mock() },
+        lightningRepo = Lazy { mock { on { lightningState } doReturn MutableStateFlow(LightningState()) } },
         requests = Lazy { mock() },
         rails = Lazy { mock() },
         usdtRail = Lazy { mock() },
@@ -967,8 +975,13 @@ class PaykitWalletRequestsTest {
         usdtContacts = Lazy { mock() },
         receipts = Lazy { mock() },
         contactLists = Lazy { contactLists },
+        locksReaders = Lazy { mock() },
         walletBackup = mock(),
         sharedPubkyClient = mock(),
+        backedUpRecords = Lazy { mock() },
+        storeBackups = mock(),
+        storeBackupStore = mock(),
+        settingsStore = mock(),
         ioDispatcher = ioDispatcher,
     )
 
@@ -1454,6 +1467,72 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `each change the user makes asks for a backup of the store`() = runTest {
+        sut = createSut(canPayWithoutRequest = true)
+        val id = RequestId(PAYER_BYTES, HASH)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(pending)
+        whenever(wallet.payWithoutRequest(any(), any(), any())).thenReturn(pending)
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenReturn("message")
+        whenever(wallet.sendRequest(any(), any())).thenReturn(SentRequest("msg", MessageDelivery.Accepted(1uL), id))
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)))
+        val changes = mapOf<String, suspend () -> Unit>(
+            "a payment made" to { sut.pay(id, plan) },
+            "a payment without a request" to { sut.payContact(PAYER, plan) },
+            "a payment that ended" to {
+                sut.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+            },
+            "a request declined" to { sut.decline(id) },
+            "a request sent" to {
+                sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(ListEndpoint("btc-lightning-bolt11", "lnbc")))
+            },
+            "a payment credited" to { sut.followOrders(wallet) },
+        )
+        for ((name, change) in changes) {
+            storeChanges = 0
+            change()
+            assertTrue(storeChanges > 0, name)
+        }
+    }
+
+    @Test
+    fun `a payment that throws asks for a backup of the store too`() = runTest {
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.Closed() }
+
+        runCatching { sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)) }
+
+        assertTrue(storeChanges > 0)
+    }
+
+    @Test
+    fun `a read of the feed made for a payment tells the store's backup where it ended`() = runTest {
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(pending)
+        whenever(wallet.payments()).thenReturn(emptyList())
+
+        sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+
+        assertEquals(listOf(wallet to report), storeReads)
+    }
+
+    @Test
+    fun `reading what nobody changed asks for no backup of the store`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+
+        sut.afterReceive(wallet)
+        sut.incomingRequests()
+        sut.sentRequests()
+
+        assertEquals(0, storeChanges)
+    }
+
+    @Test
     fun `the order is saved before the request goes out and gets its hash after`() = runTest {
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
             assertEquals(PaykitSentRequest.Status.SENDING, orders.load().single().status)
@@ -1493,6 +1572,61 @@ class PaykitWalletRequestsTest {
         assertTrue(File(folder.root, "sent.json").delete())
         sut.onReset()
         assertTrue(payers(sut).isEmpty())
+    }
+
+    @Test
+    fun `a payment to a shop's or a Locks request names its payer until the store is deleted`() = runTest {
+        val reader = ByteArray(32) { 6 }
+        fun service(payer: ByteArray, address: String, reference: String) =
+            payee(PayeeStatus.REQUESTED, label = "service").copy(
+                payer = payer,
+                requestHash = address.toByteArray(),
+                paymentReference = reference,
+                destination = RequestDestination.Endpoints(
+                    listOf(ListEndpoint(PaykitBitcoin.onchainIdentifiers().first(), address)),
+                ),
+            )
+
+        fun payers(address: String) = sut.receivedPaymentContacts().contactsForAddresses(listOf(address))
+        val changes = changesSeen()
+        assertTrue(payers("shop").isEmpty())
+        // The feed gives new objects at each read.
+        whenever(wallet.payeeActivity()).thenAnswer {
+            listOf(
+                service(PAYER_BYTES, "shop", "639767d3e38fe93aa1a384814d92aa2d"),
+                service(reader, "locks", "locks-639767d3e38fe93aa1a384814d92aa2d"),
+            )
+        }
+
+        sut.followOrders(wallet)
+        sut.followOrders(wallet)
+
+        assertEquals(1, changes.size, "The payments already in the activity list are looked up")
+        assertEquals(setOf(PAYER), payers("shop"))
+        assertEquals(setOf(PubkyPublicKeyFormat.fromBytes(reader)), payers("locks"))
+        assertTrue(sut.hasRequestAddress("locks"))
+        assertEquals(setOf("shop", "locks"), sut.serviceRecords().map { it.requestHash?.decodeToString() }.toSet())
+        assertEquals(emptyList(), orders.load())
+
+        sut.forgetPayments()
+        assertTrue(payers("shop").isEmpty())
+        assertEquals(emptyList(), sut.serviceRecords())
+    }
+
+    @Test
+    fun `a service's request is read with its price in bitcoin`() {
+        val rates = RequestConversion.Fixed(listOf(ConversionRate("usdt", "1"), ConversionRate("btc", "0.00001")))
+        fun sats(amount: Amount, conversion: RequestConversion? = null) = PaykitSentRequest.ofService(
+            payee(PayeeStatus.REQUESTED, label = "shop").copy(
+                amount = amount,
+                conversion = conversion,
+                destination = RequestDestination.Endpoints(emptyList()),
+            ),
+        )?.sats
+
+        assertEquals(1_500uL, sats(PaykitBitcoin.amount(1_500uL)))
+        assertEquals(5_000uL, sats(Amount("usd", "5"), rates))
+        assertEquals(0uL, sats(Amount("usdt", "5")), "One paid in USDT alone has no bitcoin price")
     }
 
     @Test
@@ -1589,6 +1723,17 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a typed note that looks like a generated reference still reads back as the note`() = runTest {
+        val note = "bitkit-0a1b2c3d"
+
+        val reference = PaykitPaymentReference.of(note, "11111111")
+
+        assertEquals("bitkit-0a1b2c3d ", reference)
+        assertEquals("bitkit-0a1b2c3d ", PaykitPaymentReference.note(reference))
+        assertEquals("", PaykitPaymentReference.note(note))
+    }
+
+    @Test
     fun `a request Paykit didn't send leaves no order`() = runTest {
         val error = WalletException.NotSent(failure("blocked"))
         whenever(wallet.sendRequest(any(), any())).thenThrow(error)
@@ -1617,17 +1762,6 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request still owed a record read after every try leaves no order`() = runTest {
-        whenever(wallet.sendRequest(any(), any())).thenAnswer {
-            throw WalletException.RetryLater(failure("record_read_owed"))
-        }
-
-        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
-
-        assertTrue(orders.load().isEmpty())
-    }
-
-    @Test
     fun `a request Paykit refused leaves no order and reloads the lists`() =
         runTest {
             val errors = listOf(
@@ -1649,28 +1783,6 @@ class PaykitWalletRequestsTest {
             }
             assertEquals(errors.size, changes.size)
         }
-
-    @Test
-    fun `a retry's receive handles what it brought and reloads the lists`() = runTest {
-        var calls = 0
-        // The retry then ends in a way that keeps the order, so only the receive tells the lists.
-        whenever(wallet.sendRequest(any(), any())).thenAnswer {
-            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            throw WalletException.Closed()
-        }
-        val report = receiveReport(mock<WalletEvent>())
-        whenever(wallet.receive()).thenReturn(report)
-        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity()).thenReturn(emptyList())
-        val changes = changesSeen()
-
-        assertFailsWith<WalletException.Closed> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
-
-        assertEquals(2, calls)
-        verify(wallet).paymentOutcomes()
-        verify(wallet).payeeActivity()
-        assertEquals(1, changes.size)
-    }
 
     @Test
     fun `a receive reloads the lists only when it brought events`() = runTest {
@@ -1704,34 +1816,6 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet, hasEvents = false)
 
         assertTrue(listed.isEmpty())
-    }
-
-    @Test
-    fun `a record read owed is retried after a receive`() = runTest {
-        var calls = 0
-        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
-            if (calls++ == 0) throw WalletException.RetryLater(failure("record_read_owed"))
-            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
-        }
-
-        sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
-
-        assertEquals(2, calls)
-        verify(wallet, times(1)).receive()
-    }
-
-    @Test
-    fun `record read owed gives up after three tries`() = runTest {
-        var calls = 0
-        val error = assertFailsWith<WalletException.RetryLater> {
-            PaykitRecordReadOwed.retrying(receive = {}) {
-                calls++
-                throw WalletException.RetryLater(failure("record_read_owed"))
-            }
-        }
-        assertEquals(3, calls)
-        assertTrue(PaykitRecordReadOwed.isRecordReadOwed(error))
-        assertTrue(!PaykitRecordReadOwed.isRecordReadOwed(WalletException.RetryLater(failure("not_now"))))
     }
 
     @Test
@@ -1855,6 +1939,83 @@ class PaykitWalletRequestsTest {
         verify(wallet, times(2)).confirmPayment(RECORD, null)
     }
 
+    // As a wallet backup brings it back after Paykit credited its payment: without the message of its receipt.
+    private suspend fun restoreReceiptedRequest(sut: PaykitWalletRequests) {
+        val order = PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")))
+        sut.restore(listOfNotNull(PaykitBackedUpRequest.of(order)?.toOrder(order.id)), wallet)
+        receipts.restore(listOf("txid"))
+    }
+
+    private suspend fun nameReceipt(sut: PaykitWalletRequests) =
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a1", listOf("txid"))
+            "receipt"
+        }
+
+    @Test
+    fun `a restored request gets its receipt from Paykit once`() = runTest {
+        restoreReceiptedRequest(sut)
+        nameReceipt(sut)
+
+        repeat(3) { sut.afterReceive(wallet) }
+
+        verify(wallet, times(1)).confirmPayment(RECORD, null)
+        val order = orders.load().single()
+        assertEquals(PaykitSentRequest.Status.PAID, order.status)
+        assertEquals("receipt", order.receiptMsgId)
+        // Paykit no longer knows how a receipt from before the restore was delivered, so the backup's word stands.
+        assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
+    }
+
+    @Test
+    fun `a restored request gets its receipt once the wallet has its payments again`() = runTest {
+        val clock = mock<Clock>()
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        val sut = createSut(clock = clock)
+        restoreReceiptedRequest(sut)
+        sut.afterReceive(wallet)
+        assertNull(orders.load().single().receiptMsgId, "A wallet that hasn't synced confirms no payment")
+
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(5.minutes.inWholeMilliseconds))
+        nameReceipt(sut)
+        sut.afterReceive(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+    }
+
+    @Test
+    fun `a receipt is asked for anew once the store was replaced`() = runTest {
+        val clock = mock<Clock>()
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        val sut = createSut(clock = clock)
+        restoreReceiptedRequest(sut)
+        sut.afterReceive(wallet)
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(60.minutes.inWholeMilliseconds))
+
+        sut.forgetPayments()
+        nameReceipt(sut)
+        sut.afterReceive(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+    }
+
+    @Test
+    fun `a receipt whose payment is never confirmed isn't asked for without end`() = runTest {
+        val clock = mock<Clock>()
+        val sut = createSut(clock = clock)
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        restoreReceiptedRequest(sut)
+        repeat(60) {
+            whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(it.minutes.inWholeMilliseconds))
+            sut.afterReceive(wallet)
+        }
+
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+        verify(wallet, times(10)).confirmPayment(RECORD, null)
+    }
+
     @Test
     fun `a proof for a request that reads cancelled is credited, gets its receipt and shows paid`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
@@ -1880,13 +2041,22 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `the usdt a proof names is kept with its request, once`() = runTest {
+    fun `a usdt transfer that Paykit didn't credit stays with the first request whose proof names it`() = runTest {
         val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)
-        orders.save(listOf(sent, sent.copy(id = "other", requestHash = "ff", attemptId = "a2")))
+        orders.save(listOf(sent, sent.copy(id = "other", requestHash = OTHER_HASH.toHex())))
         val received = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
-        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(
+                payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1"),
+                payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a2").copy(record = OTHER_HASH, requestHash = OTHER_HASH),
+            ),
+        )
         whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
             sut.onUsdtReceived("a1", received)
+            null
+        }
+        whenever(wallet.confirmPayment(OTHER_HASH, null)).thenAnswer {
+            sut.onUsdtReceived("a2", received)
             null
         }
 
@@ -1895,14 +2065,143 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(received, null), orders.load().map { it.usdtReceived })
         assertEquals(PaykitSentRequest.Status.PROOF_RECEIVED, orders.load().first().status)
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, orders.load().first().usdtResult)
-
-        sut.onUsdtReceived("a2", received)
-        sut.onUsdtReceived("unknown", received.copy(transfer = "0xcd:2"))
-        assertEquals(listOf(received, null), orders.load().map { it.usdtReceived })
     }
 
     @Test
-    fun `usdt counts only in full, and within the time its request allows`() {
+    fun `the request Paykit credits a usdt transfer to takes it from the one whose proof named it first`() = runTest {
+        val received = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val first = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = received,
+        )
+        val second = first.copy(id = "other", requestHash = OTHER_HASH.toHex(), usdtUnits = 5uL, usdtReceived = null)
+        orders.save(listOf(first, second))
+        fun other(status: PayeeStatus) =
+            payee(status, attemptId = "a2").copy(record = OTHER_HASH, requestHash = OTHER_HASH)
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(other(PayeeStatus.PROOF_RECEIVED)), listOf(other(PayeeStatus.RECEIPTED)))
+        whenever(wallet.confirmPayment(OTHER_HASH, null)).thenAnswer {
+            sut.onUsdtReceived("a2", received)
+            sut.onPaymentVerified("a2", listOf(received.transfer), received)
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals(listOf(null, received), orders.load().map { it.usdtReceived })
+        assertEquals(listOf(null, "receipt"), orders.load().map { it.receiptMsgId })
+        assertEquals(listOf(null, PaykitSentRequest.UsdtResult.VERIFIED), orders.load().map { it.usdtResult })
+    }
+
+    @Test
+    fun `a request paid in bitcoin keeps no usdt transfer that didn't pay it`() = runTest {
+        val underpaid = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
+        orders.save(
+            listOf(
+                PaykitSentRequest(
+                    id = "id",
+                    payer = PAYER,
+                    sats = 1uL,
+                    note = "",
+                    createdAtMs = 0L,
+                    requestHash = HASH.toHex(),
+                    usdtUnits = 5uL,
+                    usdtReceived = underpaid,
+                ),
+            ),
+        )
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a2")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a2")),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onPaymentVerified("a2", listOf("hash"))
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        val order = orders.load().single()
+        assertEquals("receipt", order.receiptMsgId)
+        assertNull(order.usdtReceived)
+        assertFalse(order.isPaidInUsdt)
+    }
+
+    @Test
+    fun `usdt whose receipt couldn't be kept is verified only on the pass that keeps both`() = runTest {
+        orders.save(
+            listOf(PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), usdtUnits = 5uL)),
+        )
+        val received = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
+        )
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onUsdtReceived("a1", received)
+            sut.onPaymentVerified("a1", listOf(received.transfer), received)
+            "receipt"
+        }
+        // Nothing can be written to a directory.
+        val blocked = File(folder.root, "receipts.json.tmp").apply { mkdirs() }
+
+        sut.followOrders(wallet)
+        val missed = orders.load().single()
+        assertEquals(PaykitSentRequest.Status.PAID, missed.status)
+        assertNull(missed.receiptMsgId)
+        assertNull(missed.usdtResult)
+
+        blocked.delete()
+        val changes = changesSeen()
+        sut.followOrders(wallet)
+        val kept = orders.load().single()
+        assertEquals("receipt", kept.receiptMsgId)
+        assertEquals(received, kept.usdtReceived)
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, kept.usdtResult)
+        assertTrue(changes.isNotEmpty())
+    }
+
+    @Test
+    fun `a usdt transfer reported while the requests can't be written is kept after the check`() = runTest {
+        val sent = PaykitSentRequest("id", PAYER, 0uL, "", 0L, requestHash = HASH.toHex(), attemptId = "a1")
+        orders.save(listOf(sent))
+        val received = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn(null)
+        // Nothing can be written to a directory.
+        val blocked = File(folder.root, "sent.json.tmp").apply { mkdirs() }
+        sut.onUsdtReceived("a1", received)
+        blocked.delete()
+
+        sut.followOrders(wallet)
+
+        assertEquals(received, orders.load().single().usdtReceived)
+    }
+
+    @Test
+    fun `what a check found for one wallet is not kept for the next`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
+        sut.onUsdtReceived("a1", PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L))
+        sut.onPaymentVerified("a1", listOf("0xab:1"))
+
+        sut.onReset()
+        sut.followOrders(wallet)
+
+        assertNull(orders.load().single().receiptMsgId)
+        assertEquals(emptyMap(), receipts.statuses.first())
+    }
+
+    @Test
+    fun `usdt that isn't credited says only that it came too early, too late or was too little`() {
         val day = 24 * 60 * 60 * 1_000L
         val request = PaykitSentRequest(
             id = "id",
@@ -1913,22 +2212,41 @@ class PaykitWalletRequestsTest {
             expiresAtMs = 11 * day,
             usdCents = 500uL,
             usdtUnits = 5_000_000uL,
+            status = PaykitSentRequest.Status.PROOF_RECEIVED,
         )
         fun result(units: ULong, atMs: Long, of: PaykitSentRequest = request) =
             of.copy(usdtReceived = PaykitUsdtReceived("0xab:1", units, atMs)).usdtResult
 
         assertNull(request.usdtResult)
-        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 12 * day))
+        assertNull(result(5_000_000uL, 12 * day))
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day))
         assertEquals(PaykitSentRequest.UsdtResult.AFTER_EXPIRY, result(5_000_000uL, 12 * day + 1))
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day + 1))
         // A time is taken to be up to two hours off, as the payment method tells Paykit.
-        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 10 * day - 2 * 60 * 60 * 1_000L))
+        assertNull(result(5_000_000uL, 10 * day - 2 * 60 * 60 * 1_000L))
         assertEquals(PaykitSentRequest.UsdtResult.BEFORE_REQUEST, result(1uL, 9 * day))
-        assertEquals(
-            PaykitSentRequest.UsdtResult.VERIFIED,
-            result(5_000_000uL, 99 * day, of = request.copy(usdCents = null)),
+        assertNull(result(5_000_000uL, 99 * day, of = request.copy(usdCents = null)))
+    }
+
+    @Test
+    fun `usdt is verified only for a paid request with its receipt`() {
+        val paid = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            usdtUnits = 5uL,
+            status = PaykitSentRequest.Status.PAID,
+            usdtReceived = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L),
+            receiptMsgId = "receipt",
         )
+
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, paid.usdtResult)
+        assertNull(paid.copy(receiptMsgId = null).usdtResult)
+        assertNull(paid.copy(receiptMsgId = null, usdtUnits = 6uL).usdtResult)
+        assertNull(paid.copy(status = PaykitSentRequest.Status.PROOF_RECEIVED).usdtResult)
+        assertNull(paid.copy(paidWith = PaykitMethodAttempt.Rail.LIGHTNING).usdtResult)
     }
 
     @Test
@@ -1953,24 +2271,6 @@ class PaykitWalletRequestsTest {
 
         verify(wallet, never()).confirmPayment(any(), anyOrNull())
         assertEquals(listOf(order), orders.load())
-    }
-
-    @Test
-    fun `an order follows the records a retry's receive brought, even when the confirmation then fails`() = runTest {
-        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
-        var calls = 0
-        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
-            val code = if (calls++ == 0) "record_read_owed" else "not_now"
-            throw WalletException.RetryLater(failure(code))
-        }
-        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
-        whenever(wallet.payeeActivity())
-            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)), listOf(payee(PayeeStatus.RECEIPTED)))
-
-        sut.followOrders(wallet)
-
-        assertEquals(2, calls)
-        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
     }
 
     @Test
@@ -2188,6 +2488,25 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request refused until the wallet recovers never went out`() = runTest {
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        for (code in listOf("recovery_required", "own_recovery_required", "dispatch_recovery_required")) {
+            val error = WalletException.Recovery(failure(code))
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw error }
+
+            assertEquals(error, assertFailsWith<WalletException.Recovery>(code) { sendCoffee() })
+            assertTrue(orders.load().isEmpty(), code)
+        }
+        verify(wallet, never()).receive()
+
+        // Paykit stopped for another reason, maybe before it could write that the request went out.
+        val stopped = WalletException.Recovery(failure("alarm"))
+        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw stopped }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+    }
+
+    @Test
     fun `a request whose send ended unclear stays sending while a record can't be opened`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(emptyList())
         whenever(wallet.payeeActivityLeftOut()).thenReturn(1uL)
@@ -2398,9 +2717,11 @@ class PaykitWalletRequestsTest {
         verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
 
         sut.onSynced()
+        storeChanges = 0
         sut.followOrders(wallet)
 
         verify(wallet).cancelSentRequest(argThat { contentEquals(RECORD) }, eq("Paid outside Paykit"))
+        assertTrue(storeChanges > 0, "The canceled request asks for a backup of the store")
         assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
     }
 

@@ -7,9 +7,10 @@ import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.RequestConversion
+import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
-import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PubkyPublicKeyFormat
 import kotlin.time.Duration.Companion.hours
 
 /** The most code points that show of what a payee wrote, as many as a note has. */
@@ -262,7 +264,10 @@ data class PaykitSentRequest(
     val usdtUnits: ULong? = null,
     /** The payer's attempt that the payment proof names, null while there is no proof. */
     val attemptId: String? = null,
-    /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
+    /**
+     * The USDT transfer that Paykit credited to the request with [receiptMsgId]; until then the one its payment proof
+     * names, also one that doesn't pay it.
+     */
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
@@ -272,6 +277,37 @@ data class PaykitSentRequest(
     companion object {
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
         private val DOLLAR_PAYMENT_GRACE = 24.hours
+
+        /**
+         * What a request that a connected service sent for this identity, such as a shop's, asks for and where, as this
+         * wallet keeps its own: [sats] is 0 when it takes no bitcoin. Null for one without its own endpoints.
+         */
+        fun ofService(record: PayeeRequest): PaykitSentRequest? {
+            val requestHash = record.requestHash?.toHex() ?: return null
+            val payer = PubkyPublicKeyFormat.fromBytes(record.payer) ?: return null
+            val endpoints = (record.destination as? RequestDestination.Endpoints)?.endpoints ?: return null
+            return PaykitSentRequest(
+                id = requestHash,
+                payer = payer,
+                sats = serviceSats(record) ?: 0uL,
+                note = "",
+                createdAtMs = record.createdAtMs?.toLong() ?: 0,
+                invoice = endpoints.firstOrNull { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }?.payload,
+                address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
+                requestHash = requestHash,
+            )
+        }
+
+        // Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.
+        private fun serviceSats(record: PayeeRequest): ULong? {
+            val amount = record.amount ?: return null
+            if (amount.asset == PaykitBitcoin.ASSET) return PaykitBitcoin.satsRoundedUp(amount)
+            val rate = (record.conversion as? RequestConversion.Fixed)?.rates
+                ?.firstOrNull { it.asset == PaykitBitcoin.ASSET } ?: return null
+            val asset = PaykitAsset.entries.firstOrNull { it.code == amount.asset } ?: return null
+            return runCatching { PaykitAmount.parse(asset, amount.value).quotedTo(PaykitAsset.BTC, rate.value).atomic }
+                .getOrNull()
+        }
     }
 
     @Serializable
@@ -309,19 +345,25 @@ data class PaykitSentRequest(
 
     fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
-    /** Whether its proof, and no bitcoin, paid it. */
-    val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
+    /** Whether Paykit credited [usdtReceived] to it: it is paid, its receipt is kept, and no bitcoin paid it. */
+    val isPaidInUsdt: Boolean
+        get() = status == Status.PAID && receiptMsgId != null && paidWith == null && usdtReceived != null
 
-    /** What [usdtReceived] is to this request, null when none arrived. */
+    /**
+     * What [usdtReceived] is to this request, null when none arrived. One that Paykit didn't credit may have paid
+     * another request, so until this one is paid it only tells why it can't pay it, or null when nothing speaks
+     * against it.
+     */
     val usdtResult: UsdtResult?
         get() {
             val received = usdtReceived ?: return null
+            if (status == Status.PAID) return UsdtResult.VERIFIED.takeIf { isPaidInUsdt }
             val tolerance = PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs.toLong()
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
                 isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
-                else -> UsdtResult.VERIFIED
+                else -> null
             }
         }
 }
@@ -380,43 +422,21 @@ class PaykitPaymentPlans {
 
 /**
  * The note travels as Paykit's payment reference, which must be 1 to 256 characters. A request with no note carries a
- * short generated reference instead, which reads back as no note.
+ * short generated reference instead, which reads back as no note. A typed note that looks like one gets a space at its
+ * end, so it still reads back as the note.
  */
 object PaykitPaymentReference {
     private const val GENERATED_PREFIX = "bitkit-"
     private const val GENERATED_LENGTH = 8
     private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
 
-    fun of(note: String, orderId: String): String =
-        note.ifEmpty { GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase() }
+    fun of(note: String, orderId: String): String = when {
+        note.isEmpty() -> GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase()
+        generated.matches(note) -> "$note "
+        else -> note
+    }
 
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
-}
-
-/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
-object PaykitRecordReadOwed {
-    const val ATTEMPTS = 3
-    private const val CODE = "record_read_owed"
-
-    suspend fun <T> retrying(receive: suspend () -> Unit, call: suspend () -> T): T {
-        var attempt = 1
-        while (true) {
-            try {
-                return call()
-            } catch (error: WalletException) {
-                if (attempt >= ATTEMPTS || !isRecordReadOwed(error)) throw error
-                attempt++
-                receive()
-            }
-        }
-    }
-
-    fun isRecordReadOwed(error: Throwable): Boolean = when (error) {
-        is WalletException.RetryLater -> error.failure.code() == CODE
-        is WalletException.NeedsUser -> error.failure.code() == CODE
-        is WalletException.NotSent -> error.failure.code() == CODE
-        else -> false
-    }
 }
 
 /**
