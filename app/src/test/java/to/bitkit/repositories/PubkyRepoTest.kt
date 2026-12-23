@@ -4395,6 +4395,15 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        whenever(paykitWalletService.canOpen()).thenAnswer { throw TestAppError("keychain") }
+
+        assertFalse(sut.keepsRingContacts())
+    }
+
+    @Test
     fun `a Ring identity's contacts wait for its wallet once that opened here, and never read as none`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubAdoptedRingSource()

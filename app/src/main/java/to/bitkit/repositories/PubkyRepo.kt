@@ -3691,10 +3691,11 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Whether Bitkit keeps the signed-in identity's contacts itself, instead of its Paykit wallet's allow list: a Ring
-     * identity's, until the wallet first opened here.
+     * identity's, until the wallet first opened here. An app that cannot be read counts as opened, so no contact shows
+     * as gone.
      */
     suspend fun keepsRingContacts(): Boolean = isRingAdoptedIdentity() && !isWalletOpen() &&
-        !runSuspendCatching { paykitWalletService.canOpen() }.getOrDefault(false)
+        !runSuspendCatching { withContext(ioDispatcher) { paykitWalletService.canOpen() } }.getOrDefault(true)
 
     // The open token alone tells the wallet open, so no reader sees it open under a token not yet set.
     private fun isWalletOpen(): Boolean = paykitWalletService.openToken.value != 0L
