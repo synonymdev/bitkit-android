@@ -3658,6 +3658,41 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet wipe waits until a shop's return from Ring is saved, and no other is taken before its end`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=1"
+        val answer = PaykitRingShopAnswer("pubkyauth://signin_grant", PaykitRingShopEnding.APPROVED)
+        val save = CompletableDeferred<Unit>()
+        val finishWipe = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        whenever(ringShop.onReturn(link)).doSuspendableAnswer {
+            steps += "read"
+            save.await()
+            steps += "saved"
+            answer
+        }
+
+        val returned = async { sut.onRingReturn(link) }
+        runCurrent()
+        val wipe = async {
+            sut.withWalletWipeAdmission {
+                steps += "wiped"
+                finishWipe.await()
+            }
+        }
+        runCurrent()
+        save.complete(Unit)
+        assertEquals(answer, returned.await())
+        runCurrent()
+        assertEquals(listOf("read", "saved", "wiped"), steps)
+
+        assertNull(sut.onRingReturn(link))
+        verify(ringShop).onReturn(link)
+        finishWipe.complete(Unit)
+        wipe.await()
+        assertEquals(answer, sut.onRingReturn(link))
+    }
+
+    @Test
     fun `a keychain that can't be read leaves nothing to go on with after Ring`() = test {
         whenever(ringShop.onReturn(any())).doSuspendableAnswer { error("keychain") }
         whenever(ringShop.resume()).doSuspendableAnswer { error("keychain") }

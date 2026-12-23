@@ -1044,7 +1044,8 @@ class PubkyRepo @Inject constructor(
         identityChange { paykitWalletService.ringSignIn.onReturn(link) }
             .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
         _ringReturns.emit(Unit)
-        runSuspendCatching { paykitWalletService.ringShop.onReturn(link) }
+        // A wipe waits for it or refuses it, so no request is saved after the wipe.
+        identityChange { paykitWalletService.ringShop.onReturn(link) }
             .onFailure { Logger.warn("Failed to take a shop's return from Ring", it, context = TAG) }
             .getOrNull()
     }
