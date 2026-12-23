@@ -26,6 +26,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PaykitEnrollmentFlowTest : BaseUnitTest() {
@@ -280,38 +281,80 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     @Test
     fun `the signer of a restored app comes back by its saved id, without an approval`() = test {
         saveSignerId()
+        restoreApp()
 
-        assertTrue(sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { true })
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { true }
 
         assertEquals(listOf(SAVED_SIGNER_ID.toHex()), steps.signerRestores)
         assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
         assertEquals(0, steps.approvals)
-        assertNull(stateStore.state)
+        // The next open has none to bring back.
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
+        assertEquals(APP_ID.toHex(), stateStore.state?.appId)
     }
 
     @Test
     fun `a signer restore of a restored app that failed keeps the saved id for a later start`() = test {
         saveSignerId()
+        restoreApp()
         var isGivenBack = false
         steps.restoreError = WalletException.NotSent(mock<WalletFailure>())
 
         assertFailsWith<WalletException.NotSent> {
-            sut.restoreSigner(IDENTITY, IDENTITY_SECRET, giveBackSignerRestore = { isGivenBack = true }) { true }
+            sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET, giveBackSignerRestore = { isGivenBack = true }) { true }
         }
 
         assertTrue(isGivenBack)
         assertContentEquals(SAVED_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
-        assertFailsWith<PaykitSignerRestoreUsed> { sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { false } }
+        assertFailsWith<PaykitSignerRestoreUsed> { sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { false } }
         assertEquals(1, steps.restoreAttempts)
     }
 
     @Test
-    fun `without a saved signer id a restored app takes no signer over`() = test {
-        walletBackup.update { it.withSignerId(OTHER_IDENTITY_BYTES, SAVED_SIGNER_ID) }
+    fun `an app restored without a saved signer id takes no signer over, also when one is saved later`() = test {
+        restoreApp(signerId = null)
+        saveSignerId()
 
-        assertFalse(sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") })
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
 
         assertEquals(0, steps.restoreAttempts)
+    }
+
+    @Test
+    fun `a restored app goes by the signer id it was restored with, not by one another device saved since`() = test {
+        restoreApp()
+        walletBackup.update { it.withSignerId(IDENTITY_BYTES, byteArrayOf(8)) }
+
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { true }
+
+        assertEquals(listOf(SAVED_SIGNER_ID.toHex()), steps.signerRestores)
+    }
+
+    @Test
+    fun `a restored app leaves signing to another installation that signs, for good`() = test {
+        saveSignerId()
+        restoreApp()
+        steps.restoreError = WalletException.NotSigner()
+
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { true }
+        sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
+
+        assertEquals(1, steps.restoreAttempts)
+        assertContentEquals(SAVED_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+    }
+
+    @Test
+    fun `an enrollment that went or was replaced while the signer came back stays as it is`() = test {
+        for (current in listOf(null, PaykitEnrollmentState.fresh(IDENTITY))) {
+            saveSignerId()
+            restoreApp()
+            steps.onSignerRestore = { stateStore.state = current }
+
+            sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET) { true }
+
+            assertSame(current, stateStore.state)
+        }
+        assertEquals(2, steps.restoreAttempts)
     }
 
     @Test
@@ -358,6 +401,10 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
+    private fun restoreApp(signerId: ByteArray? = SAVED_SIGNER_ID) {
+        stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, signerId)
+    }
+
     private suspend fun saveSignerId() = walletBackup.update { it.withSignerId(IDENTITY_BYTES, SAVED_SIGNER_ID) }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {
@@ -392,6 +439,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         var restoredApprovalError: WalletException? = null
         var restoreError: Exception? = null
         var restoreAttempts = 0
+        var onSignerRestore: () -> Unit = {}
         var signerId = SAVED_SIGNER_ID
         val signerRestores = mutableListOf<String>()
         var approvals = 0
@@ -442,6 +490,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): ByteArray {
             restoreAttempts++
             restoreError?.let { throw it }
+            onSignerRestore()
             signerRestores += signerId.toHex()
             this.signerId = NEW_SIGNER_ID
             return NEW_SIGNER_ID

@@ -759,6 +759,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verify(store).wipe()
+        verify(storeBackups).onStoreDeleted()
         verify(contactLists).reload()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
@@ -1123,7 +1124,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `an app restored from a backup that turns out removed is closed for the next open to drop`() = test {
         stubRingIdentity()
-        val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), isSignerMissing = false)
+        val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null)
         stubEnrollment(restored)
         val (service, wallet) = refusingWallet(removal())
 
@@ -2714,7 +2715,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a wake that finds a restored app removed leaves it to the app's own open, which enrolls anew`() = test {
         stubWakeEnrollment()
-        stubEnrollment(PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), isSignerMissing = false))
+        stubEnrollment(PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null))
         val wallet = mock<NativeWallet>()
         whenever(wallet.receive()).thenAnswer { throw removal() }
 

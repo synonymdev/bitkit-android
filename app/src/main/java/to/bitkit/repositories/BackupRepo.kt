@@ -124,6 +124,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.services.paykit.PaykitStoreBackups
+import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -1202,15 +1203,17 @@ class BackupRepo @Inject constructor(
     /**
      * Uploads Paykit's store once more when a change of it still waits for that, before a reset deletes it. The reset
      * has begun by then, which refuses every other backup and covers a Send sheet left open. An upload under way ends
-     * first.
+     * first. One that outlasts the reset's wait for it stays with this wallet, and ends with it.
      */
     suspend fun finishPaykitStoreBackup(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             setPayScreenOpen(false)
-            categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
-                val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
-                val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
-                if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+            vssClients.withWallet {
+                categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
+                    val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
+                    val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
+                    if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+                }
             }
         }
     }
@@ -2893,6 +2896,7 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPubkyTemporarilyU
     is VssMergeException.OutcomeUnknown,
     is VssMergeConflict,
     is BackupIdentityUnavailable,
+    is PaykitStoreNotBackedUp,
     is VssException.ConnectionException,
     is VssException.NetworkException,
     is VssException.StoreException,

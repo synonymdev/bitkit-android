@@ -1052,6 +1052,7 @@ class PaykitWalletService @Inject constructor(
         ringSignIn.cancel()
         requests.get().betweenOutcomes {
             remove()
+            storeBackups.onStoreDeleted()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
             requests.get().onReset()
@@ -1264,10 +1265,11 @@ class PaykitWalletService @Inject constructor(
                 removeStore { store.delete() }
             },
             load = ::loadStoreBackup,
+            signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
         val installed = state?.takeUnless { it.isRemoved }?.appId?.let { host.load(it.fromHex()) }
             ?: ringSignIn.install(identity)
-            ?: if (isNew) restore.restore(identity, isSignerMissing = key.ringPubky == null) else null
+            ?: if (isNew) restore.restore(identity) else null
         if (installed != null && restore.isStillInstalled(installed)) {
             scope.launch { ringSignIn.finish() }
             return installed
@@ -1301,31 +1303,20 @@ class PaykitWalletService @Inject constructor(
     // so nothing waits for it, and one that can't be restored now is tried again at a later open. Paykit finishes the
     // call even when nobody waits for it, so it runs to its end as any signer call does, and a close waits for it.
     private suspend fun restoreMissingSigner(wallet: NativeWallet) {
-        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-        val state = stateStore.load()?.takeIf { it.isSignerMissing } ?: return
+        if (KeychainPaykitEnrollmentStateStore(keychain, json).load()?.missingSignerId == null) return
         val signingWallet = openSigningWallet?.takeIf { nativeWallet === wallet } ?: return
-        scope.async { signingWallet.run { restoreSigner(wallet, signingWallet, it, state, stateStore) } }.await()
+        scope.async { signingWallet.run { restoreSigner(wallet, signingWallet.publicKey, it) } }.await()
     }
 
-    private suspend fun restoreSigner(
-        wallet: NativeWallet,
-        signingWallet: PaykitSigningWallet,
-        host: WalletHost,
-        state: PaykitEnrollmentState,
-        stateStore: PaykitEnrollmentStateStore,
-    ) {
+    private suspend fun restoreSigner(wallet: NativeWallet, publicKey: String, host: WalletHost) {
         val key = identityKey()?.takeIf { it.ringPubky == null } ?: return
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
-        if (!state.isFor(identity) || !PubkyPublicKeyFormat.matches(identity, signingWallet.publicKey)) return
+        if (!PubkyPublicKeyFormat.matches(identity, publicKey)) return
         val identitySecret = key.secretKeyHex.fromHex()
         try {
-            val isRestored = enrollmentFlow(host, store).restoreSigner(identity, identitySecret, ::allowSignerRestore) {
+            enrollmentFlow(host, store).restoreMissingSigner(identity, identitySecret, ::allowSignerRestore) {
                 mayRestoreSigner { nativeWallet === wallet }
             }
-            // The marker of a wallet closed meanwhile may be gone, or another identity's.
-            if (!isRestored || nativeWallet !== wallet) return
-            stateStore.save(state.withSigner())
-            Logger.info("Restored the signer of a restored Paykit app", context = TAG)
         } finally {
             identitySecret.fill(0)
         }

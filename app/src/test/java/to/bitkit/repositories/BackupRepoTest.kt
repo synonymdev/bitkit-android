@@ -18,6 +18,7 @@ import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -26,6 +27,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -156,6 +158,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.services.paykit.PaykitStoreBackups
+import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -177,6 +180,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Provider
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1339,9 +1343,16 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `an upload of the paykit store that failed stays due and is made again`() = test {
+    fun `an upload of the paykit store that failed stays due and is made again`() =
+        testUploadIsMadeAgain(VssMergeException.Unavailable("offline"))
+
+    @Test
+    fun `an upload of the paykit store that paykit can't make now stays due and is made again`() =
+        testUploadIsMadeAgain(PaykitStoreNotBackedUp())
+
+    private fun testUploadIsMadeAgain(failure: Exception) = test {
         val statuses = stubPaykitStoreObserving()
-        var error: Exception? = VssMergeException.Unavailable("offline")
+        var error: Exception? = failure
         whenever { paykitStoreBackups.upload() }.thenAnswer { error?.let { throw it } }
         try {
             sut.startObservingBackups()
@@ -1399,6 +1410,23 @@ class BackupRepoTest : BaseUnitTest() {
         paykitStoreChanges.value = 1L
         assertTrue(sut.finishPaykitStoreBackup().isSuccess)
         verifyBlocking(paykitStoreBackups, times(2)) { upload() }
+    }
+
+    @Test
+    fun `a last upload of the paykit store that outlasts the reset never reaches the next wallet`() = test {
+        stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+        var context: CoroutineContext = EmptyCoroutineContext
+        whenever { paykitStoreBackups.upload() }.doSuspendableAnswer {
+            // As the upload goes on when its caller ends.
+            context = currentCoroutineContext().minusKey(Job)
+        }
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+
+        vssClients.withSuspendedClients(shutdown = {}) {}
+
+        assertFailsWith<CancellationException> { withContext(context) { vssClients.withWallet {} } }
     }
 
     @Test
