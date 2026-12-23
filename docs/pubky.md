@@ -70,7 +70,7 @@ An approval belongs to the pubky the sheet showed and to one opening of the wall
 | --- | --- | --- |
 | `COMPLETED` | The shop has joined | The success screen, or a toast once the sheet is closed |
 | `PENDING` | Saved, and finished later without the user | The sheet says that Bitkit finishes it |
-| `UNCONFIRMED` | The grant may have been made | A toast asks to check the service. An open sheet says the same when Paykit no longer names its pending approval |
+| `UNCONFIRMED` | The grant may have been made, or Paykit no longer names a pending approval | A toast asks to check the service |
 | `DROPPED` | The link can't be used any more | A toast asks to sign in from the service again |
 
 `PaykitWalletStarter` calls `PaykitAppsRepo.resume()` once the wallet is open. It finishes the approvals and the disconnects that were cut short. When the app returns to the front it does so at most once an hour, unless one is still open or the last attempt failed. While an approval is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. One resume runs at a time, and one asked for meanwhile is made after it. An approval, a resume of the approvals and the disconnect of an app each keep the signer until they recorded how it ended, so none overwrites what another found.

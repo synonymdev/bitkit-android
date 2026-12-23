@@ -509,11 +509,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         val earlier = pendingApproval
         pendingApproval = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             paykitAppsRepo.following(shop.appId) {
-                // One that ended unseen may have gone through or not, so a sheet that still waits for it says to check.
-                val outcome = paykitAppsRepo.awaitOutcome(shop.appId)
-                    ?: AppApprovalOutcome.UNCONFIRMED.takeIf { openUrl == authUrl }
-                    ?: return@following
-                tellEnd(shop, outcome, authUrl)
+                tellEnd(shop, paykitAppsRepo.awaitOutcome(shop.appId), authUrl)
             }
         }
         earlier?.cancel()

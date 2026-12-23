@@ -390,7 +390,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         val ends = mapOf(
             AppApprovalOutcome.COMPLETED to resumedApprovals(AppApprovalOutcome.COMPLETED),
             AppApprovalOutcome.DROPPED to resumedApprovals(AppApprovalOutcome.DROPPED),
-            null to ResumedAppApprovals(emptyList(), null),
+            AppApprovalOutcome.UNCONFIRMED to ResumedAppApprovals(emptyList(), null),
         )
         signer.outcome = AppApprovalOutcome.PENDING
         sut.untoldOutcomes.test {
@@ -1069,16 +1069,22 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pending approval Paykit no longer names is not gone on with`() = test {
+    fun `a pending approval Paykit no longer names is not confirmed, told once and not gone on with`() = test {
         signer.outcome = AppApprovalOutcome.PENDING
         backgroundScope.launch { sut.followPendingApprovals() }
         approve()
 
         signer.resumed = ResumedAppApprovals(emptyList(), null)
-        advanceTimeBy(10.minutes)
+        sut.untoldOutcomes.test {
+            advanceTimeBy(10.minutes)
+            assertEquals(AppApprovalOutcome.UNCONFIRMED, awaitItem())
+            assertEquals(1, signer.resumes)
 
-        assertEquals(1, signer.resumes)
-        assertTrue(sut.outcomes.isEmpty())
+            sut.resumeOnce()
+            expectNoEvents()
+        }
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.UNCONFIRMED), sut.outcomes)
+        verifyBlocking(accountRepo, never()) { finishSetup(any()) }
     }
 
     private suspend fun resume(outcome: AppApprovalOutcome, periodicWorkError: WalletException? = null) {

@@ -13,7 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -107,7 +107,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             it.getArgument<suspend () -> Any?>(1).invoke()
         }
         onBlocking { awaitOutcome(any()) } doSuspendableAnswer { call ->
-            shopOutcomes.map { it[call.getArgument<String>(0)] }.first { it != AppApprovalOutcome.PENDING }
+            shopOutcomes.mapNotNull { it[call.getArgument<String>(0)] }.first { it != AppApprovalOutcome.PENDING }
         }
     }
     private val isUnlocked = MutableStateFlow(true)
@@ -1259,12 +1259,12 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pending approval Paykit no longer names closes its open sheet and says to check the service`() = test {
+    fun `a pending approval that ends unconfirmed says to check the service, and closes its open sheet`() = test {
         ToastEventBus.events.test {
             val open = createSut()
             leavePending(open)
             open.effects.test {
-                shopOutcomes.value = emptyMap()
+                shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.UNCONFIRMED)
                 assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
             }
             val toast = awaitItem()
@@ -1273,7 +1273,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             val closed = createSut()
             leavePending(closed)
             closed.onSheetClosed(SHOP_LINK)
-            shopOutcomes.value = emptyMap()
+            shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.UNCONFIRMED)
+            assertEquals("Not confirmed", awaitItem().title)
             advanceUntilIdle()
             expectNoEvents()
         }

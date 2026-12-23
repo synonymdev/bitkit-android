@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
@@ -151,14 +152,13 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     /**
-     * Waits until the pending approval of the app [appId] ends and returns how. Null once Paykit no longer names the
-     * approval: it ended, and nothing here tells how. Once the sign-in ended there is nothing to tell any more, so this
-     * never returns: the caller stops at [signInEnds].
+     * Waits until the pending approval of the app [appId] ends and returns how. Once the sign-in ended there is nothing
+     * to tell any more, so this never returns: the caller stops at [signInEnds].
      */
-    suspend fun awaitOutcome(appId: String): AppApprovalOutcome? {
+    suspend fun awaitOutcome(appId: String): AppApprovalOutcome {
         val signInId = walletService.signInId.value
         return _approvals.filter { isCurrent(signInId) }
-            .map { it.of(signInId).outcomes[appId] }
+            .mapNotNull { it.of(signInId).outcomes[appId] }
             .first { it != AppApprovalOutcome.PENDING }
     }
 
@@ -389,7 +389,7 @@ class PaykitAppsRepo @Inject constructor(
             it.resumeAppApprovals()
         }
         report(wallet, resumed)
-        forgetEnded(wallet.signInId, resumed)
+        recordUnnamed(wallet, resumed)
         resumed.periodicWorkError == null && resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
     }
 
@@ -499,10 +499,12 @@ class PaykitAppsRepo @Inject constructor(
         }
     }
 
-    // Paykit names every approval it goes on with. One it no longer names ended unseen.
-    private fun forgetEnded(signInId: Long, resumed: ResumedAppApprovals) {
+    // Paykit names every approval it goes on with. A pending one it no longer names ended in a call that failed, so
+    // nothing tells whether the app joined.
+    private suspend fun recordUnnamed(wallet: PaykitSigningWallet, resumed: ResumedAppApprovals) {
         val named = resumed.approvals.map { it.appId.toHex() }.toSet()
-        updateApprovals(signInId) { it.copy(outcomes = it.outcomes - (it.outcomes.pendingApps() - named)) }
+        val unnamed = _approvals.value.of(wallet.signInId).outcomes.pendingApps() - named
+        unnamed.forEach { record(wallet, it, AppApprovalOutcome.UNCONFIRMED, isNews = true) }
     }
 
     private fun Map<String, AppApprovalOutcome>.pendingApps(): Set<String> =
