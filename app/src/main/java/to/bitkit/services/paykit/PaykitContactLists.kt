@@ -94,6 +94,9 @@ class PaykitContactLists internal constructor(
         /** How long an address the server showed no money on isn't asked about again. */
         private val BALANCE_MAX_AGE = 1.days
 
+        /** How long after a sync the server counts as reachable. The node syncs every ten seconds. */
+        private val SYNC_MAX_AGE = 1.minutes
+
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
 
@@ -473,14 +476,19 @@ class PaykitContactLists internal constructor(
         )
     }
 
-    // False when the server can't be reached. The node then says no for every address, and its syncs fail too.
+    // False when the server can't be reached. The node then says no for every address, after a long wait.
     private suspend fun askServer(address: String, nowMs: Long): Boolean {
-        val lightningState = lightningRepo.get().lightningState
-        if (!lightningState.value.isSyncHealthy) return false
+        if (!isServerReachable()) return false
         val isFunded = addressReservationRepo.get().isFunded(address)
-        if (isFunded != true && !lightningState.value.isSyncHealthy) return false
+        if (isFunded != true && !isServerReachable()) return false
         isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
         return true
+    }
+
+    // A sync the clock shows as still to come is from before it was set back.
+    private fun isServerReachable(): Boolean {
+        val syncedAt = lightningRepo.get().lastOnchainSyncAt ?: return false
+        return clock.now() in syncedAt..syncedAt + SYNC_MAX_AGE
     }
 
     // Null when it can't be told now.

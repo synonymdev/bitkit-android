@@ -4438,6 +4438,17 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `lastOnchainSyncAt is when the node says it last synced`() = test {
+        val status = mock<NodeStatus>()
+        whenever(lightningService.status).thenReturn(null, status, status)
+        whenever(status.latestOnchainWalletSyncTimestamp).thenReturn(null, 1_700_000_000uL)
+
+        assertNull(sut.lastOnchainSyncAt)
+        assertNull(sut.lastOnchainSyncAt)
+        assertEquals(Instant.fromEpochSeconds(1_700_000_000), sut.lastOnchainSyncAt)
+    }
+
+    @Test
     fun `getPayments should fail when node is not running`() = test {
         val result = sut.getPayments()
         assertTrue(result.isFailure)
