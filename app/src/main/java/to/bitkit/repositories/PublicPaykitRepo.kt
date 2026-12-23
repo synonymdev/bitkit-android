@@ -236,7 +236,10 @@ class PublicPaykitRepo @Inject constructor(
     /** Runs after each receive: publishes the offer the settings ask for when it is owed or its invoice is due. */
     internal suspend fun syncIfOwed(wallet: NativeWallet) = withContext(ioDispatcher) {
         mutex.withLock {
-            val job = launch(start = CoroutineStart.LAZY) { syncLocked(wallet) }
+            val job = launch(start = CoroutineStart.LAZY) {
+                // Whatever fails, the next pass tries it again.
+                runSuspendCatching { syncLocked(wallet) }.onFailure { isSyncOwed.set(true) }.getOrThrow()
+            }
             pass = job
             job.join()
         }
@@ -258,13 +261,10 @@ class PublicPaykitRepo @Inject constructor(
         if (isHalted()) return
         // Cleared before the settings are read, so a change asked for while this pass runs gets its own pass.
         val wasOwed = isSyncOwed.getAndSet(false)
-        val (settings, isSetupPending) = runSuspendCatching {
-            // A profile this wallet deleted shares nothing, as one still being set up.
-            val isDeleted = settingsStore.deletedPubkyProfile.first() != null
-            settingsStore.data.first() to (settingsStore.isPubkyProfileSetupPending.first() || isDeleted)
-        }
-            .onFailure { if (wasOwed) isSyncOwed.set(true) }
-            .getOrThrow()
+        val settings = settingsStore.data.first()
+        // A profile this wallet deleted shares nothing, as one still being set up.
+        val isSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
+            settingsStore.deletedPubkyProfile.first() != null
         val addressTypes = settings.addressTypesToMonitor.toSet() + settings.selectedAddressType
         val inputs = readInputs(settings)
         // A profile still being set up shares nothing yet: its owner hasn't chosen to.

@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -696,6 +697,34 @@ class PublicPaykitRepoTest : BaseUnitTest() {
 
         assertEquals(rest, held)
         assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+    }
+
+    @Test
+    fun `a paid invoice is replaced although a pass before failed to read the v0_1 removal`() = test {
+        val job = launch { sut.watchReceipts() }
+        sut.syncIfOwed(wallet)
+        nodeEvents.emit(mock<Event.PaymentReceived> { on { paymentHash } doReturn PAYMENT_HASH.toHex() })
+        whenever(pubkyStore.data).thenReturn(flow { throw AppError("unreadable") })
+        runSuspendCatching { sut.syncIfOwed(wallet) }
+
+        whenever(pubkyStore.data).thenReturn(pubkyData)
+        sut.syncIfOwed(wallet)
+
+        assertTrue(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, NEW_INVOICE) in held)
+        job.cancel()
+    }
+
+    @Test
+    fun `a pass that fails before it publishes leaves the change owed to the next one`() = test {
+        sut.syncIfOwed(wallet)
+        whenever { reservations.currentOrRotatedPublicAddress(any()) }.thenReturn(Result.success(NEW_ADDRESS))
+        whenever(lightningRepo.canReceive()).thenThrow(IllegalStateException("unreadable")).thenReturn(true)
+        sut.requestSync()
+        runSuspendCatching { sut.syncIfOwed(wallet) }
+
+        sut.syncIfOwed(wallet)
+
+        assertEquals(NEW_ADDRESS, held.single { PaykitBitcoin.isOnchain(it.identifier) }.payload)
     }
 
     @Test
