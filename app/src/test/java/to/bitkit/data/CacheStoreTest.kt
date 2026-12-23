@@ -88,7 +88,8 @@ class CacheStoreTest : BaseUnitTest() {
     @Test
     fun `the contacts kept under a jade's older id move in one write`() = test {
         val ids = listOf("waiting", "kept", "shown", "removed")
-        val (waiting, kept, shown, removed) = ids.map { scopedActivityId("jade:new", it) }
+        val (waiting, kept, shown) = ids.map { scopedActivityId("jade:new", it) }
+        val removed = scopedActivityId("jade:new", "removed")
         val other = scopedActivityId("jade:other", "waiting")
         sut.keepHwActivityContacts(ids.associate { scopedActivityId("jade:old", it) to "older" })
         sut.keepHwActivityContacts(mapOf(kept to "newer", removed to "newer", other to "other"))
