@@ -673,12 +673,15 @@ class PaykitWalletSubscriptionsTest {
 
     @Test
     fun `subscribing to one held after a restore confirms that refusal and no other`() = runTest {
-        val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+        withDays {
+            val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
 
-        sut.subscribe(proposal(day(0)).copy(held = held))
+            sut.subscribe(proposal(day(0)).copy(held = held))
 
-        val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
-        verify(wallet).acceptSubscription(any(), eq(acceptance))
+            val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
+            verify(wallet).acceptSubscription(any(), eq(acceptance))
+        }
     }
 
     @Test
@@ -706,6 +709,22 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `an accepted subscription Paykit pays nothing of is no success`() = runTest {
+        withDays {
+            val answers = listOf(
+                emptyList(),
+                listOf(subscription().copy(divergent = true)),
+                listOf(subscription().copy(status = RecurringRequestStatus.CANCELLED)),
+            )
+            for (listed in answers) {
+                whenever(wallet.recurringRequests()).thenReturn(listed)
+
+                assertFailsWith<PaykitRequestsError.Unavailable> { sut.subscribe(proposal(day(0))) }
+            }
+        }
+    }
+
+    @Test
     fun `a subscription Paykit accepted is no failure when its first payment can't be read`() = runTest {
         whenever(wallet.recurringRequests()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
 
@@ -721,6 +740,7 @@ class PaykitWalletSubscriptionsTest {
             yield()
             reschedules++
         })
+        whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
         val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
 
         val subscribing = launch(start = CoroutineStart.UNDISPATCHED) { sut.subscribe(proposal(day(0))) }

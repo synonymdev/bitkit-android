@@ -1129,17 +1129,18 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
-        val key = PaykitIncomingRequest.key(request.id)
         // Accepted all the same when that can't be read: the payment then waits in the list.
-        val subscription = runSuspendCatching {
-            recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-        }.onFailure {
+        val requests = runSuspendCatching { recurringRequests() }.onFailure {
             Logger.warn(
                 "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
             )
-        }.getOrNull()
-        subscription?.duePayments()?.firstOrNull { it.isPayable }
+        }.getOrNull() ?: return@withContext null
+        val key = PaykitIncomingRequest.key(request.id)
+        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        // One Paykit pays nothing of is no success.
+        if (subscription?.isRenewing != true) throw PaykitRequestsError.Unavailable()
+        subscription.duePayments().firstOrNull { it.isPayable }
     }
 
     /**
@@ -2042,6 +2043,7 @@ interface PaykitOutcomeEffects {
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
+    class Unavailable : PaykitRequestsError("The payment request can't be paid any more")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
