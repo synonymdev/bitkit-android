@@ -511,15 +511,24 @@ class PaykitWalletRequests internal constructor(
     // moment.
     private inner class TimedReload {
         private var job: Job? = null
+        private var nextMs: Long? = null
 
-        fun schedule(changesMs: List<Long>, nowMs: Long) = synchronized(this) {
-            job?.cancel()
-            job = changesMs.filter { it > nowMs }.minOrNull()?.let {
-                scope.launch {
-                    delay((it - nowMs).milliseconds)
-                    notifyChanged()
+        fun schedule(changesMs: List<Long>, nowMs: Long) {
+            val isDue = synchronized(this) {
+                // A list read before that moment lacks the change, and this read ends its reload: it is told now.
+                val isDue = job?.isActive == true && nextMs?.let { it <= nowMs } == true
+                job?.cancel()
+                nextMs = changesMs.filter { it > nowMs }.minOrNull()
+                job = nextMs?.let {
+                    scope.launch {
+                        // From now, as reading the list can take a while.
+                        delay((it - clock.nowMs()).milliseconds)
+                        notifyChanged()
+                    }
                 }
+                isDue
             }
+            if (isDue) notifyChanged()
         }
     }
 
