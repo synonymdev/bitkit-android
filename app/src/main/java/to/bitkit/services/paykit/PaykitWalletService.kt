@@ -90,6 +90,7 @@ class PaykitWalletService @Inject constructor(
     private val receipts: Lazy<PaykitReceipts>,
     private val walletBackup: PaykitWalletBackupStore,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val storeBackups: PaykitStoreBackups,
     private val storeBackupStore: PaykitStoreBackupStore,
     private val settingsStore: SettingsStore,
     private val sharedPubkyClient: SharedPubkyClient,
@@ -1002,6 +1003,7 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         requests.get().onRead(wallet, report)
+        storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         finishReconciliation(wallet)

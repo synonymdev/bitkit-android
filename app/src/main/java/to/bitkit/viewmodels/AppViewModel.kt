@@ -951,6 +951,7 @@ class AppViewModel @Inject constructor(
         }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
+        observePayScreen()
         observeLdkNodeEvents()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
@@ -1030,6 +1031,17 @@ class AppViewModel @Inject constructor(
                 // A refresh after the sheet is gone must not issue an invoice for its amount
                 if (closed != null) walletRepo.resetReceiveRequest()
                 openReceiveSheet = receiveSheet
+            }
+        }
+    }
+
+    private fun observePayScreen() {
+        viewModelScope.launch {
+            try {
+                _currentSheet.map { it is Sheet.Send }.distinctUntilChanged()
+                    .collect { backupRepo.setPayScreenOpen(it) }
+            } finally {
+                backupRepo.setPayScreenOpen(false)
             }
         }
     }

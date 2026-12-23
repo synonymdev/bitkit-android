@@ -116,6 +116,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val receipts = mock<PaykitReceipts>()
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
+    private val storeBackups = mock<PaykitStoreBackups>()
     private val pubkyService = mock<PubkyService>()
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
@@ -1290,6 +1291,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `each feed read tells the store's backup where it ended`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+
+        sut.readFeedOnce(wallet)
+
+        verifyBlocking(storeBackups) { onRead(wallet, report) }
+    }
+
     private fun reconciliation() =
         WalletReconciliation(resolved = emptyList(), doubtful = emptyList(), payerSkipped = false)
 
@@ -1435,6 +1447,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         backedUpRecords = Lazy { backedUpRecords },
+        storeBackups = storeBackups,
         storeBackupStore = mock(),
         settingsStore = settingsStore,
         sharedPubkyClient = sharedPubkyClient,

@@ -5564,6 +5564,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `backups of the paykit store wait while the send sheet is open`() = test {
+        sut.showSheet(Sheet.Receive())
+        advanceUntilIdle()
+        verify(backupRepo, never()).setPayScreenOpen(true)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        val order = inOrder(backupRepo)
+        order.verify(backupRepo).setPayScreenOpen(true)
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        order.verify(backupRepo).setPayScreenOpen(false)
+    }
+
+    @Test
     fun `hideSheet resets the receive request of the closed receive sheet`() = test {
         sut.showSheet(Sheet.Receive())
         advanceUntilIdle()
