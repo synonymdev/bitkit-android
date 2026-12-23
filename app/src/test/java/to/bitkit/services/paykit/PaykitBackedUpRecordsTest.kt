@@ -2,6 +2,8 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeRequest
+import com.synonym.paykit.PayeeStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -20,10 +22,13 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -42,6 +47,7 @@ class PaykitBackedUpRecordsTest {
     private companion object {
         val IDENTITY = ByteArray(32) { 4 }
         val OTHER_IDENTITY = ByteArray(32) { 5 }
+        val RECORD = ByteArray(32) { 6 }
         const val IOS_REQUEST = "0f8fad5b-d9cb-469f-a165-70867728950e"
         const val DOLLAR_REQUEST = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
     }
@@ -94,7 +100,7 @@ class PaykitBackedUpRecordsTest {
             plans = PaykitPaymentPlans(),
             effects = { null },
             usdtAddress = { "0xabc" },
-            orderPayments = mock(),
+            orderPayments = mock { onBlocking { find(any()) } doReturn emptyMap() },
             receipts = receipts,
             rails = { mock() },
             ioDispatcher = Dispatchers.Unconfined,
@@ -155,6 +161,33 @@ class PaykitBackedUpRecordsTest {
             ),
         )
     }
+
+    // Its record in Paykit, with a payment proof.
+    private fun proven(order: PaykitSentRequest) = PayeeRequest(
+        record = RECORD,
+        payer = OTHER_IDENTITY,
+        requestHash = order.requestHash?.fromHex(),
+        paymentReference = null,
+        destination = null,
+        amount = PaykitBitcoin.amount(order.sats),
+        label = null,
+        attemptId = order.attemptId,
+        status = PayeeStatus.PROOF_RECEIVED,
+        stopReason = null,
+        divergent = false,
+        recurring = false,
+        recurrence = null,
+        perPeriodEndpoints = false,
+        createdAtMs = null,
+        acceptanceCreatedAtMs = null,
+        proposalExpiresAtMs = null,
+        paymentDeadlineMs = null,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        periods = emptyList(),
+    )
 
     private fun JsonObject.transfer() = getValue("usdtContacts").jsonObject.keys.first()
 
@@ -342,11 +375,17 @@ class PaykitBackedUpRecordsTest {
         receipts.refresh(wallet)
         assertEquals(2, version())
 
-        val order = sampleOrders().last().copy(attemptId = "attempt", usdtReceived = null)
+        val order = sampleOrders().last()
+            .copy(status = PaykitSentRequest.Status.PROOF_RECEIVED, attemptId = "attempt", usdtReceived = null)
         requests.restore(listOf(order), wallet)
         requests.restore(listOf(order), wallet)
         assertEquals(3, version())
-        requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(proven(order)))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            requests.onUsdtReceived("attempt", PaykitUsdtReceived("transfer", 5uL, 6))
+            null
+        }
+        requests.followOrders(wallet)
         assertEquals(4, version())
         val sending = order.copy(id = "sending", requestHash = null, status = PaykitSentRequest.Status.SENDING)
         requests.restore(listOf(sending), wallet)
@@ -425,6 +464,8 @@ class PaykitBackedUpRecordsTest {
                 payment(alice, "12.34", "usd", 1_782_133_200_000, LegacyPaykitPayment.Kind.PAID),
             "ccccdddd-1111-4222-8333-000000000002" to
                 payment(nameless, "0.00015", "btc", 1_782_203_400_250, LegacyPaykitPayment.Kind.PENDING),
+            "ccccdddd-1111-4222-8333-000000000004" to
+                payment(nameless, "0.0002", "btc", 1_782_203_300_000, LegacyPaykitPayment.Kind.FAILED),
             "ddddaabb-1111-4222-8333-000000000003" to
                 payment(alice, "5", "usdt", 1_782_324_309_000, LegacyPaykitPayment.Kind.RECEIVED),
         )

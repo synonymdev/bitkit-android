@@ -156,13 +156,16 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var deleted = setOf<String>()
         var secretKey: String? = SECRET_KEY
         var beforeChange: suspend (String) -> Unit = {}
+        var onDeletedRead: () -> Unit = {}
+        var isCurrent = true
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
 
         override val publicKey = ACCOUNT
         override suspend fun secretKey() = secretKey
-        override suspend fun deleted() = deleted
+        override fun requireCurrent() = check(isCurrent) { "Signed out" }
+        override suspend fun deleted() = deleted.also { onDeletedRead() }
 
         override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
             peers().missingBlocks(publicKeys, takenOver()).forEach {
@@ -171,7 +174,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             }
 
         override suspend fun add(publicKeys: List<String>) =
-            (publicKeys - contacts - blocked).forEach {
+            (publicKeys - contacts - blocked - deleted).forEach {
                 change("add", it)
                 contacts = contacts + it
             }
@@ -474,6 +477,70 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whom the user adds as a wipe closes the wallet is kept nowhere`() = test {
+        reader.server = { CURRENT }
+        sut.run(list)
+        openToken.value = 0
+        sut.resetForWipe()
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+
+        assertEquals(setOf(SAVED), names().keys)
+        // The same identity's wallet, restored without what this one had kept.
+        walletBackup.update { PaykitWalletBackup() }
+        list.contacts = emptySet()
+        openToken.value = 2
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED), names().keys)
+    }
+
+    @Test
+    fun `an import of an identity that signed out doesn't count for the wallet of the next one`() = test {
+        sut.run(list)
+        assertTrue(isDone())
+        openToken.value = 2
+        list.isCurrent = false
+
+        assertFails { sut.run(list) }
+
+        assertFalse(sut.areBlocksIn(), "Whom the next identity deleted on 3.2 isn't known")
+        list.isCurrent = true
+        walletBackup.update { PaykitWalletBackup() }
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+    }
+
+    @Test
+    fun `the Shop import waits until the names are saved, not only the blocks`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { throw AppError("offline") }
+
+        assertFailsWith<AppError> { sut.run(list) }
+
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertFalse(sut.areBlocksIn(), "A seller added now would lose the name from 3.2")
+
+        list.onDeletedRead = {}
+        assertTrue(sut.run(list))
+        assertTrue(sut.areBlocksIn())
+        assertEquals(mapOf(SAVED to "Alex work"), names())
+    }
+
+    @Test
+    fun `an import that left someone out, as the user deleted them meanwhile, is tried again`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { list.deleted = setOf(SAVED) }
+
+        assertFalse(sut.run(list))
+        assertFalse(isDone())
+
+        assertTrue(sut.run(list))
+        assertEquals(emptySet(), list.contacts)
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `the user is neither blocked nor a contact`() = test {
         reader.server = { state(CURRENT.contacts + contact(ACCOUNT, "Me"), ACCOUNT, BLOCKED) }
 
@@ -675,8 +742,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
         assertFalse(isDone())
 
+        // The older copy still says so.
         keep(export = true)
-        reader.export = { payments("paid" to open) }
         reader.server = { unavailable() }
         openToken.value = 3
         sut.run(list)
@@ -803,6 +870,25 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(1, shown)
         assertNull(sut.endedPlans.value)
         assertTrue(isDone())
+    }
+
+    @Test
+    fun `a notice stays due while it can't be read whether it was shown`() = test {
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val key = Keychain.Key.PAYKIT_WALLET_BACKUP.name
+        val saved = keychain.loadString(key)
+        whenever(keychain.loadString(key)).thenThrow(IllegalStateException("locked")).thenReturn(saved)
+        val plans = sut.endedPlans.value!!
+
+        assertFails { sut.tellEndedPlans(plans) { error("The wallet's other phone may have shown it") } }
+        assertEquals(plans, sut.endedPlans.value)
+
+        var shown = 0
+        sut.tellEndedPlans(plans) { shown++ }
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
     }
 
     @Test
