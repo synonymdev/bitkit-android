@@ -1865,7 +1865,9 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
 
-        verifyBlocking(pubkyService) { clearSessionAccess() }
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).clearSessionAccess()
         verifyBlocking(pubkyService, never()) { signOut() }
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
@@ -2156,7 +2158,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.abandonRingIdentity(adopted).getOrThrow())
         assertNull(sut.currentSignIn())
-        verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        // The wallet first: it takes the contacts' payment lists back with that session.
+        val order = inOrder(paykitWalletService, pubkyService, keychain)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).signOut()
+        order.verify(keychain).delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }
 
     @Test
@@ -2367,9 +2373,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertTrue(sut.adoptedSourceLost.value)
-        verifyBlocking(pubkyService) { clearSessionAccess() }
+        val order = inOrder(paykitWalletService, pubkyService, ringSignIn)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).clearSessionAccess()
         // One left open would sign the identity in again once Ring has it back.
-        verifyBlocking(ringSignIn) { cancel() }
+        order.verify(ringSignIn).cancel()
     }
 
     @Test
@@ -3261,10 +3269,12 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.adoptRingIdentity(identity) { throw TestAppError("Profile handoff failed") }
 
         assertTrue(result.isFailure)
-        verifyBlocking(pubkyService) { signOut() }
+        // The wallet first: it takes the contacts' payment lists back with that session.
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).signOut()
         // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
         verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-        verifyBlocking(paykitWalletService) { signOut() }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)

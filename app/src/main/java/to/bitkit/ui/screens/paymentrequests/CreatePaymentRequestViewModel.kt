@@ -180,7 +180,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
                     price = price,
                     note = note,
                     expiresAtMs = expiresAt.toEpochMilliseconds(),
-                    endpoints = endpoints(price, note, state.expiration.duration, state.selectedMethods),
+                    endpoints = endpoints(payer, price, note, state.expiration.duration, state.selectedMethods),
                 )
             }.onSuccess { sent ->
                 _uiState.update { it.copy(isSending = false, sent = sent) }
@@ -193,6 +193,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
     }
 
     private suspend fun endpoints(
+        payer: String,
         price: PaykitRequestPrice,
         note: String,
         lifetime: Duration,
@@ -208,7 +209,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
                 if (description.isEmpty() && note.isNotEmpty()) activityRepo.keepRequestNote(it, note)
             }
         },
-        address = { walletRepo.newRequestAddress().getOrThrow() },
+        address = { walletRepo.newRequestAddress(payer).getOrThrow() },
         usdt = { requests.usdtEndpoint() },
     )
 

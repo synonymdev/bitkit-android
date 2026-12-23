@@ -4,11 +4,15 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitSentRequest
 
-/** Who was given which savings address and which invoice with a payment request this wallet sent. */
+/**
+ * Who was given which savings address and which invoice with a payment request this wallet sent, and which invoice in a
+ * payment list.
+ */
 @ConsistentCopyVisibility
 internal data class PaykitReceivedPaymentContacts private constructor(
     private val addresses: Map<String, Set<String>>,
     private val paymentHashes: Map<String, Set<String>>,
+    private val listPaymentHashes: Map<String, String> = emptyMap(),
 ) {
     companion object {
         val Empty = PaykitReceivedPaymentContacts(emptyMap(), emptyMap())
@@ -33,5 +37,9 @@ internal data class PaykitReceivedPaymentContacts private constructor(
     fun contactsForAddresses(values: Collection<String>): Set<String> =
         values.flatMapTo(mutableSetOf()) { addresses[it].orEmpty() }
 
-    fun contactsForPaymentHash(value: String): Set<String> = paymentHashes[value.lowercase()].orEmpty()
+    fun contactsForPaymentHash(value: String): Set<String> =
+        paymentHashes[value.lowercase()].orEmpty() + setOfNotNull(listPaymentHashes[value.lowercase()])
+
+    /** Adds the contacts the invoices of payment lists were made for, by lowercase payment hash. */
+    fun withListInvoices(contacts: Map<String, String>) = copy(listPaymentHashes = contacts)
 }

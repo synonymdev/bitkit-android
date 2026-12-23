@@ -5890,16 +5890,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `restore prunes empty address types only once the extra wallets synced too`() = test {
         settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
         whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
-        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
+        whenever(walletRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
-        verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
+        verify(walletRepo, never()).pruneEmptyAddressTypesAfterRestore()
         assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 100u))
         advanceUntilIdle()
-        verify(lightningRepo).pruneEmptyAddressTypesAfterRestore()
+        verify(walletRepo).pruneEmptyAddressTypesAfterRestore()
         assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
     }
 

@@ -1232,7 +1232,7 @@ class AppViewModel @Inject constructor(
             pendingPrune && allWalletsSyncedHeight != null -> {
                 settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
                 delay(POST_RESTORE_PRUNE_DELAY_MS)
-                lightningRepo.pruneEmptyAddressTypesAfterRestore()
+                walletRepo.pruneEmptyAddressTypesAfterRestore()
                 walletRepo.debounceSyncByEvent()
             }
 

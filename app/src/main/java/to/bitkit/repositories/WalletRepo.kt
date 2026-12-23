@@ -954,8 +954,19 @@ class WalletRepo @Inject constructor(
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
     }
 
-    /** An address for one payment request, which Receive never shows. */
-    suspend fun newRequestAddress(): Result<String> = privatePaykitAddressReservationRepo.newRequestAddress()
+    /** An address for one payment request to [contact], which Receive never shows. The next backup brings it along. */
+    suspend fun newRequestAddress(contact: String): Result<String> {
+        backupRepo.awaitReservationImport()
+        return privatePaykitAddressReservationRepo.newContactAddress(contact)
+    }
+
+    /** Stops watching the address types a restore found empty, keeping those someone holds an address of. */
+    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = runSuspendCatching {
+        lightningRepo.pruneEmptyAddressTypesAfterRestore { privatePaykitAddressReservationRepo.stopWatching(it) }
+            .getOrThrow()
+    }.onFailure {
+        Logger.warn("Failed to prune empty address types", it, context = TAG)
+    }
 
     suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = updateReceiveState(trackPending = false) {
         runSuspendCatching {

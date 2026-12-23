@@ -91,6 +91,7 @@ class PaykitWalletService @Inject constructor(
     private val paymentChecks: Lazy<PaykitPaymentChecks>,
     private val usdtContacts: Lazy<PaykitUsdtContacts>,
     private val receipts: Lazy<PaykitReceipts>,
+    private val contactLists: Lazy<PaykitContactLists>,
     private val walletBackup: PaykitWalletBackupStore,
     private val sharedPubkyClient: SharedPubkyClient,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
@@ -109,6 +110,9 @@ class PaykitWalletService @Inject constructor(
         /** The pause before an open payment is looked up again: it doubles with each lookup, up to the longest. */
         private val FIRST_LOOKUP_PAUSE = 5.seconds
         private val LONGEST_LOOKUP_PAUSE = 10.minutes
+
+        /** How long the end of a sign-in and a wipe wait for the contacts' payment lists to be withdrawn. */
+        private val WITHDRAW_LISTS_TIMEOUT = 3.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -656,9 +660,8 @@ class PaykitWalletService @Inject constructor(
         whileOpen { readAllowList(openWallet()).toPeers() }
     }
 
-    private suspend fun readAllowList(wallet: NativeWallet): AllowList = wallet.allowList().also { list ->
-        keepBlocked(wallet) { list.toPeers().blocked }
-    }
+    private suspend fun readAllowList(wallet: NativeWallet): AllowList =
+        contactLists.get().allowList(wallet).also { list -> keepBlocked(wallet) { list.toPeers().blocked } }
 
     // The request lists reload when it changed: they leave out the payments of 3.2 with people blocked now.
     private fun keepBlocked(wallet: NativeWallet, change: (Set<String>) -> Set<String>) {
@@ -685,14 +688,17 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val denied = readAllowList(wallet).deny
-            distinctPeers(publicKeys).forEach { peer ->
-                requireStillOpen(wallet)
-                if (denied.any { it.contentEquals(peer) }) {
-                    wallet.unblock(peer)
-                    keepBlocked(wallet) { it - setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
+            var denied = readAllowList(wallet).deny
+            savingContacts {
+                distinctPeers(publicKeys).forEach { peer ->
+                    requireStillOpen(wallet)
+                    if (denied.any { it.contentEquals(peer) }) {
+                        wallet.unblock(peer)
+                        denied = denied.filterNot { it.contentEquals(peer) }
+                        keepBlocked(wallet) { it - setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
+                    }
+                    wallet.keepPeer(peer)
                 }
-                wallet.keepPeer(peer)
             }
         }
     }
@@ -703,24 +709,33 @@ class PaykitWalletService @Inject constructor(
             val wallet = openWallet()
             val list = readAllowList(wallet)
             val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
-            distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
-                requireStillOpen(wallet)
-                wallet.keepPeer(peer)
-                PubkyPublicKeyFormat.fromBytes(peer)
+            savingContacts {
+                distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
+                    requireStillOpen(wallet)
+                    wallet.keepPeer(peer)
+                    PubkyPublicKeyFormat.fromBytes(peer)
+                }
             }
         }
     }
 
-    /** Blocks the [PaykitPeers.missingBlocks] of [publicKeys]. */
+    /** Blocks the [PaykitPeers.missingBlocks] of [publicKeys]. One who holds a payment list has it withdrawn first. */
     suspend fun importBlocks(publicKeys: List<String>, takenOver: Set<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            readAllowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).map(::peer).forEach { peer ->
+            readAllowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                 requireStillOpen(wallet)
-                wallet.block(peer)
-                keepBlocked(wallet) { it + setOfNotNull(PubkyPublicKeyFormat.fromBytes(peer)) }
+                contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
+                keepBlocked(wallet) { it + publicKey }
             }
         }
+    }
+
+    // Once for all of them, also for those saved before one failed.
+    private suspend fun <T> savingContacts(save: suspend () -> T): T = try {
+        save()
+    } finally {
+        contactLists.get().contactsSaved()
     }
 
     // One entry per identity, whatever encodings of its key the input holds.
@@ -728,8 +743,8 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Deletes a contact: both reasons it was admitted go, so it can't write first until the user adds it back. It is
-     * not blocked, so a request it sent before can still be paid.
+     * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
+     * until the user adds it back. It is not blocked, so a request it sent before can still be paid.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
         whileOpen {
@@ -747,12 +762,14 @@ class PaykitWalletService @Inject constructor(
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
-        requireStillOpen(wallet)
-        val allowed = readAllowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
-        if (allowed?.reply != null) wallet.removeReply(peer)
-        requireStillOpen(wallet)
-        // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-        if (allowed?.kept == true) wallet.removeKeptPeer(peer)
+        contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
+            requireStillOpen(wallet)
+            val allowed = readAllowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
+            if (allowed?.reply != null) wallet.removeReply(peer)
+            requireStillOpen(wallet)
+            // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
+            if (allowed?.kept == true) wallet.removeKeptPeer(peer)
+        }
     }
 
     // A stop or sign-out on the way ends a contact change: what is left belongs to no one, or to the next identity.
@@ -772,23 +789,53 @@ class PaykitWalletService @Inject constructor(
     private fun peer(publicKey: String): ByteArray =
         requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
 
-    /** Ends the feed and releases the store's writer, so another handle can open it. */
-    suspend fun shutdown() = stop { shutdownLocked() }
+    /** Withdraws the payment lists of all contacts before a wipe, while the wallet is still open. */
+    suspend fun withdrawContactLists() = withContext(ioDispatcher) {
+        nativeWallet?.let { withdrawLists(it) }
+    }
 
     /**
-     * Sign-out or an identity switch: the wallet stops, and its enrollment and store stay on this device, so the same
-     * identity opens the same app again when it signs in.
+     * Ends the feed and releases the store's writer, so another handle can open it. The contacts keep their payment
+     * lists, which can be paid meanwhile.
+     */
+    suspend fun shutdown() = stop { shutdownLocked() }
+
+    /** The identity's sign-in ended: the contacts' payment lists are withdrawn, then the wallet shuts down. */
+    suspend fun close() = stop { closeLocked() }
+
+    /**
+     * Sign-out or an identity switch: the contacts' payment lists are withdrawn, then the wallet stops, and its
+     * enrollment and store stay on this device, so the same identity opens the same app again when it signs in.
      */
     suspend fun signOut() = endSignIn {
-        shutdownLocked()
+        closeLocked()
         allowSignerRestore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = endSignIn {
-        shutdownLocked()
+        closeLocked()
         allowSignerRestore()
         deleteStore()
+    }
+
+    private suspend fun closeLocked() {
+        // Ends a pass under way first, which could send another list, and lets no approval start any more.
+        feedJob?.cancel()
+        val signingWallet = openSigningWallet
+        openSigningWallet = null
+        signingWallet?.close()
+        // Side by side, so an approval that runs and the withdrawals hold a sign-out up no longer than one of them.
+        coroutineScope {
+            launch { signingWallet?.awaitCalls() }
+            withdrawLocked()
+        }
+        shutdownLocked(signingWallet)
+    }
+
+    // Everything the identity leaves with others is taken back here, while the wallet can still reach them.
+    private suspend fun withdrawLocked() {
+        withdrawLists(nativeWallet ?: return)
     }
 
     private suspend fun deleteStore() {
@@ -802,7 +849,16 @@ class PaykitWalletService @Inject constructor(
             paymentChecks.get().reload()
             usdtContacts.get().reload()
             receipts.get().reload()
+            contactLists.get().reload()
         }
+    }
+
+    private suspend fun withdrawLists(wallet: NativeWallet) {
+        runSuspendCatching { withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) { contactLists.get().withdrawAll(wallet) } }
+            .onSuccess { if (it == null) Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG) }
+            .onFailure {
+                Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG)
+            }
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
@@ -834,7 +890,7 @@ class PaykitWalletService @Inject constructor(
         return scope.async { mutex.withLock { block() } }.await()
     }
 
-    private suspend fun shutdownLocked() {
+    private suspend fun shutdownLocked(signingWallet: PaykitSigningWallet? = openSigningWallet) {
         val feed = feedJob
         feedJob = null
         feed?.cancel()
@@ -843,7 +899,6 @@ class PaykitWalletService @Inject constructor(
             nativeWallet = null
             blockedPeers = null
         }
-        val signingWallet = openSigningWallet
         openSigningWallet = null
         signingWallet?.close()
         _openToken.update { 0L }
@@ -855,7 +910,7 @@ class PaykitWalletService @Inject constructor(
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
         }
         // An approval that runs still uses the store and the identity's key. One that takes too long loses the store.
-        signingWallet?.awaitCalls()
+        signingWallet?.end()
         // A wipe deletes the store next, so the feed must have stopped using it.
         feed?.join()
     }
@@ -989,8 +1044,10 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching { backedUpRecords.get().restore(wallet) }
             .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
         val lookups = launch { lookUpOpenPayments(wallet) }
+        val lists = launch { contactLists.get().follow(wallet) }
         readFeed(wallet)
         lookups.cancel()
+        lists.cancel()
     }
 
     // Once `pay` answered that a payment is pending, Paykit asks how it ended only when told to. So while one is open
@@ -1088,7 +1145,10 @@ class PaykitWalletService @Inject constructor(
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
-        if (isListed && !report.more && !report.stopped) requests.get().onSynced()
+        if (isListed && !report.more && !report.stopped) {
+            requests.get().onSynced()
+            contactLists.get().afterReceive()
+        }
         wallet.flush()
         wallet.notices().forEach {
             Logger.info(

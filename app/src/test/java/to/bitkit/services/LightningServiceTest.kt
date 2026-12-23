@@ -61,6 +61,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
@@ -953,6 +954,18 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a CPFP boost goes to the node's own change address`() = test {
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        whenever(onchainPayment.accelerateByCpfp(any(), anyOrNull(), anyOrNull())).thenReturn("child")
+
+        assertEquals("child", sut.accelerateByCpfp("parentTxid", 5uL))
+
+        // Without an address the node takes its next change address, which it gives to nobody.
+        verify(onchainPayment).accelerateByCpfp(eq("parentTxid"), anyOrNull(), isNull())
+        verify(onchainPayment, never()).newAddress()
+    }
+
+    @Test
     fun `a CPFP boost waits for the wallet sync in progress`() = runBlocking<Unit> {
         val ldk = newSingleThreadDispatcher("test-cpfp-ldk")
         val io = newSingleThreadDispatcher("test-cpfp-io")
@@ -971,7 +984,7 @@ class LightningServiceTest : BaseUnitTest() {
             val boostStarted = CountDownLatch(1)
             val boost = async(Dispatchers.Default) {
                 boostStarted.countDown()
-                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
+                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL) }
             }
             assertTrue(boostStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             delay(RELEASE_GATE_PROBE_MS)
@@ -1611,7 +1624,7 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> unconfirmed in utxos },
         )
 
-        val prepared = runCatching { sut.prepareRelease(releaseAttempt(original)) }.getOrNull()
+        val prepared = runCatching { sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease") }.getOrNull()
 
         val spent = prepared?.receipt?.inputs.orEmpty().map { it.txid }
         assertFalse(
@@ -1633,10 +1646,11 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> utxos.sumOf { it.valueSats } >= 80_000uL },
         )
 
-        val prepared = sut.prepareRelease(releaseAttempt(original))
+        val prepared = sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
 
         // The original's coin alone and with the largest coin both fall short; the next set pays without the dust.
         assertEquals(listOf(original, large, medium).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
+        assertEquals("bcrt1qrelease", prepared.receipt.address)
         assertTrue(requireNotNull(prepared.receipt.miningFeeSats) > RELEASE_CANDIDATE_FEE)
     }
 
@@ -1751,7 +1765,7 @@ class LightningServiceTest : BaseUnitTest() {
             funds = { utxos -> utxos.size == coins.size },
         )
 
-        val prepared = sut.prepareRelease(releaseAttempt(original))
+        val prepared = sut.prepareRelease(releaseAttempt(original), "bcrt1qrelease")
 
         assertEquals(listOf(original, large, small).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
     }
@@ -1766,7 +1780,6 @@ class LightningServiceTest : BaseUnitTest() {
     ) {
         whenever(node.onchainPayment()).thenReturn(onchainPayment)
         whenever(onchainPayment.listSpendableOutputs()).thenReturn(coins)
-        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qrelease")
         whenever(node.listPayments()).thenReturn(
             coins.map { onchainPaymentDetails(it, confirmed = it.outpoint.txid in confirmedTxids) },
         )
