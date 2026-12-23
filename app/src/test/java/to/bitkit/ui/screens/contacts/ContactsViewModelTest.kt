@@ -284,6 +284,28 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `going on to another screen ends the retry, which then opens no ring over it`() = test {
+        var isRetrying = false
+        whenever { ringSignInRepo.retryPaykitWallet() }.doSuspendableAnswer {
+            isRetrying = true
+            try {
+                awaitCancellation()
+            } finally {
+                isRetrying = false
+            }
+        }
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        sut.retryWallet()
+        advanceUntilIdle()
+        assertTrue(isRetrying)
+
+        sut.stopWalletRetry()
+        advanceUntilIdle()
+
+        assertFalse(isRetrying)
+    }
+
+    @Test
     fun `a failed follows lookup opens no import`() = test {
         whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(AppError("follows failed")))
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)

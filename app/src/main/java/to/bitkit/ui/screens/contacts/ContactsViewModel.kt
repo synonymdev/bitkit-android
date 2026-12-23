@@ -158,6 +158,11 @@ class ContactsViewModel @Inject constructor(
         }
     }
 
+    /** Ends a retry when the user goes on to another screen, so Ring opens over none. Its request stays open. */
+    fun stopWalletRetry() {
+        walletRetry?.cancel()
+    }
+
     /**
      * Looks up the Ring identity's follows and opens the import with them; with none, a toast says so. A Ring identity
      * signed in before this version kept its contacts on its homeserver, which Paykit v0.2 doesn't read.
