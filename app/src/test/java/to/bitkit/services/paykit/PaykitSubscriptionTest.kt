@@ -90,7 +90,6 @@ class PaykitSubscriptionTest {
         val proposed = mapOf(
             PaykitIncomingRequest.Status.PAYABLE to State.PROPOSED,
             PaykitIncomingRequest.Status.HELD to State.PROPOSED,
-            PaykitIncomingRequest.Status.UNAVAILABLE to State.PROPOSED,
             PaykitIncomingRequest.Status.DECLINED to State.REJECTED,
             PaykitIncomingRequest.Status.EXPIRED to State.PROPOSAL_EXPIRED,
             PaykitIncomingRequest.Status.CANCELLED to State.CANCELED,
@@ -200,13 +199,16 @@ class PaykitSubscriptionTest {
     }
 
     @Test
-    fun `a proposal held after a restore can be answered, a blocked or unrecorded one can't`() {
+    fun `a proposal held after a restore is shown, one that takes no answer isn't until the user is subscribed`() {
         val held = request.copy(status = PaykitIncomingRequest.Status.HELD, held = mock<PaymentRefusal>())
         val unavailable = request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE)
 
         val shown = assertNotNull(held.toSubscription())
-        assertTrue(shown.isAnswerable && shown.isHeldAfterRestore)
-        assertEquals(false, unavailable.toSubscription()?.isAnswerable)
+        assertTrue(shown.isProposalActionable(Instant.fromEpochMilliseconds(0)) && shown.isHeldAfterRestore)
+        assertNull(unavailable.toSubscription())
+        val subscribed = assertNotNull(unavailable.copy(isSubscribed = true).toSubscription())
+        assertEquals(State.ACTIVE, subscribed.state)
+        assertTrue(subscribed.isUnavailable)
     }
 
     @Test
