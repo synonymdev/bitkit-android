@@ -79,6 +79,8 @@ class PaykitStoreRestore<W>(
 
             is WalletException.OutcomeUnknown -> error.failure.code() == INVALID_DATA
             else -> false
+    /** The ID of the signer the app was approved with, null when there is none for Bitkit to bring back. */
+    private val signerId: (identity: ByteArray) -> ByteArray?,
         }
     }
 
@@ -86,9 +88,10 @@ class PaykitStoreRestore<W>(
      * The wallet of [identity]'s app, or null when there is no backup Paykit can use, so the identity enrolls. Throws
      * while that can't be found out: the wallet stays closed, and the next open tries again.
      */
-    suspend fun restore(identity: String, isSignerMissing: Boolean): W? {
-        val copy = load(requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" })
-            ?: return null
+    suspend fun restore(identity: String): W? {
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        val copy = load(publicKey) ?: return null
+        val missingSignerId = signerId(publicKey)
         val wallet = runSuspendCatching { steps.restore(copy) }.getOrElse {
             if (!isUnusable(it)) throw it
             Logger.warn("Skipped a Paykit store backup that can't be used: '${describe(it)}'", context = TAG)
@@ -96,7 +99,7 @@ class PaykitStoreRestore<W>(
         }
         // Marked before the first read, so a kill from here on opens this app and never restores over it.
         closeUnlessDone(wallet, steps::close) {
-            stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, isSignerMissing))
+            stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId))
         }
         Logger.info("Restored the Paykit store from its backup", context = TAG)
         return wallet
