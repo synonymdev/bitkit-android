@@ -62,6 +62,8 @@ class PaykitWalletAllowances internal constructor(
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
+    /** This wallet changed an Allowance, which Paykit's own store holds. */
+    private val onStoreChanged: () -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -106,6 +108,7 @@ class PaykitWalletAllowances internal constructor(
         journal: PaykitAllowanceJournal,
         requests: Lazy<PaykitWalletRequests>,
         settingsStore: SettingsStore,
+        storeBackups: PaykitStoreBackups,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -113,6 +116,7 @@ class PaykitWalletAllowances internal constructor(
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
         receive = { requests.get().readFeed(it) },
+        onStoreChanged = storeBackups::onChanged,
     )
 
     private val lock = Any()
@@ -344,6 +348,7 @@ class PaykitWalletAllowances internal constructor(
         waiting.forEach { view ->
             runSuspendCatching {
                 wallet.resumeAllowanceExecutor(view.record)
+                onStoreChanged()
                 hasAnswered = true
             }.onFailure {
                 if (isNotResumed(it)) {
@@ -365,6 +370,7 @@ class PaykitWalletAllowances internal constructor(
         runSuspendCatching {
             journal.update { it.copy(unannouncedOffers = it.unannouncedOffers + offer.id) }
             retrying(wallet) { wallet.acceptAllowance(offer.id.fromHex()) }
+            onStoreChanged()
         }.onFailure {
             Logger.warn("Failed to accept an allowance offer: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
@@ -406,6 +412,8 @@ class PaykitWalletAllowances internal constructor(
                 Logger.warn("Failed to change an allowance: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
             .also {
+                // Whatever the answer, Paykit may have kept the change.
+                onStoreChanged()
                 refresh()
                 notifyChanged()
             }

@@ -214,6 +214,8 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        storeBackups = mock(),
+        storeBackupStore = mock(),
         settingsStore = settingsStore,
         ioDispatcher = testDispatcher,
     )
@@ -230,6 +232,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
+            reconciliation = { PaykitReconciliation.DONE },
         )
 
     private fun allowances() = PaykitWalletAllowances(

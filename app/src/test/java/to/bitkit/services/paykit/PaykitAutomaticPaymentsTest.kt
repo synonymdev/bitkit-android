@@ -14,7 +14,6 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
-import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
@@ -87,7 +86,7 @@ class PaykitAutomaticPaymentsTest {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
-    private var finish: ReconciliationFinish = ReconciliationFinish.Done(mock())
+    private var reconciliation = PaykitReconciliation.DONE
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private val passing by lazy {
         listOf(
@@ -120,7 +119,6 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.requests()).doSuspendableAnswer { received.toList() }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
-        whenever(nativeWallet.finishReconciliation()).doSuspendableAnswer { finish }
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
             paid += Triple(PaykitIncomingRequest.key(id), it.getArgument(2), plans.current)
@@ -164,7 +162,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `nothing is paid before the feed is read whole and the restore check is done`() = runTest {
-        finish = ReconciliationFinish.Later
+        reconciliation = PaykitReconciliation.OPEN
         startPaying()
         val request = receive(1)
 
@@ -173,7 +171,7 @@ class PaykitAutomaticPaymentsTest {
         assertAwaited(request)
 
         requests.onReset()
-        finish = ReconciliationFinish.Done(mock())
+        reconciliation = PaykitReconciliation.DONE
         sut.afterReceive()
         assertEquals(emptyList(), paid)
 
@@ -184,16 +182,16 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a restore check that needs the user leaves every request to them`() = runTest {
-        finish = ReconciliationFinish.Later
+        reconciliation = PaykitReconciliation.OPEN
         startPaying()
         val request = receive(1)
-        finish = ReconciliationFinish.NeedsUser(mock())
+        reconciliation = PaykitReconciliation.NEEDS_USER
 
         sut.afterReceive()
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(request))
 
         // Seen by the user meanwhile, so it stays theirs.
-        finish = ReconciliationFinish.Done(mock())
+        reconciliation = PaykitReconciliation.DONE
         sut.afterReceive()
 
         assertEquals(emptyList(), paid)
@@ -931,6 +929,7 @@ class PaykitAutomaticPaymentsTest {
         lightning = payingWallet,
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
+        reconciliation = { reconciliation },
         clock = clock,
     )
 

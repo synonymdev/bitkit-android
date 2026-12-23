@@ -124,6 +124,8 @@ class PaykitWalletRequestsTest {
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var dismissals: PaykitJsonFile<Set<String>>
+    private var storeChanges = 0
+    private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
     private lateinit var sut: PaykitWalletRequests
 
     @Before
@@ -213,6 +215,8 @@ class PaykitWalletRequestsTest {
         ioDispatcher = ioDispatcher,
         clock = clock,
         canPayWithoutRequest = canPayWithoutRequest,
+        onStoreChanged = { storeChanges++ },
+        onStoreRead = { wallet, report -> storeReads += wallet to report },
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -1016,6 +1020,8 @@ class PaykitWalletRequestsTest {
         keepContactPaymentsOn = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
+        storeBackups = mock(),
+        storeBackupStore = mock(),
         settingsStore = mock(),
         ioDispatcher = ioDispatcher,
     )
@@ -1390,6 +1396,7 @@ class PaykitWalletRequestsTest {
         val relaunched = createSut()
         val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
         val method = PaykitWalletPaymentMethod(rails, usdt = null, journal = relaunched.journal, scope = scope)
+        whenever(rails.isNodeRunning()).thenReturn(true)
         whenever(rails.listsSparkPayments(any())).thenReturn(true)
         whenever(rails.lightningPayment("abcd")).thenReturn(null)
         // Paykit reads a request as being paid for as long as its method calls the attempt pending.
@@ -1525,6 +1532,72 @@ class PaykitWalletRequestsTest {
         assertEquals(HASH.toHex(), sent.requestHash)
         assertEquals(PaykitSentRequest.Status.REQUESTED, sent.status)
         assertEquals(sent.id, orders.load().single().id)
+    }
+
+    @Test
+    fun `each change the user makes asks for a backup of the store`() = runTest {
+        sut = createSut(canPayWithoutRequest = true)
+        val id = RequestId(PAYER_BYTES, HASH)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(pending)
+        whenever(wallet.payWithoutRequest(any(), any(), any())).thenReturn(pending)
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenReturn("message")
+        whenever(wallet.sendRequest(any(), any())).thenReturn(SentRequest("msg", MessageDelivery.Accepted(1uL), id))
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)))
+        val changes = mapOf<String, suspend () -> Unit>(
+            "a payment made" to { sut.pay(id, plan) },
+            "a payment without a request" to { sut.payContact(PAYER, plan) },
+            "a payment that ended" to {
+                sut.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+            },
+            "a request declined" to { sut.decline(id) },
+            "a request sent" to {
+                sut.sendRequest(PAYER, bitcoin(1uL), "", null, listOf(ListEndpoint("btc-lightning-bolt11", "lnbc")))
+            },
+            "a payment credited" to { sut.followOrders(wallet) },
+        )
+        for ((name, change) in changes) {
+            storeChanges = 0
+            change()
+            assertTrue(storeChanges > 0, name)
+        }
+    }
+
+    @Test
+    fun `a payment that throws asks for a backup of the store too`() = runTest {
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.Closed() }
+
+        runCatching { sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)) }
+
+        assertTrue(storeChanges > 0)
+    }
+
+    @Test
+    fun `a read of the feed made for a payment tells the store's backup where it ended`() = runTest {
+        val report = receiveReport()
+        whenever(wallet.receive()).thenReturn(report)
+        val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        whenever(wallet.payRequest(any(), any())).thenReturn(pending)
+        whenever(wallet.payments()).thenReturn(emptyList())
+
+        sut.pay(RequestId(PAYER_BYTES, HASH), PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+
+        assertEquals(listOf(wallet to report), storeReads)
+    }
+
+    @Test
+    fun `reading what nobody changed asks for no backup of the store`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+
+        sut.afterReceive(wallet)
+        sut.incomingRequests()
+        sut.sentRequests()
+
+        assertEquals(0, storeChanges)
     }
 
     @Test
@@ -2684,9 +2757,11 @@ class PaykitWalletRequestsTest {
         verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
 
         sut.onSynced()
+        storeChanges = 0
         sut.followOrders(wallet)
 
         verify(wallet).cancelSentRequest(argThat { contentEquals(RECORD) }, eq("Paid outside Paykit"))
+        assertTrue(storeChanges > 0, "The canceled request asks for a backup of the store")
         assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
     }
 

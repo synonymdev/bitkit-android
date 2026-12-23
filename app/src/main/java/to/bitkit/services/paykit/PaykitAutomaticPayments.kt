@@ -1,8 +1,6 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
-import com.synonym.paykit.ReconciliationFinish
-import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.BufferOverflow
@@ -70,6 +68,8 @@ class PaykitAutomaticPayments internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
+    /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
+    private val reconciliation: (NativeWallet) -> PaykitReconciliation,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -141,6 +141,7 @@ class PaykitAutomaticPayments internal constructor(
         lightning = LightningPayingWallet(lightningRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
+        reconciliation = { walletService.get().reconciliation(it) },
     )
 
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
@@ -151,14 +152,6 @@ class PaykitAutomaticPayments internal constructor(
 
     private val scope = appScope(ioDispatcher, TAG)
     private val passMutex = Mutex()
-
-    // The wallet whose payments from before it opened are all accounted for.
-    @Volatile
-    private var reconciled: NativeWallet? = null
-
-    // The wallet that can't tell what was paid before it opened, so every request asks the user.
-    @Volatile
-    private var unreconciled: NativeWallet? = null
 
     /** Pays again whenever an Allowance changed, the node can pay, or Allowances were turned on or off. */
     suspend fun follow() =
@@ -173,30 +166,17 @@ class PaykitAutomaticPayments internal constructor(
     // When each request whose contact's payment details are still on their way was first tried, by key.
     private val waitingSince = ConcurrentHashMap<String, Instant>()
 
-    /** After each `receive`: Paykit first settles what a restore left open, which can take several, then pays. */
-    suspend fun afterReceive() {
-        withContext(ioDispatcher) { passMutex.withLock { finishReconciliation() } }
-        pay()
-    }
+    /** After each `receive`, which first settled what a restore left open. */
+    suspend fun afterReceive() = pay()
 
-    private suspend fun finishReconciliation() {
-        val wallet = wallet()?.takeIf { it !== reconciled } ?: return
-        val finish = runSuspendCatching { wallet.finishReconciliation() }
-        val error = finish.exceptionOrNull()?.also {
-            Logger.warn("Failed to finish reconciling: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
-        val needsUser = finish.getOrNull() is ReconciliationFinish.NeedsUser ||
-            error != null && error !is WalletException.RetryLater
-        reconciled = wallet.takeIf { finish.getOrNull() is ReconciliationFinish.Done }
-        unreconciled = wallet.takeIf { needsUser }
-    }
+    private fun isReconciled(wallet: NativeWallet) = reconciliation(wallet) == PaykitReconciliation.DONE
 
     private suspend fun pay() = withContext(ioDispatcher) {
         passMutex.withLock {
             val wallet = wallet() ?: return@withLock
             runSuspendCatching {
                 val active = review()
-                if (active.isNotEmpty() && wallet === reconciled) payCovered(active)
+                if (active.isNotEmpty() && isReconciled(wallet)) payCovered(active)
             }.onFailure {
                 if (it is PaykitWalletClosedError) return@onFailure
                 Logger.warn("Failed to pay automatically: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -227,7 +207,9 @@ class PaykitAutomaticPayments internal constructor(
 
     private suspend fun activeAllowances(): List<PaykitAllowance> {
         val wallet = wallet()
-        if (wallet == null || wallet === unreconciled || !isEnabled.first()) return emptyList()
+        if (wallet == null || !isEnabled.first()) return emptyList()
+        // It can't tell what was paid before it opened, so every request asks the user.
+        if (reconciliation(wallet) == PaykitReconciliation.NEEDS_USER) return emptyList()
         val now = clock.now()
         return allowances.current().filter {
             it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
@@ -248,7 +230,7 @@ class PaykitAutomaticPayments internal constructor(
         val active = activeAllowances()
         val paying = active.filter { it.id in kept.paying }
         val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
-        val isPaying = requests().isSynced && wallet().let { it != null && it === reconciled }
+        val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
             isPaying && request.sats?.let(::canPay) == true && ready.anyCovers(request) && !hasWaitedLong(request)
