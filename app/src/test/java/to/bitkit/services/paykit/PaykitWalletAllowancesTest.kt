@@ -215,6 +215,59 @@ class PaykitWalletAllowancesTest {
         }
 
     @Test
+    fun `an allowance that changed while it was resumed shows as it is now, and resumes with what stands now`() =
+        runTest {
+            val (seen, now) = List(2) { mock<AllowanceResumeToken>() }
+            val offers = listOf(seen, now).map {
+                AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = false, it))
+            }
+            val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+            whenever(wallet.allowances()).thenReturn(listOf(paused))
+            whenever(wallet.allowanceResume(any())).thenReturn(offers.first())
+            whenever(wallet.confirmAllowanceResume(seen, true)).doSuspendableAnswer {
+                doReturn(listOf(paused.copy(terms = PaykitWalletAllowances.terms(2_000uL, 60_000uL))))
+                    .whenever(wallet).allowances()
+                doReturn(offers.last()).whenever(wallet).allowanceResume(any())
+                ResumeOutcome.Changed(offers.last())
+            }
+            sut.refresh()
+
+            assertTrue(sut.resumeAutomaticPayments().isSuccess)
+
+            assertEquals(2_000uL, sut.entries.value?.single()?.perPaymentMaxSats)
+            assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value, "The user can still resume")
+            whenever(wallet.confirmAllowanceResume(now, true)).doSuspendableAnswer {
+                doReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true))).whenever(wallet).allowances()
+                ResumeOutcome.Resumed
+            }
+            assertTrue(sut.resumeAutomaticPayments().isSuccess)
+            assertNull(sut.automaticPaymentPause.value)
+            verify(wallet, times(1)).confirmAllowanceResume(seen, true)
+        }
+
+    @Test
+    fun `a confirmation under an older hold isn't repeated, the next one is for the hold in force`() = runTest {
+        val (older, inForce) = List(2) { mock<AllowanceHold>() }
+        val refused = WalletException.NeedsUser(
+            mock<WalletFailure> { on { code() } doReturn "allowance_confirmation_needed" },
+        )
+        val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)
+        whenever(wallet.allowances()).thenReturn(listOf(paused.copy(hold = older)))
+        whenever(wallet.confirmAllowanceExecutor(older, true)).doSuspendableAnswer {
+            doReturn(listOf(paused.copy(hold = inForce))).whenever(wallet).allowances()
+            throw refused
+        }
+        sut.refresh()
+
+        assertTrue(sut.resumeAutomaticPayments().isFailure)
+        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, sut.automaticPaymentPause.value, "The user can still resume")
+
+        assertTrue(sut.resumeAutomaticPayments().isSuccess)
+        verify(wallet, times(1)).confirmAllowanceExecutor(older, true)
+        verify(wallet, times(1)).confirmAllowanceExecutor(inForce, true)
+    }
+
+    @Test
     fun `the pause says why, and offers to resume while one allowance can`() = runTest {
         val other = ByteArray(8) { 4 }
         val reasons = mutableMapOf<String, AllowanceResume>()
