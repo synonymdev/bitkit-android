@@ -33,6 +33,7 @@ import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -45,6 +46,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -1205,6 +1207,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out and a wipe end the sign-in at once, and a shutdown keeps it`() = test {
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.wipe() })) {
+            signingWallet()
+            val signInId = sut.signInId.value
+            sut.shutdown()
+            assertEquals(signInId, sut.signInId.value)
+
+            signingWallet()
+            val approval = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val caller = launch {
+                sut.withSigner {
+                    started.complete(Unit)
+                    approval.await()
+                }
+            }
+            started.await()
+            val closing = launch(start = CoroutineStart.UNDISPATCHED) { end() }
+            assertEquals(signInId + 1, sut.signInId.value)
+            assertTrue(closing.isActive)
+
+            approval.complete(Unit)
+            joinAll(caller, closing)
+            assertEquals(signInId + 1, sut.signInId.value)
+        }
+    }
+
+    @Test
     fun `no other pubky's key signs in the open wallet`() = test {
         signingWallet()
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(BOB)
@@ -1256,7 +1286,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque())
         service.runWallet(wallet)
-        service.openSigningWallet = PaykitSigningWallet(mock(), ALICE, handle::revoke)
+        service.openSigningWallet = PaykitSigningWallet(mock(), ALICE, 0, handle::revoke)
         val network = CompletableDeferred<Unit>()
         val approval = async {
             service.withSigner {
@@ -1379,13 +1409,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         runningWallet()
-        return PaykitSigningWallet(mock(), ALICE) {}.also { sut.openSigningWallet = it }
+        return PaykitSigningWallet(mock(), ALICE, 0) {}.also { sut.openSigningWallet = it }
     }
 
     private suspend fun ringSigningWallet(host: WalletHost) {
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         runningWallet()
-        sut.openSigningWallet = PaykitSigningWallet(host, ALICE) {}
+        sut.openSigningWallet = PaykitSigningWallet(host, ALICE, 0) {}
     }
 
     private suspend fun runningWallet(

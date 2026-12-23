@@ -8,8 +8,10 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -63,42 +65,58 @@ class PaykitAppsRepo @Inject constructor(
         private val PENDING_INTERVAL = 1.minutes
     }
 
+    /** What is known of the approvals of the sign-in [signInId]. */
+    private data class Approvals(
+        val signInId: Long,
+        val outcomes: Map<String, AppApprovalOutcome> = emptyMap(),
+        // The time of the last resume that left nothing open, or null when the next return to the app has to resume.
+        val resumedAt: Long? = null,
+    )
+
+    private class ResumedOutcome(val signInId: Long, val outcome: AppApprovalOutcome)
+
     private val scope = appScope(ioDispatcher, TAG)
     private val resuming = Mutex()
 
     // Held for one use of the signer, so that no resume comes between the steps of an approval.
     private val signerTurn = Mutex()
 
-    // The time of the last resume that left nothing open, or null when the next return to the app has to resume.
-    @Volatile
-    private var resumedAt: Long? = null
+    private val _approvals = MutableStateFlow(Approvals(signInId = 0L))
 
-    private val _outcomes = MutableStateFlow<Map<String, AppApprovalOutcome>>(emptyMap())
+    // Read through its sign-in, so nothing of one that ended shows in the next one, even before that writes its own.
+    private val approvals: Approvals get() = _approvals.value.of(walletService.signInId.value)
 
-    /** The last known outcome of each approval by App ID, since the app started. */
-    val outcomes = _outcomes.asStateFlow()
+    /** The last known outcome of each approval of this sign-in by App ID, since the app started. */
+    val outcomes: Map<String, AppApprovalOutcome> get() = approvals.outcomes
 
-    private val _resumedOutcomes = Channel<AppApprovalOutcome>(Channel.BUFFERED)
+    /** Each time a sign-in ends, and all of its approvals with it: by a sign-out, an identity switch or a wipe. */
+    val signInEnds: Flow<Unit> = walletService.signInId.drop(1).map {}
+
+    private val _resumedOutcomes = Channel<ResumedOutcome>(Channel.BUFFERED)
 
     /**
-     * How approvals ended that were still open when the user last saw them, each once. One that [awaitOutcome] waits
-     * for is told by its caller instead.
+     * How approvals of this sign-in ended that were still open when the user last saw them, each once. One that
+     * [awaitOutcome] waits for is told by its caller instead.
      */
-    val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
+    val resumedOutcomes = _resumedOutcomes.receiveAsFlow().filter { isCurrent(it.signInId) }.map { it.outcome }
 
-    // An app is in it once for each caller that waits.
-    private val awaitedApps = MutableStateFlow<List<String>>(emptyList())
+    // An app of a sign-in is in it once for each caller that waits.
+    private val awaitedApps = MutableStateFlow<List<Pair<Long, String>>>(emptyList())
 
     /**
      * Waits until the pending approval of the app [appId] ends and returns how. Null once Paykit no longer names the
-     * approval: it ended, and nothing here tells how. The caller tells the user, [resumedOutcomes] doesn't.
+     * approval: it ended, and nothing here tells how. The caller tells the user, [resumedOutcomes] doesn't. Once the
+     * sign-in ended there is nothing to tell any more, so this never returns: the caller stops at [signInEnds].
      */
     suspend fun awaitOutcome(appId: String): AppApprovalOutcome? {
-        awaitedApps.update { it + appId }
+        val signInId = walletService.signInId.value
+        awaitedApps.update { it + (signInId to appId) }
         return try {
-            _outcomes.map { it[appId] }.first { it != AppApprovalOutcome.PENDING }
+            _approvals.filter { isCurrent(signInId) }
+                .map { it.of(signInId).outcomes[appId] }
+                .first { it != AppApprovalOutcome.PENDING }
         } finally {
-            awaitedApps.update { it - appId }
+            awaitedApps.update { it - (signInId to appId) }
         }
     }
 
@@ -118,14 +136,14 @@ class PaykitAppsRepo @Inject constructor(
             pubkyService.republishIdentityIfNeeded()
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, shownPublicKey)
-            _outcomes.update { it - shop.appId }
+            updateOutcomes(wallet.signInId) { it - shop.appId }
             val outcome = try {
                 approveOnce(wallet, authUrl, shop.appId)
             } finally {
                 // Whatever this approval left open goes on at the next return, though a resume may just have ended.
-                resumedAt = null
+                saveResumedAt(wallet.signInId, null)
             }
-            _outcomes.update { it + (shop.appId to outcome) }
+            updateOutcomes(wallet.signInId) { it + (shop.appId to outcome) }
             outcome
         }
     }.onFailure { Logger.warn("Failed to approve app: '${PaykitWalletService.describe(it)}'", context = TAG) }
@@ -162,7 +180,7 @@ class PaykitAppsRepo @Inject constructor(
         }
         val (own, others) = resumed.approvals.partition { it.appId.toHex() == appId }
         // The sheet tells how this one ended.
-        report(resumed.copy(approvals = others))
+        report(wallet.signInId, resumed.copy(approvals = others))
         return own.firstOrNull()?.outcome
     }
 
@@ -182,15 +200,15 @@ class PaykitAppsRepo @Inject constructor(
      */
     suspend fun followPendingApprovals() {
         while (true) {
-            _outcomes.first { it.pendingApps().isNotEmpty() }
+            _approvals.first { outcomes.pendingApps().isNotEmpty() }
             delay(PENDING_INTERVAL)
-            if (_outcomes.value.pendingApps().isNotEmpty()) resumeApprovals()
+            if (outcomes.pendingApps().isNotEmpty()) resumeApprovals()
         }
     }
 
     @VisibleForTesting
     internal fun isResumeDue(): Boolean {
-        val last = resumedAt ?: return true
+        val last = approvals.resumedAt ?: return true
         return clock.nowMs() !in last..<last + RESUME_INTERVAL.inWholeMilliseconds
     }
 
@@ -198,27 +216,45 @@ class PaykitAppsRepo @Inject constructor(
     internal suspend fun resumeApprovalsOnce() {
         if (!resuming.tryLock()) return
         try {
-            resumedAt = null
+            saveResumedAt(walletService.signInId.value, null)
             val startedAt = clock.nowMs()
-            val pendingBefore = _outcomes.value.pendingApps()
-            val resumed = runSuspendCatching {
-                withSigner {
+            runSuspendCatching {
+                val wallet = walletService.signingWallet()
+                val signInId = wallet.signInId
+                val pendingBefore = _approvals.value.of(signInId).outcomes.pendingApps()
+                val resumed = withSigner(wallet) {
                     pubkyService.republishIdentityIfNeeded()
                     it.resumeAppApprovals()
                 }
-            }.getOrElse {
-                logResumeFailure(it)
-                return
-            }
-            report(resumed)
-            forgetEnded(pendingBefore, resumed)
-            val isFinished = resumed.periodicWorkError == null &&
-                resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
-            if (isFinished) resumedAt = startedAt
+                report(signInId, resumed)
+                forgetEnded(signInId, pendingBefore, resumed)
+                val isFinished = resumed.periodicWorkError == null &&
+                    resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
+                if (isFinished) saveResumedAt(signInId, startedAt)
+            }.onFailure(::logResumeFailure)
         } finally {
             resuming.unlock()
         }
     }
+
+    private fun isCurrent(signInId: Long) = signInId == walletService.signInId.value
+
+    private fun Approvals.of(signInId: Long) = takeIf { it.signInId == signInId } ?: Approvals(signInId)
+
+    private fun saveResumedAt(signInId: Long, time: Long?) {
+        updateApprovals(signInId) { it.copy(resumedAt = time) }
+    }
+
+    /** Returns the outcomes before the update. */
+    private fun updateOutcomes(
+        signInId: Long,
+        update: (Map<String, AppApprovalOutcome>) -> Map<String, AppApprovalOutcome>,
+    ): Map<String, AppApprovalOutcome> =
+        updateApprovals(signInId) { it.copy(outcomes = update(it.outcomes)) }.outcomes
+
+    // What a sign-in that ended still brings changes nothing.
+    private fun updateApprovals(signInId: Long, update: (Approvals) -> Approvals): Approvals =
+        _approvals.getAndUpdate { if (isCurrent(signInId)) update(it.of(signInId)) else it }.of(signInId)
 
     // With the wallet closed, or another device signing for this pubky, there is nothing here to go on with.
     private fun logResumeFailure(error: Throwable) {
@@ -226,7 +262,7 @@ class PaykitAppsRepo @Inject constructor(
         Logger.warn("Failed to resume app approvals: '${PaykitWalletService.describe(error)}'", context = TAG)
     }
 
-    private fun report(resumed: ResumedAppApprovals) {
+    private fun report(signInId: Long, resumed: ResumedAppApprovals) {
         resumed.periodicWorkError?.let {
             Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
@@ -234,25 +270,25 @@ class PaykitAppsRepo @Inject constructor(
             val appId = approval.appId.toHex()
             val outcome = approval.outcome
             // Read first, as the update below ends the wait.
-            val isAwaited = appId in awaitedApps.value
-            val previous = _outcomes.getAndUpdate { it + (appId to outcome) }[appId]
+            val isAwaited = signInId to appId in awaitedApps.value
+            val previous = updateOutcomes(signInId) { it + (appId to outcome) }[appId]
             // Paykit names an unconfirmed approval again at every resume, for an hour.
             val isNews = outcome != previous && outcome != AppApprovalOutcome.PENDING
-            if (isNews && !isAwaited) _resumedOutcomes.trySend(outcome)
+            if (isNews && !isAwaited) _resumedOutcomes.trySend(ResumedOutcome(signInId, outcome))
         }
     }
 
-    // Paykit names every approval it goes on with. One it no longer names ended unseen, or was another identity's.
-    private fun forgetEnded(pendingBefore: Set<String>, resumed: ResumedAppApprovals) {
+    // Paykit names every approval it goes on with. One it no longer names ended unseen.
+    private fun forgetEnded(signInId: Long, pendingBefore: Set<String>, resumed: ResumedAppApprovals) {
         val ended = pendingBefore - resumed.approvals.map { it.appId.toHex() }.toSet()
-        _outcomes.update { outcomes -> outcomes - ended.intersect(outcomes.pendingApps()) }
+        updateOutcomes(signInId) { outcomes -> outcomes - ended.intersect(outcomes.pendingApps()) }
     }
 
     private fun Map<String, AppApprovalOutcome>.pendingApps(): Set<String> =
         filterValues { it == AppApprovalOutcome.PENDING }.keys
 
-    private suspend fun <T> withSigner(block: suspend (PaykitSigner) -> T): T =
-        signerTurn.withLock { callSigner(walletService.signingWallet(), block) }
+    private suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
+        signerTurn.withLock { callSigner(wallet, block) }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again. An
     // approval is the exception, because its review can't be used again.

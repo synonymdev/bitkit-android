@@ -4,6 +4,7 @@ import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
@@ -52,7 +53,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
                 mock(),
                 mock(),
                 mock { on { enabled } doReturn flowOf(false) },
-                mock(),
+                mock { on { signInEnds } doReturn emptyFlow() },
             )
 
         sut.effects.test {

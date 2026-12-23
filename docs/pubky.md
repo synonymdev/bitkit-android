@@ -75,6 +75,8 @@ An approval belongs to the pubky the sheet showed and to one opening of the wall
 
 `PaykitWalletStarter` calls `PaykitAppsRepo.resumeApprovals()` once the wallet is open. When the app returns to the front it does so at most once an hour, unless an approval is still pending or the last attempt failed. While one is pending and the wallet is open, `followPendingApprovals()` goes on with it every minute, until Paykit ends it an hour after the user's yes. A sheet that shows a pending approval waits in `PaykitAppsRepo.awaitOutcome()` and tells its end once: on the sheet while that is open, by a toast after. How any other approval ended comes from `resumedOutcomes`, as a toast.
 
+All of this belongs to one sign-in, which `PaykitWalletService.signInId` numbers: a sign-out, a switch to another identity and a wipe start a new one, a wallet that closes and opens again with the node doesn't. The outcomes, the time of the last resume and the sheets of shops are gone with it, and an approval that outlasts it changes and tells nothing in the next one, even when the same pubky signs in again. If its approval is still open then, Paykit names it at the next resume.
+
 ## Repository Layer (`PubkyRepo`)
 
 Manages session lifecycle, identity adoption, and profile data. Singleton scoped.
