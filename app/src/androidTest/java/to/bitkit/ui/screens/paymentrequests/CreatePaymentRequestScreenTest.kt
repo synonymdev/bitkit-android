@@ -28,6 +28,7 @@ import org.junit.Test
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PaykitPaymentRequestDraft
 import to.bitkit.models.PaykitPaymentRequestTarget
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
@@ -95,7 +96,13 @@ class CreatePaymentRequestScreenTest {
         val savings = MethodId.P2wpkh.rawValue
         val spending = MethodId.Bolt11.rawValue
         val usdt = MethodId.UsdtArbitrum.rawValue
-        var uiState by mutableStateOf(state.copy(receivingMethods = persistentListOf(savings, spending, usdt)))
+        // Without a rate a bitcoin amount is not offered in USDT.
+        var uiState by mutableStateOf(
+            state.copy(
+                rate = PaykitExchangeRate(price = "100000", timestampMillis = 0),
+                receivingMethods = persistentListOf(savings, spending, usdt),
+            )
+        )
         var submitted: List<String>? = null
         composeTestRule.setContent {
             AppThemeSurface {
