@@ -2175,9 +2175,10 @@ class PubkyRepo @Inject constructor(
             ?: throw PubkyContactError.SignInChanged
         if (!paykitLegacyImport.areBlocksIn()) return@withContext false
         val keys = listOf(publicKey)
-        if (withoutDeleted(signIn, keys).isNotEmpty()) readStoredDeletedContacts(signIn)
         val isWanted = withoutDeleted(signIn, keys).isNotEmpty()
         if (isWanted && resolveContactProfile(publicKey, retry = false).getOrThrow() != null) {
+            // Right before the save: the user can delete them on another phone while the profile is looked up.
+            readStoredDeletedContacts(signIn)
             val added = contactWriteMutex.withLock {
                 requireContactWritable(signIn)
                 paykitWalletService.importContacts(withoutDeleted(signIn, keys))
