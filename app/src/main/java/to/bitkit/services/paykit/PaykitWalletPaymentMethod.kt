@@ -73,15 +73,15 @@ interface PaykitPaymentRails {
     /**
      * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null, and
      * sets [tags] on its activity. [beforeSubmit] runs right before this send leaves, never for an invoice an earlier
-     * send paid or may still pay, with the Lightning wallet it leaves from, and when it throws nothing is sent and this
-     * throws the same. Throws [PaykitRailNotSent] only when nothing of this send went out.
+     * send paid or may still pay, with how it leaves, and when it throws nothing is sent and this throws the same.
+     * Throws [PaykitRailNotSent] only when nothing of this send went out.
      */
     suspend fun payLightning(
         bolt11: String,
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String> = emptyList(),
-        beforeSubmit: (LightningRail) -> Unit,
+        beforeSubmit: (PaykitLightningSubmission) -> Unit,
     )
 
     /** The latest outbound attempt of [paymentHash] on any Lightning rail, null when none is known. */
@@ -167,12 +167,20 @@ data class PaykitOnchainReceived(
     val txids: List<String>,
 )
 
+/**
+ * A Lightning send right before it leaves: from which wallet, and when the node last changed its record of the invoice,
+ * which is then of an earlier try; null without one.
+ */
+data class PaykitLightningSubmission(val rail: LightningRail, val nodeRecordMs: Long? = null)
+
 data class PaykitRailPayment(
     val status: Status,
     val preimage: String?,
     val timestampMs: Long?,
     /** Why it failed, when the rail said so. */
     val failure: PaykitPaymentFailure? = null,
+    /** The Lightning wallet that lists it so. */
+    val rail: LightningRail? = null,
 ) {
     enum class Status { PENDING, SUCCEEDED, FAILED }
 }
@@ -654,9 +662,9 @@ class PaykitWalletPaymentMethod(
         val paymentHash = rails.paymentHash(bolt11)
             ?: return markFailed(attempt, "invalid invoice", PaykitPaymentFailure.ENDPOINT_UNUSABLE)
         runSuspendCatching {
-            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags) { rail ->
+            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags) { submission ->
                 ensurePayable(plan.request)
-                claimInvoice(attempt.attemptId, bolt11, paymentHash, rail)
+                claimInvoice(attempt.attemptId, bolt11, paymentHash, submission)
             }
         }.onFailure {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
@@ -828,6 +836,7 @@ class PaykitWalletPaymentMethod(
         return when (payment.status) {
             PaykitRailPayment.Status.PENDING -> MethodOutcome.Pending
             // A failed attempt can be retried by the rail under the same hash, so only the rail's last word counts.
+            PaykitRailPayment.Status.FAILED if isEarlierTry(attempt, payment) -> MethodOutcome.Pending
             PaykitRailPayment.Status.FAILED -> endUnpaid(lookup, "lightning payment failed", payment.failure)
             PaykitRailPayment.Status.SUCCEEDED -> {
                 val preimage = payment.preimage ?: return MethodOutcome.Pending
@@ -843,6 +852,14 @@ class PaykitWalletPaymentMethod(
             }
         }
     }
+
+    /**
+     * Whether the failed [payment] is an earlier try of the invoice that [attempt] pays again. The node replaces its
+     * record of that try only after sending, so until then its failure, or Spark's, says nothing of this send.
+     */
+    private fun isEarlierTry(attempt: PaykitMethodAttempt, payment: PaykitRailPayment): Boolean =
+        attempt.lightningRail == LightningRail.Ldk &&
+            (payment.rail != LightningRail.Ldk || payment.timestampMs == attempt.earlierNodeRecordMs)
 
     /**
      * Whether an attempt neither Lightning wallet knows never went out. Spark shows a payment it may still send as
@@ -1031,8 +1048,13 @@ class PaykitWalletPaymentMethod(
             throw MethodException.Unknown("journal unavailable")
         }
 
-    private fun claimInvoice(attemptId: String, bolt11: String, paymentHash: String, rail: LightningRail) {
-        val claimed = runCatching { journal.claimInvoice(attemptId, bolt11, paymentHash, rail) }
+    private fun claimInvoice(
+        attemptId: String,
+        bolt11: String,
+        paymentHash: String,
+        submission: PaykitLightningSubmission,
+    ) {
+        val claimed = runCatching { journal.claimInvoice(attemptId, bolt11, paymentHash, submission) }
             .getOrElse { if (it is PaykitRailNotSent) throw it else null }
             ?: throw MethodException.NotSubmitted("journal unavailable")
         if (claimed.state != PaykitMethodAttempt.State.SUBMITTING) throw PaykitRailNotSent("attempt ended")

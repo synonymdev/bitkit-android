@@ -35,6 +35,8 @@ data class PaykitMethodAttempt(
     val paymentHash: String? = null,
     /** The Lightning wallet it left from, saved with the invoice right before; null until then. */
     val lightningRail: LightningRail? = null,
+    /** When the node last changed its record of an earlier try of the invoice, read right before the send. */
+    val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
     val txid: String? = null,
     val paidAtMs: Long? = null,
@@ -158,15 +160,15 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     }
 
     /**
-     * Saves that [attemptId] is about to pay [bolt11] from [rail], once it is the only attempt that may: an invoice is
-     * paid once, so what a rail shows of it is the payment of the one attempt that sent it. Throws [PaykitRailNotSent]
-     * when another attempt paid it or still may.
+     * Saves that [attemptId] is about to pay [bolt11] as [submission] says, once it is the only attempt that may: an
+     * invoice is paid once, so a payment a rail shows of it is that of the one attempt that sent it. Throws
+     * [PaykitRailNotSent] when another attempt paid it or still may.
      */
     fun claimInvoice(
         attemptId: String,
         bolt11: String,
         paymentHash: String,
-        rail: LightningRail,
+        submission: PaykitLightningSubmission,
     ): PaykitMethodAttempt? = synchronized(lock) {
         val others = load().filter {
             it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
@@ -178,7 +180,12 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
         if (others.isNotEmpty()) throw PaykitRailNotSent("invoice being paid by another attempt")
         update(attemptId) {
             if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@update it
-            it.copy(bolt11 = bolt11, paymentHash = paymentHash, lightningRail = rail)
+            it.copy(
+                bolt11 = bolt11,
+                paymentHash = paymentHash,
+                lightningRail = submission.rail,
+                earlierNodeRecordMs = submission.nodeRecordMs,
+            )
         }
     }
 

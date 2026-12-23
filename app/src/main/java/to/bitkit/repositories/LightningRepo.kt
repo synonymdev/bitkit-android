@@ -2563,6 +2563,9 @@ class LightningRepo @Inject constructor(
         if (tip < confirmed.height) 0u else tip - confirmed.height + 1u
     }
 
+    /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
+    fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }

@@ -614,7 +614,7 @@ class PaykitWalletPaymentMethodTest {
         )
         assertEquals(1, rails.lightningSends)
 
-        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
         assertEquals(MethodOutcome.Failed, sut.payment("first"))
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
         assertIs<MethodOutcome.Paid>(sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "third")))
@@ -896,7 +896,7 @@ class PaykitWalletPaymentMethodTest {
         journal = spied
         sut = method()
 
-        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
 
         assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
         assertEquals(PaykitMethodAttempt.State.PAID, journal().attempt("attempt")?.state)
@@ -940,14 +940,14 @@ class PaykitWalletPaymentMethodTest {
 
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, null)
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
-        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
         assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt("attempt")?.state)
     }
 
     @Test
     fun `a lightning payment the rail failed fails the attempt`() = runTest {
-        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
 
         assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
     }
@@ -1278,7 +1278,7 @@ class PaykitWalletPaymentMethodTest {
     fun `a payment the app died in that ended while the app was closed ends at the next start`() = runTest {
         for (rail in LightningRail.entries) {
             dieSending(rail)
-            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, null)
+            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
             assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
 
             dieSending(rail)
@@ -1288,11 +1288,26 @@ class PaykitWalletPaymentMethodTest {
         }
     }
 
+    @Test
+    fun `a payment the app died in isn't over because an earlier try of its invoice failed`() = runTest {
+        dieSending(LightningRail.Ldk, nodeRecordMs = 5L)
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L)
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 9L, rail = LightningRail.Spark)
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+        assertEquals(setOf("attempt"), journal.open.value)
+
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 9L)
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+    }
+
     // Pays until [rail] is about to send, where the app dies: then only the journal's file is left.
-    private suspend fun CoroutineScope.dieSending(rail: LightningRail) {
+    private suspend fun CoroutineScope.dieSending(rail: LightningRail, nodeRecordMs: Long? = null) {
         file.delete()
         journal = journal()
         rails.lightningRail = rail
+        rails.nodeRecordMs = nodeRecordMs
         rails.onPay = { awaitCancellation() }
         launch(start = CoroutineStart.UNDISPATCHED) {
             method().pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE))
@@ -2120,6 +2135,7 @@ class PaykitWalletPaymentMethodTest {
         var hash: String? = HASH
         var lightning: PaykitRailPayment? = null
         var lightningRail = LightningRail.Ldk
+        var nodeRecordMs: Long? = null
         var listsSparkPayments = true
         val invoiceRefusals = mutableMapOf<String, PaykitPaymentFailure>()
         val invoiceMsats = mutableMapOf<String, ULong>()
@@ -2180,12 +2196,12 @@ class PaykitWalletPaymentMethodTest {
             amountMsats: ULong,
             maxRoutingFeeMsats: ULong?,
             tags: List<String>,
-            beforeSubmit: (LightningRail) -> Unit,
+            beforeSubmit: (PaykitLightningSubmission) -> Unit,
         ) {
             onLightning()
             if (isRefusedBeforeSubmit) throw requireNotNull(payError)
             beforeCheck()
-            beforeSubmit(lightningRail)
+            beforeSubmit(PaykitLightningSubmission(lightningRail, nodeRecordMs))
             onPay()
             lightningSends++
             lightningFeeCaps += maxRoutingFeeMsats
@@ -2195,7 +2211,7 @@ class PaykitWalletPaymentMethodTest {
 
         override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
             onRead()
-            return lightning
+            return lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
         }
 
         override suspend fun listsSparkPayments(sinceMs: Long) = listsSparkPayments

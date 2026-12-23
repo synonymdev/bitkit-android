@@ -300,7 +300,7 @@ class PaykitLivePaymentRails @Inject constructor(
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String>,
-        beforeSubmit: (LightningRail) -> Unit,
+        beforeSubmit: (PaykitLightningSubmission) -> Unit,
     ) {
         val invoiceMsats = invoiceMsats(bolt11)
         val sats = when {
@@ -422,7 +422,7 @@ class PaykitLivePaymentRails @Inject constructor(
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
         onAdmitted: suspend () -> Unit = {},
-        beforeSubmit: (LightningRail) -> Unit = {},
+        beforeSubmit: (PaykitLightningSubmission) -> Unit = {},
     ) {
         val repo = lightningRepo.get()
         failureWatch.start()
@@ -431,11 +431,12 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
             checks++
-            if (checks >= LAST_CHECK) refusal = runCatching { beforeSubmit(rail) }.exceptionOrNull()
+            val ask = { runCatching { beforeSubmit(submission(rail, paymentHash)) }.exceptionOrNull() }
+            if (checks >= LAST_CHECK) refusal = ask()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
                 // That took a moment, so it is asked again.
-                refusal = runCatching { beforeSubmit(rail) }.exceptionOrNull()
+                refusal = ask()
             }
             refusal == null
         }
@@ -463,6 +464,13 @@ class PaykitLivePaymentRails @Inject constructor(
         throw error
     }
 
+    private fun submission(rail: LightningRail, paymentHash: String) = PaykitLightningSubmission(
+        rail = rail,
+        nodeRecordMs = lightningRepo.get().takeIf { rail == LightningRail.Ldk }?.nodePayment(paymentHash)?.changedAtMs,
+    )
+
+    private val PaymentDetails.changedAtMs: Long get() = latestUpdateTimestamp.toLong() * MS_PER_SECOND
+
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
         val repo = lightningRepo.get()
         // A node that can't list its payments may hold this one, so it can't tell yet.
@@ -488,8 +496,9 @@ class PaykitLivePaymentRails @Inject constructor(
                         PaymentStatus.FAILED -> PaykitRailPayment.Status.FAILED
                     },
                     preimage = (it.kind as PaymentKind.Bolt11).preimage,
-                    timestampMs = it.latestUpdateTimestamp.toLong() * MS_PER_SECOND,
+                    timestampMs = it.changedAtMs,
                     failure = nodeFailures[paymentHash.lowercase()]?.takeIf { _ -> it.status == PaymentStatus.FAILED },
+                    rail = LightningRail.Ldk,
                 )
             }
         }
@@ -502,6 +511,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 },
                 preimage = send.preimage,
                 timestampMs = send.timestampSeconds?.let { it.toLong() * MS_PER_SECOND },
+                rail = LightningRail.Spark,
             )
 
             SparkLightningSend.NotFound -> null
