@@ -72,7 +72,13 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
-    private val ringShop = PaykitRingShopApproval(memoryKeychain(), Json, ringPubky = { null })
+    private val ringShop = PaykitRingShopApproval(
+        memoryKeychain(),
+        Json,
+        ringPubky = { null },
+        isBitkitApproved = { false },
+        isSigningIn = { false },
+    )
     private val signInIds = MutableStateFlow(0L)
     private val walletService = mock<PaykitWalletService> {
         on { ringShop } doReturn ringShop

@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
@@ -65,6 +66,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -113,6 +115,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             openRing
         }
     }
+    private var isBitkitApproved = false
     private val sent = mutableListOf<ByteArray>()
     private var sut = createSut()
 
@@ -270,7 +273,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         returned(opened.single().wayBack("x-success"))
         sut = createSut()
 
-        assertEquals(true, sut.sharesUsdtAfterRing(LINK).getOrThrow())
+        assertEquals(USDT_ADDRESS, sut.readyAfterRing(LINK).getOrThrow()?.usdtAddress)
         assertEquals(AppApprovalOutcome.COMPLETED, connect(ShopChoice("other"), withUsdt = true).getOrThrow())
         verifyBlocking(accountRepo) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
         verifyBlocking(accountRepo) {
@@ -281,11 +284,51 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `after a restart ring gets the shop's link once it approved bitkit, with what the seller chose`() = test {
+        restartWhileSigningIn(ShopChoice(ACCOUNT_NAME, accountId = "account", usdtAddress = USDT_ADDRESS))
+        openToken.value = 0L
+        isBitkitApproved = true
+
+        val connecting = async { connect(ShopChoice("other"), withUsdt = true) }
+        runCurrent()
+        verify(walletService).startIfNodeRunning()
+        assertTrue(sut.isAskingRing.value)
+        assertTrue(opened.isEmpty())
+        openToken.value = 2L
+
+        assertNull(connecting.await().getOrThrow())
+        assertFalse(sut.isAskingRing.value)
+        assertTrue(opened.single().startsWith("$LINK&spk=$SELLER&"))
+        verifyNoInteractions(accountRepo, pubkyService)
+        returned(opened.single().wayBack("x-success"))
+        assertEquals(AppApprovalOutcome.COMPLETED, connect(ShopChoice("other"), withUsdt = true).getOrThrow())
+        verifyBlocking(accountRepo) {
+            prepareUnsignedClaim(LINK, ACCOUNT_NAME, WatchOnlyAccountShop(SHOP.appId, SELLER), "account")
+        }
+        assertContentEquals(ACCOUNT_MESSAGE + USDT_ADDRESS.removePrefix("0x").fromHex() + SIGNATURE, sent.single())
+        verifyBlocking(paykitAppsRepo, times(1)) { open(any(), any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `after a restart ring gets no link of a shop whose time ended before the wallet opened`() = test {
+        restartWhileSigningIn(ShopChoice(ACCOUNT_NAME))
+        openToken.value = 0L
+        isBitkitApproved = true
+        val connecting = async { connect(withUsdt = true) }
+
+        advanceTimeBy(5.minutes)
+
+        assertIs<PaykitRingShopTimedOutError>(connecting.await().exceptionOrNull())
+        assertTrue(opened.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun `without USDT only the account is sent`() = test {
         connect(withUsdt = true)
         returned(opened.single().wayBack("x-success"))
 
-        assertEquals(false, sut.sharesUsdtAfterRing(LINK).getOrThrow())
+        assertNull(assertNotNull(sut.readyAfterRing(LINK).getOrThrow()).usdtAddress)
         connect(ShopChoice(ACCOUNT_NAME, usdtAddress = USDT_ADDRESS), withUsdt = true).getOrThrow()
 
         assertContentEquals(ACCOUNT_MESSAGE, sent.single())
@@ -462,6 +505,17 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
         sut(request, choice.copy(seller = SELLER)) { isUnlocked.first { it } }
 
+    // Android ends Bitkit while Ring still has to approve it, so nothing of the call cleans up.
+    private suspend fun TestScope.restartWhileSigningIn(choice: ShopChoice) {
+        whenever(ringSignInRepo.openPaykitWallet()).doSuspendableAnswer { awaitCancellation() }
+        val connecting = launch { connect(choice, withUsdt = true) }
+        runCurrent()
+        val kept = saved.toMap()
+        connecting.cancelAndJoin()
+        saved += kept
+        sut = createSut()
+    }
+
     private suspend fun returned(link: String) = walletService.ringShop.onReturn(link)
 
     // The keychain outlives the use case, as it outlives the process.
@@ -471,7 +525,14 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
         }
-        val ringShop = PaykitRingShopApproval(memoryKeychain(saved), Json, { SELLER }, clock)
+        val ringShop = PaykitRingShopApproval(
+            keychain = memoryKeychain(saved),
+            json = Json,
+            ringPubky = { SELLER },
+            isBitkitApproved = { isBitkitApproved },
+            isSigningIn = { !isBitkitApproved },
+            clock = clock,
+        )
         whenever(walletService.ringShop).thenReturn(ringShop)
         return ConnectShopUseCase(
             paykitAppsRepo,

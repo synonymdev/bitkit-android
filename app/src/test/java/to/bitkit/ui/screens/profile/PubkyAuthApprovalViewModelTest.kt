@@ -55,6 +55,7 @@ import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.paykit.PaykitRingShopState
 import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
@@ -112,15 +113,15 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
     private val isUnlocked = MutableStateFlow(true)
     private val isAskingRing = MutableStateFlow(false)
-    private val linksApprovedByRing = MutableSharedFlow<String>()
+    private val linksReadyAfterRing = MutableSharedFlow<String>()
     private val connectShop: ConnectShopUseCase = mock {
         on { isAskingRing } doReturn isAskingRing
-        on { linksApprovedByRing } doReturn linksApprovedByRing
+        on { linksReadyAfterRing } doReturn linksReadyAfterRing
     }
 
     @Before
     fun setUp() {
-        whenever { connectShop.sharesUsdtAfterRing(any()) }.thenReturn(Result.success(null))
+        whenever { connectShop.readyAfterRing(any()) }.thenReturn(Result.success(null))
         whenever { connectShop(any(), any(), any()) }.thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
         whenever(context.getString(R.string.profile__auth_approval_service_unconfirmed_title))
             .thenReturn("Not confirmed")
@@ -1508,19 +1509,19 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `once ring approved the shop its open sheet goes on without another tap`() = test {
-        existingAccounts.value = listOf(watchOnlyAccount())
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
         whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
         val sut = createSut()
         loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
 
         sut.effects.test {
-            linksApprovedByRing.emit("pubkyauth://other")
+            linksReadyAfterRing.emit("pubkyauth://other")
             advanceUntilIdle()
             assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
 
-            whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(false))
+            whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()))
             whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
-            linksApprovedByRing.emit(SHOP_LINK)
+            linksReadyAfterRing.emit(SHOP_LINK)
             advanceUntilIdle()
             expectNoEvents()
         }
@@ -1528,7 +1529,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
         assertFalse(sut.uiState.value.shareUsdt)
         assertFalse(sut.uiState.value.showsAccountChoice)
-        linksApprovedByRing.emit(SHOP_LINK)
+        linksReadyAfterRing.emit(SHOP_LINK)
         advanceUntilIdle()
         verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
     }
@@ -1544,9 +1545,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         isUnlocked.value = false
-        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(false))
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice()))
         whenever(connectShop(any(), any(), any())).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
-        linksApprovedByRing.emit(SHOP_LINK)
+        linksReadyAfterRing.emit(SHOP_LINK)
         advanceTimeBy(1.minutes)
         assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
         assertFalse(sut.uiState.value.shareUsdt)
@@ -1581,7 +1582,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a sheet that opens for a shop ring approved goes on by itself, and a failure can be tried again`() = test {
-        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.success(true))
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(keptChoice(usdtAddress = "0x1")))
         whenever(connectShop(any(), any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
         val sut = createSut()
 
@@ -1600,8 +1601,28 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sheet that opens once ring approved bitkit asks ring for the shop with what the seller chose`() = test {
+        val account = activeAccount(id = "old", accountIndex = 1)
+        existingAccounts.value = listOf(account)
+        val kept = keptChoice(step = PaykitRingShopState.Step.SIGNING_IN, accountId = account.id)
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.success(kept))
+        whenever(connectShop(any(), any(), any())).thenReturn(Result.success(null))
+        val sut = createSut()
+
+        loadShop(sut, claim = PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+
+        verifyBlocking(connectShop, times(1)) { invoke(any(), any(), any()) }
+        val shown = sut.uiState.value
+        assertEquals(ApprovalState.Authorize, shown.state)
+        assertFalse(shown.isAnswered)
+        assertFalse(shown.shareUsdt)
+        assertTrue(shown.showsAccountChoice)
+        assertEquals(account.id, shown.selectedAccountId)
+    }
+
+    @Test
     fun `a sheet that opens after the time of an approved link closes and says to start again`() = test {
-        whenever(connectShop.sharesUsdtAfterRing(SHOP_LINK)).thenReturn(Result.failure(PaykitRingShopTimedOutError()))
+        whenever(connectShop.readyAfterRing(SHOP_LINK)).thenReturn(Result.failure(PaykitRingShopTimedOutError()))
         val sut = createSut()
 
         ToastEventBus.events.test {
@@ -1734,6 +1755,21 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         serviceNames = listOf("paykit"),
         bitkitClaim = bitkitClaim,
         homeserverPublicKey = if (PubkyAuthRequest.isSignupUrl(authUrl)) "homeserver" else null,
+    )
+
+    private fun keptChoice(
+        usdtAddress: String? = null,
+        step: PaykitRingShopState.Step = PaykitRingShopState.Step.APPROVED,
+        accountId: String? = null,
+    ) = PaykitRingShopState(
+        link = SHOP_LINK,
+        pubky = SELLER,
+        nonce = "nonce",
+        expiresAtMs = Long.MAX_VALUE,
+        accountName = "paykit server",
+        accountId = accountId,
+        usdtAddress = usdtAddress,
+        step = step,
     )
 
     private fun watchOnlyAccount() = WatchOnlyAccountRecord(

@@ -1,8 +1,13 @@
 package to.bitkit.services.paykit
 
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -34,7 +39,7 @@ data class PaykitRingShopState(
 ) {
     @Serializable
     enum class Step {
-        /** Ring first has to approve Bitkit itself. */
+        /** Ring first has to approve Bitkit itself, and gets the shop's link after that. */
         SIGNING_IN,
 
         /** Ring has the shop's link. */
@@ -57,6 +62,9 @@ enum class PaykitRingShopEnding {
     APPROVED,
     UNCONFIRMED,
 
+    /** Ring approved Bitkit itself, and the shop is next. */
+    SIGNED_IN,
+
     /** The user closed it in Ring. */
     CANCELLED,
 
@@ -72,9 +80,10 @@ enum class PaykitRingShopEnding {
 
 /** What Bitkit learned about the shop's request with this [link]. */
 class PaykitRingShopAnswer(val link: String, val ending: PaykitRingShopEnding) {
-    /** Whether Bitkit can share the account now. */
-    val isApproval: Boolean
-        get() = ending == PaykitRingShopEnding.APPROVED || ending == PaykitRingShopEnding.UNCONFIRMED
+    /** Whether the request goes on now without asking the seller again. */
+    val isReady: Boolean
+        get() = ending == PaykitRingShopEnding.APPROVED || ending == PaykitRingShopEnding.UNCONFIRMED ||
+            ending == PaykitRingShopEnding.SIGNED_IN
 }
 
 /**
@@ -85,6 +94,8 @@ class PaykitRingShopApproval(
     private val keychain: Keychain,
     private val json: Json,
     private val ringPubky: () -> String?,
+    private val isBitkitApproved: (pubky: String) -> Boolean,
+    private val isSigningIn: (pubky: String) -> Boolean,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -98,10 +109,13 @@ class PaykitRingShopApproval(
     // Held for every change of the saved request.
     private val mutex = Mutex()
 
-    private val _approvedLinks = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    // How Ring answered Bitkit's own sign-in, for the request of an earlier run that waited for it.
+    private val signInAnswer = MutableStateFlow<PaykitRingShopAnswer?>(null)
 
-    /** The links Ring approved, each once Bitkit learned of it. */
-    val approvedLinks: SharedFlow<String> = _approvedLinks.asSharedFlow()
+    private val _readyLinks = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    /** The links that go on now, each once Bitkit learned that Ring approved it, or Bitkit itself while it waited. */
+    val readyLinks: SharedFlow<String> = _readyLinks.asSharedFlow()
 
     /**
      * Keeps the request [link] for [pubky] and what the seller shares. Asked again with the same link, Ring gets the
@@ -149,7 +163,7 @@ class PaykitRingShopApproval(
             val returned = PaykitRingReturn.parse(returnLink, state.nonce) ?: return null
             apply(returned, state)?.let { PaykitRingShopAnswer(state.link, it) }
         }
-        if (answer?.isApproval == true) _approvedLinks.tryEmit(answer.link)
+        if (answer?.isReady == true) _readyLinks.tryEmit(answer.link)
         return answer
     }
 
@@ -184,28 +198,61 @@ class PaykitRingShopApproval(
         }
     }
 
-    /** How the request an earlier run of Bitkit left stands, or null while there is nothing to do or to tell. */
-    suspend fun resume(): PaykitRingShopAnswer? = mutex.withLock {
-        val state = load() ?: return null
-        if (state.isOver()) {
-            delete()
-            return null
-        }
-        when (state.step) {
-            PaykitRingShopState.Step.SIGNING_IN -> {
+    /**
+     * How the request an earlier run of Bitkit left stands, or null while there is nothing to do or to tell. While
+     * Ring still has to approve Bitkit itself, this waits for [onSignIn].
+     */
+    suspend fun resume(): PaykitRingShopAnswer? {
+        val link = mutex.withLock {
+            // One that ended before this was called still has to be told.
+            val state = load()
+                ?: return signInAnswer.getAndUpdate { null }?.takeIf { it.ending == PaykitRingShopEnding.TIMED_OUT }
+            if (state.isOver()) {
                 delete()
-                PaykitRingShopAnswer(state.link, PaykitRingShopEnding.TIMED_OUT)
+                return null
             }
+            val ending = when (state.step) {
+                PaykitRingShopState.Step.SIGNING_IN -> when {
+                    state.isReady() -> PaykitRingShopEnding.SIGNED_IN
+                    isSigningIn(state.pubky) -> null
+                    else -> PaykitRingShopEnding.TIMED_OUT.also { delete() }
+                }
 
-            PaykitRingShopState.Step.WAITING -> null
-            PaykitRingShopState.Step.APPROVED -> PaykitRingShopAnswer(state.link, PaykitRingShopEnding.APPROVED)
-            PaykitRingShopState.Step.UNCONFIRMED -> PaykitRingShopAnswer(state.link, PaykitRingShopEnding.UNCONFIRMED)
+                PaykitRingShopState.Step.WAITING -> return null
+                PaykitRingShopState.Step.APPROVED -> PaykitRingShopEnding.APPROVED
+                PaykitRingShopState.Step.UNCONFIRMED -> PaykitRingShopEnding.UNCONFIRMED
+            }
+            if (ending != null) return PaykitRingShopAnswer(state.link, ending)
+            state.link
         }
+        return signInAnswer.filterNotNull().first { it.link == link }.also { signInAnswer.compareAndSet(it, null) }
     }
 
-    /** The request [link] once Ring approved it for the pubky signed in now, until it is finished; null before. */
-    suspend fun approved(link: String): PaykitRingShopState? = mutex.withLock {
-        load()?.takeIf { it.link == link && it.isApproved && it.isFor(ringPubky()) }?.let { requireInTime(it) }
+    /**
+     * Applies how Ring answered the sign-in of [pubky] that an earlier run of Bitkit left open: the request that waited
+     * for it goes on, or is forgotten.
+     */
+    suspend fun onSignIn(pubky: String, result: PaykitRingSignInResult) {
+        val answer = mutex.withLock {
+            val state = load()?.takeIf { it.step == PaykitRingShopState.Step.SIGNING_IN && it.isFor(pubky) } ?: return
+            val ending = when {
+                result == PaykitRingSignInResult.Cancelled -> PaykitRingShopEnding.CANCELLED
+                result is PaykitRingSignInResult.Approved && !state.isOver() -> PaykitRingShopEnding.SIGNED_IN
+                else -> PaykitRingShopEnding.TIMED_OUT
+            }
+            if (ending != PaykitRingShopEnding.SIGNED_IN) delete()
+            PaykitRingShopAnswer(state.link, ending)
+        }
+        signInAnswer.update { answer }
+        if (answer.isReady) _readyLinks.tryEmit(answer.link)
+    }
+
+    /**
+     * The request [link] of the pubky signed in now while it goes on without asking the seller again: Ring approved
+     * it, or Bitkit itself since an earlier run, and then Ring gets the link next. Null before and once it is finished.
+     */
+    suspend fun ready(link: String): PaykitRingShopState? = mutex.withLock {
+        load()?.takeIf { it.link == link && it.isFor(ringPubky()) && it.isReady() }?.let { requireInTime(it) }
     }
 
     /** How long the shop still waits for what [state] shares with it. */
@@ -242,6 +289,9 @@ class PaykitRingShopApproval(
     private fun PaykitRingShopState.isExpired() = clock.nowMs() >= expiresAtMs
 
     private fun PaykitRingShopState.isFor(publicKey: String?) = PubkyPublicKeyFormat.matches(pubky, publicKey)
+
+    private fun PaykitRingShopState.isReady() =
+        isApproved || step == PaykitRingShopState.Step.SIGNING_IN && isBitkitApproved(pubky)
 
     // Nobody waits for it any more, or the pubky it was for signed out.
     private fun PaykitRingShopState.isOver() = isExpired() || !isFor(ringPubky())

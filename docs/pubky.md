@@ -96,7 +96,7 @@ With a PIN, the trip to Ring locks Bitkit. The sheet stays open behind the lock,
 | `dispatch-refused/…` | Forgets the request, closes the sheet and asks to sign in from the service again |
 | Any other error | Asks to try again; the next tap opens Ring with the same request |
 
-If sending the details fails, the next tap sends the same message again without Ring. A return after the five minutes or for another pubky shares nothing and asks to sign in from the service again. When Android ended Bitkit meanwhile, the return or the next start goes on from the kept request once Bitkit is unlocked, except while Ring still had to approve Bitkit: then the user is asked to start again. A sign-out forgets the request, and so does Bitkit when Ring no longer has the pubky. When another device signs for a pubky that isn't linked from Ring, the sheet says to approve the request there.
+If sending the details fails, the next tap sends the same message again without Ring. A return after the five minutes or for another pubky shares nothing and asks to sign in from the service again. When Android ended Bitkit meanwhile, the return or the next start goes on from the kept request once Bitkit is unlocked. While Ring still has to approve Bitkit itself, the shop waits for that answer too (`PaykitRingShopApproval.onSignIn`): once Ring approved Bitkit, it gets the shop's link without another tap. If Ring didn't, or too late, the user is asked to sign in from the service again. A sign-out forgets the request, and so does Bitkit when Ring no longer has the pubky. When another device signs for a pubky that isn't linked from Ring, the sheet says to approve the request there.
 
 ### Authorized Apps
 

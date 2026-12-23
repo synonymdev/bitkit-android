@@ -21,9 +21,11 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -52,7 +54,11 @@ class RingSignInRepoTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
-    private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
+    private val ringShop = mock<PaykitRingShopApproval>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { ringSignIn } doReturn ringSignIn
+        on { ringShop } doReturn ringShop
+    }
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val sut = RingSignInRepo(pubkyRepo, lightningRepo, paykitWalletService, sharedPubkyClient, testDispatcher)
 
@@ -425,6 +431,31 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService).startIfNodeRunning()
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+    }
+
+    @Test
+    fun `after a restart a shop that waits for the sign-in learns how ring answered`() = test {
+        identityExists.value = true
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+
+        sut.resume()
+        runCurrent()
+        verifyNoInteractions(ringShop)
+        approval.complete(PaykitRingSignInResult.Refused)
+        runCurrent()
+
+        verify(ringShop).onSignIn(PUBKY, PaykitRingSignInResult.Refused)
+        verify(paykitWalletService, never()).startIfNodeRunning()
+
+        val approved = PaykitRingSignInResult.Approved("session")
+        ending = approved
+        whenever(ringSignIn.isApprovedFor(PUBKY)).thenReturn(false)
+        ringReturns.emit(Unit)
+        runCurrent()
+
+        verify(ringShop).onSignIn(PUBKY, approved)
+        verify(paykitWalletService).startIfNodeRunning()
     }
 
     @Test

@@ -1219,7 +1219,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a shop ring approved opens its sheet, which is left alone when it is open`() = test {
         stubShopSeller()
         val shopLink = "pubkyauth://signin_grant?secret=a"
-        for (ending in listOf(PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED)) {
+        val ready = PaykitRingShopEnding.entries.filter { PaykitRingShopAnswer(shopLink, it).isReady }
+        assertEquals(3, ready.size)
+        for (ending in ready) {
             sut.hideSheet()
             whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer(shopLink, ending))
 

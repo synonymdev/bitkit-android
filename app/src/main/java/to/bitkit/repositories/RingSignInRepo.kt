@@ -167,7 +167,10 @@ class RingSignInRepo @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) return
         // Another identity signed in meanwhile replaced it. The same one asked Ring in a retry.
         if (!PubkyPublicKeyFormat.matches(paykitWalletService.ringPubky(), pubky)) return ringSignIn.cancel()
-        if (awaitApproval()) paykitWalletService.startIfNodeRunning()
+        val result = ringSignIn.await()
+        // A shop the seller accepted before the restart may wait for this answer.
+        paykitWalletService.ringShop.onSignIn(pubky, result)
+        if (isApproved(result)) paykitWalletService.startIfNodeRunning()
     }
 
     // Whether the identity just adopted was signed out again, as Ring has to approve Bitkit for it first; null when
@@ -194,8 +197,10 @@ class RingSignInRepo @Inject constructor(
         }
     }
 
-    // Waits for Ring's answer: false when the user cancelled there.
-    private suspend fun awaitApproval(): Boolean = when (paykitWalletService.ringSignIn.await()) {
+    private suspend fun awaitApproval(): Boolean = isApproved(paykitWalletService.ringSignIn.await())
+
+    // False when the user cancelled in Ring.
+    private fun isApproved(result: PaykitRingSignInResult): Boolean = when (result) {
         is PaykitRingSignInResult.Approved -> true
         PaykitRingSignInResult.Cancelled -> false
         PaykitRingSignInResult.Refused, PaykitRingSignInResult.TimedOut -> throw RingSignInError()

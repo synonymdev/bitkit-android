@@ -7878,14 +7878,14 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Tells how a shop's request ended in Pubky Ring. Its sheet goes on by itself once Ring approved it, and opens as
-     * for any sign-in link when it isn't open: after the unlock, and with the wallet and the pubky ready. The sheet of
-     * a link that is used up closes.
+     * Tells how a shop's request ended in Pubky Ring. Its sheet goes on by itself once Ring approved the shop, or
+     * Bitkit itself after a restart, and opens as for any sign-in link when it isn't open: after the unlock, and with
+     * the wallet and the pubky ready. The sheet of a link that is used up closes.
      */
     private suspend fun showRingShopAnswer(answer: PaykitRingShopAnswer) {
         val sheet = Sheet.PubkyAuth(answer.link)
         val message = when (answer.ending) {
-            PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED -> {
+            PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED, PaykitRingShopEnding.SIGNED_IN -> {
                 if (!isShownOrPending(sheet)) {
                     launchScan(
                         source = ScanSource.DEEPLINK,

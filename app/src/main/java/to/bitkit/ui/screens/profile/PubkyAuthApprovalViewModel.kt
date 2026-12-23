@@ -93,7 +93,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             // Only the user can finish it in Ring, so the sheet doesn't say that Bitkit does.
             connectShop.isAskingRing.filter { it }.collect { _uiState.update { it.copy(isFinishing = false) } }
         }
-        viewModelScope.launch { connectShop.linksApprovedByRing.collect { goOnAfterRing(it) } }
+        viewModelScope.launch { connectShop.linksReadyAfterRing.collect { goOnAfterRing(it) } }
         viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
     }
 
@@ -229,20 +229,27 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
-    /** Shares what the seller chose once Ring approved the shop, without asking again: they said yes to it before. */
+    /**
+     * Goes on after Ring with what the seller chose, without asking again: they said yes to it before. Once Ring
+     * approved the shop, that is shared. Once it approved Bitkit itself, Ring gets the shop's link.
+     */
     private suspend fun goOnAfterRing(authUrl: String) {
         if (_uiState.value.authUrl != authUrl) return
         awaitUnlock()
         if (_uiState.value.authUrl != authUrl || !_uiState.value.state.isBeforeAuthorizing) return
-        val sharesUsdt = connectShop.sharesUsdtAfterRing(authUrl).getOrElse {
+        val kept = connectShop.readyAfterRing(authUrl).getOrElse {
             handleApprovalFailure(it, authUrl)
             dismiss(authUrl)
             return
         } ?: return
         _uiState.update { state ->
             if (state.authUrl == authUrl && state.state.isBeforeAuthorizing) {
-                state.withoutAccountChoice()
-                    .copy(state = ApprovalState.Authorize, isAnswered = true, shareUsdt = sharesUsdt)
+                val shown = if (kept.isApproved) {
+                    state.withoutAccountChoice().copy(isAnswered = true)
+                } else {
+                    state.copy(selectedAccountId = kept.accountId, usdtAddress = kept.usdtAddress ?: state.usdtAddress)
+                }
+                shown.copy(state = ApprovalState.Authorize, shareUsdt = kept.usdtAddress != null)
             } else {
                 state
             }
