@@ -19,6 +19,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 @Config(application = Application::class, sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -119,6 +121,38 @@ class SettingsStoreTest : BaseUnitTest() {
 
         sut.update { it.copy(isDevModeEnabled = false) }
         assertEquals(PaykitFeatureFlags.areAllowancesEnabledByDefault, sut.areAllowancesEnabled.first())
+    }
+
+    @Test
+    fun `whatever switches allowances on notes when, and what leaves them on doesn't`() = test {
+        var nowMs = System.currentTimeMillis()
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        val sut = SettingsStore(context, clock)
+        val withoutDevMode = SettingsData(isDevModeEnabled = false)
+        val switches = listOf<suspend () -> Unit>(
+            { sut.setAreAllowancesEnabled(true) },
+            {
+                sut.noteAllowancesSwitch()
+                sut.update { it.copy(isDevModeEnabled = false) }
+            },
+            { sut.restoreFromBackup(SettingsBackupV1(createdAt = 0L, settings = withoutDevMode)) },
+            { sut.reset() },
+        )
+        switches.forEachIndexed { index, switchOn ->
+            sut.update { it.copy(isDevModeEnabled = true) }
+            sut.setAreAllowancesEnabled(false)
+            nowMs++
+
+            switchOn()
+
+            assertTrue(sut.areAllowancesEnabled.first(), "Switch $index")
+            assertEquals(nowMs, sut.allowancesEnabledAtMs.first(), "Switch $index")
+            val enabledAtMs = nowMs++
+            sut.noteAllowancesSwitch()
+            assertEquals(enabledAtMs, sut.allowancesEnabledAtMs.first(), "Switch $index")
+        }
     }
 
     @Test

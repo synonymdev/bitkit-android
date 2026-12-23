@@ -319,6 +319,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
+            enabledAtMs = flowOf(0L),
             reconciliation = { PaykitReconciliation.DONE },
             isAppOnScreen = isAppOnScreen,
         )

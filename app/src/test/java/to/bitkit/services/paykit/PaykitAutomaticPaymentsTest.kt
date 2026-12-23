@@ -91,6 +91,7 @@ class PaykitAutomaticPaymentsTest {
     }
     private val payingWallet = FakePayingWallet()
     private val isEnabled = MutableStateFlow(true)
+    private val enabledAtMs = MutableStateFlow(0L)
     private val isAppOnScreen = MutableStateFlow(true)
     private var ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     private var nowMs = 1L
@@ -1164,6 +1165,29 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `what a contact asks for while allowances are off stays the user's, also when nothing was read meanwhile`() =
+        runTest {
+            listOf(allowance(), allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)).forEach {
+                paid.clear()
+                journal.update { PaykitAllowanceState() }
+                entries.value = listOf(it)
+                startPaying()
+                nowMs += MINUTE
+                val during = receive(received.size + 1)
+                nowMs += MINUTE
+                enabledAtMs.value = nowMs
+
+                entries.value = listOf(allowance())
+                val later = receive(received.size + 1)
+                assertLeftToUser(during)
+                sut.afterReceive()
+
+                assertLeftToUser(during)
+                assertEquals(listOf(later), paid.map { payment -> payment.first }, "${it.lifecycle}")
+            }
+        }
+
+    @Test
     fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
         runTest {
             leftOut = 1uL
@@ -1643,6 +1667,7 @@ class PaykitAutomaticPaymentsTest {
         lightning = payingWallet,
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
+        enabledAtMs = enabledAtMs,
         reconciliation = { reconciliation },
         isAppOnScreen = isAppOnScreen,
         clock = clock,
