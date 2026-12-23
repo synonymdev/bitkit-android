@@ -906,13 +906,10 @@ class PaykitWalletPaymentMethod(
         if (proof.endpoint == PaykitUsdtProfile.IDENTIFIER) return verifyUsdt(proof)
         // Any payment this wallet received would cover zero.
         if (isZero(proof.amount)) return null
-        val received = when (val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)) {
-            is PaykitBitcoin.Proof.Lightning if rail(proof.endpoint) == PaykitMethodAttempt.Rail.LIGHTNING ->
-                receivedLightning(proof, parsed)
-
-            is PaykitBitcoin.Proof.Onchain if rail(proof.endpoint) == PaykitMethodAttempt.Rail.ONCHAIN ->
-                receivedOnchain(proof, parsed)
-
+        val parsed = PaykitBitcoin.Proof.parse(proof.proofJson)?.takeIf { it.isForEndpoint(proof.endpoint) }
+        val received = when (parsed) {
+            is PaykitBitcoin.Proof.Lightning -> receivedLightning(proof, parsed)
+            is PaykitBitcoin.Proof.Onchain if PaykitBitcoin.isOnchain(proof.endpoint) -> receivedOnchain(proof, parsed)
             else -> null
         }
         return received?.toULong()
