@@ -1540,6 +1540,10 @@ class SparkRepo @Inject constructor(
                         amountSats.safe() + (speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()).safe()
                     // The user confirmed the leg's debit; a quote that rose since then needs a new confirmation.
                     if (maxDebitSats != null && debitSats > maxDebitSats) throw SparkError.WithdrawalFeeChanged()
+                    // A short balance inside the send can follow a transfer it committed, so it is refused up here.
+                    if (sparkService.getInfo().balanceSats < debitSats) {
+                        throw SparkError.SendRefused("Spark balance can't cover the withdrawal")
+                    }
                     val earlierTxids = withdrawalTxidsTo(address)
                     // The proof onBeforeSend starts has no journal yet, so the attempt reads as in flight from here on
                     // and a reconcile meanwhile never drops that proof as unsent.
@@ -1591,20 +1595,16 @@ class SparkRepo @Inject constructor(
                 }
                 val payment = sent.getOrElse {
                     endWithdrawalSend()
-                    // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
-                    // nothing and the journal closes at once, as on the Lightning rail.
-                    if (it is SdkException.InsufficientFunds) {
-                        bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
-                        throw SparkError.SendRefused("Spark balance can't cover the withdrawal", it)
-                    }
                     // Spark refreshes an expiring quote and checks its fee against the prepared one before it
-                    // withdraws, so a fee rise left nothing too.
+                    // withdraws, so a fee rise left nothing.
                     if (it.isWithdrawalFeeRise()) {
                         bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
                         throw SparkError.SendRefused("Spark's withdrawal fee rose past its quote", it)
                     }
                     // Spark's synced list settles the journal: a listed withdrawal records, an unlisted one drops. A
-                    // sync that never reached Spark still returns, so only one done after the failure drops it.
+                    // sync that never reached Spark still returns, so only one done after the failure drops it. A short
+                    // balance settles this way too, as Spark selects leaves again after an operator error, so it can
+                    // follow a transfer this send committed.
                     val failedAt = clock.now().epochSeconds.toULong()
                     runSuspendCatching { sparkService.syncWallet() }
                         .onSuccess { syncActivities(settleJournal = hasSyncedSince(failedAt)) }

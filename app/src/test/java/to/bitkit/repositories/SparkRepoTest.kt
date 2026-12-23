@@ -2176,30 +2176,49 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a withdrawal spark refuses for its balance closes its journal at once`() = test {
+    fun `a withdrawal the balance can't cover with its fee is refused before its journal is written`() = test {
         val sut = journaledSpark()
-        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.InsufficientFunds(null) }
-        clearInvocations(sparkService)
+        // One sat short of the 20,000 sats plus the 500 sats of fees quoted for it.
+        whenever(sparkService.getInfo()).thenReturn(info(20_499uL))
+        var hasStarted = false
 
-        val result = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
+        val result = sut.withdraw(
+            "bcrt1qcontact",
+            20_000uL,
+            "pubkycontact",
+            onBeforeSend = { true.also { hasStarted = true } },
+        )
 
-        // Spark picks the leaves to spend before anything reaches its operators, so nothing left the wallet.
         assertIs<SparkError.SendRefused>(result.exceptionOrNull())
+        assertFalse(hasStarted, "a refused withdrawal started its request's proof")
         assertNull(cacheData.value.pendingSparkWithdrawal)
-        verify(sparkService, never()).syncWallet()
+        assertEquals(SparkWithdrawalOutcome.Unsent, sut.withdrawalOutcome("bcrt1qcontact", 20_000uL, emptySet()))
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test
-    fun `a withdrawal spark refuses for its balance stays refused when closing its journal fails`() = test {
+    fun `a withdrawal the balance just covers with its fee is sent`() = test {
         val sut = journaledSpark()
-        whenever(sparkService.send(any(), anyOrNull())).thenAnswer {
-            whenever { cacheStore.update(any()) }.thenAnswer { throw IOException("disk full") }
-            throw SdkException.InsufficientFunds(null)
-        }
+        whenever(sparkService.getInfo()).thenReturn(info(20_500uL))
+        whenever(sparkService.send(any(), anyOrNull())).thenReturn(contactWithdrawal())
+
+        assertEquals("withdrawal", sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact").getOrThrow())
+    }
+
+    @Test
+    fun `a short balance inside a withdrawal's send keeps its journal open`() = test {
+        val sut = journaledSpark()
+        // Spark selects leaves again after an operator error, so the balance can be short as its transfer went out.
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
 
         val result = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
 
-        assertIs<SparkError.SendRefused>(result.exceptionOrNull())
+        assertIs<SdkException.InsufficientFunds>(result.exceptionOrNull())
+        assertEquals("bcrt1qcontact", cacheData.value.pendingSparkWithdrawal?.address)
+        assertEquals(SparkWithdrawalOutcome.Unknown, sut.withdrawalOutcome("bcrt1qcontact", 20_000uL, emptySet()))
+        val second = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
+        assertIs<SparkError.WithdrawalPending>(second.exceptionOrNull())
+        verify(sparkService, times(1)).send(any(), anyOrNull())
     }
 
     @Test
