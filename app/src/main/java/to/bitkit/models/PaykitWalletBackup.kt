@@ -115,6 +115,9 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         return id?.text?.let { runCatching { it.fromHex() }.getOrNull() }
     }
 
+    /** Whether [other] has the same signer ID for every identity. */
+    fun hasSignerIdsOf(other: PaykitWalletBackup) = signerIds.orEmpty() == other.signerIds.orEmpty()
+
     /** Saves a new signer ID with the time, by which a merge tells which of two phones signs now. */
     fun withSignerId(
         identity: ByteArray,

@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -24,9 +25,11 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.WalletBackupSnapshotChanged
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
@@ -129,6 +132,7 @@ class PaykitBackedUpRecordsTest {
                 address = "bcrt1qrequest",
                 requestHash = "22".repeat(32),
                 status = PaykitSentRequest.Status.PAID,
+                paidWith = PaykitMethodAttempt.Rail.LIGHTNING,
                 paidAtMs = 1766365200000,
             ),
             PaykitSentRequest(
@@ -202,6 +206,49 @@ class PaykitBackedUpRecordsTest {
     }
 
     @Test
+    fun `what a request was paid with comes back as both apps write it`() = runTest {
+        enroll(IDENTITY)
+        val paid = sampleOrders().first()
+        val names = mapOf(
+            PaykitMethodAttempt.Rail.LIGHTNING to "lightning",
+            PaykitMethodAttempt.Rail.ONCHAIN to "onchain",
+            PaykitMethodAttempt.Rail.USDT to "usdt",
+        )
+        for ((rail, name) in names) {
+            orders.save(listOf(paid.copy(paidWith = rail)))
+
+            val snapshot = sut.snapshot()
+
+            val written = json(snapshot).sent().getValue(IOS_REQUEST).jsonObject
+            assertEquals(JsonPrimitive(name), written["paidWith"])
+            saved.update { snapshot }
+            orders.save(emptyList())
+            sut.restore(wallet)
+            assertEquals(rail, orders.load().single().paidWith)
+        }
+    }
+
+    @Test
+    fun `requests read while another identity takes the store over are not filed under it`() = runTest {
+        enroll(IDENTITY)
+        orders.save(sampleOrders())
+        var isReplaced = false
+        val replaced = mock<PaykitWalletRequests>()
+        whenever(replaced.backup()).thenAnswer {
+            requests.backup().also {
+                if (isReplaced) return@also
+                isReplaced = true
+                orders.save(emptyList())
+                runBlocking { enroll(OTHER_IDENTITY) }
+            }
+        }
+        val sut = PaykitBackedUpRecords(saved, { usdtContacts }, { receipts }, { replaced }, keychain, Json)
+
+        assertFailsWith<WalletBackupSnapshotChanged>("The backup is made again") { sut.snapshot() }
+        assertEquals(PaykitWalletBackup(), sut.snapshot())
+    }
+
+    @Test
     fun `missing and unreadable parts restore nothing`() = runTest {
         enroll(IDENTITY)
         listOf(
@@ -262,6 +309,19 @@ class PaykitBackedUpRecordsTest {
         sut.add(backup("receipts" to Json.parseToJsonElement("""["there"]""")))
         assertEquals(version + 1, saved.backupStateVersion.value)
         assertEquals(listOf("there"), sut.snapshot().receipts.filter { it == "there" })
+    }
+
+    @Test
+    fun `a merge counts for the wallet's next open only when it brought a later signer ID`() = runTest {
+        saved.update { it.withSignerId(IDENTITY, byteArrayOf(1), nowMs = 5) }
+
+        sut.add(backup("receipts" to Json.parseToJsonElement("""["there"]""")))
+        sut.add(PaykitWalletBackup().withSignerId(IDENTITY, byteArrayOf(2), nowMs = 4))
+        assertEquals(0, sut.signerIdMerges.value)
+
+        sut.add(PaykitWalletBackup().withSignerId(IDENTITY, byteArrayOf(2), nowMs = 6))
+        assertEquals(1, sut.signerIdMerges.value)
+        assertContentEquals(byteArrayOf(2), sut.snapshot().signerId(IDENTITY))
     }
 
     @Test

@@ -576,11 +576,14 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The store was deleted: the payments that went out were that store's, and the next one may list their requests as
-     * open again.
+     * open again and holds none of the receipts asked for.
      */
-    fun forgetPayments() = synchronized(sentOutLock) {
-        sentOut.clear()
-        failedAttempts.clear()
+    fun forgetPayments() {
+        synchronized(sentOutLock) {
+            sentOut.clear()
+            failedAttempts.clear()
+        }
+        receiptsAskedAtMs.clear()
     }
 
     /** Pays a contact without a request, to exactly the reviewed [destination]. See [pay] for the rest. */
