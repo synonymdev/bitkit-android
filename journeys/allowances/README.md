@@ -5,9 +5,9 @@ contact, the payee's wallet accepts it by itself, requests within the limits are
 limit falls back to the request's ordinary confirmation in Send, and either side ends it. The restart journey
 pins the one rule that must never break: a payment interrupted mid-flight is never paid twice.
 `restore-keeps-history.xml` checks that a payer restored from its recovery phrase keeps its allowance
-history. `allowance-paused-after-restore.xml` checks that a restored payer's automatic payments stay
-paused, also across a relaunch, until the payer taps Resume on the Allowances tab. A journey that
-restores and doesn't resume leaves them paused, so tap Resume before running an automatic payment
+history. `allowance-after-restore.xml` checks that a restored payer pays nothing under the allowance it
+set before, that its requests ask as usual, and that a new allowance pays again. After
+`restore-keeps-history.xml`, end the allowance and set a new one before running an automatic payment
 journey on the same instance.
 
 Subscription periods are never paid under an allowance: only one-time requests are.

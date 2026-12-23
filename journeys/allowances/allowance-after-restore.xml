@@ -1,0 +1,27 @@
+<journey name="Allowance After Restore">
+  <description>
+    A wallet restored from its recovery phrase is a new app to Paykit, so it doesn't pay under the
+    allowance it set before: the allowance is still listed, but each request it would cover opens
+    on its ordinary confirmation and nothing is paid without asking. Ending the allowance and
+    setting a new one turns automatic payments back on. Requires the Active allowance from
+    set-and-accept.xml and the payer's notification permission granted. The journey wipes the payer
+    half way through, so do not run it against a wallet whose funds matter.
+  </description>
+  <actions>
+    <action>Launch the E2E Bitkit app on both instances with the $5 a payment, $50 a month allowance from set-and-accept.xml Active, and the payer's notification permission granted</action>
+    <action>On the payer instance, open the menu, navigate to Settings, then the "Security" tab (testTag "Tab-security"), then tap "Back Up Your Money" (testTag "BackupWallet"), continue past the intro (testTag "BackupIntroViewContinue"), tap to reveal the phrase (testTag "TapToReveal") and record the phrase from the word grid (testTag "SeedContainer")</action>
+    <action>Open Settings, then the "Security" tab, then "Data Backups" (testTag "BackupSettings"), and wait on the list (testTag "BackupScrollView") until no row reports a backup that is still running</action>
+    <action>Open Settings, then the "Security" tab, then "Reset And Restore" (testTag "ResetAndRestore"), tap "Reset Wallet" (testTag "restore_reset_button") and confirm in the dialog (testTag "restore_reset_dialog")</action>
+    <action>On the onboarding screen tap "Restore" (testTag "RestoreWallet"), enter the recorded words into the word inputs (testTag "Word-0" onwards) and tap Restore (testTag "RestoreButton")</action>
+    <action>Wait for the restore to finish and tap "Get Started" (testTag "GetStartedButton")</action>
+    <action>Open the drawer menu, tap Subscriptions and tap the Allowances tab (testTag "Tab-allowances")</action>
+    <action>Verify the payee's row (testTag "AllowanceRow-&lt;entryId&gt;") is still listed as Active</action>
+    <action>On the payee instance, open the drawer menu, tap Subscriptions, tap the Payments tab (testTag "Tab-payments") and send the payer a one-time Payment Request for $2 with the note "Restored"</action>
+    <action>Switch to the payer instance, with Bitkit in the foreground, and verify the request's confirmation (testTag "PaymentRequestConfirm") opens by itself with "Restored" (testTag "PaymentRequestFor"), and that no "Payment Executed" notification is posted, reading notifications back with `adb shell dumpsys notification --noredact`</action>
+    <action>Complete Swipe To Pay and verify Bitcoin Sent shows about $2.00</action>
+    <action>Open the drawer menu, tap Subscriptions, tap the Allowances tab, tap the payee's row and swipe "Swipe To End Allowance" to the end, entering the PIN if the PIN pad shows</action>
+    <action>Set a fresh $5 a payment, $50 a month allowance for the same payee, per set-and-accept.xml, and wait until its row reads Active</action>
+    <action>On the payee instance, send the payer a one-time Payment Request for $2 with the note "Again"</action>
+    <action>Switch to the payer instance, with Bitkit in the foreground, and verify a "Payment Executed" notification with the text "Auto-pay sent $2.00 to &lt;payee&gt;" is posted, reading it back with `adb shell dumpsys notification --noredact`</action>
+  </actions>
+</journey>
