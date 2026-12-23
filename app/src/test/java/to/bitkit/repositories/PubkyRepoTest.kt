@@ -102,6 +102,7 @@ import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -4078,6 +4079,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.signOut().isSuccess)
 
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.requireCurrent() }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.secretKey() }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B)) { emptySet() } }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }
@@ -4230,7 +4232,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `whom the user adds is no contact of 3_2 any more before the wallet keeps them`() = test {
+    fun `whom the user adds is no contact of 3_2 any more once the wallet keeps them`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val added = PubkyProfile.placeholder(VALID_CONTACT_KEY_A)
 
@@ -4241,10 +4243,27 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val calls = inOrder(paykitLegacyImport, paykitWalletService)
         listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
-            calls.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(it))
             calls.verify(paykitWalletService).keepContacts(listOf(it))
+            calls.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(it))
         }
         verify(paykitLegacyImport, times(2)).forget(any(), any())
+    }
+
+    @Test
+    fun `whom the wallet couldn't save stays a contact of 3_2`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val (saved, failed) = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).map(PubkyProfile::placeholder)
+        whenever(paykitWalletService.keepContacts(any())).thenAnswer { throw TestAppError("offline") }
+        whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
+
+        assertTrue(sut.addContact(failed.publicKey, existingProfile = failed).isFailure)
+        verify(paykitLegacyImport, never()).forget(any(), any())
+
+        // An import that fails on the way saved the first of them.
+        whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(setOf(saved.publicKey), emptySet()))
+        assertTrue(sut.importContacts(listOf(saved, failed)).isFailure)
+        verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(saved.publicKey))
+        verify(paykitLegacyImport, times(1)).forget(any(), any())
     }
 
     @Test

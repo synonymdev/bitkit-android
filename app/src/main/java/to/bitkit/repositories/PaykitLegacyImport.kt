@@ -73,6 +73,9 @@ class PaykitLegacyImport @Inject constructor(
         /** The identity, as `pubky` and z32. */
         val publicKey: String
 
+        /** Fails once the identity signed out. */
+        fun requireCurrent()
+
         /** Null when Pubky Ring holds the key and doesn't share it. */
         suspend fun secretKey(): String?
 
@@ -119,7 +122,7 @@ class PaykitLegacyImport @Inject constructor(
     private val mutex = Mutex()
     private val saving = Mutex()
 
-    // The wallet's open token once the blocks were in, and once no other try was needed.
+    // The wallet's open token once the blocks and the names were in, and once no other try was needed.
     @Volatile
     private var blockedOpen = 0L
     private var finishedOpen = 0L
@@ -127,7 +130,10 @@ class PaykitLegacyImport @Inject constructor(
     // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
     private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
 
-    /** Whether the people deleted on 3.2 are blocked. Until then a Shop import could bring them back. */
+    /**
+     * Whether the people deleted on 3.2 are blocked and the contacts' names are saved. Until then a Shop import could
+     * bring the first back, and take the names from the others.
+     */
     fun areBlocksIn(): Boolean = blockedOpen != 0L && blockedOpen == wallet.openToken.value
 
     /** The names the contacts taken over for [publicKey] had on 3.2, `""` for none. */
@@ -153,10 +159,12 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /**
-     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
-     * names they had there. Called before they are saved.
+     * The user of [publicKey] added [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called once they are saved, before an import can block anyone else. A closed wallet may be
+     * one that is being wiped, for which nothing is saved any more.
      */
-    suspend fun forget(publicKey: String, contacts: Set<String>) {
+    suspend fun forget(publicKey: String, contacts: Set<String>) = saving.withLock<Unit> {
+        if (wallet.openToken.value == 0L) return@withLock
         addedHere.update { all -> all + contacts.map { publicKey to it } }
         runSuspendCatching {
             val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
@@ -203,6 +211,8 @@ class PaykitLegacyImport @Inject constructor(
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
         val open = wallet.openToken.value
         if (open == 0L) return@withLock false
+        // The wallet open now can be the next identity's already, for which this import doesn't count.
+        contacts.requireCurrent()
         if (open == finishedOpen) return@withLock true
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(contacts.publicKey)) { "Invalid Pubky public key" }
         val saved = savedParts()
@@ -226,7 +236,7 @@ class PaykitLegacyImport @Inject constructor(
                 }
             }
             if (!source.isOutdated) blockedOpen = open
-            if (source.isOutdated || kept.isFailure) return@withLock false
+            if (!isTakenOver || source.isOutdated || kept.isFailure) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -281,7 +291,6 @@ class PaykitLegacyImport @Inject constructor(
         // Read anew each time: the user can add someone meanwhile.
         fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
         source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
-        if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
@@ -295,6 +304,7 @@ class PaykitLegacyImport @Inject constructor(
             }
             if (rows.isNotEmpty() || source.failedPayments.isNotEmpty()) requests.get().notifyChanged()
         }
+        if (!source.isOutdated) blockedOpen = open
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
             contacts.add(it)

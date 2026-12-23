@@ -156,13 +156,16 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var deleted = setOf<String>()
         var secretKey: String? = SECRET_KEY
         var beforeChange: suspend (String) -> Unit = {}
+        var onDeletedRead: () -> Unit = {}
+        var isCurrent = true
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
 
         override val publicKey = ACCOUNT
         override suspend fun secretKey() = secretKey
-        override suspend fun deleted() = deleted
+        override fun requireCurrent() = check(isCurrent) { "Signed out" }
+        override suspend fun deleted() = deleted.also { onDeletedRead() }
 
         override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
             peers().missingBlocks(publicKeys, takenOver()).forEach {
@@ -171,7 +174,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             }
 
         override suspend fun add(publicKeys: List<String>) =
-            (publicKeys - contacts - blocked).forEach {
+            (publicKeys - contacts - blocked - deleted).forEach {
                 change("add", it)
                 contacts = contacts + it
             }
@@ -471,6 +474,70 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
 
         assertEquals(emptyMap(), names())
+    }
+
+    @Test
+    fun `whom the user adds as a wipe closes the wallet is kept nowhere`() = test {
+        reader.server = { CURRENT }
+        sut.run(list)
+        openToken.value = 0
+        sut.resetForWipe()
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+
+        assertEquals(setOf(SAVED), names().keys)
+        // The same identity's wallet, restored without what this one had kept.
+        walletBackup.update { PaykitWalletBackup() }
+        list.contacts = emptySet()
+        openToken.value = 2
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED), names().keys)
+    }
+
+    @Test
+    fun `an import of an identity that signed out doesn't count for the wallet of the next one`() = test {
+        sut.run(list)
+        assertTrue(isDone())
+        openToken.value = 2
+        list.isCurrent = false
+
+        assertFails { sut.run(list) }
+
+        assertFalse(sut.areBlocksIn(), "Whom the next identity deleted on 3.2 isn't known")
+        list.isCurrent = true
+        walletBackup.update { PaykitWalletBackup() }
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+    }
+
+    @Test
+    fun `the Shop import waits until the names are saved, not only the blocks`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { throw AppError("offline") }
+
+        assertFailsWith<AppError> { sut.run(list) }
+
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertFalse(sut.areBlocksIn(), "A seller added now would lose the name from 3.2")
+
+        list.onDeletedRead = {}
+        assertTrue(sut.run(list))
+        assertTrue(sut.areBlocksIn())
+        assertEquals(mapOf(SAVED to "Alex work"), names())
+    }
+
+    @Test
+    fun `an import that left someone out, as the user deleted them meanwhile, is tried again`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = { list.deleted = setOf(SAVED) }
+
+        assertFalse(sut.run(list))
+        assertFalse(isDone())
+
+        assertTrue(sut.run(list))
+        assertEquals(emptySet(), list.contacts)
+        assertTrue(isDone())
     }
 
     @Test
