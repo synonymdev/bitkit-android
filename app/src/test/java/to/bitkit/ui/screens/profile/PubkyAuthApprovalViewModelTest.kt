@@ -54,11 +54,12 @@ import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.services.paykit.PaykitShopAnswer
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.ConnectShopUseCase
-import to.bitkit.usecases.ShopAnswer
+import to.bitkit.usecases.ShopAnswerGoneError
 import to.bitkit.usecases.ShopChoice
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -911,8 +912,8 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         sut.approveWatchOnlyConsent(SHOP_LINK)
         sut.confirmAccountChoice(SHOP_LINK)
-        whenever(connectShop.answerTo(SHOP, SELLER))
-            .thenReturn(ShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
         mockStatic(Log::class.java).use {
             sut.confirmAuthorize(SHOP_LINK)
             advanceUntilIdle()
@@ -929,6 +930,82 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             sut.load("pubkyauth://other")
             loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         }
+    }
+
+    @Test
+    fun `a sheet that opened with an answer asks what to share once that is gone`() = test {
+        stubUsdtAddress()
+        existingAccounts.value = listOf(
+            activeAccount(id = "other", accountIndex = 1),
+            activeAccount(id = "own", accountIndex = 2).copy(appId = SHOP.appId, sellerPubky = SELLER),
+        )
+        publicKeyFlow.value = SELLER
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("other", sharesUsdt = true, message = byteArrayOf()), null)
+        whenever(connectShop(any(), any())).thenReturn(
+            Result.failure(ShopAnswerGoneError()),
+            Result.success(AppApprovalOutcome.COMPLETED),
+        )
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        assertFalse(sut.uiState.value.showsAccountChoice)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+
+        ToastEventBus.events.test {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(connectShop) { invoke(any(), argThat { !isAsked && accountId == null }) }
+        assertEquals(ApprovalState.WatchOnlyConsent, sut.uiState.value.state)
+        assertFalse(sut.uiState.value.isAnswered)
+        assertFalse(sut.uiState.value.shareUsdt)
+        assertEquals("own", sut.uiState.value.selectedAccountId)
+
+        sut.setShareUsdt(true)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.confirmAccountChoice(SHOP_LINK)
+        sut.confirmAuthorize(SHOP_LINK)
+        advanceUntilIdle()
+
+        val address = usdtRepo.paymentEndpoint().getOrThrow().value
+        val chosen = ShopChoice("paykit server", accountId = "own", usdtAddress = address, seller = SELLER)
+        verifyBlocking(connectShop) { invoke(any(), eq(chosen)) }
+    }
+
+    @Test
+    fun `what the user chose on a sheet still counts once the answer made with it is gone`() = test {
+        stubUsdtAddress()
+        existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
+        publicKeyFlow.value = SELLER
+        whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        val sut = createSut()
+        loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
+        sut.approveWatchOnlyConsent(SHOP_LINK)
+        sut.selectAccount(SHOP_LINK, "old")
+        sut.confirmAccountChoice(SHOP_LINK)
+        whenever(connectShop.answerTo(any()))
+            .thenReturn(PaykitShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        mockStatic(Log::class.java).use {
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.isAnswered)
+
+            whenever(connectShop.answerTo(any())).thenReturn(null)
+            sut.confirmAuthorize(SHOP_LINK)
+            advanceUntilIdle()
+        }
+
+        val address = usdtRepo.paymentEndpoint().getOrThrow().value
+        val chosen = ShopChoice("paykit server", accountId = "old", usdtAddress = address, seller = SELLER)
+        verifyBlocking(connectShop, times(2)) { invoke(any(), eq(chosen)) }
+        val shown = sut.uiState.value
+        assertEquals(ApprovalState.Authorize, shown.state)
+        assertFalse(shown.isAnswered)
+        assertTrue(shown.shareUsdt && shown.canAuthorize)
+        assertEquals("old", shown.selectedAccountId)
+        assertTrue(shown.showsAccountChoice)
     }
 
     @Test
