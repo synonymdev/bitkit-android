@@ -301,12 +301,12 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
         verify(sharedPubkyClient).openRing(LINK)
         assertTrue(sut.isWaitingForRing.value)
-        verify(paykitWalletService, never()).launchStart()
+        verify(paykitWalletService, never()).startIfNodeRunning()
 
         approval.complete(PaykitRingSignInResult.Approved("session"))
 
         assertTrue(result.await().isSuccess)
-        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).startIfNodeRunning()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
         assertFalse(sut.isWaitingForRing.value)
@@ -323,7 +323,25 @@ class RingSignInRepoTest : BaseUnitTest() {
         ending = PaykitRingSignInResult.Refused
         assertIs<RingSignInError>(sut.retryPaykitWallet().exceptionOrNull())
 
-        verify(paykitWalletService, never()).launchStart()
+        verify(paykitWalletService, never()).startIfNodeRunning()
+    }
+
+    @Test
+    fun `a retry opens no ring for an identity that is gone once the wallet answers`() = test {
+        ending = PaykitRingSignInResult.Approved("session")
+        for (later in listOf(null, "another")) {
+            var ringPubky: String? = PUBKY
+            whenever(paykitWalletService.ringPubky()).thenAnswer { ringPubky }
+            whenever(paykitWalletService.start()).doSuspendableAnswer {
+                ringPubky = later
+                true
+            }
+
+            assertTrue(sut.retryPaykitWallet().isSuccess)
+        }
+
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(paykitWalletService, never()).startIfNodeRunning()
     }
 
     @Test
@@ -339,7 +357,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         approval.complete(PaykitRingSignInResult.Approved("session"))
         runCurrent()
 
-        verify(paykitWalletService).launchStart()
+        verify(paykitWalletService).startIfNodeRunning()
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 

@@ -92,11 +92,13 @@ class RingSignInRepo @Inject constructor(
      */
     suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
-                val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
-                if ((isOpen || isManagedByRing()) && askRing(pubky)) paykitWalletService.launchStart()
+                val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
+                val mustAsk = paykitWalletService.ringSignIn.isOpenFor(pubky) || isManagedByRing()
+                // The identity may have signed out, or another signed in, before the wallet answered.
+                if (!mustAsk || paykitWalletService.ringPubky() != pubky) return@runSuspendCatching
+                if (askRing(pubky)) paykitWalletService.startIfNodeRunning()
             }
         }
     }
@@ -139,7 +141,7 @@ class RingSignInRepo @Inject constructor(
         if (ringSignIn.isApprovedFor(pubky)) return
         // Another identity signed in meanwhile replaced it. The same one asked Ring in a retry.
         if (!PubkyPublicKeyFormat.matches(paykitWalletService.ringPubky(), pubky)) return ringSignIn.cancel()
-        if (awaitApproval()) paykitWalletService.launchStart()
+        if (awaitApproval()) paykitWalletService.startIfNodeRunning()
     }
 
     // Whether the identity just adopted was signed out again, as Ring has to approve Bitkit for it first; null when
