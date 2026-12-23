@@ -70,6 +70,7 @@ import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.PubkyContactError
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -129,15 +130,17 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
         whenever { wallet.requests() }.thenReturn(emptyList())
         whenever { wallet.recurringRequests() }.thenReturn(emptyList())
+        whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
     }
 
     private fun createSut(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
     ) = PaykitWalletRequests(
-        wallet = { wallet },
+        wallet = openWallet,
         orders = orders,
         journal = PaykitMethodJournal(
             PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
@@ -190,7 +193,7 @@ class PaykitWalletSubscriptionsTest {
                 acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
                 iconUri = "pubky://icon",
             ),
-        )
+        ) { true }
 
         val sentDraft = checkNotNull(draft)
         assertEquals(PaykitBitcoin.amount(1_000uL), sentDraft.amount)
@@ -225,7 +228,7 @@ class PaykitWalletSubscriptionsTest {
                 expiresIn = 1.days,
                 acceptedEndpointIdentifiers = listOf(MethodId.UsdtArbitrum.rawValue),
             ),
-        )
+        ) { true }
 
         val sentDraft = checkNotNull(draft)
         assertEquals("usd", sentDraft.amount.asset)
@@ -262,10 +265,30 @@ class PaykitWalletSubscriptionsTest {
                     expiresIn = 1.days,
                     acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
                 ),
-            )
+            ) { true }
         }
 
         assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
+    fun `a proposal never goes out from a wallet opened after its sign-in ended`() = runTest {
+        var isCurrent = true
+        val sut = createSut(openWallet = { wallet.also { isCurrent = false } })
+        val draft = PaykitSubscriptionDraft(
+            amount = PaykitAmount(PaykitAsset.BTC, 1_000uL),
+            name = "Gym",
+            description = "",
+            frequency = SubscriptionFrequency.WEEKLY,
+            expiresIn = 1.days,
+            acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+        )
+
+        val result = runCatching { sut.sendSubscription(PAYER, draft) { isCurrent } }
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(orders.load().isEmpty())
+        verify(wallet, never()).sendRequest(any(), any())
     }
 
     @Test
@@ -286,7 +309,7 @@ class PaykitWalletSubscriptionsTest {
         for (refusal in refusals) {
             whenever(wallet.sendRequest(any(), any())).thenAnswer { throw refusal }
 
-            assertFailsWith<PaykitRequestsError.SubscriptionTooLong> { sut.sendSubscription(PAYER, draft) }
+            assertFailsWith<PaykitRequestsError.SubscriptionTooLong> { sut.sendSubscription(PAYER, draft) { true } }
         }
 
         assertTrue(orders.load().isEmpty())
@@ -312,7 +335,7 @@ class PaykitWalletSubscriptionsTest {
                     expiresIn = 1.days,
                     acceptedEndpointIdentifiers = emptyList(),
                 ),
-            )
+            ) { true }
         }
 
         assertEquals(emptyList(), accepted)

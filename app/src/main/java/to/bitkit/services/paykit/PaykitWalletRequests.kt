@@ -63,6 +63,7 @@ import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -973,11 +974,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
-     * payer finds then, of the kinds the user accepts.
+     * payer finds then, of the kinds the user accepts. The sign-in it is made in can end first, as [isCurrent] tells:
+     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out.
      */
     suspend fun sendSubscription(
         payer: String,
         draft: PaykitSubscriptionDraft,
+        isCurrent: () -> Boolean,
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val order = PaykitSentRequest(
@@ -999,7 +1002,7 @@ class PaykitWalletRequests internal constructor(
             market = null,
             at = clock.now(),
         )
-        runSuspendCatching { send(order, rates, endpoints = null) }
+        runSuspendCatching { send(order, rates, endpoints = null, isCurrent) }
             .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
     }
 
@@ -1014,9 +1017,12 @@ class PaykitWalletRequests internal constructor(
         order: PaykitSentRequest,
         rates: List<ConversionRate>,
         endpoints: List<ListEndpoint>?,
+        isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openWallet()
+        // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
+        if (!isCurrent()) throw PubkyContactError.SignInChanged
         synchronized(ordersLock) { sendsInFlight += order.id }
         return try {
             // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
