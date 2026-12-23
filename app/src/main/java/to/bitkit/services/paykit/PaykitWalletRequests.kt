@@ -1221,7 +1221,8 @@ class PaykitWalletRequests internal constructor(
     private suspend fun closeEndedPeriods(wallet: NativeWallet) {
         if (beingPaid().none { PaykitIncomingRequest.isPeriod(it.key) }) return
         val requests = wallet.recurringRequests()
-        val stopped = requests.filter { it.status in STOPPED }.map { PaykitIncomingRequest.key(it.id) }
+        val stopped = requests.filter { it.status in STOPPED || PaykitIncomingRequest.isUnavailable(it) }
+            .map { PaykitIncomingRequest.key(it.id) }
         val paid = requests.flatMap { request ->
             request.periods.filter { it.paid }.map { PaykitIncomingRequest.key(request.id, it.billingPeriod) }
         }.toSet()

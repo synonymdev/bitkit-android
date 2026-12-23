@@ -232,6 +232,7 @@ import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
@@ -14620,16 +14621,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             PaykitIncomingRequest.Status.EXPIRED to "PaymentRequestExpiredToast",
             PaykitIncomingRequest.Status.CANCELLED to "PaymentRequestUnavailableToast",
             PaykitIncomingRequest.Status.HANDLED_ELSEWHERE to "PaymentRequestUnavailableToast",
+            // No longer listed at all.
+            null to "PaymentRequestUnavailableToast",
         )
+        var listed = { listOf(request) }
+        whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { listed() }
         for ((status, testTag) in ends) {
             clearInvocations(toastManager)
-            whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(request))
+            listed = { listOf(request) }
             openRequest(request, lightningDestination(bolt11))
             requestChanges.emit(Unit)
             advanceUntilIdle()
             assertIs<Sheet.Send>(sut.currentSheet.value)
 
-            whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(request.copy(status = status)))
+            listed = { throw PaykitWalletClosedError() }
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertIs<Sheet.Send>(sut.currentSheet.value, "A list that can't be read closes nothing")
+
+            listed = { listOfNotNull(status?.let { request.copy(status = it) }) }
             requestChanges.emit(Unit)
             advanceUntilIdle()
 

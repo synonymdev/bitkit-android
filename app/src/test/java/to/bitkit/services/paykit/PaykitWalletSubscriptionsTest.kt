@@ -751,6 +751,22 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period being paid stops once its subscription's record contradicts itself`() = runTest {
+        withDays {
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            val period = PaykitReviewedRequest(duePeriod().key, null)
+            sut.journal.running.start("attempt", period)
+            sut.afterReceive(wallet)
+            assertNull(period.refusal)
+
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription().copy(divergent = true)))
+            sut.afterReceive(wallet)
+
+            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, period.refusal)
+        }
+    }
+
+    @Test
     fun `a decline moves the reminders even when its caller is gone once the cancel went out`() = runTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = {

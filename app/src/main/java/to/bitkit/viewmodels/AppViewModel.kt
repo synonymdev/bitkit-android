@@ -2848,10 +2848,11 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        val current = runSuspendCatching { paykitRequests.current(request) }.getOrNull() ?: return
-        if (!current.isOver || reviewedRequest()?.key != request.key) return
+        // A list that can't be read closes nothing; one without the request does.
+        val current = runSuspendCatching { paykitRequests.current(request) }.getOrElse { return }
+        if (current?.isOver == false || reviewedRequest()?.key != request.key) return
         hideSheet()
-        val isExpired = current.status == PaykitIncomingRequest.Status.EXPIRED
+        val isExpired = current?.status == PaykitIncomingRequest.Status.EXPIRED
         toastPaykitRefusal(if (isExpired) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE)
     }
 

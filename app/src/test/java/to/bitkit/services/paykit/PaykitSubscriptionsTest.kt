@@ -203,14 +203,26 @@ class PaykitSubscriptionsTest {
     fun `a subscription whose record is divergent is unavailable and isn't reminded`() = withDays {
         val now = (START + DAY / 2uL).toLong()
 
-        val divergent = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
-        val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now, acceptedAtMs = 0L)
+        fun subscribed(isDivergent: Boolean) = incoming(
+            status = RecurringRequestStatus.SUBSCRIBED,
+            paid = emptyList(),
+            nowMs = now,
+            acceptedAtMs = 0L,
+            isDivergent = isDivergent,
+        )
+        val statusOnly = incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now, acceptedAtMs = 0L)
 
-        assertEquals(true, divergent.toSubscription()?.isUnavailable)
-        assertEquals(false, running.toSubscription()?.isUnavailable)
-        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
-        assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
-        assertTrue(divergent.isRunning)
+        assertEquals(false, subscribed(isDivergent = false).toSubscription()?.isUnavailable)
+        // Paykit keeps the status of one that was accepted.
+        for (divergent in listOf(subscribed(isDivergent = true), statusOnly)) {
+            assertEquals(true, divergent.toSubscription()?.isUnavailable)
+            assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), divergent.duePayments().map { it.status })
+            assertTrue(PaykitSubscriptionReminders.reminders(listOf(divergent), now).isEmpty())
+            assertTrue(divergent.isRunning)
+        }
+        // One that reached its end leaves periods Paykit pays no more either.
+        val ended = incoming(RecurringRequestStatus.ENDED, emptyList(), now, acceptedAtMs = 0L, isDivergent = true)
+        assertEquals(listOf(PaykitIncomingRequest.Status.UNAVAILABLE), ended.duePayments().map { it.status })
     }
 
     @Test
@@ -529,6 +541,7 @@ class PaykitSubscriptionsTest {
         acceptedAtMs: Long = nowMs,
         attempted: Set<BillingPeriod> = emptySet(),
         mayBePaid: List<BillingPeriod> = emptyList(),
+        isDivergent: Boolean = false,
     ) =
         PaykitIncomingRequest.from(
             RecurringRequest(
@@ -548,7 +561,7 @@ class PaykitSubscriptionsTest {
                 stopReason = null,
                 held = null,
                 manualOnly = true,
-                divergent = false,
+                divergent = isDivergent,
                 receipt = null,
                 recurrence = recurrence,
                 destination = RequestDestination.Any,

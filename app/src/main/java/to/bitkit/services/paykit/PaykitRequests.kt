@@ -221,12 +221,16 @@ data class PaykitIncomingRequest(
             val expiresAtMs = request.proposalExpiresAtMs?.toLong()?.takeUnless { isSubscribed }
             val atMs = maxOf(nowMs.coerceAtLeast(0).toULong(), request.recurrence.startsAt)
             val first = if (isSubscribed) null else PaykitBillingPeriods.at(request.recurrence, atMs)
-            val status = status(
-                status = request.status,
-                hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
-                    open.any { it !in unclear },
-                hasUnclearPeriod = open.any { it in unclear },
-            )
+            val status = if (isUnavailable(request)) {
+                Status.UNAVAILABLE
+            } else {
+                status(
+                    status = request.status,
+                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
+                        open.any { it !in unclear },
+                    hasUnclearPeriod = open.any { it in unclear },
+                )
+            }
             return PaykitIncomingRequest(
                 id = request.id,
                 payee = payee,
@@ -283,6 +287,13 @@ data class PaykitIncomingRequest(
             RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER,
             -> false
         }
+
+        /**
+         * Whether the user is subscribed but Paykit pays nothing of it, as its record contradicts itself: the status
+         * says so only of a proposal.
+         */
+        fun isUnavailable(request: RecurringRequest): Boolean =
+            isSubscribed(request) && (request.divergent || request.status == RecurringRequestStatus.DIVERGENT)
 
         /** A subscription with nothing due is paid up to now, and one whose due periods all wait is being paid. */
         @Suppress("CyclomaticComplexMethod")
