@@ -18,6 +18,7 @@ import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -26,6 +27,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -174,6 +176,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Provider
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -1398,6 +1401,23 @@ class BackupRepoTest : BaseUnitTest() {
         sut.setWiping(true)
 
         assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+
+    @Test
+    fun `a last upload of the paykit store that outlasts the reset never reaches the next wallet`() = test {
+        stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+        var context: CoroutineContext = EmptyCoroutineContext
+        whenever { paykitStoreBackups.upload() }.doSuspendableAnswer {
+            // As the upload goes on when its caller ends.
+            context = currentCoroutineContext().minusKey(Job)
+        }
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+
+        vssClients.withSuspendedClients(shutdown = {}) {}
+
+        assertFailsWith<CancellationException> { withContext(context) { vssClients.withWallet {} } }
+    }
 
         inOrder(paykitStoreBackups) {
             verify(paykitStoreBackups).setPayScreenOpen(false)
