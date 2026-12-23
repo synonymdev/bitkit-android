@@ -2051,6 +2051,7 @@ class PubkyRepoTest : BaseUnitTest() {
             resetForCase()
             clearInvocations(paykitWalletService)
             authenticateForTesting(publicKey = VALID_SELF_KEY)
+            clearInvocations(pubkyService)
             whenever(paykitWalletService.signOut()).doSuspendableAnswer { stopWallet() }
             val startedAt = currentTime
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { answer() }
@@ -2062,8 +2063,11 @@ class PubkyRepoTest : BaseUnitTest() {
             assertTrue(currentTime - startedAt <= 5_000, case)
             assertNull(sut.publicKey.value, case)
             assertNull(sut.signIn.value, case)
-            verifyBlocking(pubkyService) { clearSessionAccess() }
+            // None of its steps takes the time of another.
             verifyBlocking(paykitWalletService) { signOut() }
+            verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            verifyBlocking(pubkyService) { signOut() }
+            verifyBlocking(pubkyService) { clearSessionAccess() }
             verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         }
     }
