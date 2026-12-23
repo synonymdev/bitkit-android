@@ -925,12 +925,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `a ring identity's installed wallet withdraws with the session ring granted it`() = test {
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         val service = createSut(testDispatcher)
         val wallet = installedWallet(service, ringSession = "ring", ownSession = null)
 
         service.signOut()
 
         verify(publicEndpoints).withdraw(wallet, isRunning = false)
+    }
+
+    // A sign-out keeps the store and its enrollment. The next identity's teardown can come before its own wallet opens
+    // and replaces them.
+    @Test
+    fun `a teardown leaves the endpoints of an identity that signed out before alone`() = test {
+        val signIns = listOf(
+            "nobody" to {},
+            "bitkit's own" to { whenever(pubkyService.sessionSecret(BOB)).thenReturn("own") },
+            "one of ring's" to {
+                whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name))
+                    .thenReturn("to.pubky.ring:${BOB.removePrefix("pubky")}")
+            },
+        )
+        val teardowns = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.withdrawPublicEndpoints() },
+            { it.signOut() },
+            { it.wipe() },
+        )
+        for ((name, signIn) in signIns) {
+            signIn()
+            for (ringSession in listOf(null, "ring")) {
+                for (teardown in teardowns) {
+                    val service = createSut(testDispatcher)
+                    val wallet = installedWallet(service, ringSession = ringSession, ownSession = null)
+
+                    teardown(service)
+
+                    verify(wallet, never().description(name)).shutdown()
+                }
+            }
+        }
+        verify(publicEndpoints, never()).withdraw(any(), any())
+        verify(publicEndpoints, times(signIns.size * 2 * teardowns.size)).forgetOffer()
     }
 
     @Test
