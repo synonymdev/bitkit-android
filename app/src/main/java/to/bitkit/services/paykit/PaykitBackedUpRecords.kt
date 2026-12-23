@@ -42,13 +42,15 @@ data class PaykitBackedUpRequest(
     val paidAt: Long? = null,
     val paidWith: Rail? = null,
     val usdtReceived: UsdtReceived? = null,
+    /** The receipt for its payment, once the payer has it. */
+    val receipt: Receipt? = null,
 ) {
     companion object {
         /**
          * Null while its send may still turn out to have failed, which takes the request out of the list again, and for
-         * a subscription, whose periods this can't tell: it would come back as a one-time request.
+         * a subscription, which is listed again from Paykit's own record.
          */
-        fun of(order: PaykitSentRequest): PaykitBackedUpRequest? {
+        fun of(order: PaykitSentRequest, receipt: PaykitReceipt? = null): PaykitBackedUpRequest? {
             if (order.frequency != null) return null
             if (order.requestHash == null && order.status == PaykitSentRequest.Status.SENDING) return null
             return PaykitBackedUpRequest(
@@ -66,6 +68,7 @@ data class PaykitBackedUpRequest(
                 paidAt = order.paidAtMs,
                 paidWith = order.paidWith?.let { Rail.valueOf(it.name) },
                 usdtReceived = order.usdtReceived?.let { UsdtReceived(it.transfer, it.units, it.receivedAtMs) },
+                receipt = receipt?.msgId?.let { Receipt(it, receipt.payments) },
             )
         }
     }
@@ -112,6 +115,12 @@ data class PaykitBackedUpRequest(
     @Serializable
     data class UsdtReceived(val transfer: String, val units: ULong, val receivedAt: Long)
 
+    /** The message that carries the receipt, and what its payment is known by, as [PaykitReceipt] has them. */
+    @Serializable
+    data class Receipt(val msgId: String, val payments: List<String>) {
+        fun toSent() = PaykitReceipt(payments.map { it.lowercase() }, msgId, PaykitReceiptStatus.SENT)
+    }
+
     /** Null for a request priced in something this version can't show. */
     fun toOrder(id: String): PaykitSentRequest? {
         if (sats == 0uL && usdCents == null) return null
@@ -132,6 +141,7 @@ data class PaykitBackedUpRequest(
             paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
             usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
+            receiptMsgId = receipt?.msgId,
         )
     }
 }
@@ -186,20 +196,24 @@ class PaykitBackedUpRecords @Inject constructor(
     /** Adds what the wallet backup brought to the records of the opened [wallet]; what is there already stays. */
     fun restore(wallet: NativeWallet) {
         val backup = saved.load()
+        val sent = identity()?.let(backup::sentRequests).orEmpty()
+            .mapNotNull { (id, request) -> request(request)?.let { id to it } }
         decoded("USDT contacts") { usdtContacts.get().restore(backup.usdtContacts) }
-        decoded("receipts") { receipts.get().restore(backup.receipts) }
-        val sent = identity()?.let(backup::sentRequests).orEmpty().mapNotNull { (id, request) -> order(id, request) }
-        requests.get().restore(sent, wallet)
+        decoded("receipts") {
+            receipts.get().restore(backup.receipts, sent.mapNotNull { (_, request) -> request.receipt?.toSent() })
+        }
+        requests.get().restore(sent.mapNotNull { (id, request) -> request.toOrder(id) }, wallet)
     }
 
     // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then
     // whose requests were read.
     private fun own(): PaykitWalletBackup {
         val identity = identity()
+        val sentReceipts = decoded("receipts") { receipts.get().sent() }.orEmpty()
         val own = PaykitWalletBackup.of(
             usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
-            receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
-            sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
+            receipts = sentReceipts.flatMap { it.payments }.distinct().sorted(),
+            sentRequests = decoded("sent requests") { requests.get().backup(sentReceipts) }.orEmpty()
                 .mapValues { requestJson.encodeToJsonElement(it.value) },
             identity = identity,
         )
@@ -220,8 +234,8 @@ class PaykitBackedUpRecords @Inject constructor(
         null
     }
 
-    private fun order(id: String, request: JsonElement): PaykitSentRequest? =
-        runCatching { requestJson.decodeFromJsonElement<PaykitBackedUpRequest>(request).toOrder(id) }
+    private fun request(request: JsonElement): PaykitBackedUpRequest? =
+        runCatching { requestJson.decodeFromJsonElement<PaykitBackedUpRequest>(request) }
             .onFailure { Logger.warn("Failed to read a backed up Paykit request: '${describe(it)}'", context = TAG) }
             .getOrNull()
 }

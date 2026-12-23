@@ -37,6 +37,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -50,8 +51,10 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -180,8 +183,12 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a request left to the user stays theirs after its payee was blocked for a while`() = runTest {
-        val earlier = receive(1)
         startPaying()
+        entries.value = listOf(allowance(isPaused = true))
+        sut.afterReceive()
+        val earlier = receive(1)
+        entries.value = listOf(allowance())
+        sut.afterReceive()
         val open = received.single()
 
         received[0] = open.copy(status = OneTimeRequestStatus.BLOCKED)
@@ -339,6 +346,16 @@ class PaykitAutomaticPaymentsTest {
             PaykitAllowanceEvent.PaidAutomatically(PAYEE, 1_000uL),
         )
         assertEquals(expected, events())
+        assertEquals(emptyList(), events())
+    }
+
+    @Test
+    fun `what the user didn't hear before a sign-out is never told`() = runTest {
+        sut.onPaid(PAYEE, 1_000uL)
+        sut.onPaid(PAYEE, 2_000uL)
+
+        sut.reset()
+
         assertEquals(emptyList(), events())
     }
 
@@ -1655,6 +1672,7 @@ class PaykitAutomaticPaymentsTest {
     private fun createAllowances(wallet: () -> NativeWallet?) = PaykitWalletAllowances(
         wallet = wallet,
         journal = journal,
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = Dispatchers.Unconfined,
         isEnabled = isEnabled,
     )
@@ -1683,10 +1701,7 @@ class PaykitAutomaticPaymentsTest {
             file("outcomes"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        subscriptions = PaykitJsonFile(
-            file("subscriptions"),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-        ) { emptyMap() },
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         plans = plans,
         effects = { null },
         usdtAddress = { "" },

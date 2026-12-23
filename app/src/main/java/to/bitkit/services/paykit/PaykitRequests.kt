@@ -14,6 +14,7 @@ import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RequestConversion
+import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletReceiveReport
@@ -29,6 +30,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitBillingPeriod
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
@@ -198,7 +200,7 @@ data class PaykitIncomingRequest(
             request: RecurringRequest,
             payee: String,
             nowMs: Long,
-            state: PaykitSubscriptionState? = null,
+            dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
             paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
         ): PaykitIncomingRequest {
@@ -207,7 +209,7 @@ data class PaykitIncomingRequest(
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
             val due = if (isSubscribed) {
                 PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
-                    .filter { it !in paidPeriods && it.startsAt !in state?.dismissedPeriods.orEmpty() }
+                    .filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
             } else {
                 emptyList()
             }
@@ -558,6 +560,37 @@ data class PaykitSentRequest(
     companion object {
         /** How long after a dollar request expired a payment begun in time may still arrive at its fixed rate. */
         private val DOLLAR_PAYMENT_GRACE = 24.hours
+
+        /**
+         * What a request that a connected service sent for this identity, such as a shop's, asks for and where, as this
+         * wallet keeps its own: [sats] is 0 when it takes no bitcoin. Null for one without its own endpoints.
+         */
+        fun ofService(record: PayeeRequest): PaykitSentRequest? {
+            val requestHash = record.requestHash?.toHex() ?: return null
+            val payer = PubkyPublicKeyFormat.fromBytes(record.payer) ?: return null
+            val endpoints = (record.destination as? RequestDestination.Endpoints)?.endpoints ?: return null
+            return PaykitSentRequest(
+                id = requestHash,
+                payer = payer,
+                sats = serviceSats(record) ?: 0uL,
+                note = "",
+                createdAtMs = record.createdAtMs?.toLong() ?: 0,
+                invoice = endpoints.firstOrNull { it.identifier == PaykitBitcoin.LIGHTNING_BOLT11 }?.payload,
+                address = endpoints.firstOrNull { PaykitBitcoin.isOnchain(it.identifier) }?.payload,
+                requestHash = requestHash,
+            )
+        }
+
+        // Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.
+        private fun serviceSats(record: PayeeRequest): ULong? {
+            val amount = record.amount ?: return null
+            if (amount.asset == PaykitBitcoin.ASSET) return PaykitBitcoin.satsRoundedUp(amount)
+            val rate = (record.conversion as? RequestConversion.Fixed)?.rates
+                ?.firstOrNull { it.asset == PaykitBitcoin.ASSET } ?: return null
+            val asset = PaykitAsset.entries.firstOrNull { it.code == amount.asset } ?: return null
+            return runCatching { PaykitAmount.parse(asset, amount.value).quotedTo(PaykitAsset.BTC, rate.value).atomic }
+                .getOrNull()
+        }
     }
 
     @Serializable

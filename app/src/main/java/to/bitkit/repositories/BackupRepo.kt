@@ -1855,7 +1855,8 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
-        activityRepo.keepHardwareContacts(payload.cache.hwActivityContacts).getOrThrow()
+        val cache = payload.cache
+        activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.

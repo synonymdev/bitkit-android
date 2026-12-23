@@ -38,7 +38,8 @@ interface PaykitRingRelay {
     suspend fun acknowledge(approvalLink: String, receipt: DispatchApprovalReceipt): DispatchAcknowledgment
 }
 
-class PaykitSdkRingRelay : PaykitRingRelay {
+/** [configure] sets Bitkit Core's Pubky client up, once, before a call that uses it. */
+class PaykitSdkRingRelay(private val configure: suspend () -> Unit) : PaykitRingRelay {
     companion object {
         /** How long one call waits on the relay before it is made again. */
         private const val WAIT_SECONDS = 25u
@@ -49,16 +50,24 @@ class PaykitSdkRingRelay : PaykitRingRelay {
         clientId: String,
         clientSecretKey: String?,
         authSecret: ByteArray?,
-    ) = pubkyStartGrantAuth(capabilities, clientId, clientSecretKey, authSecret)
+    ): PubkyGrantAuthRequest {
+        configure()
+        return pubkyStartGrantAuth(capabilities, clientId, clientSecretKey, authSecret)
+    }
 
-    override suspend fun awaitGrant(requestId: String) = pubkyAwaitGrantAuth(requestId, WAIT_SECONDS.toULong())
+    override suspend fun awaitGrant(requestId: String): PubkyGrantSession {
+        configure()
+        return pubkyAwaitGrantAuth(requestId, WAIT_SECONDS.toULong())
+    }
 
     override suspend fun cancelGrant(requestId: String) {
         pubkyCancelGrantAuth(requestId)
     }
 
-    override suspend fun revoke(sessionSecret: String, clientId: String) =
+    override suspend fun revoke(sessionSecret: String, clientId: String) {
+        configure()
         pubkyRevokeGrantSession(sessionSecret, clientId)
+    }
 
     override fun approvalLink(grantUrl: String, signedRequest: ByteArray, dispatchOrigin: String) =
         dispatchAuthUrl(grantUrl, signedRequest, dispatchOrigin)

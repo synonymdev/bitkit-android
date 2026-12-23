@@ -244,6 +244,21 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import paykit fails to prepare shows a retry hint`() = test {
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
+        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(HomeserverException.Unavailable()))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.importFromPubky()
+        advanceUntilIdle()
+
+        assertEquals("Please try again.", toasts.single().description)
+    }
+
+    @Test
     fun `only a ring identity whose wallet is closed can open it again`() = test {
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
         backgroundScope.launch { sut.uiState.collect {} }
@@ -285,18 +300,25 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an import paykit fails to prepare shows a retry hint`() = test {
-        whenever(context.getString(R.string.common__error)).thenReturn("Error")
-        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
-        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.failure(HomeserverException.Unavailable()))
+    fun `going on to another screen ends the retry, which then opens no ring over it`() = test {
+        var isRetrying = false
+        whenever { ringSignInRepo.retryPaykitWallet() }.doSuspendableAnswer {
+            isRetrying = true
+            try {
+                awaitCancellation()
+            } finally {
+                isRetrying = false
+            }
+        }
         val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
-        val toasts = mutableListOf<Toast>()
-        backgroundScope.launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.retryWallet()
+        advanceUntilIdle()
+        assertTrue(isRetrying)
 
-        sut.importFromPubky()
+        sut.stopWalletRetry()
         advanceUntilIdle()
 
-        assertEquals("Please try again.", toasts.single().description)
+        assertFalse(isRetrying)
     }
 
     @Test

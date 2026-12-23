@@ -272,6 +272,23 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun `canceled subscription the user created is listed as expired while its payment is unconfirmed`() {
+        val submitted = canceledWithPaidThrough().paidPeriods
+        val created = canceledWithPaidThrough().copy(
+            role = PaykitSubscriptionRole.Payee,
+            paidPeriods = emptyList(),
+            submittedPeriods = submitted,
+        )
+        val sections = subscriptionSections(listOf(created), now)
+
+        assertEquals(listOf(created), sections.expired)
+        assertEquals(emptyList(), sections.created)
+        assertEquals(submitted, created.payments())
+        val withoutPayment = created.copy(submittedPeriods = emptyList())
+        assertEquals(emptyList(), subscriptionSections(listOf(withoutPayment), now).expired)
+    }
+
+    @Test
     fun `created subscription that was never canceled stays under created after its end date`() {
         val ended = canceledWithPaidThrough().copy(
             role = PaykitSubscriptionRole.Payee,

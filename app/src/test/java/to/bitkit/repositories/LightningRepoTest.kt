@@ -3495,6 +3495,14 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark's record of a send counts what the activity list has as paid`() = test {
+        val pending = SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)
+        whenever(sparkRepo.lightningSend("h", checksActivity = true)).thenReturn(pending)
+
+        assertEquals(pending, sut.sparkLightningSend("h"))
+    }
+
+    @Test
     fun `a spark send of an invoice spark recorded since its checks is refused at submission`() = test {
         startNodeForTesting()
         whenever(lightningService.listPayments()).thenReturn(emptyList())

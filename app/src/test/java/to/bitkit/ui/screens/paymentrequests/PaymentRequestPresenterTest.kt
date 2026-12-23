@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -19,6 +20,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -30,6 +32,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -47,6 +50,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
         onBlocking { periodDestinations(any()) } doReturn emptyList()
         onBlocking { duePayments() } doReturn emptyList()
+        onBlocking { listedKeys() } doReturn emptySet()
     }
     private val allowances = mock<PaykitWalletAllowances> { onBlocking { allowances() } doReturn emptyList() }
     private var stored: String? = null
@@ -54,10 +58,16 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         on { loadString(any()) } doAnswer { stored }
         onBlocking { upsertString(any(), any()) } doAnswer { stored = it.getArgument(1) }
     }
+    private var walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private var identity: String? = ALICE
 
-    private fun presenter() =
-        PaymentRequestPresenter(requests, allowances, PaykitShownRequests(keychain, testDispatcher)) { identity }
+    private fun presenter() = PaymentRequestPresenter(
+        requests,
+        allowances,
+        PaykitShownRequests(keychain, testDispatcher),
+        walletBackup,
+        testDispatcher,
+    ) { identity }
 
     @Test
     fun `a wipe waits out a mark under way, so nothing is saved after it`() = test {
@@ -90,6 +100,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             whenever(requests.changes).thenReturn(MutableSharedFlow())
             var incoming = listOf(payable(), payable(2))
             whenever(requests.incomingRequests()).thenAnswer { incoming }
+            whenever(requests.listedKeys()).thenAnswer { incoming.map { it.key }.toSet() }
             val shown = mutableListOf<PaykitIncomingRequest>()
             val before = presenter()
             before.markShown(payable(2))
@@ -117,6 +128,63 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             presenter().presentNext({ true }) { request, _ -> shown += request }
             assertEquals(4, shown.size)
         }
+
+    @Test
+    fun `a shown request of a payee blocked for a while doesn't open again once they are unblocked`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        var incoming = listOf(payable())
+        whenever(requests.incomingRequests()).thenAnswer { incoming }
+        whenever(requests.listedKeys()).thenReturn(setOf(payable().key))
+        val shown = mutableListOf<PaykitIncomingRequest>()
+        presenter().markShown(payable())
+
+        incoming = emptyList()
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        // Nor when what the wallet lists can't be read.
+        whenever(requests.listedKeys()).thenAnswer { throw PaykitWalletClosedError() }
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        incoming = listOf(payable())
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+
+        assertEquals(emptyList(), shown)
+    }
+
+    @Test
+    fun `shown periods of a payee blocked for a while don't open again, and a new period does`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val periods = listOf(due(1uL), due(2uL))
+        val shown = mutableListOf<String>()
+        suspend fun check() = presenter().presentNext({ true }) { request, _ -> shown += request.key }
+        periods.forEach { presenter().markShown(it) }
+
+        // Paykit tells no unpaid periods of a blocked payee.
+        whenever(requests.listedKeys()).thenReturn(setOf(PaykitIncomingRequest.key(periods.first().id)))
+        check()
+        whenever(requests.duePayments()).thenReturn(periods)
+        whenever(requests.listedKeys()).thenReturn(periods.map { it.key }.toSet())
+        check()
+        assertEquals(emptyList(), shown)
+
+        whenever(requests.duePayments()).thenReturn(periods + due(3uL))
+        check()
+        assertEquals(listOf(due(3uL).key), shown)
+    }
+
+    @Test
+    fun `a period no longer due is forgotten`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        val sut = presenter()
+        sut.markShown(due(1uL))
+        sut.markShown(due(2uL))
+
+        whenever(requests.duePayments()).thenReturn(listOf(due(2uL)))
+        whenever(requests.listedKeys()).thenReturn(setOf(due(2uL).key))
+        sut.presentNext({ true }) { _, _ -> }
+
+        assertEquals(setOf(due(2uL).key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
+    }
 
     @Test
     fun `a request Paykit can't pay now stays in the list and the next one opens with its ways`() = test {
@@ -357,7 +425,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertFalse(sut.presentNextAllowance({ true }) { shown += it })
         assertEquals(listOf(ask.id), shown.map { it.id })
 
-        // Kept beside the shown requests, whichever is trimmed.
+        // A check of the requests, which trims what was shown of them, keeps it.
         sut.markShown(payable())
         val requestsShown = mutableListOf<PaykitIncomingRequest>()
         val relaunched = presenter()
@@ -388,7 +456,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.markSubscriptionShown(proposal.key)
         assertFalse(sut.presentNextSubscription({ true }) { shown += it })
 
-        // Kept beside the shown requests and Allowances, whichever is trimmed.
+        // A check of the requests, which trims what was shown of them, keeps it.
         sut.markShown(payable())
         val relaunched = presenter()
         relaunched.presentNext({ true }) { _, _ -> }
@@ -404,8 +472,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val monthly = SubscriptionFrequency.MONTHLY.recurrence(0L)
         val proposal = payable(seed = 2).copy(recurrence = monthly)
         var isOpen = true
-        whenever(requests.hasUnread).thenAnswer { !isOpen }
-        whenever(allowances.hasUnread).thenAnswer { !isOpen }
+        whenever(requests.listedKeys()).thenAnswer { setOf(payable().key, proposal.key).takeIf { isOpen } }
         // Another of each stays listed, so what was shown is trimmed.
         whenever(requests.incomingRequests()).thenAnswer { listOfNotNull(payable().takeIf { isOpen }) }
         whenever(requests.recurringRequests()).thenAnswer {
@@ -430,6 +497,30 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         present()
 
         assertEquals(emptyList(), shown)
+    }
+
+    @Test
+    fun `a proposal shown before a restore doesn't open by itself again, for that identity alone`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L))
+        whenever(requests.recurringRequests()).thenReturn(listOf(proposal))
+        val ask = allowance("4")
+        whenever(allowances.allowances()).thenReturn(listOf(ask))
+        presenter().markAllowanceShown(ask.id)
+        presenter().markSubscriptionShown(proposal.key)
+        val backup = walletBackup.load()
+
+        // The phone that is restored has only what the wallet backup brings.
+        stored = null
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+        walletBackup.update { it + backup }
+
+        assertFalse(presenter().presentNextAllowance({ true }) {})
+        assertFalse(presenter().presentNextSubscription({ true }) {})
+        identity = BOB
+        assertTrue(presenter().presentNextAllowance({ true }) {})
+        assertTrue(presenter().presentNextSubscription({ true }) {})
     }
 
     @Test
@@ -534,7 +625,6 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a request Paykit can't open right now stays counted, opens only from its reminder and tells its end`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.isSynced).thenReturn(true)
-        whenever(requests.hasUnread).thenReturn(true)
         val unread = payable().copy(isUnread = true)
         whenever(requests.incomingRequests()).thenReturn(listOf(unread))
         val sut = presenter()

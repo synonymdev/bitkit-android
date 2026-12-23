@@ -74,6 +74,11 @@ class ContactDetailViewModel @Inject constructor(
     init {
         loadContact()
         observeContactUpdates()
+        viewModelScope.launch {
+            pubkyRepo.isRingWalletPending().collect { isPending ->
+                _uiState.update { it.copy(isRequestAvailable = !isPending) }
+            }
+        }
     }
 
     fun loadContact() {
@@ -327,6 +332,8 @@ data class ContactDetailUiState(
     val showDeleteDialog: Boolean = false,
     val isPayLoading: Boolean = false,
     val showRequestOrPaySheet: Boolean = false,
+    /** A Ring identity can send no request until its wallet first opened. */
+    val isRequestAvailable: Boolean = true,
 )
 
 sealed interface ContactDetailEffect {

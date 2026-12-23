@@ -89,14 +89,29 @@ class PaykitReceiptsTest {
         whenever(wallet.messageDelivery("sent")).thenReturn(MessageDelivery.Accepted(1uL))
         sut.refresh(wallet)
         sut.add("sending", listOf("newer"))
-        assertEquals(listOf("hash", "txid"), sut.backup())
+        assertEquals(listOf("hash", "txid"), sut.sent().flatMap { it.payments }.sorted())
 
         sut.restore(listOf("NEWER", "Restored", "hash"))
         sut.restore(emptyList())
 
         assertEquals(PaykitReceiptStatus.SENDING, sut.status("newer"))
         assertEquals(PaykitReceiptStatus.SENT, sut.status("restored"))
-        assertEquals(listOf("hash", "restored", "txid"), createSut().backup())
+        val sent = createSut().sent().flatMap { it.payments }.sorted()
+        assertEquals(listOf("hash", "restored", "txid"), sent)
+    }
+
+    @Test
+    fun `a receipt a backup says was sent stays so once Paykit names its message`() = runTest {
+        sut.restore(listOf("hash", "other"))
+
+        sut.add("msg", listOf("HASH"))
+        // Paykit knows of no delivery from before the restore.
+        whenever(wallet.messageDelivery("msg")).thenReturn(null)
+        sut.refresh(wallet)
+
+        assertEquals(PaykitReceiptStatus.SENT, sut.status("hash"))
+        val named = PaykitReceipt(listOf("hash"), "msg", PaykitReceiptStatus.SENT)
+        assertEquals(listOf(named), sut.sent().filter { it.msgId != null })
     }
 
     @Test

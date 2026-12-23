@@ -88,6 +88,9 @@ class PaykitWalletStore internal constructor(
     /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
     val exists: Boolean get() = File(directory, DATABASE).exists()
 
+    /** Whether anything of a store is there, as also after a [delete] that failed on a file next to the database. */
+    val hasFiles: Boolean get() = directory.exists()
+
     // Reads hold the store's lock too, so a wipe never closes the database under one or a read reopens it after.
     @Synchronized
     override fun get(namespace: String, key: ByteArray): ByteArray? = storageCall {
@@ -168,12 +171,16 @@ class PaykitWalletStore internal constructor(
         return true
     }
 
-    /** Deletes the store, and its key unless a store set aside needs it, for one this installation did not enroll. */
+    /**
+     * Deletes the store, and its key unless a store set aside needs it, for one this installation did not enroll. Fails
+     * when some of it is left, which nothing opens any more.
+     */
     @Synchronized
     fun delete() = synchronized(filesLock) {
         close()
-        directory.deleteRecursively()
+        val isDeleted = directory.deleteRecursively()
         if (!asideDirectory.exists()) cipher.forget()
+        check(isDeleted) { "Failed to delete the Paykit store" }
     }
 
     /**
@@ -190,10 +197,16 @@ class PaykitWalletStore internal constructor(
         }
     }
 
-    /** Deletes every store and the key, for a wallet wipe. */
-    fun wipe() {
-        asideDirectory.deleteRecursively()
-        delete()
+    /**
+     * Deletes every store and the key, for a wallet wipe. Fails when some of it is left, which nothing can read without
+     * the key.
+     */
+    @Synchronized
+    fun wipe() = synchronized(filesLock) {
+        close()
+        val areDeleted = listOf(asideDirectory, directory).map { it.deleteRecursively() }
+        cipher.forget()
+        check(areDeleted.all { it }) { "Failed to delete the Paykit stores" }
     }
 
     private fun close() {

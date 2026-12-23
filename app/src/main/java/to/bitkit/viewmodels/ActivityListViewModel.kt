@@ -98,13 +98,14 @@ class ActivityListViewModel @Inject constructor(
         }
     }.stateInScope(null)
 
+    // Collected always, as [usdtContacts] is, so no screen starts with the names of the identity signed in before.
     val contacts: StateFlow<ImmutableList<PubkyProfile>> =
         combine(
             pubkyRepo.contacts,
             settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) },
         ) { contacts, isPaykitEnabled ->
             if (isPaykitEnabled) contacts.toImmutableList() else persistentListOf<PubkyProfile>()
-        }.stateInScope(persistentListOf())
+        }.stateInScope(persistentListOf(), SharingStarted.Eagerly)
 
     private val arePaykitPaymentsOn = settingsStore.isPaykitSwitchOn.map { PaykitFeatureFlags.arePaymentsOn(it) }
 
@@ -126,7 +127,7 @@ class ActivityListViewModel @Inject constructor(
     val usdtContacts: StateFlow<ImmutableMap<String, String>> =
         combine(paykitUsdtContacts.contacts(identity), arePaykitPaymentsOn) { contacts, isOn ->
             if (isOn) contacts.toImmutableMap() else persistentMapOf()
-        }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
+        }.flowOn(bgDispatcher).stateInScope(persistentMapOf(), SharingStarted.Eagerly)
 
     /**
      * How far the receipt of each payment received through Paykit got, by payment hash, on-chain address or USDT

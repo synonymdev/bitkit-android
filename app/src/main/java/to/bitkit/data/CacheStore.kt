@@ -99,13 +99,13 @@ class CacheStore internal constructor(
 
     /**
      * Keeps [contacts], by scoped activity ID, for hardware wallets' payments still to be shown. One already kept, or
-     * whose contact the user removed here, stays as it is.
+     * whose contact the user removed here, stays as it is. Those [removed] elsewhere are kept no longer.
      */
-    suspend fun keepHwActivityContacts(contacts: Map<String, String>) {
-        if (contacts.isEmpty()) return
+    suspend fun keepHwActivityContacts(contacts: Map<String, String>, removed: Set<String> = emptySet()) {
+        if (contacts.isEmpty() && removed.isEmpty()) return
         store.updateData {
             val added = contacts - it.detachedActivityContacts
-            it.copy(hwActivityContacts = added + it.hwActivityContacts)
+            it.copy(hwActivityContacts = added + (it.hwActivityContacts - removed))
         }
     }
 

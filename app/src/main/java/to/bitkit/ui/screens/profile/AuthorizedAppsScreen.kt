@@ -73,7 +73,7 @@ fun AuthorizedAppsScreen(
     uiState.selectedApp?.let { app ->
         DetailsSheet(
             app = app,
-            isDisconnecting = uiState.disconnectingAppId == app.appId,
+            isDisconnecting = app.appId in uiState.disconnectingAppIds,
             canDisconnect = uiState.canDisconnect(app),
             onDisconnect = { viewModel.askToDisconnect() },
             onDismiss = { viewModel.hideDetails() },

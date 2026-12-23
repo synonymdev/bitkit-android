@@ -25,6 +25,8 @@ object PaykitBitcoin {
     const val ONCHAIN_FRACTION_DIGITS = 8
 
     private const val MSATS_PER_SAT = 1000uL
+    private const val P2WPKH_SCRIPT_BYTES = 22
+    private const val P2TR_SCRIPT_BYTES = 34
     private val DECIMAL = Regex("^[0-9]+(\\.[0-9]+)?$")
     private val MAX_ULONG = BigInteger(ULong.MAX_VALUE.toString())
 
@@ -58,6 +60,19 @@ object PaykitBitcoin {
     /** The output script of an on-chain [address] of [network], lowercase hex; null for one Paykit doesn't name. */
     fun script(address: String, network: Network = Env.network): String? = onchainIdentifier(address, network)?.let {
         runCatching { AddressScript.of(address).toHex() }.getOrNull()
+    }
+
+    /**
+     * Whether [payload] is an address of the kind [identifier] names. Its prefix alone doesn't tell: one with a longer
+     * witness program starts the same, and the proof of a payment to it counts for nobody.
+     */
+    fun isAddress(identifier: String, payload: String, network: Network = Env.network): Boolean {
+        val script = script(payload, network)?.takeIf { onchainIdentifier(payload, network) == identifier }
+        return when (identifier.substringAfterLast('-')) {
+            "p2wpkh" -> script?.length == P2WPKH_SCRIPT_BYTES * 2
+            "p2tr" -> script?.length == P2TR_SCRIPT_BYTES * 2
+            else -> script != null
+        }
     }
 
     /**

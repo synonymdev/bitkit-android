@@ -46,9 +46,11 @@ import org.mockito.kotlin.whenever
 import org.mockito.stubbing.Answer
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.repositories.LightningState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import java.io.File
 import kotlin.test.assertEquals
 
@@ -261,10 +263,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             file("outcomes"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        subscriptions = PaykitJsonFile(
-            file("subscriptions"),
-            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
-        ) { emptyMap() },
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         plans = PaykitPaymentPlans(),
         effects = { null },
         usdtAddress = { "" },
@@ -298,6 +297,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         automaticPayments = Lazy { automaticPayments },
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
+        locksReaders = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
         storeBackups = mock(),
@@ -327,6 +327,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     private fun allowances() = PaykitWalletAllowances(
         wallet = { wallet },
         journal = allowanceJournal,
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = testDispatcher,
         isEnabled = flowOf(true),
     )

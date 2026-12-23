@@ -61,9 +61,7 @@ class PubkyChoiceViewModel @Inject constructor(
             combine(pubkyRepo.signIn, _uiState.map { it.adoptingPubky }.distinctUntilChanged()) { signIn, adopting ->
                 signIn.takeIf { adopting == null }
             }.distinctUntilChanged().collect {
-                if (it != null && it != handledSignIn) {
-                    _uiState.update { state -> state.copy(navigateToProfile = true) }
-                }
+                _uiState.update { state -> state.copy(navigateToProfile = it != null && it != handledSignIn) }
             }
         }
     }
@@ -105,6 +103,12 @@ class PubkyChoiceViewModel @Inject constructor(
                         _uiState.update { it.copy(adoptingPubky = null) }
                         return@onSuccess
                     }
+                    if (_effects.subscriptionCount.value == 0) {
+                        // The user went on to another screen, over which nothing opens. Once back, the profile does.
+                        pubkyRepo.clearPendingImport()
+                        _uiState.update { it.copy(adoptingPubky = null) }
+                        return@onSuccess
+                    }
                     handledSignIn = adopted
                     _uiState.update { it.copy(adoptingPubky = null) }
                     val effect = when {
@@ -124,7 +128,7 @@ class PubkyChoiceViewModel @Inject constructor(
 
     private fun openRing(pubky: String) {
         viewModelScope.launch {
-            ringSignInRepo.openRing(pubky).onFailure {
+            ringSignInRepo.reopenRing(pubky).onFailure {
                 Logger.error("Failed to open Ring again", it, context = TAG)
                 showAuthError(it)
             }

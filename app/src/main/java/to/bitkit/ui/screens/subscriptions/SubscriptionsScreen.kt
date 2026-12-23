@@ -1269,9 +1269,13 @@ internal fun PaykitSubscription.shouldShowTiming(now: Instant): Boolean =
 internal fun PaykitSubscription.expiryDate(): Instant? =
     canceledPaidThrough() ?: endsAt ?: paidPeriods.maxOfOrNull { it.endsAt }
 
-/** A canceled subscription the user created, past its last paid period: listed as expired, not as created. */
+/**
+ * A canceled subscription the user created with a payment, confirmed or not, past its last confirmed period: listed as
+ * expired, not as created.
+ */
 private fun PaykitSubscription.isCreatedAndLapsed(now: Instant): Boolean =
-    isCreatedByUser && canceledPaidThrough()?.let { it <= now } == true
+    isCreatedByUser && state == PaykitSubscription.State.CANCELED && !runsUntilPaidThrough(now) &&
+        (paidPeriods + submittedPeriods).isNotEmpty()
 
 /** Shown as expired: it no longer runs, whether canceled, rejected or lapsed. */
 internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now) && !runsUntilPaidThrough(now)

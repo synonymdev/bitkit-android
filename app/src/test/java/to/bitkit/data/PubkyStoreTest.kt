@@ -56,11 +56,12 @@ class PubkyStoreTest {
 
     @Test
     fun `the names and finished disconnects of apps are stored under their json keys`() = runTest {
-        val stored = """{"appNames":{"07":"shop.example"},"disconnectedApps":{"pubkyalice":["08"]}}"""
+        val stored = """{"authorizedAppNames":{"pubkyalice":{"07":"shop.example"}},"disconnectedApps":""" +
+            """{"pubkyalice":["08"]}}"""
 
         val data = PubkyStoreSerializer.readFrom(stored.byteInputStream())
 
-        assertEquals(mapOf("07" to "shop.example"), data.appNames)
+        assertEquals(mapOf("pubkyalice" to mapOf("07" to "shop.example")), data.authorizedAppNames)
         assertEquals(mapOf("pubkyalice" to setOf("08")), data.disconnectedApps)
     }
 
@@ -87,7 +88,7 @@ class PubkyStoreTest {
             contactEdits = mapOf("pubkyalice" to mapOf("pubkybob" to PubkyContactEdit(PubkyProfileData("Bob", "")))),
             ringContacts = mapOf("pubkyalice" to listOf(RingContact("pubkybob", "Bob"))),
             deletedContacts = mapOf("pubkyalice" to setOf("pubkycarol")),
-            appNames = mapOf("07" to "shop.example"),
+            authorizedAppNames = mapOf("pubkyalice" to mapOf("07" to "shop.example")),
             disconnectedApps = mapOf("pubkyalice" to setOf("08")),
         )
 

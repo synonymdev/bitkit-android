@@ -8,8 +8,12 @@ import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -29,25 +33,32 @@ class AuthorizedAppsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(AuthorizedAppsUiState())
     val uiState = _uiState.asStateFlow()
 
+    private var loadJob: Job? = null
+
     init {
+        viewModelScope.launch { paykitAppsRepo.listChanges.collect { reload() } }
         load()
     }
 
     fun load() {
         _uiState.update { it.copy(loadState = AuthorizedAppsLoadState.LOADING) }
-        viewModelScope.launch {
+        reload()
+    }
+
+    // A list that is shown stays until the next one is there, also when that can't be loaded.
+    private fun reload() {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             paykitAppsRepo.loadApps()
-                .onSuccess { apps ->
-                    _uiState.update {
-                        it.copy(apps = apps.toImmutableList(), loadState = AuthorizedAppsLoadState.LOADED)
-                    }
-                }
+                .onSuccess { apps -> _uiState.update { it.withApps(apps) } }
                 .onFailure { error ->
-                    val loadState = when (error) {
-                        is WalletException.NotSigner -> AuthorizedAppsLoadState.OTHER_SIGNER
-                        else -> AuthorizedAppsLoadState.FAILED
+                    _uiState.update {
+                        when {
+                            error is WalletException.NotSigner -> it.withOtherSigner()
+                            it.loadState == AuthorizedAppsLoadState.LOADED -> it
+                            else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
+                        }
                     }
-                    _uiState.update { it.copy(loadState = loadState) }
                 }
         }
     }
@@ -64,12 +75,24 @@ class AuthorizedAppsViewModel @Inject constructor(
         val state = _uiState.value
         val app = state.selectedApp ?: return
         if (!state.canDisconnect(app)) return
-        _uiState.update { it.copy(disconnectingAppId = app.appId, isConfirmingDisconnect = false) }
+        _uiState.update {
+            it.copy(
+                disconnectingAppIds = (it.disconnectingAppIds + app.appId).toImmutableSet(),
+                isConfirmingDisconnect = false,
+            )
+        }
         viewModelScope.launch {
             paykitAppsRepo.disconnect(app.appId)
-                .onSuccess { isFinished -> _uiState.update { it.withDisconnected(app, isFinished) } }
-                .onFailure { showDisconnectFailed(it) }
-            _uiState.update { it.copy(disconnectingAppId = null) }
+                .onSuccess { isFinished ->
+                    _uiState.update { it.withDisconnected(app, isFinished) }
+                    // A list that is still being loaded may have been read before.
+                    if (loadJob?.isActive == true) reload()
+                }
+                .onFailure { error ->
+                    if (error is WalletException.NotSigner) _uiState.update { it.withOtherSigner() }
+                    showDisconnectFailed(error)
+                }
+            _uiState.update { it.copy(disconnectingAppIds = (it.disconnectingAppIds - app.appId).toImmutableSet()) }
         }
     }
 
@@ -82,6 +105,23 @@ class AuthorizedAppsViewModel @Inject constructor(
                 else -> R.string.authorized_apps__try_again
             }
         ),
+    )
+
+    // The user may look at an app that is gone from the new list, or that can't be disconnected any more.
+    private fun AuthorizedAppsUiState.withApps(apps: List<PaykitAuthorizedApp>): AuthorizedAppsUiState {
+        val loaded = copy(apps = apps.toImmutableList(), loadState = AuthorizedAppsLoadState.LOADED)
+        val app = loaded.selectedApp
+        return loaded.copy(
+            selectedAppId = app?.appId,
+            isConfirmingDisconnect = isConfirmingDisconnect && app != null && loaded.canDisconnect(app),
+        )
+    }
+
+    // Another device signs for the pubky now, so nothing here can be disconnected.
+    private fun AuthorizedAppsUiState.withOtherSigner() = copy(
+        loadState = AuthorizedAppsLoadState.OTHER_SIGNER,
+        selectedAppId = null,
+        isConfirmingDisconnect = false,
     )
 
     // The row goes once nothing of the app is left. Until then its details say that Bitkit finishes it.
@@ -105,11 +145,11 @@ data class AuthorizedAppsUiState(
     val loadState: AuthorizedAppsLoadState = AuthorizedAppsLoadState.LOADING,
     val selectedAppId: String? = null,
     val isConfirmingDisconnect: Boolean = false,
-    val disconnectingAppId: String? = null,
+    val disconnectingAppIds: ImmutableSet<String> = persistentSetOf(),
 ) {
     val selectedApp: PaykitAuthorizedApp? get() = apps.find { it.appId == selectedAppId }
 
-    fun canDisconnect(app: PaykitAuthorizedApp): Boolean = disconnectingAppId == null &&
+    fun canDisconnect(app: PaykitAuthorizedApp): Boolean = app.appId !in disconnectingAppIds &&
         app.status != PaykitAuthorizedApp.Status.THIS_DEVICE &&
         app.status != PaykitAuthorizedApp.Status.DISCONNECTED
 }
