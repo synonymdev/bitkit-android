@@ -640,6 +640,24 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address given here is taken elsewhere once a merged copy reserved up to it or excludes it`() = test {
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address12", index = 12)),
+            Result.success(AddressDerivationInfo(address = "address13", index = 13)),
+            Result.success(AddressDerivationInfo(address = "address14", index = 14)),
+        )
+        sut.mergeBackup(mapOf("nativeSegwit" to 11, "taproot" to 40), emptySet(), emptyMap()).getOrThrow()
+        val given = List(3) { sut.newContactAddress(CONTACT_KEY).getOrThrow() }
+        assertEquals(emptySet(), sut.addressesTakenElsewhere(given))
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("address14"), emptyMap()).getOrThrow()
+
+        assertEquals(setOf("address12", "address14"), sut.addressesTakenElsewhere(given))
+        assertEquals(emptySet(), sut.addressesTakenElsewhere(listOf("address13")))
+    }
+
+    @Test
     fun `nextReusableReceiveAddress skips restored private receive indexes`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 2),

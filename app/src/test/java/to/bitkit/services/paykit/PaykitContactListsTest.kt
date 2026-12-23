@@ -109,6 +109,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isRestoring = false
     private var isBackupUploaded = true
     private var isBackupStuck = false
+    private val takenElsewhere = mutableSetOf<String>()
     private var now = NOW
     private val refusals = ArrayDeque<String>()
     private var addresses = 0
@@ -137,6 +138,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
+        whenever(addressReservationRepo.addressesTakenElsewhere(any()))
+            .thenAnswer { it.getArgument<Collection<String>>(0).filter(takenElsewhere::contains).toSet() }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.canReceive()).thenAnswer { canReceive }
         whenever(lightningRepo.getChannels())
@@ -514,6 +517,37 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         open(createSut())
 
         assertEquals(listOf("backup", "send"), steps)
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `an address the backup shows another phone took too goes to nobody, and a new one is made at once`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        for (uploaded in listOf(true, false)) {
+            folder.root.resolve("contact-lists.json").delete()
+            steps.clear()
+            isBackupUploaded = uploaded
+            takenElsewhere += "bcrt1qaddress${addresses + 1}"
+            val number = addresses
+
+            val job = open(createSut())
+
+            assertEquals(listOf(BOB to list(number + 2), ALICE to list(number + 3)), seen(), "$uploaded")
+            val made = listOf("invoice", "address")
+            assertEquals(made + made + listOf("backup", "send") + made + listOf("backup", "send"), steps)
+            close(job)
+        }
+    }
+
+    @Test
+    fun `a list in the backup keeps its address, whatever another phone's copy says later`() = test {
+        refusals += "transport"
+        open()
+        takenElsewhere += "bcrt1qaddress1"
+        now += 1.minutes
+
+        read()
+
         assertEquals(listOf(ALICE to list(1)), seen())
     }
 

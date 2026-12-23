@@ -197,6 +197,21 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             }
         }
 
+    /**
+     * Those of [addresses], each given to a contact here, that another phone on this wallet gave away or took too. An
+     * address is above every index another copy reserved when it is given, so one at or below them was reserved there
+     * as well.
+     */
+    suspend fun addressesTakenElsewhere(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
+        locked { current ->
+            val ceilings = current.restoredReservedReceiveIndexCeilingsByAddressType
+            val reservedElsewhere = current.contactAssignmentHistory.values.flatten()
+                .filter { it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
+                .mapNotNull { it.address }
+            addresses.toSet() intersect (current.quarantinedPublicAddresses + reservedElsewhere)
+        }
+    }
+
     /** The highest index per address type that another copy of this wallet reserved. */
     suspend fun restoredCeilings(): Map<String, Int> = withContext(ioDispatcher) {
         locked { it.restoredReservedReceiveIndexCeilingsByAddressType }
