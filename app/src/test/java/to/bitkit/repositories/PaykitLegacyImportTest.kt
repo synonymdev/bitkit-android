@@ -121,7 +121,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private lateinit var sut: PaykitLegacyImport
 
     private class Reader : LegacyPaykitReader {
-        var server: () -> LegacyPaykitBackup? = { null }
+        var server: suspend () -> LegacyPaykitBackup? = { null }
         var export: () -> LegacyPaykitBackup = { throw LegacyPaykitBackupException.InvalidBackup() }
         val fetches = mutableListOf<Triple<String, String, ULong>>()
 
@@ -145,7 +145,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var blocked = setOf<String>()
         var deleted = setOf<String>()
         var secretKey: String? = SECRET_KEY
-        var beforeChange: (String) -> Unit = {}
+        var beforeChange: suspend (String) -> Unit = {}
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
@@ -154,8 +154,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         override suspend fun secretKey() = secretKey
         override suspend fun deleted() = deleted
 
-        override suspend fun block(publicKeys: List<String>, takenOver: Set<String>) =
-            peers().missingBlocks(publicKeys, takenOver).forEach {
+        override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
+            peers().missingBlocks(publicKeys, takenOver()).forEach {
                 change("block", it)
                 blocked = blocked + it
             }
@@ -172,7 +172,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         fun peers() = PaykitPeers(contacts - blocked, blocked)
 
-        private fun change(name: String, key: String) {
+        private suspend fun change(name: String, key: String) {
             beforeChange(key)
             changes += "$name $key ${names()}"
         }
@@ -318,26 +318,105 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an unreachable homeserver leaves the backup's contacts and is asked again when the wallet opens`() = test {
+    fun `an unreachable homeserver lets the backup's contacts in, blocks nobody and is asked again`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
         reader.server = { unavailable() }
 
-        assertTrue(sut.run(list))
+        assertFalse(sut.run(list))
 
         assertEquals(setOf(SAVED, REMOVED), list.contacts)
-        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(emptySet(), list.blocked, "The user can have added the blocked one back on 3.2 since")
         assertFalse(isDone())
-        assertTrue(sut.areBlocksIn())
-        assertTrue(sut.run(list))
-        assertEquals(1, reader.fetches.size)
+        assertFalse(sut.areBlocksIn(), "Whom the user deleted since isn't known")
 
-        openToken.value = 2
         reader.server = { CURRENT }
         assertTrue(sut.run(list))
 
         assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
         assertEquals(mapOf(SAVED to "Alex"), names())
+        assertTrue(sut.areBlocksIn())
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a contact added back on 3_2 after the backup's copy was made comes over`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        reader.server = { state(CURRENT.contacts + contact(BLOCKED, "Back")) }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED, BLOCKED), list.contacts)
+        assertEquals(emptySet(), list.blocked)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a homeserver state no later try reads leaves the backup's copy until the wallet opens again`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        val errors = listOf(
+            LegacyPaykitBackupException.InvalidBackup(),
+            LegacyPaykitBackupException.IdentityMismatch(),
+            LegacyPaykitBackupException.UnsupportedVersion(),
+        )
+        errors.forEachIndexed { index, error ->
+            openToken.value = index + 1L
+            reader.server = { throw error }
+
+            repeat(2) { assertTrue(sut.run(list)) }
+
+            assertEquals(index + 1, reader.fetches.size)
+            assertEquals(setOf(SAVED, REMOVED), list.contacts)
+            assertEquals(setOf(BLOCKED), list.blocked)
+            assertTrue(sut.areBlocksIn())
+            assertFalse(isDone())
+        }
+    }
+
+    @Test
+    fun `whom the user adds back is no contact of 3_2 any more, also while an import runs`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+        assertEquals(setOf(SAVED, REMOVED), names().keys)
+
+        reader.server = {
+            // The user deleted Robin and adds Robin back while the homeserver answers.
+            sut.forget(ACCOUNT, setOf(REMOVED))
+            CURRENT
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(setOf(SAVED), names().keys)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `whom the user adds while an import is about to save them isn't counted as taken over`() = test {
+        reader.server = { CURRENT }
+        list.beforeChange = { if (it == BLOCKED) sut.forget(ACCOUNT, setOf(SAVED)) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(emptyMap(), names())
+    }
+
+    @Test
+    fun `the user is neither blocked nor a contact`() = test {
+        reader.server = { state(CURRENT.contacts + contact(ACCOUNT, "Me"), ACCOUNT, BLOCKED) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(setOf(SAVED), names().keys)
         assertTrue(isDone())
     }
 
@@ -461,10 +540,15 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertFalse(sut.areBlocksIn())
 
         reader.server = { CURRENT }
-        assertTrue(sut.run(list))
+        assertFalse(sut.run(list), "The backup is asked for again")
 
         assertEquals(setOf(SAVED), list.contacts)
+        assertTrue(sut.areBlocksIn())
         assertFalse(isDone())
+
+        keep(export = false)
+        assertTrue(sut.run(list))
+        assertTrue(isDone())
     }
 
     @Test

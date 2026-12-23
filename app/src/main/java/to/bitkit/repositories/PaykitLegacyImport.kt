@@ -5,6 +5,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -41,7 +42,8 @@ import kotlin.time.Clock
  * Takes over the contacts Bitkit 3.2 kept with Paykit v0.1, their names, the people deleted there, which it blocked,
  * and the payments for the requests' history. They come from the homeserver, or from the wallet backup when the
  * homeserver has or tells nothing. Whom the user added, deleted or blocked since stays so, and who is in is skipped, so
- * an import cut short just runs again.
+ * an import cut short just runs again. The backup's copy is older: while the homeserver may still answer, it blocks
+ * nobody, as the user can have added someone back on 3.2 after it.
  */
 @Singleton
 class PaykitLegacyImport @Inject constructor(
@@ -74,18 +76,25 @@ class PaykitLegacyImport @Inject constructor(
         /** The contacts the user deleted since, here or on another device. */
         suspend fun deleted(): Set<String>
 
-        suspend fun block(publicKeys: List<String>, takenOver: Set<String>)
+        /** [takenOver] is asked while no contact change of the user can come in between. */
+        suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>)
         suspend fun add(publicKeys: List<String>)
         suspend fun reload()
     }
 
-    private class Source(private val backup: LegacyPaykitBackup?, val isComplete: Boolean) {
+    /** What 3.2 kept for [publicKey]. It [isOutdated] while the homeserver's newer state can't be read. */
+    private class Source(
+        private val backup: LegacyPaykitBackup?,
+        publicKey: String,
+        val isComplete: Boolean,
+        val isOutdated: Boolean = false,
+    ) {
         /** The contacts with their names, `""` for one without. */
         val contacts = backup?.contacts.orEmpty().associate { contact ->
             val name = listOf(contact.label, contact.displayName).firstOrNull { !it.isNullOrBlank() }
             key(contact.publicKey) to name.orEmpty()
-        }
-        val blocked = backup?.blockedPublicKeys.orEmpty().map(::key)
+        } - publicKey
+        val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val payments = backup?.payments().orEmpty()
         val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
 
@@ -110,6 +119,9 @@ class PaykitLegacyImport @Inject constructor(
     private var blockedOpen = 0L
     private var finishedOpen = 0L
 
+    // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
+    private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
+
     /** Whether the people deleted on 3.2 are blocked. Until then a Shop import could bring them back. */
     fun areBlocksIn(): Boolean = blockedOpen != 0L && blockedOpen == wallet.openToken.value
 
@@ -119,6 +131,23 @@ class PaykitLegacyImport @Inject constructor(
     }.onFailure {
         Logger.warn("Failed to read the names from 3.2: '${describe(it)}'", context = TAG)
     }.getOrDefault(emptyMap())
+
+    /**
+     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called before they are saved.
+     */
+    suspend fun forget(publicKey: String, contacts: Set<String>) {
+        addedHere.update { all -> all + contacts.map { publicKey to it } }
+        runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+            walletBackup.update { it.withLegacyNames(identity, emptyMap(), blocked = contacts) }
+        }.onFailure {
+            Logger.warn("Failed to forget contacts of 3.2: '${describe(it)}'", context = TAG)
+        }
+    }
+
+    private fun addedHere(publicKey: String): Set<String> =
+        addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
     /** The payments [publicKey] made and received on 3.2 by their IDs, without those of people blocked now. */
     suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
@@ -160,8 +189,8 @@ class PaykitLegacyImport @Inject constructor(
             if (!isOnline()) return@withLock false
             val kept = backupRepo.get().keepPaykitLegacyBackup()
             val source = read(contacts, kept)
-            val names = saved?.legacyNames(identity)
-            val isTakenOver = source.isEmpty || takeOver(source, contacts, identity, names, open)
+            val isTakenOver =
+                source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
             kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
             val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
             val hadPlans = source.hadSubscription(Instant.ofEpochMilli(clock.nowMs())) ||
@@ -171,6 +200,8 @@ class PaykitLegacyImport @Inject constructor(
             } else if (isAllIn && saved != null) {
                 walletBackup.update { it.withLegacyImportDone(identity) }
             }
+            if (!source.isOutdated) blockedOpen = open
+            if (source.isOutdated || kept.isFailure) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -178,22 +209,31 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     // The backup is older than what the homeserver holds, so an import from it is complete only when Ring doesn't
-    // share the key the homeserver's copy is read with.
+    // share the key the homeserver's copy is read with. It is outdated unless the homeserver's answer is final.
     private suspend fun read(contacts: ContactList, kept: Result<PaykitLegacyBackup>): Source {
         val publicKey = contacts.publicKey
         val generation = keychain.loadString("${Keychain.Key.PAYKIT_KEY_GENERATION.name}:$publicKey")?.toULongOrNull()
         val current = contacts.secretKey()?.let {
             runSuspendCatching { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
-        current?.getOrNull()?.let { return Source(it, isComplete = true) }
+        current?.getOrNull()?.let { return Source(it, publicKey, isComplete = true) }
         current?.onFailure {
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
         val exported = readExport(kept.getOrThrow(), publicKey)
         if (exported == null) current?.getOrThrow()
-        return Source(exported, isComplete = current == null || (exported == null && generation == null))
+        return Source(
+            exported,
+            publicKey,
+            isComplete = current == null || (exported == null && generation == null),
+            isOutdated = current?.exceptionOrNull()?.isFinal() == false,
+        )
     }
+
+    // The homeserver answered, with a state no later try reads.
+    private fun Throwable.isFinal() = this is LegacyPaykitBackupException.InvalidBackup ||
+        this is LegacyPaykitBackupException.IdentityMismatch || this is LegacyPaykitBackupException.UnsupportedVersion
 
     // Null for another identity's export too: it never says anything about this one.
     private fun readExport(kept: PaykitLegacyBackup, publicKey: String): LegacyPaykitBackup? {
@@ -205,25 +245,27 @@ class PaykitLegacyImport @Inject constructor(
         }
     }
 
-    /** True once everybody is in. [takenOver] is null when nothing saved can be read, so nothing is saved either. */
+    /** True once everybody is in. Not [isSaving] the names when the ones saved before can't be read. */
     private suspend fun takeOver(
         source: Source,
         contacts: ContactList,
         identity: ByteArray,
-        takenOver: Map<String, String>?,
         open: Long,
+        isSaving: Boolean,
     ): Boolean {
-        val takenOverKeys = takenOver?.keys.orEmpty()
-        source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, takenOverKeys) }
-        blockedOpen = open
+        // Read anew each time: the user can add someone meanwhile.
+        fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
+        source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
+        if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
-        val wanted = source.contacts - (before.contacts - takenOverKeys) - deleted
-        if (takenOver != null) {
+        val wanted = source.contacts - (before.contacts - takenOver()) - deleted
+        if (isSaving) {
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
-                it.withLegacyNames(identity, wanted, blocked = before.blocked).withLegacyRows(identity, rows)
+                it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
+                    .withLegacyRows(identity, rows)
             }
             if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
@@ -234,7 +276,7 @@ class PaykitLegacyImport @Inject constructor(
         }
 
         val after = wallet.peers()
-        return after.missingBlocks(source.blocked, takenOverKeys).isEmpty() &&
+        return after.missingBlocks(source.blocked, takenOver()).isEmpty() &&
             (after.contacts + after.blocked).containsAll(wanted.keys)
     }
 

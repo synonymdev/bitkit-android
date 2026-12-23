@@ -37,6 +37,7 @@ class PaykitWalletStarter @Inject constructor(
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
     private val settingsStore: Lazy<SettingsStore>,
+    private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -84,11 +85,14 @@ class PaykitWalletStarter @Inject constructor(
                     return@collectLatest
                 }
                 wasReady = true
+                val signerIdMerges = backedUpRecords.get().signerIdMerges
+                val merged = signerIdMerges.value
                 paykitWalletService.start()
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns or the app comes back, a few times; a newer sign-in or node start takes over.
+                // A second phone's first open lacks the signer ID until the backup with it is merged, maybe meanwhile.
                 val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
-                merge(reconnects.map {}, foregrounds)
+                merge(reconnects.map {}, foregrounds, signerIdMerges.filter { it != merged }.map {})
                     .filter { paykitWalletService.nativeWallet == null }
                     .take(START_RETRIES)
                     .collect { paykitWalletService.start() }

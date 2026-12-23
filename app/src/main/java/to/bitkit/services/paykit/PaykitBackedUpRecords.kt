@@ -2,6 +2,10 @@ package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
 import dagger.Lazy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -13,6 +17,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.WalletBackupSnapshotChanged
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -35,6 +40,7 @@ data class PaykitBackedUpRequest(
     val requestHash: String? = null,
     val status: Status,
     val paidAt: Long? = null,
+    val paidWith: Rail? = null,
     val usdtReceived: UsdtReceived? = null,
 ) {
     companion object {
@@ -54,6 +60,7 @@ data class PaykitBackedUpRequest(
                 requestHash = order.requestHash,
                 status = Status.valueOf(order.status.name),
                 paidAt = order.paidAtMs,
+                paidWith = order.paidWith?.let { Rail.valueOf(it.name) },
                 usdtReceived = order.usdtReceived?.let { UsdtReceived(it.transfer, it.units, it.receivedAtMs) },
             )
         }
@@ -87,6 +94,18 @@ data class PaykitBackedUpRequest(
     }
 
     @Serializable
+    enum class Rail {
+        @SerialName("lightning")
+        LIGHTNING,
+
+        @SerialName("onchain")
+        ONCHAIN,
+
+        @SerialName("usdt")
+        USDT,
+    }
+
+    @Serializable
     data class UsdtReceived(val transfer: String, val units: ULong, val receivedAt: Long)
 
     /** Null for a request priced in something this version can't show. */
@@ -106,6 +125,7 @@ data class PaykitBackedUpRequest(
             status = PaykitSentRequest.Status.valueOf((if (paidAt != null) Status.PAID else status).name),
             usdCents = usdCents,
             paidAtMs = paidAt,
+            paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
             usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
         )
@@ -134,6 +154,10 @@ class PaykitBackedUpRecords @Inject constructor(
     }
 
     private val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json)
+    private val _signerIdMerges = MutableStateFlow(0)
+
+    /** Moves on when another device's backup brought a signer ID, for want of which the wallet may not have opened. */
+    val signerIdMerges: StateFlow<Int> = _signerIdMerges.asStateFlow()
 
     /**
      * What the next wallet backup carries: the records as they are now, with what an earlier or another device's
@@ -144,7 +168,9 @@ class PaykitBackedUpRecords @Inject constructor(
     /** Keeps what another device's backup has and this device lacks. */
     suspend fun add(stored: PaykitWalletBackup) {
         val current = snapshot()
-        if (current + stored != current) saved.update { it + stored }
+        if (current + stored == current) return
+        saved.update { it + stored }
+        if (!(current + stored).hasSignerIdsOf(current)) _signerIdMerges.update { it + 1 }
     }
 
     /** Keeps the records for the wallet backup before the store they are next to is deleted. */
@@ -162,13 +188,20 @@ class PaykitBackedUpRecords @Inject constructor(
         requests.get().restore(sent, wallet)
     }
 
-    private fun own() = PaykitWalletBackup.of(
-        usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
-        receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
-        sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
-            .mapValues { requestJson.encodeToJsonElement(it.value) },
-        identity = identity(),
-    )
+    // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then
+    // whose requests were read.
+    private fun own(): PaykitWalletBackup {
+        val identity = identity()
+        val own = PaykitWalletBackup.of(
+            usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
+            receipts = decoded("receipts") { receipts.get().backup() }.orEmpty(),
+            sentRequests = decoded("sent requests") { requests.get().backup() }.orEmpty()
+                .mapValues { requestJson.encodeToJsonElement(it.value) },
+            identity = identity,
+        )
+        if (!identity.contentEquals(identity())) throw WalletBackupSnapshotChanged()
+        return own
+    }
 
     // Whose requests the store holds: they belong to the identity enrolled here, not to the one signed in.
     private fun identity(): ByteArray? =

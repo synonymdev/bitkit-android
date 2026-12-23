@@ -1726,6 +1726,22 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a receipt is asked for anew once the store was replaced`() = runTest {
+        val clock = mock<Clock>()
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(0))
+        val sut = createSut(clock = clock)
+        restoreReceiptedRequest(sut)
+        sut.afterReceive(wallet)
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(60.minutes.inWholeMilliseconds))
+
+        sut.forgetPayments()
+        nameReceipt(sut)
+        sut.afterReceive(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+    }
+
+    @Test
     fun `a receipt whose payment is never confirmed isn't asked for without end`() = runTest {
         val clock = mock<Clock>()
         val sut = createSut(clock = clock)
