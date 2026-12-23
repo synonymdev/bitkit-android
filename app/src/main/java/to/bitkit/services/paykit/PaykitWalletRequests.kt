@@ -1710,7 +1710,7 @@ class PaykitWalletRequests internal constructor(
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
         if (isChanged) notifyChanged()
-        keepMissedReceipts(records, wallet)
+        keepMissedReceipts(current, wallet)
         closePaidOutside(wallet, current)
     }
 

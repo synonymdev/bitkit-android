@@ -2160,7 +2160,7 @@ class PaykitWalletRequestsTest {
 
         sut.followOrders(wallet)
 
-        verify(wallet).confirmPayment(RECORD, null)
+        verify(wallet, atLeastOnce()).confirmPayment(RECORD, null)
         val order = orders.load().single()
         assertEquals(PaykitSentRequest.Status.PAID, order.status)
         assertEquals(RECORD.toHex(), order.record)
@@ -2210,9 +2210,10 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
         assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
 
+        clearInvocations(wallet)
         sut.afterReceive(wallet)
         // One once kept isn't asked for again.
-        verify(wallet, times(2)).confirmPayment(RECORD, null)
+        verify(wallet, never()).confirmPayment(any(), anyOrNull())
     }
 
     // As a wallet backup brings it back after Paykit credited its payment: without the message of its receipt.
@@ -2441,6 +2442,28 @@ class PaykitWalletRequestsTest {
         assertEquals(received, kept.usdtReceived)
         assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, kept.usdtResult)
         assertTrue(changes.isNotEmpty())
+    }
+
+    @Test
+    fun `a receipt that couldn't be kept is asked for again in the same pass`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 5uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
+        )
+        // Nothing can be written to a directory.
+        val blocked = File(folder.root, "receipts.json.tmp").apply { mkdirs() }
+        var checks = 0
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            if (++checks == 2) blocked.delete()
+            sut.onPaymentVerified("a1", listOf("hash"))
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+        assertEquals(2, checks)
     }
 
     @Test
