@@ -332,6 +332,57 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `damaged signer records are replaced by the saved id, and the id signed by from then on is kept`() = test {
+        saveSignerId()
+        stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID)
+        steps.answer = LocalSigner(NEW_SIGNER_ID, cutOff = listOf(APP_ID), recordsReplaced = true)
+
+        sut.repairSigner(IDENTITY, IDENTITY_SECRET) { true }
+
+        assertEquals(listOf(SAVED_SIGNER_ID.toHex()), steps.signerRestores)
+        assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(0, steps.approvals)
+        // An app that was cut off is told so by its feed, so nothing changes here.
+        assertEquals(false, stateStore.state?.isRemoved)
+    }
+
+    @Test
+    fun `a repair takes nothing over without a saved id, and is made once`() = test {
+        assertFailsWith<WalletException.SignerRestoreRequired> {
+            sut.repairSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") }
+        }
+
+        saveSignerId()
+        assertFailsWith<PaykitSignerRestoreUsed> { sut.repairSigner(IDENTITY, IDENTITY_SECRET) { false } }
+
+        assertEquals(0, steps.restoreAttempts)
+    }
+
+    @Test
+    fun `a repair of a restored app goes by the signer id it was restored with`() = test {
+        walletBackup.update { it.withSignerId(IDENTITY_BYTES, byteArrayOf(5)) }
+        restoreApp()
+
+        sut.repairSigner(IDENTITY, IDENTITY_SECRET) { true }
+
+        assertEquals(listOf(SAVED_SIGNER_ID.toHex()), steps.signerRestores)
+        assertNull(stateStore.state?.missingSignerId)
+    }
+
+    @Test
+    fun `a repair the busy signer didn't start on can be made again`() = test {
+        saveSignerId()
+        steps.restoreError = WalletException.Storage(StorageException.InUse())
+        var returned = 0
+
+        assertFailsWith<WalletException.Storage> {
+            sut.repairSigner(IDENTITY, IDENTITY_SECRET, giveBackSignerRestore = { returned++ }) { true }
+        }
+
+        assertEquals(1, returned)
+    }
+
+    @Test
     fun `a restored app leaves signing to another installation that signs, for good`() = test {
         saveSignerId()
         restoreApp()
@@ -442,6 +493,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         var restoreAttempts = 0
         var onSignerRestore: () -> Unit = {}
         var signerId = SAVED_SIGNER_ID
+        var answer = LocalSigner(NEW_SIGNER_ID, cutOff = emptyList(), recordsReplaced = false)
         val signerRestores = mutableListOf<String>()
         var approvals = 0
         val references = mutableListOf<String>()
@@ -494,7 +546,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             onSignerRestore()
             signerRestores += signerId.toHex()
             this.signerId = NEW_SIGNER_ID
-            return LocalSigner(NEW_SIGNER_ID, cutOff = emptyList(), recordsReplaced = false)
+            return answer
         }
 
         override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {

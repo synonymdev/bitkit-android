@@ -771,6 +771,32 @@ class PaykitWalletService @Inject constructor(
         }
     }.await()
 
+    /**
+     * Restores the signer of [wallet]'s identity after a call failed with [WalletException.SignerRestoreRequired],
+     * because its records here are damaged. The call did nothing, so it can be made again after this. Fails in the same
+     * way where Bitkit doesn't hold the key itself, and while another phone goes on with the wallet, and with
+     * [PaykitSignerRestoreUsed] once the one restore of this launch or sign-in is made.
+     */
+    suspend fun repairSigner(wallet: PaykitSigningWallet) = scope.async {
+        wallet.run { host ->
+            if (isPaused.value) throw WalletException.SignerRestoreRequired()
+            withOwnKey(wallet.publicKey) { identity, identitySecret ->
+                enrollmentFlow(host, store).repairSigner(identity, identitySecret, ::allowSignerRestore) {
+                    mayRestoreSigner { openSigningWallet === wallet }
+                }
+            } ?: throw WalletException.SignerRestoreRequired()
+        }
+        Logger.info("Repaired the Paykit signer", context = TAG)
+    }.await()
+
+    /** Keeps the ID that [wallet]'s signer goes by, which a later restore needs. */
+    suspend fun keepSignerId(wallet: PaykitSigningWallet, signerId: ByteArray) {
+        runSuspendCatching {
+            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(wallet.publicKey)) { "Invalid Pubky public key" }
+            wallet.run { walletBackup.update { it.withSignerId(identity, signerId) } }
+        }.onFailure { Logger.warn("Failed to keep the Paykit signer ID: '${describe(it)}'", context = TAG) }
+    }
+
     /** The App ID of this device's own app, as hex. */
     suspend fun appId(): String = (nativeWallet ?: throw PaykitWalletClosedError()).appId().toHex()
 
@@ -1455,14 +1481,22 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun restoreSigner(wallet: NativeWallet, publicKey: String, host: WalletHost) {
-        val key = identityKey()?.takeIf { it.ringPubky == null } ?: return
-        val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
-        if (!PubkyPublicKeyFormat.matches(identity, publicKey)) return
-        val identitySecret = key.secretKeyHex.fromHex()
-        try {
+        withOwnKey(publicKey) { identity, identitySecret ->
             enrollmentFlow(host, store).restoreMissingSigner(identity, identitySecret, ::allowSignerRestore) {
                 mayRestoreSigner { nativeWallet === wallet }
             }
+        }
+    }
+
+    // Runs [block] with the identity [publicKey] and its key, which is cleared afterwards. Null, without running it,
+    // unless Bitkit itself holds that key.
+    private suspend fun withOwnKey(publicKey: String, block: suspend (String, ByteArray) -> Unit): Unit? {
+        val key = identityKey()?.takeIf { it.ringPubky == null } ?: return null
+        val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
+        if (!PubkyPublicKeyFormat.matches(identity, publicKey)) return null
+        val identitySecret = key.secretKeyHex.fromHex()
+        return try {
+            block(identity, identitySecret)
         } finally {
             identitySecret.fill(0)
         }

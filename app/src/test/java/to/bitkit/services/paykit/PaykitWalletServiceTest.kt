@@ -199,6 +199,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
     private val storeBackups = mock<PaykitStoreBackups>()
     private val storeBackupStore = mock<PaykitStoreBackupStore>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -2653,6 +2654,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no signer is repaired where ring signs, nor while another phone goes on with the wallet`() = test {
+        val host = mock<WalletHost>()
+        stubRingIdentity()
+        ringSigningWallet(host)
+        assertFailsWith<WalletException.SignerRestoreRequired> { sut.repairSigner(sut.signingWallet()) }
+
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(null)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        sut.onPaused()
+        assertFailsWith<WalletException.SignerRestoreRequired> { sut.repairSigner(sut.signingWallet()) }
+
+        verifyBlocking(host, never()) { restoreOwnSigner(any(), any()) }
+    }
+
+    @Test
+    fun `the id a wallet's signer goes by is kept for its own identity, and not once it closed`() = test {
+        val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
+        val identity = checkNotNull(PubkyPublicKeyFormat.toBytes(ALICE))
+
+        sut.keepSignerId(wallet, byteArrayOf(7))
+        assertContentEquals(byteArrayOf(7), walletBackup.load().signerId(identity))
+
+        wallet.close()
+        sut.keepSignerId(wallet, byteArrayOf(8))
+        assertContentEquals(byteArrayOf(7), walletBackup.load().signerId(identity))
+    }
+
+    @Test
     fun `paykit gets the key ring shares for a review, an approval and a resume, wiped after each`() = test {
         stubRingIdentity()
         val secrets = mutableListOf<ByteArray>()
@@ -3345,7 +3375,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         contactLists = Lazy { contactLists },
         locksReaders = Lazy { locksReaders },
-        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
+        walletBackup = walletBackup,
         publicEndpoints = Lazy { publicEndpoints },
         allowances = Lazy { allowances },
         automaticPayments = Lazy { automaticPayments },

@@ -5,6 +5,7 @@ import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
@@ -345,6 +346,24 @@ class PaykitEnrollmentFlow<W>(
         stateStore.save(current.withSigner())
     }
 
+    /**
+     * Restores the signer of [identity] after Paykit found its records here damaged, as [enroll] does. Without a saved
+     * signer ID it takes nothing over and fails with [WalletException.SignerRestoreRequired].
+     */
+    suspend fun repairSigner(
+        identity: String,
+        identitySecret: ByteArray,
+        giveBackSignerRestore: () -> Unit = {},
+        mayRestoreSigner: () -> Boolean,
+    ) {
+        if (stateStore.load()?.takeIf { it.isFor(identity) }?.missingSignerId != null) {
+            return restoreMissingSigner(identity, identitySecret, giveBackSignerRestore, mayRestoreSigner)
+        }
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        val signerId = walletBackup.load().signerId(publicKey) ?: throw WalletException.SignerRestoreRequired()
+        restoreSigner(publicKey, identitySecret, signerId, giveBackSignerRestore, mayRestoreSigner)
+    }
+
     private suspend fun restoreSigner(
         publicKey: ByteArray,
         identitySecret: ByteArray,
@@ -359,9 +378,19 @@ class PaykitEnrollmentFlow<W>(
             when (it) {
                 is WalletException.NotSent, is WalletException.RetryLater, is WalletException.NotSigner ->
                     giveBackSignerRestore()
+
+                // Another signer call was under way, so this one did nothing.
+                is WalletException.Storage -> if (it.failure is StorageException.InUse) giveBackSignerRestore()
             }
         }.getOrThrow()
         saveSignerId(publicKey, signer.signerId)
+        // An app that was cut off learns it from its own feed, Bitkit's too, which is then enrolled again.
+        if (signer.cutOff.isNotEmpty() || signer.recordsReplaced) {
+            Logger.info(
+                "Restored signer cut off '${signer.cutOff.size}' apps, replaced records '${signer.recordsReplaced}'",
+                context = TAG,
+            )
+        }
     }
 
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =
