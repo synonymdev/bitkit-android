@@ -10,6 +10,7 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -39,6 +40,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -335,6 +337,44 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         whenever { walletService.withSigner<Any>(any()) }.doSuspendableAnswer {
             it.getArgument<suspend (PaykitSigner) -> Any>(0).invoke(signer)
         }
+    }
+
+    @Test
+    fun `a pending approval goes on every minute until it ends, also after a failed resume`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        signer.resumed = resumedApprovals(AppApprovalOutcome.PENDING)
+        backgroundScope.launch { sut.followPendingApprovals() }
+        advanceTimeBy(5.minutes)
+        assertEquals(0, signer.resumes)
+
+        sut.approve(LINK, SHOP)
+        advanceTimeBy(59.seconds)
+        assertEquals(0, signer.resumes)
+        advanceTimeBy(2.seconds)
+        assertEquals(1, signer.resumes)
+
+        signer.failures += WalletException.RuntimeUnavailable()
+        advanceTimeBy(1.minutes)
+        assertEquals(2, signer.resumes)
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.PENDING), sut.outcomes.value)
+
+        signer.resumed = resumedApprovals(AppApprovalOutcome.COMPLETED)
+        advanceTimeBy(10.minutes)
+        assertEquals(3, signer.resumes)
+        assertEquals(mapOf(SHOP.appId to AppApprovalOutcome.COMPLETED), sut.outcomes.value)
+    }
+
+    @Test
+    fun `a pending approval Paykit no longer names is not gone on with`() = test {
+        signer.outcome = AppApprovalOutcome.PENDING
+        backgroundScope.launch { sut.followPendingApprovals() }
+        sut.approve(LINK, SHOP)
+
+        signer.resumed = ResumedAppApprovals(emptyList(), null)
+        advanceTimeBy(10.minutes)
+
+        assertEquals(1, signer.resumes)
+        assertTrue(sut.outcomes.value.isEmpty())
     }
 
     private suspend fun resume(outcome: AppApprovalOutcome, periodicWorkError: WalletException? = null) {

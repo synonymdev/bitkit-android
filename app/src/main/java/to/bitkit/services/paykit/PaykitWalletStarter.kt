@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -93,10 +94,13 @@ class PaykitWalletStarter @Inject constructor(
                 // An open that failed (offline, or Dispatch or the homeserver unreachable) is retried when the
                 // network returns or the app comes back, a few times; a newer sign-in or node start takes over.
                 val reconnects = connectivityRepo.get().isOnline.drop(1).filter { it == ConnectivityState.CONNECTED }
-                merge(reconnects.map {}, foregrounds)
-                    .filter { paykitWalletService.nativeWallet == null }
-                    .take(START_RETRIES)
-                    .collect { open(paykitWalletService) }
+                coroutineScope {
+                    launch { appsRepo.get().followPendingApprovals() }
+                    merge(reconnects.map {}, foregrounds)
+                        .filter { paykitWalletService.nativeWallet == null }
+                        .take(START_RETRIES)
+                        .collect { open(paykitWalletService) }
+                }
             }
     }
 
