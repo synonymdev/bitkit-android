@@ -657,7 +657,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     fun `a payment pending in the older copy ends as the homeserver tells, and a paid one stays paid`() = test {
         fun payments(vararg outcomes: Pair<String, LegacyPaykitPaymentOutcome>) =
             state(emptyList(), attempts = outcomes.map { (id, outcome) -> legacyAttempt(id, SAVED, outcome = outcome) })
-        fun kinds() = sut.payments(ACCOUNT).mapValues { it.value.kind }
+        suspend fun kinds() = sut.payments(ACCOUNT).mapValues { it.value.kind }
         val (paid, open) = LegacyPaykitPaymentOutcome.SUCCEEDED to LegacyPaykitPaymentOutcome.UNRESOLVED
         keep(export = true)
         reader.export = { payments("failed" to open, "paid" to open) }
