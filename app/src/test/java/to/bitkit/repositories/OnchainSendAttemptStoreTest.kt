@@ -581,6 +581,33 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a finished send without a proof here leaves the kept records as they are`() = test {
+        val state = requestPaymentState()
+        val accepted = acceptedRequestSend(state)
+        val own = state.pendingProofs.single().jsonObject
+        val another = JsonObject(own + ("identity" to JsonPrimitive("another payer")))
+        val kept = PaykitLegacyBackup(paymentState = PaykitPaymentStateBackup(pendingProofs = listOf(another)))
+        // Saving a record again would drop its leading space.
+        val records = listOf(
+            Keychain.Key.PAYKIT_LEGACY_BACKUP.name to " ${json.encodeToString(kept)}",
+            pendingProofsKey to """ {"proofs":[$another]}""",
+            pendingProofsKey to """ {"proofs":"no list"}""",
+        )
+        for ((recordKey, record) in records) {
+            val saved = mutableMapOf(recordKey to record)
+            val keychain = keychainWith(saved)
+            val legacyStore = PaykitLegacyBackupStore(keychain, json)
+            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), Clock.System, legacyStore)
+            store.restoreActive(accepted)
+
+            store.markLocalFollowupComplete(accepted.attemptId, 0)
+
+            assertNull(store.backupSnapshot(0))
+            assertEquals(record, saved[recordKey])
+        }
+    }
+
     private fun requestPaymentState(): PaykitPaymentStateBackup {
         val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
         return requireNotNull(json.decodeFromString<WalletBackupV1>(bytes.decodeToString()).paykitPaymentState)

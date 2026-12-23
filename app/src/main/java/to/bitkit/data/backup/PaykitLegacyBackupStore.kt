@@ -46,14 +46,16 @@ class PaykitLegacyBackupStore @Inject constructor(
         if (stored != null) {
             val captured = decodeOrNull { json.decodeFromString<PaykitLegacyBackup>(stored) }
             val state = captured?.paymentState ?: return@exclusively
-            save(captured.copy(paymentState = state.copy(pendingProofs = settled(state.pendingProofs))))
+            val proofs = settled(state.pendingProofs)
+            if (proofs != state.pendingProofs) save(captured.copy(paymentState = state.copy(pendingProofs = proofs)))
             return@exclusively
         }
         val key = Keychain.Key.PAYKIT_PENDING_PAYMENT_PROOFS.name
         val records = keychain.loadString(key)
             ?.let { decodeOrNull { json.parseToJsonElement(it).jsonObject } } ?: return@exclusively
         val proofs = records["proofs"] as? JsonArray ?: return@exclusively
-        keychain.upsertString(key, JsonObject(records + ("proofs" to JsonArray(settled(proofs)))).toString())
+        val updated = JsonArray(settled(proofs))
+        if (updated != proofs) keychain.upsertString(key, JsonObject(records + ("proofs" to updated)).toString())
     }
 
     // What can't be decoded can't be backed up either, so it never holds up the payment.
