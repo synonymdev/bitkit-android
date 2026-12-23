@@ -790,10 +790,11 @@ class SparkRepo @Inject constructor(
                         dropUnsentSend()
                         throw SparkError.InvoiceExpired(it)
                     }
-                    // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
-                    // nothing, for instance when an earlier send spent it after the balance was read. Under a key an
-                    // earlier attempt used, it can hide the transfer that attempt committed, so that send stays held.
-                    if (it is SdkException.InsufficientFunds && !isReusedKey) {
+                    // Spark selects leaves again after an operator error, so a short balance can follow a transfer
+                    // this send committed, and only the operators can show it left nothing, for instance when an
+                    // earlier send spent the balance after it was read. Under a key an earlier attempt used, it can
+                    // hide the transfer that attempt committed, so that send stays held.
+                    if (it is SdkException.InsufficientFunds && !isReusedKey && isUnsentPerOperators(bolt11)) {
                         dropUnsentSend()
                         throw SparkError.SendRefused("Spark balance can't cover the payment", it)
                     }
@@ -1573,6 +1574,10 @@ class SparkRepo @Inject constructor(
                         amountSats.safe() + (speed.userFeeSat.safe() + speed.l1BroadcastFeeSat.safe()).safe()
                     // The user confirmed the leg's debit; a quote that rose since then needs a new confirmation.
                     if (maxDebitSats != null && debitSats > maxDebitSats) throw SparkError.WithdrawalFeeChanged()
+                    // A short balance inside the send can follow a transfer it committed, so it is refused up here.
+                    if (sparkService.getInfo().balanceSats < debitSats) {
+                        throw SparkError.SendRefused("Spark balance can't cover the withdrawal")
+                    }
                     val earlierTxids = withdrawalTxidsTo(address)
                     // The proof onBeforeSend starts has no journal yet, so the attempt reads as in flight from here on
                     // and a reconcile meanwhile never drops that proof as unsent.
@@ -1624,20 +1629,16 @@ class SparkRepo @Inject constructor(
                 }
                 val payment = sent.getOrElse {
                     endWithdrawalSend()
-                    // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
-                    // nothing and the journal closes at once, as on the Lightning rail.
-                    if (it is SdkException.InsufficientFunds) {
-                        bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
-                        throw SparkError.SendRefused("Spark balance can't cover the withdrawal", it)
-                    }
                     // Spark refreshes an expiring quote and checks its fee against the prepared one before it
-                    // withdraws, so a fee rise left nothing too.
+                    // withdraws, so a fee rise left nothing.
                     if (it.isWithdrawalFeeRise()) {
                         bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
                         throw SparkError.SendRefused("Spark's withdrawal fee rose past its quote", it)
                     }
                     // Spark's synced list settles the journal: a listed withdrawal records, an unlisted one drops. A
-                    // sync that never reached Spark still returns, so only one done after the failure drops it.
+                    // sync that never reached Spark still returns, so only one done after the failure drops it. A short
+                    // balance settles this way too, as Spark selects leaves again after an operator error, so it can
+                    // follow a transfer this send committed.
                     val failedAt = clock.now().epochSeconds.toULong()
                     runSuspendCatching { sparkService.syncWallet() }
                         .onSuccess { syncActivities(settleJournal = hasSyncedSince(failedAt)) }
@@ -2645,7 +2646,7 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
             .getOrElse { return false }
         if (status != null && (status != PaymentStatus.FAILED || !isFailedUnsent)) {
-            Logger.info("Found a '$status' Spark operator send of the pre-restore invoice", context = TAG)
+            Logger.info("Found a '$status' Spark operator send of the invoice", context = TAG)
             return false
         }
         // A send preferring Spark pays an invoice's Spark address as a direct transfer.
@@ -2804,7 +2805,8 @@ class SparkRepo @Inject constructor(
     /**
      * Records Spark's payments as activity, returning whether all were saved, so a failed write leaves the sync to
      * redo. With [settleJournal], after a sync that just succeeded, a journaled withdrawal the list still lacks never
-     * sent, unless it is still being sent in this process or started less than [UNLISTED_WITHDRAWAL_GRACE] ago.
+     * sent, unless it is still being sent in this process or no sync succeeded since [UNLISTED_WITHDRAWAL_GRACE]
+     * passed.
      */
     private suspend fun syncActivities(settleJournal: Boolean): Boolean {
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
@@ -2815,6 +2817,11 @@ class SparkRepo @Inject constructor(
         val wasWithdrawing = isWithdrawing
         // A send held after the list was read may be missing from it, so only the holds before it settle from it.
         val heldBefore = uncertainSends.toMap()
+        // Spark may list a withdrawal it just sent only on a later sync, so an unlisted one stays open until one that
+        // succeeded after the grace period, checked before the list is read.
+        val journal = cacheStore.data.first().pendingSparkWithdrawal.takeIf { settleJournal }
+        val isPastGrace = journal != null &&
+            hasSyncedSince((journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds).toULong())
         // Read before the list, as one read before Spark's first sync can lack its restored sends.
         val isSynced = canListPayments()
         val walletGeneration = connectionRecovery.currentGeneration()
@@ -2833,18 +2840,14 @@ class SparkRepo @Inject constructor(
             }
         }
         releaseFailedSends(payments, recordsBefore, inFlightBefore)
-        if (!settleJournal || wasWithdrawing || isWithdrawing || withdrawalSendsEnded.get() != sendsEndedBefore) {
-            return isSaved
-        }
-        val journal = cacheStore.data.first().pendingSparkWithdrawal ?: return isSaved
+        if (wasWithdrawing || isWithdrawing || withdrawalSendsEnded.get() != sendsEndedBefore) return isSaved
+        if (journal == null || !isPastGrace) return isSaved
         // A listed withdrawal whose activity failed to save keeps its journal for the next sync to retry; one Spark
         // failed before it had withdrawal details never pays out.
         val isListed = payments.any {
             journal.matches(it) && (it.details is PaymentDetails.Withdraw || it.status != PaymentStatus.FAILED)
         }
         if (isListed) return isSaved
-        // Spark may list a withdrawal it just sent only on a later sync, so an unlisted one stays open for a while.
-        if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return isSaved
         Logger.warn("Dropped Spark withdrawal to '${journal.address}' that Spark never sent", context = TAG)
         if (clearJournal(journal)) {
             _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, null))
@@ -2936,11 +2939,7 @@ class SparkRepo @Inject constructor(
                     restoreUncertainSends()
                     uncertainSends.keys.toList().forEach { trySettleUncertainSend(it) }
                     // A journal left open past its grace period would block every later withdrawal until a restart.
-                    // Spark emits Synced after a sync that never reached it too, so only one since the journal
-                    // drops it.
-                    cacheStore.data.first().pendingSparkWithdrawal?.let {
-                        syncActivities(settleJournal = hasSyncedSince(it.startedAt.toULong()))
-                    }
+                    if (cacheStore.data.first().pendingSparkWithdrawal != null) syncActivities(settleJournal = true)
                     // Under the send lock, so a send going out now is never settled from under it.
                     val hasUsdtJournal = cacheStore.data.first().pendingUsdtSpendingSend != null
                     if (hasUsdtJournal && isSendingUsdt.compareAndSet(false, true)) {
