@@ -1538,6 +1538,24 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion waits no longer than a sign-out for a wallet that couldn't leave`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.leave()).doSuspendableAnswer { throw TestAppError("storage") }
+        val stopped = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.signOut()).doSuspendableAnswer { stopped.await() }
+
+        val deletion = async { sut.deleteProfileWithSessionRetry() }
+        advanceTimeBy(30.seconds)
+        val hasEnded = deletion.isCompleted
+        // Nothing cancels a deletion, so a failed test would never end.
+        stopped.complete(Unit)
+
+        assertTrue(hasEnded)
+        assertTrue(deletion.await().isSuccess)
+        assertNull(sut.signIn.value)
+    }
+
+    @Test
     fun `a profile deletion a sign-out overtakes ends as the sign-in's change, not an error`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)

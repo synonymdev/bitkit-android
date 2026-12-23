@@ -3887,7 +3887,8 @@ class PubkyRepo @Inject constructor(
                 ?: Logger.warn("Gave up waiting for Paykit to leave", context = TAG)
         }.onFailure {
             Logger.error("Failed to leave Paykit", it, context = TAG)
-            stopPaykitWallet()
+            withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) { stopPaykitWallet() }
+                ?: Logger.warn("Gave up waiting for Paykit to stop", context = TAG)
         }
     }
 
