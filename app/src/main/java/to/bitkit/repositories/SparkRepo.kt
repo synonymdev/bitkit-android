@@ -2693,7 +2693,8 @@ class SparkRepo @Inject constructor(
     /**
      * Records Spark's payments as activity, returning whether all were saved, so a failed write leaves the sync to
      * redo. With [settleJournal], after a sync that just succeeded, a journaled withdrawal the list still lacks never
-     * sent, unless it is still being sent in this process or started less than [UNLISTED_WITHDRAWAL_GRACE] ago.
+     * sent, unless it is still being sent in this process or no sync succeeded since [UNLISTED_WITHDRAWAL_GRACE]
+     * passed.
      */
     private suspend fun syncActivities(settleJournal: Boolean): Boolean {
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
@@ -2704,6 +2705,11 @@ class SparkRepo @Inject constructor(
         val wasWithdrawing = isWithdrawing
         // A send held after the list was read may be missing from it, so only the holds before it settle from it.
         val heldBefore = uncertainSends.toMap()
+        // Spark may list a withdrawal it just sent only on a later sync, so an unlisted one stays open until one that
+        // succeeded after the grace period, checked before the list is read.
+        val journal = cacheStore.data.first().pendingSparkWithdrawal.takeIf { settleJournal }
+        val isPastGrace = journal != null &&
+            hasSyncedSince((journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds).toULong())
         // Read before the list, as one read before Spark's first sync can lack its restored sends.
         val isSynced = canListPayments()
         val payments = listPayments()
@@ -2721,18 +2727,14 @@ class SparkRepo @Inject constructor(
             }
         }
         releaseFailedSends(payments, recordsBefore, inFlightBefore)
-        if (!settleJournal || wasWithdrawing || isWithdrawing || withdrawalSendsEnded.get() != sendsEndedBefore) {
-            return isSaved
-        }
-        val journal = cacheStore.data.first().pendingSparkWithdrawal ?: return isSaved
+        if (wasWithdrawing || isWithdrawing || withdrawalSendsEnded.get() != sendsEndedBefore) return isSaved
+        if (journal == null || !isPastGrace) return isSaved
         // A listed withdrawal whose activity failed to save keeps its journal for the next sync to retry; one Spark
         // failed before it had withdrawal details never pays out.
         val isListed = payments.any {
             journal.matches(it) && (it.details is PaymentDetails.Withdraw || it.status != PaymentStatus.FAILED)
         }
         if (isListed) return isSaved
-        // Spark may list a withdrawal it just sent only on a later sync, so an unlisted one stays open for a while.
-        if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return isSaved
         Logger.warn("Dropped Spark withdrawal to '${journal.address}' that Spark never sent", context = TAG)
         if (clearJournal(journal)) {
             _withdrawalSettlements.emit(SparkWithdrawalSettlement(journal.address, journal.amountSats, null))
@@ -2823,11 +2825,7 @@ class SparkRepo @Inject constructor(
                     restoreUncertainSends()
                     uncertainSends.keys.toList().forEach { trySettleUncertainSend(it) }
                     // A journal left open past its grace period would block every later withdrawal until a restart.
-                    // Spark emits Synced after a sync that never reached it too, so only one since the journal
-                    // drops it.
-                    cacheStore.data.first().pendingSparkWithdrawal?.let {
-                        syncActivities(settleJournal = hasSyncedSince(it.startedAt.toULong()))
-                    }
+                    if (cacheStore.data.first().pendingSparkWithdrawal != null) syncActivities(settleJournal = true)
                     // Under the send lock, so a send going out now is never settled from under it.
                     val hasUsdtJournal = cacheStore.data.first().pendingUsdtSpendingSend != null
                     if (hasUsdtJournal && isSendingUsdt.compareAndSet(false, true)) {

@@ -1715,11 +1715,33 @@ class SparkRepoTest : BaseUnitTest() {
         cacheData.update {
             it.copy(
                 pendingSparkWithdrawal = it.pendingSparkWithdrawal?.copy(
-                    startedAt = now.epochSeconds - 10.minutes.inWholeSeconds,
+                    startedAt = now.epochSeconds - 11.minutes.inWholeSeconds,
                 ),
             )
         }
         sut.start(0).getOrThrow()
+        assertNull(cacheData.value.pendingSparkWithdrawal)
+    }
+
+    @Test
+    fun `an unlisted withdrawal closes only after a sync that succeeded past its grace period`() = test {
+        val sut = journaledSpark()
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.Generic("timeout") }
+        assertTrue(sut.withdraw("bcrt1qcontact", 20_000uL, null).isFailure)
+        val startedAt = now
+        val lastSync = info(50_000uL).copy(lastSyncedAt = (startedAt + 9.minutes).epochSeconds.toULong())
+        whenever(sparkService.getInfo()).thenReturn(lastSync)
+
+        now = startedAt + 11.minutes
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+
+        assertNotNull(cacheData.value.pendingSparkWithdrawal, "a sync during the grace period may not list it yet")
+
+        whenever(sparkService.getInfo()).thenReturn(lastSync.copy(lastSyncedAt = now.epochSeconds.toULong()))
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+
         assertNull(cacheData.value.pendingSparkWithdrawal)
     }
 
@@ -1852,7 +1874,8 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { cacheStore.update(any()) }.doSuspendableAnswer {
             cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
         }
-        whenever { sparkService.getInfo() }.thenReturn(info(50_000uL))
+        whenever { sparkService.getInfo() }
+            .thenReturn(info(50_000uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         whenever(sparkService.isConnected).thenReturn(true)
 
         sut.start(0).getOrThrow()
@@ -2468,7 +2491,8 @@ class SparkRepoTest : BaseUnitTest() {
     private val contactEndpoint = PaykitEndpoint(methodId = "btc-regtest-p2wpkh", value = "bcrt1qcontact")
 
     private suspend fun readySpark(balanceSats: ULong): SparkRepo {
-        whenever { sparkService.getInfo() }.thenReturn(info(balanceSats))
+        whenever { sparkService.getInfo() }
+            .thenAnswer { info(balanceSats).copy(lastSyncedAt = now.epochSeconds.toULong()) }
         val speed = SendOnchainSpeedFeeQuote(userFeeSat = 300uL, l1BroadcastFeeSat = 200uL)
         val prepared = mock<PrepareSendPaymentResponse>()
         whenever(prepared.paymentMethod).thenReturn(
