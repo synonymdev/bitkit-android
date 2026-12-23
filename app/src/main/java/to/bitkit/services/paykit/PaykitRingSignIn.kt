@@ -212,8 +212,15 @@ class PaykitRingSignIn<W>(
         signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled, endsApproved = true) }
     }
 
+    /** The identity of the sign-in that is saved, open or approved. */
+    fun identity(): String? = signInStore.load()?.identity
+
     /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
     fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true
+
+    /** Whether Ring has approved [identity], so its app can be installed. */
+    fun isApprovedFor(identity: String): Boolean =
+        signInStore.load()?.let { it.isFor(identity) && it.sessionSecret != null } == true
 
     /** Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. */
     suspend fun install(identity: String): W? {
@@ -341,13 +348,16 @@ class PaykitRingSignIn<W>(
         }
         val requestId = grantRequestId
         grantRequestId = null
+        // An app that is installed goes on writing with its session.
+        val unusedSession = state.sessionSecret
+            ?.takeIf { enrollmentStore.load()?.ringSessionOf(state.identity) != it }
         // Both ask a server, so nobody waits for them.
         scope.launch {
             requestId?.let { id ->
                 runSuspendCatching { relay.cancelGrant(id) }
                     .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
             }
-            state.sessionSecret?.let { revoke(it) }
+            unusedSession?.let { revoke(it) }
         }
     }
 

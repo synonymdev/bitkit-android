@@ -27,6 +27,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -37,6 +38,7 @@ private const val TAG = "PubkyChoiceViewModel"
 class PubkyChoiceViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val ringSignInRepo: RingSignInRepo,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PubkyChoiceUiState())
     val uiState = _uiState.asStateFlow()
@@ -50,6 +52,11 @@ class PubkyChoiceViewModel @Inject constructor(
     init {
         loadIdentities()
         viewModelScope.launch {
+            ringSignInRepo.isWaitingForRing.collect { isWaiting ->
+                _uiState.update { it.copy(isWaitingForRing = isWaiting) }
+            }
+        }
+        viewModelScope.launch {
             combine(pubkyRepo.signIn, _uiState.map { it.adoptingPubky }.distinctUntilChanged()) { signIn, adopting ->
                 signIn.takeIf { adopting == null }
             }.distinctUntilChanged().collect {
@@ -61,11 +68,17 @@ class PubkyChoiceViewModel @Inject constructor(
     }
 
     fun onIdentityClick(pubky: String) {
+        if (_uiState.value.isWaitingFor(pubky)) return openRing(pubky)
         if (_uiState.value.adoptingPubky != null) return
         _uiState.update { it.copy(adoptingPubky = pubky) }
         viewModelScope.launch {
-            pubkyRepo.adoptRingIdentity(pubky) { rowProfile(pubky) }
+            ringSignInRepo.signIn(pubky) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
+                    if (hasProfile == null) {
+                        // Cancelled in Ring: nothing has changed, and the user can choose again.
+                        _uiState.update { it.copy(adoptingPubky = null) }
+                        return@onSuccess
+                    }
                     if (hasProfile) {
                         val failure = pubkyRepo.prepareImport().exceptionOrNull()
                         // The sign-in moved on: nothing of it is left to report or show.
@@ -103,14 +116,25 @@ class PubkyChoiceViewModel @Inject constructor(
                 .onFailure {
                     Logger.error("Failed to adopt ring identity", it, context = TAG)
                     _uiState.update { state -> state.copy(adoptingPubky = null) }
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.profile__auth_error_title),
-                        description = it.message,
-                    )
+                    showAuthError(it)
                 }
         }
     }
+
+    private fun openRing(pubky: String) {
+        viewModelScope.launch {
+            ringSignInRepo.openRing(pubky).onFailure {
+                Logger.error("Failed to open Ring again", it, context = TAG)
+                showAuthError(it)
+            }
+        }
+    }
+
+    private suspend fun showAuthError(error: Throwable) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.profile__auth_error_title),
+        description = error.message,
+    )
 
     fun clearProfileNavigation() {
         _uiState.update { it.copy(navigateToProfile = false) }
@@ -154,8 +178,12 @@ data class PubkyChoiceUiState(
     val isLoading: Boolean = true,
     val identities: ImmutableList<RingIdentity> = persistentListOf(),
     val adoptingPubky: String? = null,
+    val isWaitingForRing: Boolean = false,
     val navigateToProfile: Boolean = false,
-)
+) {
+    /** Whether Pubky Ring was opened to approve [pubky], so a click on it opens Ring again. */
+    fun isWaitingFor(pubky: String): Boolean = isWaitingForRing && adoptingPubky == pubky
+}
 
 @Stable
 data class RingIdentity(

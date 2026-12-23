@@ -1,0 +1,35 @@
+<journey name="pubky that pubky ring manages">
+  <description>
+    Verifies that Bitkit asks Pubky Ring to approve it for a pubky Ring manages, signs in once Ring
+    approved it, and goes on with a request left open: when the same pubky is chosen again, and after
+    Bitkit was closed. For a pubky nobody manages yet, Bitkit signs in by itself and Ring never opens.
+
+    Precondition, outside the Capabilities table in journeys/README.md: a Pubky Ring (package
+    to.pubky.ring) that answers Paykit requests, installed on the same emulator or device and signed
+    with the same key as the Bitkit build, so Bitkit can read Ring's shared pubky provider; a dev build
+    needs a Ring build signed with this repository's app/debug.keystore. It holds two disposable
+    identities with a published profile: &lt;managed-pubky&gt;, for which Ring already approved another app
+    and so manages it, and &lt;free-pubky&gt;, never used with a Paykit v0.2 app. Without Pubky Ring, run
+    these steps as a manual test and name the missing capability in the PR. Bitkit is an onboarded
+    build with PaykitFeatureFlags.arePaymentsAvailable set to true, a running node and no Pubky
+    identity. Both are bare z32 keys without the "pubky" prefix.
+
+    Android differs from iOS in identifiers and the relaunch commands: every Ring choice row carries
+    the same testTag, so tell the rows apart by their key caption, and the import overview has no
+    testTag, so the last step names its "Import" title. See README.md.
+  </description>
+  <actions>
+    <action>Open the Pubky choice screen from the header profile button (testTag "ProfileButton"), tapping Continue (testTag "ProfileIntro-button") if the Profile intro appears</action>
+    <action>Tap the row for the managed pubky (testTag "PubkyChoiceIdentity", told apart by the key caption of &lt;managed-pubky&gt;)</action>
+    <action>Verify Pubky Ring opens and asks to approve Bitkit for that pubky</action>
+    <action>Return to Bitkit without answering, then tap Back (testTag "NavigationBack") on the choice screen</action>
+    <action>Verify Bitkit shows no error and no Pubky identity is signed in</action>
+    <action>Open the choice screen and tap the same row again</action>
+    <action>Verify Pubky Ring opens with the same request</action>
+    <action>Run `adb shell am force-stop to.bitkit.dev`, then approve Bitkit in Pubky Ring</action>
+    <action>Verify Bitkit opens and, within a minute, the header shows the profile name of the managed pubky, without choosing it again</action>
+    <action>Run `adb shell am force-stop to.bitkit.dev`, then `adb shell am start -n to.bitkit.dev/to.bitkit.ui.MainActivity`, and verify the same profile is signed in and Pubky Ring does not open</action>
+    <action>Unlink the pubky in Edit Profile (testTag "ProfileEditDelete"), then open the choice screen and tap the row for the free pubky (testTag "PubkyChoiceIdentity", told apart by the key caption of &lt;free-pubky&gt;)</action>
+    <action>Verify Pubky Ring does not open and the choice screen gives way to the contact import overview (no testTag; titled "Import") when the identity follows other pubkys, else to Pay Contacts (testTag "PayContactsContinue")</action>
+  </actions>
+</journey>

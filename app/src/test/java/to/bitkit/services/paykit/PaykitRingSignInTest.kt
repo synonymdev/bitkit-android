@@ -360,6 +360,20 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving a sign-in whose app is installed keeps its session`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        sut.install(IDENTITY)
+
+        sut.cancel()
+        runCurrent()
+
+        assertTrue(relay.revoked.isEmpty())
+        assertNull(signInStore.state)
+    }
+
+    @Test
     fun `an app whose sign-in ended while it was installed is closed and not kept`() = test {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()

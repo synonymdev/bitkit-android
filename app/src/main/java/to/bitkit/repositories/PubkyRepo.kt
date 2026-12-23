@@ -27,9 +27,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -391,6 +394,11 @@ class PubkyRepo @Inject constructor(
 
     private val _adoptedSourceLost = MutableStateFlow(false)
     val adoptedSourceLost: StateFlow<Boolean> = _adoptedSourceLost.asStateFlow()
+
+    private val _ringReturns = MutableSharedFlow<Unit>()
+
+    /** Emits each time Pubky Ring returned, once its sign-in took the link. */
+    val ringReturns: SharedFlow<Unit> = _ringReturns.asSharedFlow()
 
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
@@ -967,11 +975,23 @@ class PubkyRepo @Inject constructor(
 
     suspend fun ringIdentities(): Result<ImmutableList<String>> = sharedPubkyClient.listRingIdentities()
 
+    /**
+     * The link to open Pubky Ring with, so it approves Bitkit for [pubky], or null once it has. A sign-in still open
+     * for [pubky] keeps its link.
+     */
+    suspend fun ringSignInLink(pubky: String): Result<String?> = identityChange {
+        withContext(ioDispatcher) {
+            val dispatchOrigin = checkNotNull(Env.paykitDispatchOrigin) { "No Paykit Dispatch" }
+            paykitWalletService.ringSignIn.begin(pubky, dispatchOrigin)
+        }
+    }
+
     /** Hands the [link] Pubky Ring returned with to the sign-in that waits for it. */
     suspend fun onRingReturn(link: String) {
         withContext(ioDispatcher) {
             runSuspendCatching { paykitWalletService.ringSignIn.onReturn(link) }
                 .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
+            _ringReturns.emit(Unit)
         }
     }
 
@@ -1003,6 +1023,7 @@ class PubkyRepo @Inject constructor(
                 tearingDown {
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
+                    endRingSignIn()
                     clearLocalState()
                 }
                 _adoptedSourceLost.update { true }
@@ -1016,7 +1037,8 @@ class PubkyRepo @Inject constructor(
      * Adopts the Ring identity [pubky]. [knownProfile] is read once sign-in completes, and a profile it returns that
      * matches the signed-in key is used instead of resolving the profile again; it must return only a profile that was
      * found, never the result of a failed or empty lookup. Like iOS, it needs no identity in the app: one that is
-     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out.
+     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out; one that stays
+     * needs [completeRingAdoption].
      */
     suspend fun adoptRingIdentity(
         pubky: String,
@@ -1025,14 +1047,19 @@ class PubkyRepo @Inject constructor(
         identityChange {
             // One lock from the checks through the profile load, so nothing else runs between them, and a failure
             // clears what the adoption left before anything else reads it.
-            val (hasProfile, signIn) = withInitializedLock { adoptLocked(pubky, knownProfile) }
-            // A later restore finds the identity signed in and loads nothing, so the removal runs once adopted.
-            removeLegacyPaymentEndpointsIfPending(signIn)
-            hasProfile
+            withInitializedLock { adoptLocked(pubky, knownProfile) }
         }
     }
 
-    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Pair<Boolean, PubkySignIn> {
+    /** For an adoption Ring can't take back any more, see [abandonRingIdentity]: removes its Paykit v0.1 endpoints. */
+    suspend fun completeRingAdoption(): Result<Unit> = withContext(ioDispatcher) {
+        identityChange {
+            val signIn = currentSignIn() ?: return@identityChange
+            removeLegacyPaymentEndpointsIfPending(signIn)
+        }
+    }
+
+    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
         ensureServiceInitialized()
         check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
         val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
@@ -1084,7 +1111,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
                 .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
             completed = true
-            return hasProfile to signIn
+            return hasProfile
         } finally {
             try {
                 if (!completed) abandonAdoption()
@@ -1092,6 +1119,14 @@ class PubkyRepo @Inject constructor(
                 isAdoptingRingIdentity = false
             }
         }
+    }
+
+    /**
+     * Undoes the adoption [signIn] began, as when Ring has to approve Bitkit for that identity first. False when that
+     * sign-in has ended, so nothing of it is left to undo.
+     */
+    suspend fun abandonRingIdentity(signIn: PubkySignIn): Result<Boolean> = identityChange {
+        withInitializedLock { isCurrent(signIn).also { if (it) abandonAdoption() } }
     }
 
     private suspend fun abandonAdoption() = withContext(NonCancellable + ioDispatcher) {
@@ -2897,8 +2932,9 @@ class PubkyRepo @Inject constructor(
 
     /**
      * The `pk:` identity a wake registration proves besides `ln:`, or null when it proves `ln:` alone: without a
-     * profile, or with a session whose key this device does not hold. Fails while a saved identity cannot be read yet,
-     * so the caller skips the registration rather than dropping `pk:` and the grants tied to it.
+     * profile, or with a session whose key Bitkit does not hold itself, as for a Ring identity. Fails while a saved
+     * identity cannot be read yet, so the caller skips the registration rather than dropping `pk:` and the grants tied
+     * to it.
      */
     suspend fun wakeIdentity(): Result<String?> = runSuspendCatching {
         withContext(ioDispatcher) {
@@ -2907,7 +2943,7 @@ class PubkyRepo @Inject constructor(
                 PubkyIdentityReadiness.Unavailable -> throw PubkyIdentityUnavailableError
                 PubkyIdentityReadiness.Ready -> {
                     val publicKey = _publicKey.value ?: throw PubkyIdentityUnavailableError
-                    publicKey.takeIf { hasWakeKeyFor(it) }?.let(::pubkyWakeIdentity)
+                    publicKey.takeIf { wakeSecretKeyFor(it) != null }?.let(::pubkyWakeIdentity)
                 }
             }
         }
@@ -2923,26 +2959,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Whether this device holds the key of [publicKey], decided without reading a Ring-adopted key from Ring. */
-    private suspend fun hasWakeKeyFor(publicKey: String): Boolean {
-        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
-        if (!localKey.isNullOrEmpty()) {
-            return pubkyService.publicKeyFromSecret(localKey).ensurePubkyPrefix() == publicKey
-        }
-        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-        return source == "${SharedPubkyContract.RING_SOURCE_PREFIX}${publicKey.removePrefix(PUBKY_PREFIX)}"
-    }
-
-    private suspend fun wakeSecretKeyFor(publicKey: String): String? {
-        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
-        if (!localKey.isNullOrEmpty()) {
-            return localKey.takeIf { pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
-        }
-        val bareKey = publicKey.removePrefix(PUBKY_PREFIX)
-        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-        if (source != "${SharedPubkyContract.RING_SOURCE_PREFIX}$bareKey") return null
-        return sharedPubkyClient.ringCredential(bareKey).getOrThrow()
-    }
+    // A wake registration is signed with Bitkit's own key only, never with one Pubky Ring shares.
+    private suspend fun wakeSecretKeyFor(publicKey: String): String? =
+        keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+            ?.takeIf { it.isNotEmpty() && pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
 
     // endregion
 
@@ -3153,6 +3173,7 @@ class PubkyRepo @Inject constructor(
                         }
                         signOutRemotely()
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
+                    endRingSignIn()
                     if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.
                     val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
@@ -3165,6 +3186,12 @@ class PubkyRepo @Inject constructor(
             }
         }
 
+    // Left open or approved, it would sign the identity in again at a later start.
+    private suspend fun endRingSignIn() {
+        runSuspendCatching { paykitWalletService.ringSignIn.cancel() }
+            .onFailure { Logger.warn("Failed to end the Ring sign-in", it, context = TAG) }
+    }
+
     private suspend fun signOutRemotely() {
         runSuspendCatching { pubkyService.signOut() }
             .onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
@@ -3176,6 +3203,7 @@ class PubkyRepo @Inject constructor(
                 if (_publicKey.value != null) return@withInitializedLock false
                 tearingDown {
                     pubkyService.clearSessionAccess()
+                    endRingSignIn()
                     clearLocalState()
                 }
                 true
@@ -3273,8 +3301,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun adoptedRingPubky(): String? =
         runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }.getOrNull()
-            ?.substringAfter(SharedPubkyContract.RING_SOURCE_PREFIX, "")
-            ?.takeIf { it.isNotBlank() }
+            .let(SharedPubkyContract::ringPubky)
 
     private suspend fun adoptedSecretKeyHex(): String? {
         val pubky = adoptedRingPubky() ?: return null
