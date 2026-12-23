@@ -161,7 +161,7 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `nothing is paid before the feed is read whole and the restore check is done`() = runTest {
-        reconciliation = PaykitReconciliation.PENDING
+        reconciliation = PaykitReconciliation.OPEN
         startPaying()
         val request = receive(1)
 
@@ -181,10 +181,10 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a restore check that needs the user leaves every request to them`() = runTest {
-        reconciliation = PaykitReconciliation.PENDING
+        reconciliation = PaykitReconciliation.OPEN
         startPaying()
         val request = receive(1)
-        reconciliation = PaykitReconciliation.UNABLE
+        reconciliation = PaykitReconciliation.NEEDS_USER
 
         sut.afterReceive()
         assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(request))
@@ -209,6 +209,21 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(emptyList(), paid)
         assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+    }
+
+    @Test
+    fun `what the user hears while nothing listens waits, and is told once`() = runTest {
+        startPaying()
+        receive(1, sats = PER_PAYMENT + 1uL)
+        sut.afterReceive()
+        sut.onPaid(PAYEE, 1_000uL)
+
+        val expected = listOf(
+            PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL),
+            PaykitAllowanceEvent.PaidAutomatically(PAYEE, 1_000uL),
+        )
+        assertEquals(expected, events())
+        assertEquals(emptyList(), events())
     }
 
     @Test
@@ -938,8 +953,6 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
     )
 
-    private suspend fun PaykitAutomaticPayments.afterReceive() = afterReceive(nativeWallet, reconciliation)
-
     private fun createSut(): PaykitAutomaticPayments = PaykitAutomaticPayments(
         wallet = { nativeWallet },
         requests = { requests },
@@ -948,6 +961,7 @@ class PaykitAutomaticPaymentsTest {
         lightning = payingWallet,
         ioDispatcher = ioDispatcher,
         isEnabled = isEnabled,
+        reconciliation = { reconciliation },
         clock = clock,
     )
 

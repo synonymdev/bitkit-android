@@ -60,6 +60,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         private const val CLIENT_ID = "paykit.test"
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+        private const val OTHER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val USDT_ADDRESS = "0x00112233445566778899aabbccddeeff00112233"
         private val SHOP = PubkyAuthShop(appId = "07".repeat(16), label = "shop-1", requestHash = "0a".repeat(32))
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
@@ -148,7 +149,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         connect(request(claim), ShopChoice("paykit server", usdtAddress = USDT_ADDRESS)).getOrThrow()
         assertContentEquals(withUsdt, sent.single())
-        assertTrue(assertNotNull(sut.answerTo(SHOP)).sharesUsdt)
+        assertTrue(assertNotNull(sut.answerTo(SHOP, SELLER)).sharesUsdt)
         verifyBlocking(pubkyService) {
             deliverCompanionMessage(eq(LINK), eq("watch-only-account-v1.usdt-address-v1"), any())
         }
@@ -174,7 +175,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         connect(request(PubkyAuthClaim.WatchOnlyAccountAndUsdt), choice).getOrThrow()
 
         assertEquals(1 + 84 + 64 + CERTIFICATE.size, sent.single().size)
-        assertEquals(false, sut.answerTo(SHOP)?.sharesUsdt)
+        assertEquals(false, sut.answerTo(SHOP, SELLER)?.sharesUsdt)
     }
 
     @Test
@@ -201,7 +202,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
             assertEquals(failure, connect(request(), ShopChoice("paykit server")).exceptionOrNull())
 
             verifyBlocking(accountRepo) { cancelAuthorization("account", preserveAuthorizingState = false) }
-            assertNull(sut.answerTo(SHOP))
+            assertNull(sut.answerTo(SHOP, SELLER))
         }
         verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
     }
@@ -284,7 +285,7 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
         prepare(account(WatchOnlyAccountSetupState.Authorizing))
         deliver { }
         sut = createSut()
-        assertNull(sut.answerTo(SHOP))
+        assertNull(sut.answerTo(SHOP, SELLER))
         connect(request(), ShopChoice("paykit server")).getOrThrow()
 
         assertContentEquals(sent[0], sent[1])
@@ -354,7 +355,24 @@ class ConnectShopUseCaseTest : BaseUnitTest() {
 
         accounts.value = listOf(account().copy(id = "new wallet"))
 
-        assertNull(sut.answerTo(SHOP))
+        assertNull(sut.answerTo(SHOP, SELLER))
+    }
+
+    @Test
+    fun `an answer of one pubky neither shows for nor stands in for the next one's`() = test {
+        connect(request(), ShopChoice("paykit server")).getOrThrow()
+        assertNotNull(sut.answerTo(SHOP, "pubky$SELLER"))
+        assertNull(sut.answerTo(SHOP, OTHER))
+        assertNull(sut.answerTo(SHOP, null))
+
+        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, null)).thenReturn(Result.success(OTHER))
+        whenever(paykitAppsRepo.approve(LINK, SHOP, OTHER)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(walletService.signStatement(eq(OTHER), any(), any()))
+            .thenReturn(SignedStatement(ByteArray(64) { 4 }, CERTIFICATE))
+        connect(request(), ShopChoice("paykit server")).getOrThrow()
+
+        assertContentEquals(byteArrayOf(2) + PAYLOAD + ByteArray(64) { 4 } + CERTIFICATE, sent.last())
+        assertEquals(2, sent.size)
     }
 
     // Only a trip to Ring can lock the app on the way.

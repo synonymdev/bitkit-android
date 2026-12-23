@@ -62,7 +62,7 @@ class PaykitWalletAllowances internal constructor(
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
     private val receive: suspend (NativeWallet) -> Unit = { it.receive() },
-    /** An Allowance changed the wallet's store, which is backed up then. */
+    /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
 ) {
     companion object {
@@ -412,6 +412,7 @@ class PaykitWalletAllowances internal constructor(
                 Logger.warn("Failed to change an allowance: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
             .also {
+                // Whatever the answer, Paykit may have kept the change.
                 onStoreChanged()
                 refresh()
                 notifyChanged()

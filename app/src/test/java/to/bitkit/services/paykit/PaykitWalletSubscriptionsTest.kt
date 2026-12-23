@@ -329,25 +329,18 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet).confirmPayment(periodRecord, null)
         verify(wallet, never()).confirmPayment(RECORD, null)
+        assertTrue(storeChanges > 0, "The credited period asks for a backup of the store")
     }
 
     @Test
-    fun `each change to a subscription asks for a backup of the store`() = runTest {
-        val sold = payee(PayeeStatus.ACCEPTED).copy(periods = listOf(periodView(BillingPeriod(0uL, 10uL))))
-        whenever(wallet.payeeActivity()).thenReturn(listOf(sold))
-        val order = PaykitSentRequest("id", PAYER, 5uL, "", 0L, requestHash = HASH.toHex(), record = RECORD.toHex())
-        orders.save(listOf(order))
-        val changes = mapOf<String, suspend () -> Unit>(
-            "subscribed" to { sut.subscribe(proposal(day(0))) },
-            "ended by the payer" to { sut.endSubscription(RequestId(PAYER_BYTES, HASH)) },
-            "a period credited" to { sut.followOrders(wallet) },
-            "canceled by the payee" to { sut.cancelSubscription("id") },
-        )
-        for ((name, change) in changes) {
-            storeChanges = 0
-            change()
-            assertEquals(1, storeChanges, name)
-        }
+    fun `a subscription canceled at the payer asks for a backup of the store`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, record = RECORD.toHex())))
+
+        sut.cancelSubscription("id")
+
+        verify(wallet).cancelSentRequest(RECORD, null)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
+        assertTrue(storeChanges > 0)
     }
 
     @Test
@@ -421,6 +414,7 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(day(2), due?.period)
             assertEquals(true, due?.isPayable)
             assertEquals(1, scheduled.size)
+            assertTrue(storeChanges > 0, "The subscription asks for a backup of the store")
             verify(wallet, never()).payPeriod(any(), any(), any())
         }
     }

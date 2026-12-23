@@ -19,9 +19,11 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
@@ -30,9 +32,11 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
+import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and closes
@@ -40,8 +44,8 @@ import javax.inject.Singleton
  * runs, and also if it never does; the payment method pays nothing and judges no payment until then. Behind the wipe
  * gate it stays closed. Each node start also reveals the addresses contacts hold, as does a change of the watched
  * address types. It follows all of this for the whole process, so a node stop with no Activity left still closes the
- * wallet. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph
- * there.
+ * wallet. A wipe has the store backed up once more before that. Its dependencies resolve on its own IO scope, so
+ * starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -55,11 +59,15 @@ class PaykitWalletStarter @Inject constructor(
     private val wipeCoordinator: Lazy<WipeCoordinator>,
     private val settingsStore: Lazy<SettingsStore>,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val backupRepo: Lazy<BackupRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "PaykitWalletStarter"
         private const val START_RETRIES = 5
+
+        /** How long the last backup of the store may keep the wallet open behind the wipe gate. */
+        private val LAST_BACKUP_TIMEOUT = 5.seconds
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -103,6 +111,14 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
+    // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
+    // so the wipe's own last backup could find it closed.
+    private suspend fun finishStoreBackup() {
+        if (!wipeCoordinator.get().state.value.isGateUp) return
+        withTimeoutOrNull(LAST_BACKUP_TIMEOUT) { backupRepo.get().finishPaykitStoreBackup() }
+            ?.onFailure { Logger.warn("Failed to back up the Paykit store before a wipe", it, context = TAG) }
+    }
+
     private suspend fun followUse() {
         // The wallet uses the identity's session, so it opens once the session is active and the wallet is in use, in
         // either order: an offline cold start, or an identity created or restored while the app is open. Each new
@@ -126,7 +142,12 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { (isUsed, signIn) ->
                 if (signIn == null) {
                     if (mayBeOpen) {
-                        if (isLeavingPaykit()) paykitWalletService.close() else paykitWalletService.shutdown()
+                        if (isLeavingPaykit()) {
+                            finishStoreBackup()
+                            paykitWalletService.close()
+                        } else {
+                            paykitWalletService.shutdown()
+                        }
                     }
                     // A sign-in starts the wallet itself, and the app may be left before that sign-in is seen here.
                     mayBeOpen = isUsed

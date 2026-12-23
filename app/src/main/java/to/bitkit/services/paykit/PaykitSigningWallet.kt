@@ -10,13 +10,15 @@ import to.bitkit.utils.Logger
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * One opening of the Paykit wallet, for the calls the key of its identity [publicKey] signs. From its close on none
- * starts. The close waits a little for those that run and then takes the store from them through [revokeStore], so
- * nothing new is signed after a sign-out or a wipe.
+ * One opening of the Paykit wallet, for the calls the key of its identity [publicKey] signs. How they end counts only
+ * in the sign-in it was opened for, see [PaykitWalletService.signInId]. From its close on none starts. The close waits
+ * a little for those that run and then takes the store from them through [revokeStore], so nothing new is signed after
+ * a sign-out or a wipe.
  */
 class PaykitSigningWallet(
     private val host: WalletHost,
     val publicKey: String,
+    val signInId: Long,
     private val revokeStore: () -> Unit,
 ) {
     companion object {

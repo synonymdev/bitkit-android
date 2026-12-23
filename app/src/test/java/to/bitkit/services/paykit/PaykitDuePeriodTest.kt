@@ -230,6 +230,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             },
             ioDispatcher = testDispatcher,
             isEnabled = flowOf(true),
+            reconciliation = { PaykitReconciliation.DONE },
         )
 
     private fun allowances() = PaykitWalletAllowances(

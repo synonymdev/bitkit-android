@@ -9,6 +9,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.OnchainSendInput
 import java.io.File
 
@@ -32,6 +33,10 @@ data class PaykitMethodAttempt(
     /** The invoice paid, once known: the endpoint's own, or the one an LNURL gave. */
     val bolt11: String? = null,
     val paymentHash: String? = null,
+    /** The Lightning wallet it left from, saved with the invoice right before; null until then. */
+    val lightningRail: LightningRail? = null,
+    /** When the node last changed its record of an earlier try of the invoice, read right before the send. */
+    val earlierNodeRecordMs: Long? = null,
     val preimage: String? = null,
     val txid: String? = null,
     val paidAtMs: Long? = null,
@@ -155,25 +160,34 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
     }
 
     /**
-     * Saves that [attemptId] is about to pay [bolt11], once it is the only attempt that may: an invoice is paid once,
-     * so what a rail shows of it is the payment of the one attempt that sent it. Throws [PaykitRailNotSent] when
-     * another attempt paid it or still may.
+     * Saves that [attemptId] is about to pay [bolt11] as [submission] says, once it is the only attempt that may: an
+     * invoice is paid once, so a payment a rail shows of it is that of the one attempt that sent it. Throws
+     * [PaykitRailNotSent] when another attempt paid it or still may.
      */
-    fun claimInvoice(attemptId: String, bolt11: String, paymentHash: String): PaykitMethodAttempt? =
-        synchronized(lock) {
-            val others = load().filter {
-                it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
-                    it.paymentHash.equals(paymentHash, ignoreCase = true)
-            }
-            if (others.any { it.state == PaykitMethodAttempt.State.PAID }) {
-                throw PaykitRailNotSent("invoice already paid", PaykitPaymentFailure.ALREADY_PAID)
-            }
-            if (others.isNotEmpty()) throw PaykitRailNotSent("invoice being paid by another attempt")
-            update(attemptId) {
-                if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@update it
-                it.copy(bolt11 = bolt11, paymentHash = paymentHash)
-            }
+    fun claimInvoice(
+        attemptId: String,
+        bolt11: String,
+        paymentHash: String,
+        submission: PaykitLightningSubmission,
+    ): PaykitMethodAttempt? = synchronized(lock) {
+        val others = load().filter {
+            it.attemptId != attemptId && it.state != PaykitMethodAttempt.State.FAILED &&
+                it.paymentHash.equals(paymentHash, ignoreCase = true)
         }
+        if (others.any { it.state == PaykitMethodAttempt.State.PAID }) {
+            throw PaykitRailNotSent("invoice already paid", PaykitPaymentFailure.ALREADY_PAID)
+        }
+        if (others.isNotEmpty()) throw PaykitRailNotSent("invoice being paid by another attempt")
+        update(attemptId) {
+            if (it.state != PaykitMethodAttempt.State.SUBMITTING) return@update it
+            it.copy(
+                bolt11 = bolt11,
+                paymentHash = paymentHash,
+                lightningRail = submission.rail,
+                earlierNodeRecordMs = submission.nodeRecordMs,
+            )
+        }
+    }
 
     /** Whether the address [attempt] pays was paid, or may have been, for another request or billing period. */
     fun hasPaidAddress(attempt: PaykitMethodAttempt): Boolean {

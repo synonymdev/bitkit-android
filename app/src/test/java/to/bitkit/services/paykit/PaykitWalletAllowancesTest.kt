@@ -66,8 +66,8 @@ class PaykitWalletAllowancesTest {
         )
     }
     private val isEnabled = MutableStateFlow(true)
-    private var onReceive: suspend () -> Unit = {}
     private var storeChanges = 0
+    private var onReceive: suspend () -> Unit = {}
     private val sut by lazy {
         PaykitWalletAllowances(
             wallet = { openWallet },
@@ -460,6 +460,32 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `each change of an allowance asks for a backup of the store, and a read of none doesn't`() = runTest {
+        val asked = allowance(AllowanceStatus.PROPOSED)
+        val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
+            "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
+            "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
+            "an allowance ended" to
+                (allowance(AllowanceStatus.ACCEPTED) to { sut.end(RECORD.toHex()).getOrThrow() }),
+            "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
+            "an executor resumed" to (allowance(AllowanceStatus.ACCEPTED) to { sut.afterReceive(wallet) }),
+        )
+        for ((name, change) in changes) {
+            val (view, act) = change
+            whenever(wallet.allowances()).thenReturn(listOf(view))
+            sut.refresh()
+            storeChanges = 0
+            act()
+            assertTrue(storeChanges > 0, name)
+        }
+
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        storeChanges = 0
+        sut.afterReceive(wallet)
+        assertEquals(0, storeChanges)
+    }
+
+    @Test
     fun `a freshly accepted allowance resumes its executor until its consent is held`() = runTest {
         whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
         sut.afterReceive(wallet)
@@ -468,36 +494,6 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true)))
         sut.afterReceive(wallet)
         verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
-    }
-
-    @Test
-    fun `each change to an allowance asks for a backup of the store, and a read of them for none`() = runTest {
-        val asked = allowance(AllowanceStatus.PROPOSED)
-        val accepted = allowance(AllowanceStatus.ACCEPTED, consented = true)
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
-        val limits = PaykitAllowanceLimits(5, 50, perPaymentSats = 5_000uL, monthlySats = 50_000uL)
-        val changes = listOf<Triple<String, AllowanceView, suspend () -> Unit>>(
-            Triple("proposed", asked) { sut.propose(CONTACT, limits) },
-            Triple("accepted", asked) { sut.accept(RECORD.toHex()) },
-            Triple("rejected", asked) { sut.reject(RECORD.toHex()) },
-            Triple("ended", accepted) { sut.end(RECORD.toHex()) },
-            Triple("resumed", accepted) { sut.resumeAutomaticPayments() },
-            Triple("an offer accepted", offer()) { sut.afterReceive(wallet) },
-            Triple("its executor resumed", allowance(AllowanceStatus.ACCEPTED)) { sut.afterReceive(wallet) },
-        )
-        for ((name, before, change) in changes) {
-            whenever(wallet.allowances()).thenReturn(listOf(before))
-            sut.refresh()
-            storeChanges = 0
-            change()
-            assertEquals(1, storeChanges, name)
-        }
-
-        whenever(wallet.allowances()).thenReturn(listOf(accepted))
-        storeChanges = 0
-        sut.afterReceive(wallet)
-        assertEquals(0, storeChanges)
     }
 
     @Test

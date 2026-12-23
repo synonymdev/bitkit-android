@@ -160,6 +160,7 @@ import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeEventUpdate
@@ -782,10 +783,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { usdtRepo.refresh(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
             .doSuspendableAnswer {
-                val check = it.getArgument<suspend () -> Boolean>(4)
+                val check = it.getArgument<suspend (LightningRail) -> Boolean>(4)
                 when {
-                    !check() -> Result.failure(PaymentAbortedBeforeSend())
-                    !check() -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
+                    !check(LightningRail.Ldk) -> Result.failure(PaymentAbortedBeforeSend())
+                    !check(LightningRail.Ldk) -> Result.failure(ServiceError.PaymentStoppedAtSubmission())
                     else -> lightningRepo.payInvoice(it.getArgument(0), it.getArgument<ULong?>(1))
                 }
             }
@@ -14283,6 +14284,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact whose lnurl asks for more than Spark holds waits for the node's channels`() = test {
+        val lnurl = limitedLnurlDestination()
+        val nodeStarted = stubStartingNode("lnbcrt1unused")
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        stubContactDestinations(private = { listOf(lnurl, onchainDestination(1u)) })
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
     fun `leaving the screen a contact was picked on ends its wait for the node`() = test {
         val bolt11 = "lnbcrt1leftcontact"
         val nodeStarted = stubStartingNode(bolt11)
@@ -16247,6 +16267,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verifyBlocking(paykitRequests, times(2)) {
             payContact(any(), any(), eq(onchain.copy(amount = PaykitBitcoin.amount(5_000u))), any())
         }
+    }
+
+    @Test
+    fun `a mixed contact opens on spending when it covers the lnurl minimum`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 5_000u, maxSendOnchainSats = 100_000u)
+
+        openContact(private = { listOf(limitedLnurlDestination(), onchainDestination(1u)) })
+
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(0uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a mixed contact opens on savings when spending is below the lnurl minimum`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 4_999u, maxSendOnchainSats = 100_000u)
+
+        openContact(private = { listOf(limitedLnurlDestination(), onchainDestination(1u)) })
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
+    fun `a contact with an lnurl and usdt opens on spending when it covers the lnurl minimum`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 5_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+
+        openContact(private = { listOf(limitedLnurlDestination(), usdtDestination(1u)) })
+
+        assertFalse(sut.sendUiState.value.paykitUsesUsdt)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
     }
 
     @Test

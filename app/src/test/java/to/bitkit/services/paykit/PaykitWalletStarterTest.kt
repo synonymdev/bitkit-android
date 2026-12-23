@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
@@ -23,6 +24,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
@@ -39,6 +41,7 @@ import to.bitkit.usecases.WipeStep
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletStarterTest : BaseUnitTest() {
@@ -62,6 +65,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
+    private val backupRepo = mock<BackupRepo> {
+        onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
+    }
     private val signerIdMerges = MutableStateFlow(0)
     private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
@@ -76,6 +82,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { wipeCoordinator },
             { settingsStore },
             { backedUpRecords },
+            { backupRepo },
             testDispatcher,
         )
 
@@ -100,6 +107,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("wipe", wipeCoordinator),
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
+            lazy("backup", backupRepo),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -312,6 +320,58 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         wipe.value = WipeState.Idle
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, times(2)) { start() }
+    }
+
+    @Test
+    fun `a wipe has the open store backed up before the paykit wallet closes`() = test {
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
+
+        wipe.value = WipeState.Running
+        advanceUntilIdle()
+
+        inOrder(backupRepo, paykitWalletService) {
+            verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+            verifyBlocking(paykitWalletService) { close() }
+        }
+    }
+
+    @Test
+    fun `a wipe's last backup that never ends keeps the paykit wallet open for seconds only`() = test {
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { awaitCancellation() }
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        wipe.value = WipeState.Running
+        runCurrent()
+        advanceTimeBy(5.seconds)
+        verifyBlocking(paykitWalletService, never()) { close() }
+
+        runCurrent()
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `a sign-out and a switch-off close the paykit wallet without a last backup`() = test {
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        pubkySignIn.value = null
+        advanceUntilIdle()
+        pubkySignIn.value = PubkySignIn("pubky-key", 2)
+        advanceUntilIdle()
+        isPaykitSwitchOn.value = false
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(2)) { close() }
+        verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
     }
 
     @Test

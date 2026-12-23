@@ -3,11 +3,10 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.NativeWallet
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -16,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,16 +43,6 @@ sealed interface PaykitAllowanceEvent {
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
 }
 
-/** Whether Paykit has accounted for what was paid before a wallet opened, as before a restore. */
-enum class PaykitReconciliation {
-    /** A later read goes on with it. */
-    PENDING,
-    DONE,
-
-    /** Paykit can't tell what was paid, so every request asks the user. */
-    UNABLE,
-}
-
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
 data class PaykitCoveredRequests(
     /** Paid now, or waiting a moment for the payee's payment details, so there is nothing to show. */
@@ -78,10 +68,15 @@ class PaykitAutomaticPayments internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** Whether Allowances are on, see `SettingsStore.areAllowancesEnabled`. */
     private val isEnabled: Flow<Boolean>,
+    /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
+    private val reconciliation: (NativeWallet) -> PaykitReconciliation,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
         private const val TAG = "PaykitAutomaticPayments"
+
+        /** How many events wait to be told, the latest ones. */
+        private const val EVENTS_KEPT = 16
 
         /** How long a request that waits for its contact's payment details stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
@@ -146,21 +141,17 @@ class PaykitAutomaticPayments internal constructor(
         lightning = LightningPayingWallet(lightningRepo),
         ioDispatcher = ioDispatcher,
         isEnabled = settingsStore.areAllowancesEnabled,
+        reconciliation = { walletService.get().reconciliation(it) },
     )
 
-    private val _events = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<PaykitAllowanceEvent> = _events.asSharedFlow()
+    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
+    private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+
+    /** What the user is told, once and by one listener. */
+    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow()
 
     private val scope = appScope(ioDispatcher, TAG)
     private val passMutex = Mutex()
-
-    // The wallet whose payments from before it opened are all accounted for.
-    @Volatile
-    private var reconciled: NativeWallet? = null
-
-    // The wallet that can't tell what was paid before it opened, so every request asks the user.
-    @Volatile
-    private var unreconciled: NativeWallet? = null
 
     /** Pays again whenever an Allowance changed, the node can pay, or Allowances were turned on or off. */
     suspend fun follow() =
@@ -175,21 +166,17 @@ class PaykitAutomaticPayments internal constructor(
     // When each request whose contact's payment details are still on their way was first tried, by key.
     private val waitingSince = ConcurrentHashMap<String, Instant>()
 
-    /** After each `receive` of [wallet] pays what it can, once what a restore left open is settled. */
-    suspend fun afterReceive(wallet: NativeWallet, reconciliation: PaykitReconciliation) {
-        passMutex.withLock {
-            reconciled = wallet.takeIf { reconciliation == PaykitReconciliation.DONE }
-            unreconciled = wallet.takeIf { reconciliation == PaykitReconciliation.UNABLE }
-        }
-        pay()
-    }
+    /** After each `receive`, which first settled what a restore left open. */
+    suspend fun afterReceive() = pay()
+
+    private fun isReconciled(wallet: NativeWallet) = reconciliation(wallet) == PaykitReconciliation.DONE
 
     private suspend fun pay() = withContext(ioDispatcher) {
         passMutex.withLock {
             val wallet = wallet() ?: return@withLock
             runSuspendCatching {
                 val active = review()
-                if (active.isNotEmpty() && wallet === reconciled) payCovered(active)
+                if (active.isNotEmpty() && isReconciled(wallet)) payCovered(active)
             }.onFailure {
                 if (it is PaykitWalletClosedError) return@onFailure
                 Logger.warn("Failed to pay automatically: '${PaykitWalletService.describe(it)}'", context = TAG)
@@ -224,7 +211,9 @@ class PaykitAutomaticPayments internal constructor(
     /** The Allowances as last read, null while this wallet pays under none of them. */
     private suspend fun listedAllowances(): List<PaykitAllowance>? {
         val wallet = wallet()
-        if (wallet == null || wallet === unreconciled || !isEnabled.first()) return null
+        if (wallet == null || !isEnabled.first()) return null
+        // It can't tell what was paid before it opened, so every request asks the user.
+        if (reconciliation(wallet) == PaykitReconciliation.NEEDS_USER) return null
         return allowances.current()
     }
 
@@ -249,7 +238,7 @@ class PaykitAutomaticPayments internal constructor(
         val active = listedAllowances().orEmpty().active()
         val paying = active.filter { it.id in kept.paying }
         val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
-        val isPaying = requests().isSynced && wallet().let { it != null && it === reconciled }
+        val isPaying = requests().isSynced && wallet()?.let(::isReconciled) == true
         val ready = paying.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
             isPaying && request.sats?.let(::canPay) == true && ready.anyCovers(request) && !hasWaitedLong(request)
@@ -349,7 +338,7 @@ class PaykitAutomaticPayments internal constructor(
     // For good: a limit that frees up later never pays a request the user was asked about.
     private fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         settle(request)
-        _events.tryEmit(PaykitAllowanceEvent.LimitReached(request.payee, sats))
+        _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
     /** Never tries [request] again, also after a restart. */
@@ -363,6 +352,6 @@ class PaykitAutomaticPayments internal constructor(
 
     /** An automatic payment of [sats] to [counterparty] went through. */
     fun onPaid(counterparty: String, sats: ULong) {
-        _events.tryEmit(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
+        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
     }
 }
