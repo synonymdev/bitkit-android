@@ -1096,7 +1096,8 @@ class PaykitWalletService @Inject constructor(
         }
         // An approval that runs still uses the store and the identity's key. One that takes too long loses the store.
         signingWallet?.end()
-        // A wipe deletes the store next, so the feed must have stopped using it.
+        // A wipe clears the keychain and deletes the store next, so nothing may still write to either.
+        allowances.get().awaitLimits()
         feed?.join()
     }
 

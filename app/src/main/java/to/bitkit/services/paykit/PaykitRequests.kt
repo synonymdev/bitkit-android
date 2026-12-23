@@ -197,7 +197,7 @@ data class PaykitIncomingRequest(
             request: RecurringRequest,
             payee: String,
             nowMs: Long,
-            state: PaykitSubscriptionState? = null,
+            dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
             paidEndpoints: Map<BillingPeriod, String> = emptyMap(),
         ): PaykitIncomingRequest {
@@ -211,7 +211,7 @@ data class PaykitIncomingRequest(
                 request.status == RecurringRequestStatus.CANCELLED -> unclear.sortedBy { it.startsAt }
                 else -> emptyList()
             }
-            val due = started.filter { it !in paidPeriods && it.startsAt !in state?.dismissedPeriods.orEmpty() }
+            val due = started.filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
             // One past its deadline is no longer paid by anyone.
             val open = due.filter { period ->
                 period in unclear || payableUntilMs(period, request.periodDeadlineS)?.let { it > nowMs } != false

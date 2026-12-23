@@ -1392,6 +1392,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown waits for the limits of a proposal once the wallet names no identity any more`() = test {
+        val wallet = runningWallet()
+
+        sut.shutdown()
+
+        inOrder(wallet, allowances) {
+            verify(wallet).shutdown()
+            verify(allowances).awaitLimits()
+        }
+    }
+
+    @Test
     fun `a shutdown leaves the public endpoints and their invoice up`() = test {
         val wallet = runningWallet()
 
