@@ -367,31 +367,53 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `an accepted subscription this identity receives is active until it ends, a shop's never here`() = runTest {
+    fun `an accepted subscription this identity created is active until it ends, a shop's never here`() = runTest {
         val accepted = payee(PayeeStatus.ACCEPTED)
         listOf(
             accepted to true,
             accepted.copy(label = "shop") to false,
-            accepted.copy(recurring = false) to false,
             accepted.copy(status = PayeeStatus.REQUESTED) to false,
             accepted.copy(status = PayeeStatus.CANCELLED) to false,
         ).forEach { (record, isActive) ->
+            orders.save(listOf(created()))
             whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+            sut.followOrders(wallet)
 
             assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$record")
         }
     }
 
     @Test
+    fun `a subscription of a blocked payer, which the list leaves out, isn't active`() = runTest {
+        orders.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+
+        assertTrue(sut.sentRequests().isEmpty())
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a subscription canceled here isn't active while the payer's app hasn't answered`() = runTest {
+        orders.save(listOf(created().copy(status = PaykitSentRequest.Status.CANCELLED)))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a record without a subscription to show or end here isn't active`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.ACCEPTED)))
+        sut.followOrders(wallet)
+
+        assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
     fun `a subscription canceled here stays so until the payer's app answers, one the payer ended reads canceled`() {
-        val order = PaykitSentRequest(
-            id = "id",
-            payer = PAYER,
-            sats = 5uL,
-            note = "Gym",
-            createdAtMs = 0L,
-            frequency = SubscriptionFrequency.DAILY,
-        )
+        val order = created()
         val canceled = order.copy(status = PaykitSentRequest.Status.CANCELLED)
 
         assertEquals(
@@ -881,6 +903,16 @@ class PaykitWalletSubscriptionsTest {
         conversion = null,
         metadataJson = null,
         periods = emptyList(),
+    )
+
+    private fun created() = PaykitSentRequest(
+        id = "id",
+        payer = PAYER,
+        sats = 5uL,
+        note = "Gym",
+        createdAtMs = 0L,
+        requestHash = HASH.toHex(),
+        frequency = SubscriptionFrequency.DAILY,
     )
 
     private fun day(index: Int) = BillingPeriod((index * DAY).toULong(), ((index + 1) * DAY).toULong())

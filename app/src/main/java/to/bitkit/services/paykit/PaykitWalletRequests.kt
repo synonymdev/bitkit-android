@@ -387,15 +387,13 @@ class PaykitWalletRequests internal constructor(
         recurringRequests().flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
 
     /**
-     * The other side of each subscription still running, whichever side pays it. A labeled one is a shop's and runs
-     * without this wallet.
+     * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
+     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here.
      */
-    suspend fun activeSubscriptions(): Set<String> = withContext(ioDispatcher) {
-        val paid = recurringRequests().filter { it.isRunning }.map { it.payee }
-        val received = ownActivity(openWallet())
-            .filter { it.recurring && it.status == PayeeStatus.ACCEPTED }
-            .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.payer) }
-        (paid + received).toSet()
+    suspend fun activeSubscriptions(): Set<String> {
+        val shown = recurringRequests().mapNotNull { it.toSubscription() } +
+            sentRequests().mapNotNull { it.toSubscription() }
+        return shown.filter { it.state == PaykitSubscription.State.ACTIVE }.map { it.counterparty }.toSet()
     }
 
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
