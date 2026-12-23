@@ -391,6 +391,22 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `nothing is paid under an allowance after a read that failed, until one goes through`() = runTest {
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val end = receiveReport()
+        suspend fun pay() = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL)
+
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        assertEquals(PaykitAutomaticPayResult.WAITING, pay())
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+        whenever(wallet.receive()).thenReturn(end)
+        assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
+        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
     fun `a feed that can't be read doesn't stop a payment`() = runTest {
         whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
         whenever(wallet.payRequest(any(), any()))

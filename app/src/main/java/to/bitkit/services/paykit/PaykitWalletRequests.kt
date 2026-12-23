@@ -676,10 +676,10 @@ class PaykitWalletRequests internal constructor(
         val key = PaykitIncomingRequest.key(id)
         if (key in _paying.getAndUpdate { it + key }) return@withContext PaykitAutomaticPayResult.REFUSED
         try {
-            // The payee may have cancelled it, or either side ended the Allowance, since the last read.
-            readFeedUnlessFresh(wallet)
-            // Or further on in the feed: it is paid once that is read.
-            if (behind === wallet) return@withContext PaykitAutomaticPayResult.WAITING
+            // The payee may have cancelled it, or either side ended the Allowance, since the last read or further on in
+            // the feed. Paykit doesn't look there before it pays, so it is paid once the feed is read to its end.
+            val isRead = readFeedUnlessFresh(wallet)
+            if (!isRead || behind === wallet) return@withContext PaykitAutomaticPayResult.WAITING
             val plan = PaykitPaymentPlan(
                 rail = PaykitMethodAttempt.Rail.LIGHTNING,
                 amountSats = sats,
@@ -726,13 +726,14 @@ class PaykitWalletRequests internal constructor(
         return plan.copy(lnurlInvoice = invoice)
     }
 
-    // A request its payee cancelled meanwhile is then not paid. A read that fails doesn't stop the payment.
-    private suspend fun readFeedUnlessFresh(wallet: NativeWallet) {
+    // A request its payee cancelled meanwhile is then not paid. Answers whether the feed is read: a read that fails
+    // doesn't stop a payment the user makes.
+    private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Boolean {
         val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
-        if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) return
-        runSuspendCatching { readFeed(wallet) }.onFailure {
+        if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) return true
+        return runSuspendCatching { readFeed(wallet) }.onFailure {
             Logger.warn("Failed to read Paykit before a payment: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }
+        }.isSuccess
     }
 
     private suspend fun paying(
