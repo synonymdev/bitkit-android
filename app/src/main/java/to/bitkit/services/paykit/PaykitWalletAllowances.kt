@@ -1,7 +1,6 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AllowanceResume
-import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
@@ -85,8 +84,12 @@ class PaykitWalletAllowances internal constructor(
          * executor grant and records the consent (host guide, "Allowances"). One that is consented has nothing to
          * resume, and one to confirm waits for the user.
          */
-        fun needsResume(view: AllowanceView): Boolean = view.status == AllowanceStatus.ACCEPTED &&
-            view.role == AllowanceRole.ALLOWER && !view.consented && !view.confirmationNeeded
+        fun needsResume(view: AllowanceView): Boolean =
+            isPayable(view) && !view.consented && !view.confirmationNeeded
+
+        /** Accepted, and this wallet pays under it. One that isn't listed is never confirmed, resumed or paid under. */
+        private fun isPayable(view: AllowanceView): Boolean =
+            view.status == AllowanceStatus.ACCEPTED && PaykitAllowance.from(view)?.isAllower == true
 
         fun isNotResumed(error: Throwable): Boolean = error.walletFailure()?.code() in NOT_RESUMED
     }
@@ -191,8 +194,8 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /** Whether this wallet pays under [view] only once the user says so again. */
-    private fun isPaused(view: AllowanceView): Boolean = view.status == AllowanceStatus.ACCEPTED &&
-        view.role == AllowanceRole.ALLOWER && (view.confirmationNeeded || view.resumeNeeded)
+    private fun isPaused(view: AllowanceView): Boolean =
+        isPayable(view) && (view.confirmationNeeded || view.resumeNeeded)
 
     /** The user resumes all of them at once, so one that can be resumed decides what shows. */
     private suspend fun pause(views: List<AllowanceView>, wallet: NativeWallet): PaykitAllowancePause? =

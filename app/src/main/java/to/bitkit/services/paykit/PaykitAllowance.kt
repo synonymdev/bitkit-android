@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import androidx.compose.runtime.Immutable
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.LimitPeriod
 import com.synonym.paykit.WalletException
@@ -93,6 +94,10 @@ data class PaykitAllowance(
     companion object {
         private const val MONTH = "month"
 
+        /**
+         * Null for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other
+         * limits than Bitkit's own.
+         */
         fun from(
             view: AllowanceView,
             limits: PaykitAllowanceLimits? = null,
@@ -109,10 +114,8 @@ data class PaykitAllowance(
             val perPaymentMaxSats = terms.perPaymentAmount?.let { PaykitBitcoin.sats(it.maximum) }
             val monthlyLimitSats = terms.periodLimits.firstOrNull { isMonthly(it.period) }
                 ?.amountLimit?.let(PaykitBitcoin::sats)
-            // This wallet pays only under limits it can show: terms without a readable per-payment and monthly cap
-            // are dropped. Paykit checks any limit beyond those two itself.
-            val isBounded = perPaymentMaxSats != null && monthlyLimitSats != null
-            if (role == Role.ALLOWER && !isBounded) return null
+            val hasBothLimits = perPaymentMaxSats != null && monthlyLimitSats != null
+            if (role == Role.ALLOWER && (!hasBothLimits || hasOtherLimits(terms))) return null
             return PaykitAllowance(
                 id = view.record.toHex(),
                 counterparty = counterparty,
@@ -130,8 +133,21 @@ data class PaykitAllowance(
             )
         }
 
-        private fun isMonthly(period: LimitPeriod): Boolean =
-            period is LimitPeriod.Anchored && period.every == 1uL && period.unit == MONTH
+        /** Whether [terms] limit anything beside the most for each payment and for each calendar month. */
+        private fun hasOtherLimits(terms: AllowanceTerms): Boolean {
+            val minimum = terms.perPaymentAmount?.let { PaykitBitcoin.sats(it.minimum) }
+            val others = listOfNotNull(
+                terms.lifetimeAmountLimit,
+                terms.activeFrom,
+                terms.expiresAt,
+                terms.allowedPaymentEndpointIdentifiers,
+                terms.periodLimits.firstNotNullOfOrNull { it.paymentCountLimit },
+            )
+            return minimum != 0uL || terms.periodLimits.size != 1 || others.isNotEmpty()
+        }
+
+        private fun isMonthly(period: LimitPeriod): Boolean = period is LimitPeriod.Anchored &&
+            period.every == 1uL && period.unit == MONTH && period.anchor == PaykitWalletAllowances.MONTH_ANCHOR
 
         private fun instant(value: String): Instant? = runCatching { Instant.parse(value) }.getOrNull()
     }

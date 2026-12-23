@@ -12,6 +12,7 @@ import org.mockito.kotlin.mock
 import to.bitkit.models.PubkyPublicKeyFormat
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -50,7 +51,7 @@ class PaykitAllowanceTest {
     }
 
     @Test
-    fun `terms with a lifetime, count or other period limit still show their two limits`() {
+    fun `an allowance to pay under isn't listed with a limit Bitkit can't show, one to be paid under is`() {
         val terms = terms()
         val month = terms.periodLimits.single()
         val other = listOf(
@@ -58,13 +59,19 @@ class PaykitAllowanceTest {
             PeriodLimit(PaykitBitcoin.amount(20_000uL), null, month.period),
             PeriodLimit(null, 5uL, month.period),
         )
+        val perPayment = checkNotNull(terms.perPaymentAmount)
         val limited = listOf(
             terms.copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL)),
+            terms.copy(activeFrom = "2026-10-01T00:00:00Z"),
+            terms.copy(expiresAt = "2026-10-01T00:00:00Z"),
+            terms.copy(allowedPaymentEndpointIdentifiers = listOf(PaykitBitcoin.LIGHTNING_BOLT11)),
+            terms.copy(perPaymentAmount = perPayment.copy(minimum = PaykitBitcoin.amount(1uL))),
             terms.copy(periodLimits = listOf(month.copy(paymentCountLimit = 3uL))),
         ) + other.map { terms.copy(periodLimits = listOf(month, it)) }
 
         limited.forEach {
-            val allowance = checkNotNull(PaykitAllowance.from(view(terms = it)), { "$it" })
+            assertNull(PaykitAllowance.from(view(terms = it)), "$it")
+            val allowance = assertNotNull(PaykitAllowance.from(view(terms = it, role = AllowanceRole.ALLOWEE)), "$it")
             assertEquals(5_000uL, allowance.perPaymentMaxSats)
             assertEquals(50_000uL, allowance.monthlyLimitSats)
         }
@@ -83,11 +90,13 @@ class PaykitAllowanceTest {
         val month = terms.periodLimits.single()
         val week = month.copy(period = anchored(1uL, "week"))
         val quarter = month.copy(period = anchored(3uL, "month"))
+        val fromMidMonth = month.copy(period = LimitPeriod.Anchored(1uL, "month", "2025-01-15T00:00:00Z"))
         val unlimited = listOf(
             terms.copy(perPaymentAmount = null),
             terms.copy(periodLimits = emptyList()),
             terms.copy(periodLimits = listOf(week)),
             terms.copy(periodLimits = listOf(quarter)),
+            terms.copy(periodLimits = listOf(fromMidMonth)),
             terms.copy(periodLimits = listOf(month.copy(amountLimit = null))),
         )
 
@@ -104,7 +113,9 @@ class PaykitAllowanceTest {
             isProposedByMe: Boolean = true,
             terms: AllowanceTerms = terms(),
             now: Instant = NOW,
-        ) = checkNotNull(PaykitAllowance.from(view(state, isProposedByMe, terms = terms))).status(now)
+        ) = checkNotNull(
+            PaykitAllowance.from(view(state, isProposedByMe, role = AllowanceRole.ALLOWEE, terms = terms)),
+        ).status(now)
 
         assertEquals(PaykitAllowance.Status.AWAITING_ANSWER, status(AllowanceStatus.PROPOSED))
         assertEquals(

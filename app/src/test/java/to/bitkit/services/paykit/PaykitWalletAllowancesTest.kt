@@ -219,6 +219,32 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `nothing is answered, resumed or confirmed under an allowance that isn't listed`() = runTest {
+        val terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL)
+            .copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL))
+        val accepted = allowance(AllowanceStatus.ACCEPTED).copy(terms = terms)
+        whenever(wallet.allowances()).thenReturn(
+            listOf(
+                allowance(AllowanceStatus.PROPOSED).copy(terms = terms),
+                offer().copy(terms = terms.copy(asset = "usd")),
+                accepted,
+                accepted.copy(confirmationNeeded = true),
+                accepted.copy(resumeNeeded = true),
+            ),
+        )
+
+        sut.afterReceive(wallet)
+        sut.resumeAutomaticPayments()
+
+        assertEquals(emptyList(), sut.entries.value)
+        assertNull(sut.automaticPaymentPause.value)
+        verify(wallet, never()).acceptAllowance(any())
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+        verify(wallet, never()).confirmAllowanceExecutor(any(), any())
+        verify(wallet, never()).allowanceResume(any())
+    }
+
+    @Test
     fun `automatic payments show as paused while an allowance waits for the user's yes`() = runTest {
         whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
         sut.refresh()

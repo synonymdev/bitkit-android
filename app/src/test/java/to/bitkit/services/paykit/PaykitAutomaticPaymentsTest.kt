@@ -1,6 +1,9 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTotals
+import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.Amount
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
@@ -643,6 +646,22 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request under limits Bitkit can't show comes to the user like any other`() = runTest {
+        val events = events()
+        entries.value = listOfNotNull(PaykitAllowance.from(view()))
+        startPaying()
+        val terms = checkNotNull(view().terms).copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL))
+        entries.value = listOfNotNull(PaykitAllowance.from(view().copy(terms = terms)))
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `an allowance this wallet is paid under, or that ended, covers nothing`() = runTest {
         startPaying()
         val request = receive(1)
@@ -778,6 +797,24 @@ class PaykitAutomaticPaymentsTest {
         monthlyLimitSats = 50_000uL,
         isPaused = isPaused,
         isReadyToPay = true,
+    )
+
+    private fun view() = AllowanceView(
+        record = ALLOWANCE.fromHex(),
+        counterparty = PAYEE_BYTES,
+        allowanceId = "id",
+        role = AllowanceRole.ALLOWER,
+        proposedHere = true,
+        terms = PaykitWalletAllowances.terms(PER_PAYMENT, monthlySats = 50_000uL),
+        acceptanceCreatedAtMs = null,
+        status = AllowanceStatus.ACCEPTED,
+        executorAppId = null,
+        consented = true,
+        confirmationNeeded = false,
+        hold = mock(),
+        resumeNeeded = false,
+        blocked = null,
+        totals = AllowanceTotals(paid = PaykitBitcoin.amount(0uL), reserved = PaykitBitcoin.amount(0uL)),
     )
 
     private val destination = PaykitDestination(
