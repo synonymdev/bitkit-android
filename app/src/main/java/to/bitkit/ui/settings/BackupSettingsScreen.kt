@@ -208,7 +208,7 @@ private fun BackupRetryButton(onClick: () -> Unit) {
 @Composable
 private fun Preview() {
     val categories = BackupCategory.entries
-        .filter { it.isUploaded }
+        .filter { it.isListed }
         .map { it.toUiState() }
         .map {
             val minutesAgo = (5..35).random().toLong()

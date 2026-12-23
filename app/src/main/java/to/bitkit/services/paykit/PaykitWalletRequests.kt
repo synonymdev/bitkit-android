@@ -115,6 +115,10 @@ class PaykitWalletRequests internal constructor(
     /** Which of the requests an Allowance pays, given the ones a payment was already begun for. */
     private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
         { _, _ -> PaykitCoveredRequests() },
+    /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
+    private val onStoreChanged: () -> Unit = {},
+    /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
+    private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -235,6 +239,7 @@ class PaykitWalletRequests internal constructor(
         walletBackup: PaykitWalletBackupStore,
         reminders: Lazy<PaykitSubscriptionReminders>,
         automaticPayments: Lazy<PaykitAutomaticPayments>,
+        storeBackups: PaykitStoreBackups,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -284,6 +289,8 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
+        onStoreChanged = storeBackups::onChanged,
+        onStoreRead = storeBackups::onRead,
     )
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -790,6 +797,8 @@ class PaykitWalletRequests internal constructor(
             val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
             return PaykitPayment(result, attempt)
         } finally {
+            // Whatever its answer, Paykit may have kept the payment.
+            onStoreChanged()
             if (!isAnswered) keepUnanswered(began, obligation)
         }
     }
@@ -1015,6 +1024,7 @@ class PaykitWalletRequests internal constructor(
             val key = PaykitIncomingRequest.key(id)
             closeRequests { PaykitIncomingRequest.isOf(it, key) }
             PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { answer(wallet) }
+            onStoreChanged()
             notifyChanged()
             rescheduleReminders()
         }
@@ -1187,6 +1197,7 @@ class PaykitWalletRequests internal constructor(
     ): PaykitSentRequest {
         val sent = runSuspendCatching { wallet.sendRequest(peer, draft) }
             .getOrElse { return lookedUp(order, it, wallet) }
+        onStoreChanged()
 
         // A payment to the request's own address may have been found meanwhile, which stays.
         fun PaykitSentRequest.sent() = copy(
@@ -1242,6 +1253,7 @@ class PaykitWalletRequests internal constructor(
         runCatching {
             mutateOrders(wallet) { orders -> orders.map { if (it.id == order.id) it.linkedTo(record) else it } }
         }.onFailure { Logger.warn("Failed to record a sent Paykit request", it, context = TAG) }
+        onStoreChanged()
         notifyChanged()
         return order.linkedTo(record)
     }
@@ -1425,6 +1437,7 @@ class PaykitWalletRequests internal constructor(
     internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
         val report = wallet.receive()
         val end = onRead(wallet, report)
+        onStoreRead(wallet, report)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
@@ -1456,6 +1469,7 @@ class PaykitWalletRequests internal constructor(
             acknowledge = { wallet.acknowledgePaymentOutcome(it) },
         )
         handler.handle(outcomes)
+        onStoreChanged()
         notifyChanged()
     }
 
@@ -1484,6 +1498,7 @@ class PaykitWalletRequests internal constructor(
                     keepChecked(it.getOrNull(), record, wallet)
                 }.onSuccess {
                     isStale = true
+                    onStoreChanged()
                 }.onFailure {
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
@@ -1658,7 +1673,9 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.status == PayeeStatus.REQUESTED || it.status == PayeeStatus.ACCEPTED }
             .filter { it.record.toHex() in paid }
             .forEach { record ->
-                runSuspendCatching { wallet.cancelSentRequest(record.record, PAID_OUTSIDE_REASON) }.onFailure {
+                runSuspendCatching {
+                    wallet.cancelSentRequest(record.record, PAID_OUTSIDE_REASON)
+                }.onSuccess { onStoreChanged() }.onFailure {
                     Logger.warn(
                         "Failed to close a request paid outside Paykit: '${PaykitWalletService.describe(it)}'",
                         context = TAG,

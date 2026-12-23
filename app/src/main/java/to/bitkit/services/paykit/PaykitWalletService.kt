@@ -11,6 +11,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletConfig
@@ -48,10 +49,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
+import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.SharedPubkyClient
@@ -64,6 +67,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.ext.withWipeLock
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyContactError
@@ -107,6 +111,8 @@ class PaykitWalletService @Inject constructor(
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val sharedPubkyClient: SharedPubkyClient,
     private val backedUpRecords: Lazy<PaykitBackedUpRecords>,
+    private val storeBackups: PaykitStoreBackups,
+    private val storeBackupStore: PaykitStoreBackupStore,
     private val settingsStore: SettingsStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -345,6 +351,9 @@ class PaykitWalletService @Inject constructor(
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
+    // The open wallet once Paykit said that nothing of a restore is left to settle.
+    private var reconciledWallet: NativeWallet? = null
+
     // The open wallet once its payments resumed, which they do only after its records are listed.
     private val resumedWallet = MutableStateFlow<NativeWallet?>(null)
 
@@ -581,6 +590,8 @@ class PaykitWalletService @Inject constructor(
             var reads = 0
             do {
                 val report = wallet.receive()
+                // Closed before a backup can start, but a new receive key it read has the next open make one.
+                storeBackups.onRead(wallet, report)
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
             val nowMs = nowMillis()
@@ -1044,6 +1055,20 @@ class PaykitWalletService @Inject constructor(
         return state
     }
 
+    // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
+    // marker goes, which says whose the requests are.
+    private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
+        if (marker == null || !store.exists) return
+        val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
+        if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
+        keepRecords()
+    }
+
+    private suspend fun keepRecords() {
+        runSuspendCatching { backedUpRecords.get().keep() }
+            .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
+    }
+
     /** Signs in with an identity whose key Pubky Ring holds. */
     val ringSignIn: PaykitRingSignIn<NativeWallet> by lazy {
         PaykitRingSignIn(
@@ -1058,16 +1083,6 @@ class PaykitWalletService @Inject constructor(
 
     /** Has Pubky Ring approve a shop for a pubky it manages. */
     val ringShop: PaykitRingShopApproval by lazy { PaykitRingShopApproval(keychain, json, ::ringPubky) }
-
-    // The store of another identity or other scopes goes, but not what the wallet backup carries of it. Read before its
-    // marker goes, which says whose the requests are.
-    private suspend fun keepRecordsUnlessResumable(marker: PaykitEnrollmentState?, identity: String) {
-        if (marker == null || !store.exists) return
-        val isOwn = PubkyPublicKeyFormat.matches(marker.identity, identity)
-        if (isOwn && marker.scopes == PaykitEnrollmentState.SCOPES) return
-        runSuspendCatching { backedUpRecords.get().keep() }
-            .onFailure { Logger.warn("Failed to keep a replaced store's records: '${describe(it)}'", context = TAG) }
-    }
 
     /** The payment method of the wallet opened next, which lets that one pay until a stop. */
     @VisibleForTesting
@@ -1110,28 +1125,73 @@ class PaykitWalletService @Inject constructor(
     ): NativeWallet {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
+        // for other scopes needs a new approval.
+        val isNew = stateStore.load()?.isFor(identity) != true
         val state = resumableEnrollment(stateStore, identity)
 
         val handle = PaykitWalletStoreHandle(store)
         val host = host(handle, paymentMethod(), state)
         openSigningWallet = PaykitSigningWallet(host, identity, handle::revoke)
-        val installed = state?.appId?.let { host.load(it.fromHex()) } ?: ringSignIn.install(identity)
-        if (installed != null) {
+        val restore = PaykitStoreRestore(
+            steps = PaykitSdkStoreRestoreSteps(host, storeBackups::onRead),
+            stateStore = stateStore,
+            deleteStore = {
+                keepRecords()
+                deleteStore()
+            },
+            load = ::loadStoreBackup,
+        )
+        val installed = state?.appId?.let { host.load(it.fromHex()) }
+            ?: ringSignIn.install(identity)
+            ?: if (isNew) restore.restore(identity, isSignerMissing = key.ringPubky == null) else null
+        if (installed != null && restore.isStillInstalled(installed)) {
             scope.launch { ringSignIn.finish() }
             return installed
         }
 
         val identitySecret = key.secretKeyHex.fromHex()
         try {
-            val flow = PaykitEnrollmentFlow(
-                steps = PaykitSdkEnrollmentSteps(WalletEnrollment(handle), host),
-                stateStore = stateStore,
-                walletBackup = walletBackup,
-                clientId = PubkyService.clientId,
-            )
+            val flow = enrollmentFlow(handle, host)
             return flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
                 mayRestoreSigner(isCurrent)
             }
+        } finally {
+            identitySecret.fill(0)
+        }
+    }
+
+    private fun enrollmentFlow(store: WalletStore, host: WalletHost) = PaykitEnrollmentFlow(
+        steps = PaykitSdkEnrollmentSteps(WalletEnrollment(store), host),
+        stateStore = KeychainPaykitEnrollmentStateStore(keychain, json),
+        walletBackup = walletBackup,
+        clientId = PubkyService.clientId,
+    )
+
+    // Not before the wallet backup is restored, which brings the signer ID and what this device keeps beside the store.
+    private suspend fun loadStoreBackup(identity: ByteArray): PaykitStoreCopy? {
+        keychain.requireWalletRestoreComplete()
+        return storeBackupStore.load(identity)
+    }
+
+    // The backup of the store doesn't bring back the signer of an identity created in Bitkit. The app works without it,
+    // so nothing waits for it, and one that can't be restored now is tried again at a later open.
+    private suspend fun restoreMissingSigner(wallet: NativeWallet) {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = stateStore.load()?.takeIf { it.isSignerMissing } ?: return
+        val key = identityKey()?.takeIf { it.ringPubky == null } ?: return
+        val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
+        if (!state.isFor(identity)) return
+        val identitySecret = key.secretKeyHex.fromHex()
+        try {
+            val isRestored = signingWallet().run { host ->
+                enrollmentFlow(store, host).restoreSigner(identity, identitySecret, ::allowSignerRestore) {
+                    mayRestoreSigner { nativeWallet === wallet }
+                }
+            }
+            if (!isRestored) return
+            stateStore.save(state.withSigner())
+            Logger.info("Restored the signer of a restored Paykit app", context = TAG)
         } finally {
             identitySecret.fill(0)
         }
@@ -1142,9 +1202,14 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to restore the backed up records: '${describe(it)}'", context = TAG) }
         allowances.get().refresh()
         allowances.get().refreshLedgerAlarm(wallet)
+        val signer = launch {
+            runSuspendCatching { restoreMissingSigner(wallet) }
+                .onFailure { Logger.warn("Failed to restore the Paykit signer: '${describe(it)}'", context = TAG) }
+        }
         val lookups = launch { lookUpOpenPayments(wallet) }
         val lists = launch { contactLists.get().follow(wallet) }
         readFeed(wallet)
+        signer.cancel()
         lookups.cancel()
         lists.cancel()
     }
@@ -1232,11 +1297,37 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /**
+     * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
+     * Where nothing was restored it is done at once.
+     */
+    private suspend fun finishReconciliation(wallet: NativeWallet) {
+        if (reconciledWallet === wallet) return
+        runSuspendCatching {
+            when (val finish = wallet.finishReconciliation()) {
+                is ReconciliationFinish.Done -> {
+                    requests.get().handleOutcomes(finish.report?.resolved.orEmpty(), wallet)
+                    reconciledWallet = wallet
+                }
+
+                is ReconciliationFinish.Later -> Unit
+                is ReconciliationFinish.NeedsUser ->
+                    Logger.warn("Kept Paykit payments held after a restore: '${finish.needs.cause}'", context = TAG)
+            }
+        }.onFailure {
+            // A wallet shut down under it has no feed left to read.
+            if (it is WalletException.Closed) throw it
+            Logger.warn("Failed to finish the Paykit reconciliation: '${describe(it)}'", context = TAG)
+        }
+    }
+
     internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         requests.get().onRead(wallet, report)
+        storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
+        finishReconciliation(wallet)
         // After an enrollment the records are listed over several reads, and payments can't resume before that ends.
         val isListed = report.recordsUnlisted == null
         if (isListed && (report.stopped || !report.more)) resumePaymentsAfterRead(wallet)

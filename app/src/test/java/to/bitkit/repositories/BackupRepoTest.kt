@@ -70,6 +70,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -154,6 +155,7 @@ import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -219,6 +221,9 @@ class BackupRepoTest : BaseUnitTest() {
     private val paykitLegacyBackupStore = mock<PaykitLegacyBackupStore>()
     private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val paykitUsdtContacts = mock<PaykitUsdtContacts>()
+    private val paykitStoreChanges = MutableStateFlow(0L)
+    private val paykitStoreBackups = mock<PaykitStoreBackups> { on { changes } doReturn paykitStoreChanges }
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
@@ -1148,6 +1153,8 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `the latest backup time skips the spark exit data`() {
         assertFalse(BackupCategory.SPARK_EXIT in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
+        // Its entry has a key and a form of its own.
+        assertFalse(BackupCategory.PAYKIT_STORE in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
         assertTrue(BackupCategory.WALLET in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
     }
 
@@ -1275,6 +1282,148 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
+    }
+
+    private fun stubPaykitStoreObserving(
+        status: BackupItemStatus = BackupItemStatus(synced = 1, required = 1),
+    ): MutableStateFlow<Map<BackupCategory, BackupItemStatus>> {
+        val statuses = MutableStateFlow(mapOf(BackupCategory.PAYKIT_STORE to status))
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        return statuses
+    }
+
+    @Test
+    fun `a change of the paykit store is uploaded once after the wait, and leaves the other backups alone`() = test {
+        val statuses = stubPaykitStoreObserving()
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            paykitStoreChanges.value = 1L
+            runCurrent()
+            paykitStoreChanges.value = 2L
+            advanceTimeBy(4_999)
+            runCurrent()
+            verifyBlocking(paykitStoreBackups, never()) { upload() }
+
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+            assertFalse(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+            verify(vssBackupClient, never()).putObject(any(), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a change of the paykit store while nothing observed is uploaded once observing starts, and only once`() =
+        test {
+            stubPaykitStoreObserving()
+            paykitStoreChanges.value = 1L
+            try {
+                repeat(2) {
+                    sut.startObservingBackups()
+                    runCurrent()
+                    advanceTimeBy(61_000)
+                    runCurrent()
+                    sut.stopObservingBackups()
+                    runCurrent()
+                }
+
+                verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+            } finally {
+                sut.stopObservingBackups()
+            }
+        }
+
+    @Test
+    fun `an upload of the paykit store that failed stays due and is made again`() = test {
+        val statuses = stubPaykitStoreObserving()
+        var error: Exception? = VssMergeException.Unavailable("offline")
+        whenever { paykitStoreBackups.upload() }.thenAnswer { error?.let { throw it } }
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            paykitStoreChanges.value = 1L
+            advanceTimeBy(5_001)
+            runCurrent()
+            assertTrue(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+            assertFalse(statuses.value[BackupCategory.WALLET]?.isRequired == true)
+
+            error = null
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verifyBlocking(paykitStoreBackups, times(2)) { upload() }
+            assertFalse(statuses.value.getValue(BackupCategory.PAYKIT_STORE).isRequired)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a change of the paykit store during a restore is uploaded after it`() = test {
+        stubPaykitStoreObserving()
+        sut.setRestorePending(true)
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            paykitStoreChanges.value = 1L
+            advanceTimeBy(20_000)
+            runCurrent()
+            verifyBlocking(paykitStoreBackups, never()) { upload() }
+
+            sut.setRestorePending(false)
+            advanceTimeBy(20_000)
+            runCurrent()
+            verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `a last upload of the paykit store is made only for a change that still waits for one`() = test {
+        val statuses = stubPaykitStoreObserving()
+        sut.setWiping(true)
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, never()) { upload() }
+
+        statuses.value = mapOf(BackupCategory.PAYKIT_STORE to BackupItemStatus(synced = 1, required = 2))
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+
+        // A change nothing has seen yet.
+        paykitStoreChanges.value = 1L
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+        verifyBlocking(paykitStoreBackups, times(2)) { upload() }
+    }
+
+    @Test
+    fun `a last upload of the paykit store doesn't wait for a pay screen the reset closes`() = test {
+        stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
+
+        inOrder(paykitStoreBackups) {
+            verify(paykitStoreBackups).setPayScreenOpen(false)
+            verifyBlocking(paykitStoreBackups) { upload() }
+        }
+    }
+
+    @Test
+    fun `the paykit wallet that waited for a restore opens at its end, not after one that is incomplete`() = test {
+        whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn("malformed")
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+        verify(paykitWalletService, never()).startIfInUse()
+
+        whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn(null)
+        assertTrue(sut.performFullRestoreFromLatestBackup().isSuccess)
+        verify(paykitWalletService).startIfInUse()
     }
 
     @Test
@@ -5941,6 +6090,8 @@ class BackupRepoTest : BaseUnitTest() {
             keychain = memoryKeychain(),
             json = json,
         ),
+        paykitStoreBackups = paykitStoreBackups,
+        paykitWalletService = Provider { paykitWalletService },
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
