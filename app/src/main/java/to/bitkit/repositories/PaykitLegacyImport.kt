@@ -62,13 +62,14 @@ class PaykitLegacyImport @Inject constructor(
         suspend fun reload()
     }
 
-    private class Source(backup: LegacyPaykitBackup?, val isComplete: Boolean) {
+    /** What 3.2 kept for [publicKey]. */
+    private class Source(backup: LegacyPaykitBackup?, publicKey: String, val isComplete: Boolean) {
         /** The contacts with their names, `""` for one without. */
         val contacts = backup?.contacts.orEmpty().associate { contact ->
             val name = listOf(contact.label, contact.displayName).firstOrNull { !it.isNullOrBlank() }
             key(contact.publicKey) to name.orEmpty()
-        }
-        val blocked = backup?.blockedPublicKeys.orEmpty().map(::key)
+        } - publicKey
+        val blocked = backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val isEmpty = contacts.isEmpty() && blocked.isEmpty()
 
         private fun key(publicKey: String) =
@@ -123,14 +124,18 @@ class PaykitLegacyImport @Inject constructor(
         val current = contacts.secretKey()?.let {
             runSuspendCatching { reader.fetchLegacyPaykitState(publicKey, it, generation ?: 1uL) }
         }
-        current?.getOrNull()?.let { return Source(it, isComplete = true) }
+        current?.getOrNull()?.let { return Source(it, publicKey, isComplete = true) }
         current?.onFailure {
             if (!isOnline()) throw it
             Logger.warn("Failed to read the state of 3.2 from the homeserver: '${describe(it)}'", context = TAG)
         }
         val exported = readExport(kept.getOrThrow(), publicKey)
         if (exported == null) current?.getOrThrow()
-        return Source(exported, isComplete = current == null || (exported == null && generation == null))
+        return Source(
+            exported,
+            publicKey,
+            isComplete = current == null || (exported == null && generation == null),
+        )
     }
 
     // Null for another identity's export too: it never says anything about this one.

@@ -286,6 +286,18 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the user is neither blocked nor a contact`() = test {
+        reader.server = { state(CURRENT.contacts + contact(ACCOUNT, "Me"), ACCOUNT, BLOCKED) }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertEquals(setOf(SAVED), names().keys)
+        assertTrue(isDone())
+    }
+
+    @Test
     fun `with neither source readable nothing changes and the Shop import keeps waiting`() = test {
         keep(export = true)
         reader.server = { throw LegacyPaykitBackupException.InvalidBackup() }
