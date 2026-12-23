@@ -46,6 +46,10 @@ enum class BackupCategory(
         icon = R.drawable.ic_lightning,
         title = R.string.settings__backup__category_spark_exit,
     ),
+    PAYKIT_STORE(
+        icon = R.drawable.ic_timer_alt,
+        title = R.string.settings__backup__category_wallet,
+    ),
     // Descoped in v1, will return in v2:
     // PROFILE(
     //     icon = R.drawable.ic_user,
@@ -59,6 +63,9 @@ enum class BackupCategory(
 
     /** Whether Bitkit still uploads this category; [BLOCKTANK] is only restored from older backups. */
     val isUploaded: Boolean get() = this != BLOCKTANK
+
+    /** Whether the backup settings list it and date its last backup; [PAYKIT_STORE] shows only as part of [WALLET]. */
+    val isListed: Boolean get() = isUploaded && this != PAYKIT_STORE
 }
 
 /**

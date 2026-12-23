@@ -20,6 +20,9 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.ReconciliationCause
+import com.synonym.paykit.ReconciliationFinish
+import com.synonym.paykit.ReconciliationNeeds
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
@@ -31,6 +34,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletReceiveReport
+import com.synonym.paykit.WalletReconciliation
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -83,6 +87,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.toHex
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
@@ -157,6 +162,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo> { on { lightningState } doReturn nodeState }
     private val isPaykitSwitchOn = MutableStateFlow(true)
     private val settingsStore = mock<SettingsStore> { on { isPaykitSwitchOn } doReturn isPaykitSwitchOn }
+    private val storeBackups = mock<PaykitStoreBackups>()
     private val sut = createSut(Dispatchers.IO)
 
     @Test
@@ -545,6 +551,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { settingsStore },
             { backedUpRecords },
             { wipeCoordinator },
+            { mock<BackupRepo>() },
             dispatcher,
         )
         val wallet = mock<NativeWallet>()
@@ -666,6 +673,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet) { shutdown() }
         verify(store).delete()
         verify(contactLists).reload()
+        verify(storeBackups).onStoreDeleted()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)
     }
@@ -1882,6 +1890,59 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", SECRET_KEY) }
     }
 
+    @Test
+    fun `a wallet finishes its reconciliation after each read until paykit says it is done`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        val needs = ReconciliationNeeds(ReconciliationCause.RESTORE_QUESTION, reconciliation(), true, false)
+        val answers = ArrayDeque<() -> ReconciliationFinish>(
+            listOf(
+                { ReconciliationFinish.Later },
+                { throw WalletException.RetryLater(mock<WalletFailure>()) },
+                { ReconciliationFinish.NeedsUser(needs) },
+                { ReconciliationFinish.Done(reconciliation()) },
+            ),
+        )
+        whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
+
+        repeat(6) { sut.readFeedOnce(wallet) }
+
+        verifyBlocking(wallet, times(6)) { receive() }
+        verifyBlocking(wallet, times(4)) { finishReconciliation() }
+    }
+
+    @Test
+    fun `a wallet opened again finishes its reconciliation again, before its payments resume`() = test {
+        val wallets = List(2) { mock<NativeWallet>() }
+        for (wallet in wallets) {
+            stubReads(wallet) { report() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+
+            sut.readFeedOnce(wallet)
+
+            inOrder(wallet) {
+                verifyBlocking(wallet) { receive() }
+                verifyBlocking(wallet) { finishReconciliation() }
+                verifyBlocking(wallet) { resumePayments() }
+            }
+        }
+    }
+
+    @Test
+    fun `each feed read tells the store's backup where it ended`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        stubReads(wallet) { report }
+
+        sut.readFeedOnce(wallet)
+
+        verifyBlocking(storeBackups) { onRead(wallet, report) }
+    }
+
+    private fun reconciliation() =
+        WalletReconciliation(resolved = emptyList(), doubtful = emptyList(), payerSkipped = false)
+
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
 
@@ -1901,6 +1962,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(null))
     }
 
     // Stubs land before the feed starts calling the wallet on another thread.
@@ -1948,6 +2010,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { resumePayments() }
         verifyBlocking(wallet, never()) { acknowledgeEvents(any()) }
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `each read of a wake tells the store's backup where it ended`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val reports = listOf(report(more = true), report())
+        whenever(wallet.receive()).thenReturn(reports[0], reports[1])
+        whenever(wallet.requests()).thenReturn(emptyList())
+
+        sut.openForWake { wallet }
+
+        for (report in reports) verifyBlocking(storeBackups) { onRead(wallet, report) }
     }
 
     @Test
@@ -2053,6 +2128,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         sharedPubkyClient = sharedPubkyClient,
         backedUpRecords = Lazy { backedUpRecords },
+        storeBackups = storeBackups,
+        storeBackupStore = mock(),
         settingsStore = settingsStore,
         ioDispatcher = ioDispatcher,
     ).apply { isInUse = true }

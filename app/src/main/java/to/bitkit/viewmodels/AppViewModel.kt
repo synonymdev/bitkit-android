@@ -958,6 +958,7 @@ class AppViewModel @Inject constructor(
         }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
+        observePayScreen()
         observeLdkNodeEvents()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
@@ -1037,6 +1038,19 @@ class AppViewModel @Inject constructor(
                 // A refresh after the sheet is gone must not issue an invoice for its amount
                 if (closed != null) walletRepo.resetReceiveRequest()
                 openReceiveSheet = receiveSheet
+            }
+        }
+    }
+
+    private fun observePayScreen() {
+        viewModelScope.launch {
+            try {
+                // The PIN lock and a reset cover the sheet and leave it set.
+                combine(_currentSheet, _isAuthenticated) { sheet, isUnlocked -> sheet is Sheet.Send && isUnlocked }
+                    .distinctUntilChanged()
+                    .collect { backupRepo.setPayScreenOpen(it) }
+            } finally {
+                backupRepo.setPayScreenOpen(false)
             }
         }
     }

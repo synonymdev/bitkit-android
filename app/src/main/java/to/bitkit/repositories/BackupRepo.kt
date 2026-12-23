@@ -123,6 +123,9 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitStoreBackups
+import to.bitkit.services.paykit.PaykitStoreNotBackedUp
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -181,6 +184,8 @@ class BackupRepo @Inject constructor(
     private val paykitLegacyBackupStore: PaykitLegacyBackupStore,
     private val paykitWalletBackupStore: PaykitWalletBackupStore,
     private val paykitBackedUpRecords: PaykitBackedUpRecords,
+    private val paykitStoreBackups: PaykitStoreBackups,
+    private val paykitWalletService: Provider<PaykitWalletService>,
     private val lightningRepo: Provider<LightningRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
@@ -268,6 +273,10 @@ class BackupRepo @Inject constructor(
     /** The last Spark exit-state generation marked for backup; it outlives the observers, so a gap is caught up. */
     @Volatile
     private var markedSparkExitGeneration = 0L
+
+    /** The last change of the Paykit store marked for backup, kept as [markedSparkExitGeneration] is. */
+    @Volatile
+    private var markedPaykitStoreChange = 0L
 
     private val _isRestoring = MutableStateFlow(false)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
@@ -679,6 +688,17 @@ class BackupRepo @Inject constructor(
             }
         }
 
+        // Paykit's store changes while the app reads its feed in the background too, so what changed while nothing was
+        // observed is replayed.
+        owner.scope.launch {
+            combine(paykitStoreBackups.changes, restoreInProgress) { change, _ -> change }.collect { change ->
+                if (change <= markedPaykitStoreChange || shouldSkipBackup()) return@collect
+                runSuspendCatching { updateBackupRequired(BackupCategory.PAYKIT_STORE, owner.generation) }
+                    .onSuccess { if (it) markedPaykitStoreChange = change }
+                    .onFailure { Logger.error("Failed to mark Paykit store backup required", it, context = TAG) }
+            }
+        }
+
         // LIGHTNING_CONNECTIONS - Only display sync timestamp, ldk-node manages its own backups
         @OptIn(FlowPreview::class)
         owner.scope.launch {
@@ -1045,6 +1065,10 @@ class BackupRepo @Inject constructor(
             BackupCategory.WALLET -> uploadWalletBackup(expectedGeneration).map { true }
             BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup(usdtSnapshot).map { true }
             BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
+            BackupCategory.PAYKIT_STORE -> runSuspendCatching {
+                paykitStoreBackups.upload()
+                true
+            }
             BackupCategory.ACTIVITY -> uploadActivityBackup(expectedGeneration, explicitAttempt)
             BackupCategory.METADATA -> runSuspendCatching {
                 val payload = getMetadataBackupPayload()
@@ -1175,6 +1199,27 @@ class BackupRepo @Inject constructor(
         vssBackupClient.putObject(key = key, data = data).getOrThrow()
         Logger.warn("Set Spark exit data Spark can't import aside as '$key'", context = TAG)
     }
+
+    /**
+     * Uploads Paykit's store once more when a change of it still waits for that, before a reset deletes it. The reset
+     * has begun by then, which refuses every other backup and covers a Send sheet left open. An upload under way ends
+     * first. One that outlasts the reset's wait for it stays with this wallet, and ends with it.
+     */
+    suspend fun finishPaykitStoreBackup(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            setPayScreenOpen(false)
+            vssClients.withWallet {
+                categoryMutexes.getValue(BackupCategory.PAYKIT_STORE).withLock {
+                    val status = cacheStore.backupStatuses.first()[BackupCategory.PAYKIT_STORE]
+                    val isUnmarked = paykitStoreBackups.changes.value > markedPaykitStoreChange
+                    if (isUnmarked || status?.isRequired == true) paykitStoreBackups.upload()
+                }
+            }
+        }
+    }
+
+    /** No backup of the Paykit store starts while the Pay screen is open, so none holds a payment up. */
+    fun setPayScreenOpen(isOpen: Boolean) = paykitStoreBackups.setPayScreenOpen(isOpen)
 
     suspend fun persistWalletBackup(): Result<Unit> = withBackupOperation { expectedGeneration ->
         walletBackupMutex.withLock { uploadWalletBackup(expectedGeneration) }
@@ -1574,6 +1619,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.LIGHTNING_CONNECTIONS -> throw NotImplementedError("LIGHTNING backup is managed by ldk-node")
         BackupCategory.USDT_RECOVERY -> throw UsdtException.BackupUnavailable()
+        BackupCategory.PAYKIT_STORE -> throw AppError("The Paykit store is stored under a key of its own")
         BackupCategory.SPARK_EXIT -> {
             val backup = checkNotNull(sparkRepo.exitBackup().getOrThrow()) { "Spark is not connected" }
             json.encodeToString(backup).toByteArray()
@@ -2264,6 +2310,7 @@ class BackupRepo @Inject constructor(
 
         if (result.isSuccess) {
             rewriteMigratedBackups(categoriesNeedingRewrite)
+            openPaykitAfterRestore()
         }
 
         return@withContext result
@@ -2284,9 +2331,13 @@ class BackupRepo @Inject constructor(
                 connectionSession.replay()
                 prepareUsdtRecoveryRestore()
                 restoreUsdtRecovery(retainWallet = false)
+                openPaykitAfterRestore()
             }
         }
     }
+
+    // The Paykit wallet waits for the wallet backup, so an open that came before its end has to be made again.
+    private fun openPaykitAfterRestore() = paykitWalletService.get().startIfInUse()
 
     private suspend fun prepareUsdtRecoveryRestore() {
         val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
@@ -2660,7 +2711,8 @@ class BackupRepo @Inject constructor(
         internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
             it != BackupCategory.LIGHTNING_CONNECTIONS &&
                 it != BackupCategory.USDT_RECOVERY &&
-                it != BackupCategory.SPARK_EXIT
+                it != BackupCategory.SPARK_EXIT &&
+                it != BackupCategory.PAYKIT_STORE
         }
 
         private const val MINUTE_IN_MS = 60_000
@@ -2844,6 +2896,7 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPubkyTemporarilyU
     is VssMergeException.OutcomeUnknown,
     is VssMergeConflict,
     is BackupIdentityUnavailable,
+    is PaykitStoreNotBackedUp,
     is VssException.ConnectionException,
     is VssException.NetworkException,
     is VssException.StoreException,
