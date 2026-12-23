@@ -805,14 +805,18 @@ class PaykitWalletRequests internal constructor(
         val isRefused = error is WalletException && !mayHaveGoneOut(error, hasBegun = false)
         if (!isRefused) {
             Logger.warn("Paykit request's send ended unclear: '${PaykitWalletService.describe(error)}'", context = TAG)
-            val records = runSuspendCatching { activityOfWholeFeed(wallet) }.onFailure {
+            // The kept requests and the sends under way are read in one go: a twin has its record or is still sending.
+            val (records, saved) = runSuspendCatching {
+                activityOfWholeFeed(wallet)?.let { records ->
+                    synchronized(ordersLock) { orders.load().takeUnless { hasTwinInFlight(order, it) } }
+                        ?.let { records to it }
+                }
+            }.onFailure {
                 Logger.warn(
                     "Failed to look up a Paykit request's send: '${PaykitWalletService.describe(it)}'",
                     context = TAG,
                 )
-            }.getOrNull()
-            val saved = synchronized(ordersLock) { orders.load() }
-            if (records == null || hasTwinInFlight(order, saved)) return order
+            }.getOrNull() ?: return order
             recordOf(order, records, saved)?.let { return link(order, it, wallet) }
         }
         runCatching { dropUnsent(order) }.onSuccess { isDropped -> if (isDropped) notifyChanged() }

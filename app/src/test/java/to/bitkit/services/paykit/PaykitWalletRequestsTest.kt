@@ -1949,6 +1949,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request whose send ended unclear stays sending while the kept requests can't be read`() = runTest {
+        val file = File(folder.root, "sent.json")
+        var kept: String? = null
+        whenever(wallet.sendRequest(any(), any()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+        whenever(wallet.payeeActivity()).thenAnswer {
+            if (kept == null) {
+                kept = file.readText()
+                file.writeText("unreadable")
+            }
+            listOf(sold())
+        }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+
+        file.writeText(requireNotNull(kept))
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+        verify(wallet).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a request whose send ended unclear stays sending until the feed is read to its end`() = runTest {
         var read: () -> WalletReceiveReport = { throw WalletException.RetryLater(failure("transport")) }
         whenever(wallet.receive()).thenAnswer { read() }
