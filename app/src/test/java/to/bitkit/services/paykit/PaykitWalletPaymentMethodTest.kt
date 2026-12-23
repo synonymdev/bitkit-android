@@ -1492,6 +1492,49 @@ class PaykitWalletPaymentMethodTest {
         assertTrue(method(FakeUsdt(spendable = ULong.MAX_VALUE)).selectEndpoints(candidates, amount).payable.isEmpty())
     }
 
+    // Paykit names the sats the request asks for, and works out the USDT by its rate after this step.
+    @Test
+    fun `a request in bitcoin is paid in usdt only by a rate it agreed`() {
+        val price = PaykitBitcoin.amount(1_500uL)
+        val usdt = FakeUsdt(spendable = 1_000_020uL)
+        val sut = method(usdt)
+        rails.spendable = PaykitSpendable(lightning = 1_500uL, onchain = 1_500uL)
+        val inUsdt = EndpointCandidate(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
+        val candidates = listOf(inUsdt, candidate(1u, onchain), candidate(2u, PaykitBitcoin.LIGHTNING_BOLT11))
+
+        rails.plan = null
+        rails.preview = PaykitPreview()
+        assertEquals(listOf(2u, 1u), sut.selectEndpoints(candidates, price).payable)
+        assertTrue(sut.selectEndpoints(listOf(inUsdt), price).payable.isEmpty())
+
+        rails.preview = PaykitPreview(hasRates = true)
+        assertEquals(listOf(2u, 1u, 0u), sut.selectEndpoints(candidates, price).payable)
+        assertEquals(listOf(0u), sut.selectEndpoints(listOf(inUsdt), price).payable)
+        assertTrue(sut.selectEndpoints(candidates, PaykitBitcoin.amount(0uL)).payable.isEmpty())
+        // Rates without one for USDT pay nothing in it.
+        assertFailsWith<MethodException.NotSubmitted> {
+            sut.transfer(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS, price)
+        }
+
+        rails.preview = null
+        rails.plan = usdtPlan(feeCap = 20uL)
+        val covered = sut.selectEndpoints(candidates, price)
+        assertEquals(listOf(0u), covered.payable)
+        assertTrue(covered.failures.isEmpty())
+
+        usdt.spendable = 1_000_019uL
+        val short = sut.selectEndpoints(candidates, price)
+        assertTrue(short.payable.isEmpty())
+        assertEquals(listOf(0u), short.failures.map { it.id })
+
+        usdt.spendable = 1_000_020uL
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_500uL)
+        assertEquals(listOf(1u), sut.selectEndpoints(candidates, price).payable)
+        // Nobody approved an amount in USDT.
+        rails.plan = null
+        assertTrue(sut.selectEndpoints(listOf(inUsdt), price).failures.isEmpty())
+    }
+
     @Test
     fun `no way to pay takes a payment of zero, whatever asset it is in`() {
         val sut = method(FakeUsdt(spendable = 1_000_000uL))
