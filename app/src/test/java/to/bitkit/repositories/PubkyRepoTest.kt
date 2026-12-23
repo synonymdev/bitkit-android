@@ -2137,18 +2137,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut should evict pubky images from caches`() = test {
+    fun `signOut should evict pubky images and contacts' photos from caches`() = test {
         authenticateForTesting()
         val memoryCache = mock<MemoryCache>()
         val diskCache = mock<DiskCache>()
         val memoryCacheKey = MemoryCache.Key("pubky://image_uri")
-        whenever(memoryCache.keys).thenReturn(setOf(memoryCacheKey))
+        val contactPhotoKey = MemoryCache.Key("contact-photo:${"a".repeat(64)}")
+        whenever(memoryCache.keys).thenReturn(setOf(memoryCacheKey, contactPhotoKey))
         whenever(imageLoader.memoryCache).thenReturn(memoryCache)
         whenever(imageLoader.diskCache).thenReturn(diskCache)
 
         sut.signOut()
 
         verify(memoryCache).remove(memoryCacheKey)
+        verify(memoryCache).remove(contactPhotoKey)
         verify(diskCache).clear()
         verify(diskCache, never()).remove(any())
     }

@@ -11,6 +11,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import to.bitkit.data.ContactPhotoFetcher
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.PubkyImageCacheEpoch
 import to.bitkit.data.PubkyImageFetcher
 import to.bitkit.services.PubkyService
@@ -28,9 +30,13 @@ object ImageModule {
         pubkyService: PubkyService,
         cacheEpoch: PubkyImageCacheEpoch,
         clock: Clock,
+        contactPhotos: ContactPhotos,
     ): ImageLoader = ImageLoader.Builder(context)
         .crossfade(true)
-        .components { add(PubkyImageFetcher.Factory(pubkyService, cacheEpoch, clock)) }
+        .components {
+            add(PubkyImageFetcher.Factory(pubkyService, cacheEpoch, clock))
+            add(ContactPhotoFetcher.Factory(contactPhotos, cacheEpoch, clock))
+        }
         .memoryCache {
             MemoryCache.Builder()
                 .maxSizePercent(context, percent = 0.15)

@@ -117,7 +117,6 @@
     <string name="contacts__edit_bio_placeholder">Nota breve sobre este contacto.</string>
     <string name="contacts__edit_contact_saved">Contacto atualizado</string>
     <string name="contacts__edit_contact_title">Editar contacto</string>
-    <string name="contacts__edit_public_note">Tenha em atenção que as informações dos contactos são guardadas em ficheiros públicos. As alterações que fizer a um contacto na Bitkit não atualizam o perfil dele.</string>
     <string name="contacts__edit_save_error">Falha ao guardar contacto</string>
     <string name="contacts__import_all">Importar tudo</string>
     <string name="contacts__import_from_pubky">Importar do Pubky</string>

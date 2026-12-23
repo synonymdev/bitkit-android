@@ -55,6 +55,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import to.bitkit.async.appScope
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalStore
@@ -3601,7 +3602,8 @@ class PubkyRepo @Inject constructor(
 
     private fun evictPubkyImages() {
         imageLoader.memoryCache?.let { cache ->
-            cache.keys.filter { it.key.startsWith(PUBKY_SCHEME) }.forEach { cache.remove(it) }
+            cache.keys.filter { it.key.startsWith(PUBKY_SCHEME) || ContactPhotos.isReference(it.key) }
+                .forEach { cache.remove(it) }
         }
         clearPubkyImageDiskCache()
     }

@@ -117,7 +117,6 @@
     <string name="contacts__edit_bio_placeholder">Krátká poznámka o tomto kontaktu.</string>
     <string name="contacts__edit_contact_saved">Kontakt aktualizován</string>
     <string name="contacts__edit_contact_title">Upravit kontakt</string>
-    <string name="contacts__edit_public_note">Upozorňujeme, že informace o kontaktech jsou uloženy ve veřejných souborech. Změny kontaktu provedené v Bitkitu neaktualizují jeho profil.</string>
     <string name="contacts__edit_save_error">Kontakt se nepodařilo uložit</string>
     <string name="contacts__import_all">Importovat vše</string>
     <string name="contacts__import_from_pubky">Importovat z Pubky</string>

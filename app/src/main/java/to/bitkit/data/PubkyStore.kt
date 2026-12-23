@@ -82,6 +82,8 @@ data class PubkyStoreData(
      * its access would be ended again at every start.
      */
     val disconnectedApps: Map<String, Set<String>> = emptyMap(),
+    /** The photos the contacts' edits used when [ContactPhotos] last brought the backup in line with them. */
+    val contactPhotosInBackup: Set<String> = emptySet(),
 ) {
     /** What stays once the identity signed out, as [PubkyStore.reset] tells. */
     fun signedOut() = PubkyStoreData(
@@ -93,6 +95,7 @@ data class PubkyStoreData(
         legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved,
         authorizedAppNames = authorizedAppNames,
         disconnectedApps = disconnectedApps,
+        contactPhotosInBackup = contactPhotosInBackup,
     )
 
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
