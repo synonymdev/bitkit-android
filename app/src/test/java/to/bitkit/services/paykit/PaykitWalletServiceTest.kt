@@ -84,6 +84,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -180,7 +181,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(store).delete()
         verify(store, never()).exists
-        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        // Read by the wipe alone, to withdraw the public endpoints.
+        verify(keychain, times(1)).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
     }
 
@@ -199,7 +201,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
-        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        // Read by the wipe alone, to withdraw the public endpoints.
+        verify(keychain, times(1)).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
         assertNull(isSessionCurrent)
     }
@@ -792,7 +795,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a sign-out cancelled during the withdrawal still closes the wallet and keeps the enrollment`() = test {
         val service = createSut(testDispatcher)
         val withdrawn = CompletableDeferred<Unit>()
-        whenever { publicEndpoints.withdraw(any()) }.doSuspendableAnswer { withdrawn.await() }
+        whenever { publicEndpoints.withdraw(any(), any()) }.doSuspendableAnswer { withdrawn.await() }
         val wallet = runningWallet(service)
 
         val signOut = launch { service.signOut() }
@@ -812,7 +815,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.shutdown()
 
         verifyBlocking(wallet) { shutdown() }
-        verify(publicEndpoints, never()).withdraw(any())
+        verify(publicEndpoints, never()).withdraw(any(), any())
         verify(publicEndpoints, never()).forgetOffer()
     }
 
@@ -833,7 +836,109 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.signOut()
 
         verify(publicEndpoints).forgetOffer()
-        verify(publicEndpoints, never()).withdraw(any())
+        verify(publicEndpoints, never()).withdraw(any(), any())
+    }
+
+    @Test
+    fun `with no wallet open every teardown withdraws through the installed one and closes it`() = test {
+        val teardowns = listOf<suspend (PaykitWalletService) -> Unit>(
+            { it.withdrawPublicEndpoints() },
+            { it.close() },
+            { it.signOut() },
+            { it.wipe() },
+        )
+        for (teardown in teardowns) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+
+            teardown(service)
+
+            val order = inOrder(publicEndpoints, wallet)
+            order.verify(publicEndpoints).withdraw(wallet, isRunning = false)
+            order.verify(wallet).shutdown()
+            assertNull(service.nativeWallet)
+        }
+    }
+
+    @Test
+    fun `a ring identity's installed wallet withdraws with the session ring granted it`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service, ringSession = "ring", ownSession = null)
+
+        service.signOut()
+
+        verify(publicEndpoints).withdraw(wallet, isRunning = false)
+    }
+
+    @Test
+    fun `a teardown opens no wallet without a session to withdraw with, nor once the endpoints are down`() = test {
+        val service = createSut(testDispatcher)
+        val signedOut = installedWallet(service, ownSession = null)
+
+        service.signOut()
+        whenever(pubkyService.sessionSecret(ALICE)).thenReturn("own")
+        whenever(publicEndpoints.isTakenDown).thenReturn(true)
+        service.signOut()
+
+        verify(publicEndpoints, never()).withdraw(any(), any())
+        verify(publicEndpoints, times(2)).forgetOffer()
+        verify(signedOut, never()).shutdown()
+    }
+
+    @Test
+    fun `an installed wallet that cannot open still drops the stored invoice`() = test {
+        val service = createSut(testDispatcher)
+        installedWallet(service)
+        service.loadInstalled = { throw StorageException.InUse() }
+
+        service.signOut()
+
+        verify(publicEndpoints).forgetOffer()
+        assertNull(service.nativeWallet)
+    }
+
+    @Test
+    fun `a homeserver that never answers holds no teardown longer with no wallet open`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service)
+        whenever(publicEndpoints.withdraw(wallet, isRunning = false)).doSuspendableAnswer { awaitCancellation() }
+        val limits = listOf<Pair<suspend () -> Unit, Duration>>(
+            suspend { service.withdrawPublicEndpoints() } to 15.seconds,
+            suspend { service.signOut() } to 3.seconds,
+        )
+        for ((teardown, limit) in limits) {
+            val startedAt = testScheduler.currentTime
+
+            teardown()
+
+            assertEquals(limit.inWholeMilliseconds, testScheduler.currentTime - startedAt)
+        }
+        verify(wallet, times(2)).shutdown()
+    }
+
+    @Test
+    fun `no other wallet opens on the store while a closed one withdraws`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = installedWallet(service)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        val withdrawn = CompletableDeferred<Unit>()
+        whenever(publicEndpoints.withdraw(wallet, isRunning = false)).doSuspendableAnswer { withdrawn.await() }
+        val withdrawal = launch { service.withdrawPublicEndpoints() }
+        var loads = 0
+
+        assertNull(
+            service.openForWake {
+                loads++
+                mock<NativeWallet>()
+            },
+        )
+        withdrawn.complete(Unit)
+        withdrawal.join()
+
+        assertEquals(0, loads)
+        verify(wallet).shutdown()
     }
 
     @Test
@@ -1361,6 +1466,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(wake.payment("attempt"))
         verifyBlocking(method) { payment("attempt") }
         verifyBlocking(method, never()) { pay(any()) }
+    }
+
+    private suspend fun installedWallet(
+        service: PaykitWalletService,
+        ringSession: String? = null,
+        ownSession: String? = "own",
+    ): NativeWallet {
+        val state = PaykitEnrollmentState(
+            reference = "ref",
+            clientKey = "key",
+            authSecret = "auth",
+            appId = "0102",
+            scopes = PaykitEnrollmentState.SCOPES,
+            identity = ALICE,
+            ringSession = ringSession,
+        )
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(state))
+        whenever(store.exists).thenReturn(true)
+        whenever(pubkyService.sessionSecret(ALICE)).thenReturn(ownSession)
+        val wallet = mock<NativeWallet>()
+        service.loadInstalled = { wallet }
+        return wallet
     }
 
     private suspend fun stubWakeEnrollment() {

@@ -445,7 +445,13 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun openForWake(): List<PaykitIncomingRequest>? = withContext(ioDispatcher) {
         if (!PaykitFeatureFlags.arePaymentsAvailable || Env.paykitDispatchOrigin == null) return@withContext null
-        openForWake { host(PaykitWakePaymentMethod(paymentMethod()), it).load(checkNotNull(it.appId).fromHex()) }
+        openForWake(loadInstalled)
+    }
+
+    /** Opens the installed wallet for a short read or edit: it pays nothing. */
+    @VisibleForTesting
+    internal var loadInstalled: suspend (PaykitEnrollmentState) -> NativeWallet = {
+        host(PaykitWakePaymentMethod(paymentMethod()), it).load(checkNotNull(it.appId).fromHex())
     }
 
     @VisibleForTesting
@@ -476,14 +482,16 @@ class PaykitWalletService @Inject constructor(
             }
         }
 
-    // Only an enrollment installed for this identity and Bitkit's scopes, with its store: a wake never enrolls or
-    // drops one, which the app's own open does.
     private suspend fun wakeEnrollment(secretKeyHex: String): PaykitEnrollmentState? = runSuspendCatching {
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
-        KeychainPaykitEnrollmentStateStore(keychain, json).load()
-            ?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
-            ?.takeIf { it.isFor(identity) && it.appId != null && store.exists }
+        installedEnrollment()?.takeIf { it.isFor(identity) }
     }.onFailure { Logger.warn("Failed to read the Paykit enrollment for a wake", it, context = TAG) }.getOrNull()
+
+    // Only an enrollment installed for Bitkit's scopes, with its store: a short open never enrolls or drops one, which
+    // the app's own open does.
+    private fun installedEnrollment(): PaykitEnrollmentState? =
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()
+            ?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES && it.appId != null && store.exists }
 
     private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
         runSuspendCatching {
@@ -626,10 +634,9 @@ class PaykitWalletService @Inject constructor(
         if (nativeWallet !== wallet) throw PaykitWalletClosedError()
     }
 
-    /** Withdraws the public endpoints before a profile deletion, as in 3.2.0, or a wipe. */
+    /** Withdraws the public endpoints before a profile deletion or a wipe, with a wallet open or not, as in 3.2.0. */
     suspend fun withdrawPublicEndpoints() {
-        val wallet = openWallet()
-        withTimeoutOrNull(WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) }
+        withTimeoutOrNull(WITHDRAW_TIMEOUT) { mutex.withLock { withdrawLocked() } }
             ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
     }
 
@@ -676,17 +683,40 @@ class PaykitWalletService @Inject constructor(
     private suspend fun closeLocked() {
         // Stops a feed pass first, so a sync under way leaves the publishing to the withdrawal.
         feedJob?.cancel()
-        withdrawLocked()
+        runSuspendCatching {
+            withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) { withdrawLocked() }
+                ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
+        }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
         shutdownLocked()
     }
 
+    // With no wallet open, as before the node started, the installed one opens for the withdrawal alone. It shuts down
+    // under the same lock, so the store never has two.
     private suspend fun withdrawLocked() {
-        val wallet = nativeWallet
+        nativeWallet?.let { return publicEndpoints.get().withdraw(it) }
+        val wallet = openForWithdrawal() ?: return publicEndpoints.get().forgetOffer()
+        try {
+            publicEndpoints.get().withdraw(wallet, isRunning = false)
+        } finally {
+            withContext(NonCancellable) {
+                runSuspendCatching { wallet.shutdown() }.onFailure {
+                    Logger.warn("Failed to shut down Paykit after a withdrawal: '${describe(it)}'", context = TAG)
+                }
+            }
+        }
+    }
+
+    // Null when nothing is left to withdraw, or no session to withdraw with. Loading only reads the store, so the time
+    // limit doesn't end it: a wallet left behind halfway would keep the store's writer.
+    private suspend fun openForWithdrawal(): NativeWallet? = withContext(NonCancellable) {
         runSuspendCatching {
-            if (wallet == null) return@runSuspendCatching publicEndpoints.get().forgetOffer()
-            withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) }
-                ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
-        }.onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
+            if (publicEndpoints.get().isTakenDown) return@runSuspendCatching null
+            val enrollment = installedEnrollment() ?: return@runSuspendCatching null
+            val identity = enrollment.identity ?: return@runSuspendCatching null
+            if (homeserverSession(identity, enrollment) == null) return@runSuspendCatching null
+            loadInstalled(enrollment)
+        }.onFailure { Logger.warn("Failed to open Paykit for a withdrawal: '${describe(it)}'", context = TAG) }
+            .getOrNull()
     }
 
     private suspend fun deleteStore() {
@@ -808,9 +838,12 @@ class PaykitWalletService @Inject constructor(
     )
 
     // An app Ring approved writes with the session Ring granted it, any other with the identity's own.
+    private fun homeserverSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
+        enrollment?.ringSessionOf(publicKey) ?: pubkyService.sessionSecret(publicKey)
+
     private fun host(method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(
         store,
-        PaykitHomeserver(scope) { enrollment?.ringSessionOf(it) ?: pubkyService.sessionSecret(it) },
+        PaykitHomeserver(scope) { homeserverSession(it, enrollment) },
         method,
         PaykitWalletPaymentMethod.declaration,
         PaykitWalletPaymentMethod.endpoints(Env.isUsdtEnabled),
