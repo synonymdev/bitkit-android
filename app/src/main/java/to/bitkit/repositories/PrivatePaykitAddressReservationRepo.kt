@@ -533,11 +533,22 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
-    /** Those of [addresses] a payment came to, an unconfirmed one too. One that can't be checked now is left out. */
+    /**
+     * Those of [addresses] a payment came to, an unconfirmed one too, as the synced activities know it, without asking
+     * the server. One that can't be checked now is left out.
+     */
     suspend fun usedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
         if (addresses.isEmpty()) return@withContext emptySet()
         val usage = coreService.getAddressUsage(addresses)
-        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true || hasAddressBalance(it) }
+        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true }
+    }
+
+    /**
+     * Those of [addresses] that hold money now, as the server tells. That takes a request per address, so it's not for
+     * every sync, but it finds a payment whose event the app lost, which [usedAddresses] doesn't.
+     */
+    suspend fun fundedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
+        addresses.filterTo(mutableSetOf()) { hasAddressBalance(it) }
     }
 
     /** Those of [addresses] of a type the node no longer watches, which would miss a payment to them. */

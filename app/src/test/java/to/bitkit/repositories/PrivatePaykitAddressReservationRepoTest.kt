@@ -1017,9 +1017,20 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
         settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
 
-        assertEquals(setOf("bcrt1q0", "bcrt1q1"), sut.usedAddresses(addresses))
+        assertEquals(setOf("bcrt1q0"), sut.usedAddresses(addresses))
+        assertEquals(setOf("bcrt1q1"), sut.fundedAddresses(addresses))
         assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
         assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+    }
+
+    @Test
+    fun `a check of many unpaid addresses asks the server for none of them`() = test {
+        val addresses = List(50) { "bcrt1qlist$it" }
+        whenever(coreService.getAddressUsage(addresses)).thenReturn(addresses.associateWith { Result.success(false) })
+
+        assertEquals(emptySet(), sut.usedAddresses(addresses))
+
+        verify(lightningRepo, never()).getAddressBalance(any())
     }
 
     @Test
