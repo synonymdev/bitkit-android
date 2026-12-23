@@ -95,7 +95,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     // The sheet of the approval Bitkit still finishes, for when its link is opened again.
     private var pendingSheet: PubkyAuthApprovalUiState? = null
 
+    // The link of the sheet the user has open, if any.
+    private var openUrl: String? = null
+
     fun load(authUrl: String) {
+        openUrl = authUrl
         inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let { authorization ->
             if (_uiState.value.authUrl != authUrl) {
                 authorization.uiState?.let { authorizingState ->
@@ -283,6 +287,12 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
+    /** The user left the sheet. An approval that still runs goes on, and a toast tells how it ended. */
+    fun onSheetClosed(authUrl: String) {
+        cancelLocalAuth(authUrl)
+        if (openUrl == authUrl) openUrl = null
+    }
+
     fun confirmAuthorize(authUrl: String) {
         val authorization = InFlightAuthorization(authUrl)
         if (!inFlightAuthorization.compareAndSet(null, authorization)) return
@@ -369,7 +379,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
         when (outcome) {
-            AppApprovalOutcome.COMPLETED -> showSuccess(authUrl)
+            AppApprovalOutcome.COMPLETED -> {
+                showSuccess(authUrl)
+                if (openUrl != authUrl) outcome.showToast(context)
+            }
 
             AppApprovalOutcome.PENDING -> {
                 showFinishing(authUrl)

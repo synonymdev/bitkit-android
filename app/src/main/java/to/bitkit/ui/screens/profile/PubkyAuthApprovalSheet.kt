@@ -99,7 +99,7 @@ fun PubkyAuthApprovalSheet(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     DisposableEffect(viewModel, authUrl) {
-        onDispose { viewModel.cancelLocalAuth(authUrl) }
+        onDispose { viewModel.onSheetClosed(authUrl) }
     }
 
     LaunchedEffect(authUrl) { viewModel.load(authUrl) }

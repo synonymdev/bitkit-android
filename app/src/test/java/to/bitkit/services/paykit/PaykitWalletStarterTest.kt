@@ -136,6 +136,31 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `pending approvals are followed only while the wallet can be open`() = test {
+        val followed = mutableListOf<String>()
+        whenever { appsRepo.followPendingApprovals() }.doSuspendableAnswer {
+            followed += "followed"
+            try {
+                awaitCancellation()
+            } finally {
+                followed += "ended"
+            }
+        }
+        started()
+        advanceUntilIdle()
+        assertTrue(followed.isEmpty())
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        assertEquals(listOf("followed"), followed)
+
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        assertEquals(listOf("followed", "ended"), followed)
+    }
+
+    @Test
     fun `a failed paykit wallet open is retried when the network returns or the app comes back`() = test {
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
