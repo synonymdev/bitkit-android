@@ -2216,9 +2216,10 @@ class PaykitWalletPaymentMethodTest {
             payError?.let { throw it }
         }
 
-        override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
+        override suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment? {
             onRead()
-            return lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
+            val listed = lightning?.let { it.copy(rail = it.rail ?: lightningRail) }
+            return listed?.takeIf { it.status != PaykitRailPayment.Status.FAILED || it.rail == rail }
         }
 
         override suspend fun listsSparkPayments(sinceMs: Long) = listsSparkPayments

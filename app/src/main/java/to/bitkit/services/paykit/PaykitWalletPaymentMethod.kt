@@ -84,8 +84,11 @@ interface PaykitPaymentRails {
         beforeSubmit: (PaykitLightningSubmission) -> Unit,
     )
 
-    /** The latest outbound attempt of [paymentHash] on any Lightning rail, null when none is known. */
-    suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
+    /**
+     * The outbound payment of [paymentHash], paid or pending on any Lightning rail or failed on [rail], which sent it;
+     * null when none is known.
+     */
+    suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment?
 
     /** Whether Spark lists every payment made since [sinceMs], so not one from before a restore. */
     suspend fun listsSparkPayments(sinceMs: Long): Boolean
@@ -831,7 +834,7 @@ class PaykitWalletPaymentMethod(
         val attempt = lookup.attempt
         // The payment hash is saved right before the send leaves, so once `pay` stopped without one nothing went out.
         val paymentHash = attempt.paymentHash ?: return endUnpaid(lookup, "never sent")
-        val payment = runSuspendCatching { rails.lightningPayment(paymentHash) }
+        val payment = runSuspendCatching { rails.lightningPayment(paymentHash, attempt.lightningRail) }
             .getOrElse { return MethodOutcome.Pending }
             ?: return if (isNeverSent(attempt)) endUnpaid(lookup, "never sent") else MethodOutcome.Pending
         return when (payment.status) {
@@ -856,11 +859,10 @@ class PaykitWalletPaymentMethod(
 
     /**
      * Whether the failed [payment] is an earlier try of the invoice that [attempt] pays again. The node replaces its
-     * record of that try only after sending, so until then its failure, or Spark's, says nothing of this send.
+     * record of that try only after sending, so until then its failure says nothing of this send.
      */
     private fun isEarlierTry(attempt: PaykitMethodAttempt, payment: PaykitRailPayment): Boolean =
-        attempt.lightningRail == LightningRail.Ldk &&
-            (payment.rail != LightningRail.Ldk || payment.timestampMs == attempt.earlierNodeRecordMs)
+        attempt.lightningRail == LightningRail.Ldk && payment.timestampMs == attempt.earlierNodeRecordMs
 
     /**
      * Whether an attempt neither Lightning wallet knows never went out. Spark shows a payment it may still send as

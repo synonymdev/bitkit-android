@@ -1395,7 +1395,7 @@ class PaykitWalletRequestsTest {
         val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
         val method = PaykitWalletPaymentMethod(rails, usdt = null, journal = relaunched.journal, scope = scope)
         whenever(rails.listsSparkPayments(any())).thenReturn(true)
-        whenever(rails.lightningPayment("abcd")).thenReturn(null)
+        whenever(rails.lightningPayment("abcd", LightningRail.Ldk)).thenReturn(null)
         // Paykit reads a request as being paid for as long as its method calls the attempt pending.
         whenever(wallet.requests()).doSuspendableAnswer {
             val isPending = method.payment("attempt") == MethodOutcome.Pending
@@ -1409,7 +1409,7 @@ class PaykitWalletRequestsTest {
         assertEquals(setOf(key), relaunched.triedRequests())
 
         val failed = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L, rail = LightningRail.Ldk)
-        whenever(rails.lightningPayment("abcd")).thenReturn(failed)
+        whenever(rails.lightningPayment("abcd", LightningRail.Ldk)).thenReturn(failed)
         assertEquals(key, PaymentRequestItem.from(relaunched.incomingRequests().single()).payable?.key)
     }
 
