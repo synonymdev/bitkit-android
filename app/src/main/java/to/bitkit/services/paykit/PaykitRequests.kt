@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeRequest
@@ -459,14 +460,19 @@ enum class PaykitFeedReadEnd {
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val keepsBatches = report.events.any {
-                (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.KeptBatchesWaiting
+            val hasWaiting = report.events.any {
+                when (val data = it.data) {
+                    is WalletEventData.Delivery -> data.event is DeliveryEvent.KeptBatchesWaiting
+                    // A message that waits for another record isn't in the records yet.
+                    is WalletEventData.Inbox -> data.event is InboxEvent.ProtocolDeferred
+                    else -> false
+                }
             }
             return when {
                 // Entries a refused certificate holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || keepsBatches -> INCOMPLETE
+                report.recordsUnlisted != null || hasWaiting -> INCOMPLETE
                 else -> COMPLETE
             }
         }

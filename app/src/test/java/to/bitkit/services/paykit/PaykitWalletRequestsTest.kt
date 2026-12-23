@@ -6,6 +6,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
@@ -158,6 +159,12 @@ class PaykitWalletRequestsTest {
 
     private fun keptBatches() =
         WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code")))
+
+    private fun deferred() = WalletEvent(
+        ByteArray(1),
+        emptyList(),
+        WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance")),
+    )
 
     private fun TestScope.changesSeen(): List<Unit> {
         val seen = mutableListOf<Unit>()
@@ -2476,6 +2483,7 @@ class PaykitWalletRequestsTest {
             receiveReport(certificateRefused = refusal),
             receiveReport(recordsUnlisted = "quota"),
             receiveReport(keptBatches()),
+            receiveReport(deferred()),
         )
         unfinished.forEachIndexed { index, report ->
             orders.save(emptyList())
