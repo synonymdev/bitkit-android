@@ -26,6 +26,12 @@ data class ContactPaymentContext(
     /** What Paykit pays: the key of the request, or the contact without one. */
     val id: String get() = request?.key ?: publicKey
 
+    fun reviewedWay(state: SendUiState): PaykitReviewedWay {
+        val way = destinations.firstOrNull { it.rail == state.paykitRail }
+        val spending = state.spendingOnchain
+        return PaykitReviewedWay(way?.endpoint, way?.payload, spending?.feeSats, spending?.swapProvider)
+    }
+
     /**
      * The way the reviewed payment in [state] goes. A request costs what Paykit says it costs, a contact gets what the
      * user entered. Null while the picked balance has no way, or shows another amount than the request costs.
@@ -47,6 +53,14 @@ data class ContactPaymentContext(
         return way.takeIf { isReviewed }
     }
 }
+
+/** The endpoint a contact is paid at, and what Spending takes to reach an on-chain one, as the review shows them. */
+data class PaykitReviewedWay(
+    val endpoint: String?,
+    val payload: String?,
+    val spendingFeeSats: ULong?,
+    val swapProvider: String?,
+)
 
 /** What the payee takes, as the review shows it, and how Spending reaches it. */
 @Stable

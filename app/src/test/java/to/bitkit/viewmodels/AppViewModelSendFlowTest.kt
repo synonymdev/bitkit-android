@@ -15309,6 +15309,53 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the swipe waits while a contact's fee from spending is quoted`() = test {
+        val quote = CompletableDeferred<PaykitSpendingQuote>()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.doSuspendableAnswer { quote.await() }
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.canSwipeToPay())
+
+        quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+    }
+
+    @Test
+    fun `a spending fee quoted after the swipe is reviewed before a contact is paid`() = test {
+        val quote = CompletableDeferred<PaykitSpendingQuote>()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.doSuspendableAnswer { quote.await() }
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) {
+            payContact(any(), check { assertEquals(300uL, it.spendingFeeCapSats) }, any<PaykitDestination>(), any())
+        }
+    }
+
+    @Test
     fun `a contact spending can't pay any way any more is told why`() = test {
         reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = null))
         stubContactFailed(PaykitPaymentFailure.WITHDRAWAL_SETTLING)

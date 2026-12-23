@@ -473,6 +473,9 @@ class AppViewModel @Inject constructor(
     /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
     private var swipedOnchainFee: Pair<Long, OnchainFeeUi>? = null
 
+    /** The way a contact was to be paid at the last swipe, with its [sendSession]: the only one the payer approved. */
+    private var swipedContactWay: Pair<Long, PaykitReviewedWay>? = null
+
     /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
 
@@ -508,6 +511,10 @@ class AppViewModel @Inject constructor(
             }
 
             SendEvent.AmountReset -> amountResets++
+
+            // Read at the swipe itself, whose event waits for a balance that is still being switched.
+            SendEvent.SwipeToPay ->
+                swipedContactWay = activeContactPayment?.let { sendSession to it.reviewedWay(_sendUiState.value) }
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -3062,9 +3069,13 @@ class AppViewModel @Inject constructor(
     /** After another balance was picked: shows how it pays, and its own review when the asset changed. */
     private suspend fun onContactPaymentSourceChanged(previous: SendUiState) {
         val session = sendSession
+        // The swipe waits until the review shows where the new balance pays a contact, and for what fee.
+        _sendUiState.update { it.copy(isContactRouteLoading = activeContactPayment != null) }
         routeSpendingPayment()
-        estimateLightningRoutingFeesIfNeeded()
         // Another payment that took Send over meanwhile keeps its own screens.
+        if (session != sendSession) return
+        _sendUiState.update { it.copy(isContactRouteLoading = false) }
+        estimateLightningRoutingFeesIfNeeded()
         if (session != sendSession) return
         val current = _sendUiState.value
         if (!isContactPaymentReviewed || current.paykitUsesUsdt == previous.paykitUsesUsdt) return
@@ -3082,6 +3093,7 @@ class AppViewModel @Inject constructor(
         if (isContactPaymentUnderWay) return
         val session = sendSession
         val state = _sendUiState.value.copy(onchainFeeUi = reviewedFee)
+        if (!goesAsSwiped(payment, state)) return
         val isRequest = payment.request != null
         val destination = payment.destination(state)
         if (destination == null) {
@@ -3106,6 +3118,15 @@ class AppViewModel @Inject constructor(
                     toastPaykitRefusal(PaykitRefusal.of(paykitRequests.refusalCode(it)), isRequest)
                 }
             }
+    }
+
+    private fun goesAsSwiped(payment: ContactPaymentContext, state: SendUiState): Boolean {
+        val (session, way) = swipedContactWay ?: return true
+        if (session != sendSession || way == payment.reviewedWay(state)) return true
+        // Its warnings and PIN were for the way shown then, so what came in since is approved with another swipe.
+        _sendUiState.update { it.copy(confirmedWarnings = persistentListOf()) }
+        setSendEffect(SendEffect.ReviewAgain)
+        return false
     }
 
     private suspend fun payContact(
@@ -8002,6 +8023,7 @@ private data class DeferredScan(
 /** Whether the amount and fee on Confirm are final, so a swipe can approve them. */
 internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !isFundingSourceLoading &&
+    !isContactRouteLoading &&
     isHardwareReviewReady &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
 
@@ -8021,6 +8043,8 @@ data class SendUiState(
     val canSwitchFundingSource: Boolean = false,
     val fundingOptions: ImmutableList<SendFundingOption> = persistentListOf(),
     val isFundingSourceLoading: Boolean = false,
+    /** Where a contact is paid from the balance just picked is still being looked up. */
+    val isContactRouteLoading: Boolean = false,
     val payMethod: SendMethod = SendMethod.ONCHAIN,
     val selectedTags: ImmutableList<String> = persistentListOf(),
     val decodedInvoice: LightningInvoice? = null,
