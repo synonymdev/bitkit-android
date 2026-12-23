@@ -87,6 +87,7 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.CachedUsdtBalance
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.HwWalletData
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
@@ -244,6 +245,8 @@ class BackupRepoTest : BaseUnitTest() {
     private val settingsData = MutableStateFlow(SettingsData())
     private val widgetsData = MutableStateFlow(WidgetsData())
     private val hwWalletData = MutableStateFlow(HwWalletData())
+
+    private val contactPhotos = mock<ContactPhotos>()
 
     private lateinit var sut: BackupRepo
 
@@ -583,6 +586,7 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         pubkyStore = mock(),
+        contactPhotos = contactPhotos,
         pubkySwapsRouteRepo = mock(),
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         paykitWalletService = paykitWalletService,
@@ -4353,6 +4357,38 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(ringContacts, payload.pubkyRingContacts)
         assertEquals(edits, payload.pubkyContactEdits)
         assertEquals(overrides, payload.pubkyContactProfileOverrides)
+        inOrder(contactPhotos) {
+            verifyBlocking(contactPhotos) { checkAgain() }
+            verifyBlocking(contactPhotos) { backUp() }
+        }
+    }
+
+    @Test
+    fun `contacts' photos follow their edits, and one that fails is tried again without holding the edits up`() = test {
+        stubMetadataBackupReads()
+        stubHeldTagRows(emptySet())
+        var attempts = 0
+        whenever { contactPhotos.backUp() }.doSuspendableAnswer {
+            attempts += 1
+            if (attempts == 1) throw VssException.NetworkException("offline")
+        }
+        try {
+            assertTrue(sut.triggerBackup(BackupCategory.METADATA).isFailure)
+
+            inOrder(vssBackupClient, contactPhotos) {
+                verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), any()) }
+                verifyBlocking(contactPhotos) { backUp() }
+            }
+            assertTrue(checkNotNull(cacheData.value.backupStatuses[BackupCategory.METADATA]).isRequired)
+
+            advanceTimeBy(15_001)
+            runCurrent()
+
+            assertEquals(2, attempts)
+            assertFalse(checkNotNull(cacheData.value.backupStatuses[BackupCategory.METADATA]).isRequired)
+        } finally {
+            sut.reset()
+        }
     }
 
     @Test
@@ -6169,6 +6205,7 @@ class BackupRepoTest : BaseUnitTest() {
         lightningService = lightningService,
         clock = clock,
         db = db,
+        contactPhotos = contactPhotos,
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         vssClients = vssClients,
         walletRepo = Provider { walletRepo },
@@ -6630,6 +6667,7 @@ class BackupRepoTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { sut },
         )
     }
 
@@ -6892,12 +6930,16 @@ class BackupRepoTest : BaseUnitTest() {
             whenever(walletRepo.replaceReusableReceiveAddress()).thenReturn(Result.success(Unit))
             val changed = CompletableDeferred<Unit>()
             // The node's own part of the change can't be cancelled.
+            var changes = 0
             whenever(lightningRepo.watchMonitoredTypes()).doSuspendableAnswer {
-                withContext(NonCancellable) { changed.await() }
+                if (changes++ == 0) withContext(NonCancellable) { changed.await() }
                 Result.success(Unit)
             }
-            sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
-            runCurrent()
+            // The second merge cancels what the first one started.
+            repeat(2) {
+                sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+                runCurrent()
+            }
 
             val ending = async { end() }
             runCurrent()
@@ -6908,6 +6950,29 @@ class BackupRepoTest : BaseUnitTest() {
             ending.await()
         }
         verifyBlocking(privatePaykitAddressReservationRepo) { preparePublicAddressRestore() }
+    }
+
+    @Test
+    fun `a merged type the running node didn't take before the app's screen closed is watched when it opens`() = test {
+        stubWalletMerge().complete(Unit)
+        whenever(walletRepo.replaceReusableReceiveAddress()).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.watchMonitoredTypes()).doSuspendableAnswer { awaitCancellation() }
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+        sut.stopObservingBackups()
+        runCurrent()
+        // Nothing is left to raise when the stored copy is read again.
+        storeWalletCopy("{}".toByteArray())
+        clearInvocations(lightningRepo)
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(lightningRepo) { watchMonitoredTypes() }
+        } finally {
+            sut.stopObservingBackups()
+        }
     }
 
     /** Another device's copy raises a ceiling here, saved once the returned deferred completes. */
@@ -8812,5 +8877,6 @@ class BackupRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         cacheStore = cacheStore,
         keychain = keychain,
+        backupRepo = { sut },
     )
 }

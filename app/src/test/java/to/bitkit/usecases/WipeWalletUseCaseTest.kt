@@ -47,6 +47,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationSerializer
 import to.bitkit.data.PrivatePaykitReservationStore
@@ -128,6 +129,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val pubkyStore = mock<PubkyStore>()
+    private val contactPhotos = mock<ContactPhotos>()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val paykitWalletService = mock<PaykitWalletService>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
@@ -204,6 +206,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         pubkyStore = pubkyStore,
+        contactPhotos = contactPhotos,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         privatePaykitAddressReservationRepo = reservations,
         paykitWalletService = paykitWalletService,
@@ -286,6 +289,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { mock() },
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
@@ -493,6 +497,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo,
             pubkyRepo,
             pubkyStore,
+            contactPhotos,
             privatePaykitAddressReservationRepo,
             paykitWalletService,
             pubkySwapsRouteRepo,
@@ -528,6 +533,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(pubkyStore).clear()
+        inOrder.verify(contactPhotos).clear()
         inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()

@@ -98,10 +98,7 @@ class PaymentsRepo @Inject constructor(
          */
         val SETTLE_TIMEOUT = 10.seconds
 
-        /**
-         * How long [send] waits for the sync that brings Spark's list up to date before it picks a key, and for the
-         * operators' answer after a short balance.
-         */
+        /** How long [send] waits for the sync that brings Spark's list up to date before it picks a key. */
         val SYNC_TIMEOUT = 20.seconds
 
         /** How long [send] waits for Spark to take a payment, before it reports its outcome as unknown. */
@@ -720,32 +717,25 @@ class PaymentsRepo @Inject constructor(
             sendCallRequest = prepared.requestId()
             val result = withTimeoutOrNull(SEND_TIMEOUT) { call.await() }
                 ?: Result.failure(SendError.Unknown(paymentId = key))
-            return result.getOrElse { recoverSend(it, prepared, key, wasUncertain) }
+            return result.getOrElse { recoverSend(it, key, wasUncertain) }
         } finally {
             sparkService.releaseSend()
         }
     }
 
     /**
-     * What a send of [prepared] that threw under [key] comes to. Spark's list decides first: a payment it shows under
-     * the key is this send, also when an earlier attempt or the phone made it. Spark refuses an expired invoice before
-     * anything goes out. It selects leaves again after an operator error, so a short balance can follow a transfer
-     * this send committed, and is a refusal only once the operators show it left nothing ([isUnsentPerOperators]).
-     * Neither is one when an earlier attempt under the key has an unknown outcome ([wasUncertain]): it can follow the
-     * transfer that attempt committed. A wallet that was disconnected before the SDK got the call sent nothing either
-     * ([SendError.NotReady]). Any other error can follow a committed transfer too, so it is [SendError.Unknown].
+     * What a send that threw under [key] comes to. Spark's list decides first: a payment it shows under the key is
+     * this send, also when an earlier attempt or the phone made it. Spark refuses an expired invoice before anything
+     * goes out, so that refusal is final, unless an earlier attempt under the key has an unknown outcome
+     * ([wasUncertain]): the refusal can follow the transfer that attempt committed. A wallet that was disconnected
+     * before the SDK got the call sent nothing either ([SendError.NotReady]). Any other error can follow a committed
+     * transfer, so it is [SendError.Unknown].
      */
-    private suspend fun recoverSend(
-        error: Throwable,
-        prepared: PreparedSend,
-        key: String,
-        wasUncertain: Boolean,
-    ): Payment {
+    private suspend fun recoverSend(error: Throwable, key: String, wasUncertain: Boolean): Payment {
         runSuspendCatching { sparkService.listPayments().firstOrNull { it.id == key } }.getOrNull()?.let { return it }
-        val isRefusal = !wasUncertain && (
-            error.isInvoiceExpired() || error is SdkException.InsufficientFunds && isUnsentPerOperators(prepared)
-            )
-        if (isRefusal) {
+        // A short balance is no refusal here: Spark selects leaves again after an operator error, so it can follow a
+        // transfer this send committed.
+        if (error.isInvoiceExpired() && !wasUncertain) {
             settle(key)
             throw error.toSendError()
         }
@@ -755,22 +745,6 @@ class PaymentsRepo @Inject constructor(
             throw SendError.NotReady()
         }
         throw if (error is SendError.Unknown) error else SendError.Unknown(error, key)
-    }
-
-    /**
-     * Whether Spark's operators show no send of [prepared]'s invoice that can still pay it. They show one failed only
-     * once every attempt at the invoice was returned. False when they cannot be asked in [SYNC_TIMEOUT], and for a
-     * Spark transfer, to an address or to the one an invoice carries, which they do not show.
-     */
-    private suspend fun isUnsentPerOperators(prepared: PreparedSend): Boolean {
-        val method = prepared.response.paymentMethod as? SendPaymentMethod.Bolt11Invoice ?: return false
-        if (sparkService.prefersSpark && method.sparkTransferFeeSats != null) return false
-        val bolt11 = method.invoiceDetails.invoice.bolt11
-        return withTimeoutOrNull(SYNC_TIMEOUT) {
-            runSuspendCatching { sparkService.lightningSendStatus(bolt11) }
-                .onFailure { Logger.warn("Failed to fetch Spark's send status", it, context = TAG) }
-                .fold(onSuccess = { it == null || it == PaymentStatus.FAILED }, onFailure = { false })
-        } ?: false
     }
 
     private fun PreparedSend.requestId(): String? = paymentHash?.lowercase() ?: sparkPayee

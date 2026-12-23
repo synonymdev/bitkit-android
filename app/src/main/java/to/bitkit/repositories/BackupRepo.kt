@@ -61,6 +61,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PaykitGivenAddress
@@ -193,6 +194,7 @@ class BackupRepo @Inject constructor(
     private val lightningService: LightningService,
     private val clock: Clock,
     private val db: AppDb,
+    private val contactPhotos: ContactPhotos,
     private val connectionRecovery: WalletConnectionRecovery,
     private val vssClients: VssClientCoordinator,
     private val walletRepo: Provider<WalletRepo>,
@@ -202,6 +204,7 @@ class BackupRepo @Inject constructor(
 
     @Volatile
     private var receiveAddressJob: Job? = null
+    private val receiveAddressMutex = Mutex()
 
     /** Imports of another device's address reservations under way, which a new receive address waits for. */
     private val reservationImports = MutableStateFlow<Set<Any>>(emptySet())
@@ -479,6 +482,8 @@ class BackupRepo @Inject constructor(
         val stale = startupImport.getAndSet(session)
         if (stale != null) reservationImports.update { it - stale }
 
+        // Takes on the types of an earlier merge that the app's screen closed on before the running node had them.
+        startReceiveAddressJob()
         owner.scope.launch {
             vssBackupClient.setupWithRetry {
                 onSuccess = { attempt ->
@@ -1074,6 +1079,8 @@ class BackupRepo @Inject constructor(
                 val payload = getMetadataBackupPayload()
                 vssBackupClient.ensureSetupForUpload()
                 putMetadataBackup(expectedGeneration, payload)
+                // One that fails leaves this category required, so the retry brings the photos with it.
+                contactPhotos.backUp()
                 true
             }
             else -> runSuspendCatching {
@@ -1235,10 +1242,8 @@ class BackupRepo @Inject constructor(
      * same, and the backup stays due. Returns whether a backup with the address was uploaded in that time.
      */
     suspend fun backUpWalletBeforeSending(): Boolean {
-        var isUploaded = false
-        val upload = scope.launch { isUploaded = triggerBackup(BackupCategory.WALLET).isSuccess }
-        withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.join() }
-        return isUploaded
+        val upload = scope.async { triggerBackup(BackupCategory.WALLET).isSuccess }
+        return withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.await() } ?: false
     }
 
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =
@@ -1472,15 +1477,22 @@ class BackupRepo @Inject constructor(
 
     // Outside the wallet backup lock a merge runs under, which the receive state may wait on. A wipe, restore or stop
     // cancels it under the same lock, so a merge they overtook starts none after them, and a reset waits for its end.
-    private fun startReceiveAddressReplacement() {
+    private fun startReceiveAddressReplacement() =
+        startReceiveAddressJob { walletRepo.get().replaceReusableReceiveAddress() }
+
+    private fun startReceiveAddressJob(replace: suspend () -> Unit = {}) {
         synchronized(lifecycleLock) {
             if (_isWiping.value || isRestoreInProgress()) return
             receiveAddressJob?.cancel()
             receiveAddressJob = pendingScope.launch {
-                walletRepo.get().replaceReusableReceiveAddress()
-                if (_isWiping.value || isRestoreInProgress()) return@launch
-                // The node takes on a type only between its syncs, and has its reserved addresses revealed after that.
-                lightningRepo.get().watchMonitoredTypes()
+                // A cancelled one can still be changing the watched types.
+                receiveAddressMutex.withLock {
+                    replace()
+                    if (_isWiping.value || isRestoreInProgress()) return@withLock
+                    // The node takes on a type only between its syncs, and has its reserved addresses revealed after
+                    // that.
+                    lightningRepo.get().watchMonitoredTypes()
+                }
             }
         }
     }
@@ -1717,9 +1729,7 @@ class BackupRepo @Inject constructor(
         cancelReceiveAddressReplacement()
     }
 
-    private fun cancelReceiveAddressReplacement(): Job? = synchronized(lifecycleLock) {
-        receiveAddressJob?.also { it.cancel() }
-    }
+    private fun cancelReceiveAddressReplacement() = synchronized(lifecycleLock) { receiveAddressJob?.cancel() }
 
     private suspend fun mergeStoredCopiesWithRetry(owner: BackupOwner, session: Any) {
         repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
@@ -1858,6 +1868,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
+        contactPhotos.checkAgain()
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
@@ -2186,7 +2197,7 @@ class BackupRepo @Inject constructor(
 
         _isRestoring.update { true }
         activityUploadCache = ActivityUploadCache()
-        val receiveAddressReplacement = cancelReceiveAddressReplacement()
+        cancelReceiveAddressReplacement()
 
         // Mutated only by the sequential restore steps below, inside this single coroutine.
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
@@ -2195,7 +2206,7 @@ class BackupRepo @Inject constructor(
         val result = try {
             runSuspendCatching {
                 // It can be changing the watched address types, which this restores.
-                receiveAddressReplacement?.join()
+                receiveAddressMutex.withLock {}
                 val addressReservations = privatePaykitAddressReservationRepo.get()
                 val requiresMetadata = walletBackupMutex.withLock {
                     // Drain admitted uploads before arming the restore guards or importing metadata.

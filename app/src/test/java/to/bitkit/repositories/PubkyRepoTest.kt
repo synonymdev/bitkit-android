@@ -2157,18 +2157,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signOut should evict pubky images from caches`() = test {
+    fun `signOut should evict pubky images and contacts' photos from caches`() = test {
         authenticateForTesting()
         val memoryCache = mock<MemoryCache>()
         val diskCache = mock<DiskCache>()
         val memoryCacheKey = MemoryCache.Key("pubky://image_uri")
-        whenever(memoryCache.keys).thenReturn(setOf(memoryCacheKey))
+        val contactPhotoKey = MemoryCache.Key("contact-photo:${"a".repeat(64)}")
+        whenever(memoryCache.keys).thenReturn(setOf(memoryCacheKey, contactPhotoKey))
         whenever(imageLoader.memoryCache).thenReturn(memoryCache)
         whenever(imageLoader.diskCache).thenReturn(diskCache)
 
         sut.signOut()
 
         verify(memoryCache).remove(memoryCacheKey)
+        verify(memoryCache).remove(contactPhotoKey)
         verify(diskCache).clear()
         verify(diskCache, never()).remove(any())
     }
@@ -3675,6 +3677,84 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
         verify(ringSignIn).onReturn(link)
+    }
+
+    @Test
+    fun `a wallet wipe waits until a shop's return from Ring is saved, and no other is taken before its end`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=1"
+        val answer = PaykitRingShopAnswer("pubkyauth://signin_grant", PaykitRingShopEnding.APPROVED)
+        val save = CompletableDeferred<Unit>()
+        val finishWipe = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        whenever(ringShop.onReturn(link)).doSuspendableAnswer {
+            steps += "read"
+            save.await()
+            steps += "saved"
+            answer
+        }
+
+        val returned = async { sut.onRingReturn(link) }
+        runCurrent()
+        val wipe = async {
+            sut.withWalletWipeAdmission {
+                steps += "wiped"
+                finishWipe.await()
+            }
+        }
+        runCurrent()
+        save.complete(Unit)
+        assertEquals(answer, returned.await())
+        runCurrent()
+        assertEquals(listOf("read", "saved", "wiped"), steps)
+
+        assertNull(sut.onRingReturn(link))
+        verify(ringShop).onReturn(link)
+        finishWipe.complete(Unit)
+        wipe.await()
+        assertEquals(answer, sut.onRingReturn(link))
+    }
+
+    @Test
+    fun `a wallet wipe waits until a shop's request for Ring is saved, and none is saved before its end`() = test {
+        var save = CompletableDeferred<Unit>()
+        val steps = mutableListOf<String>()
+        suspend fun saving() {
+            steps += "read"
+            save.await()
+            steps += "saved"
+        }
+        whenever(ringShop.begin(any(), any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer { saving() }
+        whenever(ringShop.ringLink(any())).doSuspendableAnswer {
+            saving()
+            "pubkyring://"
+        }
+        val asks = listOf<suspend () -> Result<Any>>(
+            { sut.beginRingShop("pubkyauth://signin_grant", VALID_SELF_KEY, "shop", null, null) },
+            { sut.ringShopLink("pubkyauth://signin_grant") },
+        )
+
+        for (ask in asks) {
+            save = CompletableDeferred()
+            steps.clear()
+            val finishWipe = CompletableDeferred<Unit>()
+            val asking = async { ask() }
+            runCurrent()
+            val wipe = async {
+                sut.withWalletWipeAdmission {
+                    steps += "wiped"
+                    finishWipe.await()
+                }
+            }
+            runCurrent()
+            save.complete(Unit)
+            assertTrue(asking.await().isSuccess)
+            runCurrent()
+            assertEquals(listOf("read", "saved", "wiped"), steps)
+            assertTrue(ask().isFailure)
+
+            finishWipe.complete(Unit)
+            wipe.await()
+        }
     }
 
     @Test

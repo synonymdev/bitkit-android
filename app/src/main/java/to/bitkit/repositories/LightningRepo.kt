@@ -89,7 +89,6 @@ import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
-import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ElectrumServer
@@ -1635,30 +1634,25 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> {
-        val previousSettings = settingsStore.data.first()
-        val oldSelected = previousSettings.selectedAddressType
-        val oldMonitored = previousSettings.addressTypesToMonitor
-        val requiredMonitoredTypes = (monitoredTypes + DEFAULT_ADDRESS_TYPE_STRING).distinct()
-        val addressType = selectedType.toAddressType() ?: AddressType.P2WPKH
-
-        suspend fun rollback() =
-            settingsStore.update { it.copy(selectedAddressType = oldSelected, addressTypesToMonitor = oldMonitored) }
-
-        return runCatching {
-            settingsStore.update {
-                it.copy(selectedAddressType = selectedType, addressTypesToMonitor = requiredMonitoredTypes)
+    // The node takes a change before the settings do, so one it refuses leaves them alone, with the types a merged
+    // backup adds meanwhile. Both are done also when the screen that asked is closed by then.
+    private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> =
+        runSuspendCatching {
+            withContext(NonCancellable) {
+                lightningService.setPrimaryAddressType(selectedType.toAddressType() ?: AddressType.P2WPKH)
+                settingsStore.update {
+                    // The node goes on watching the type selected before.
+                    val watched = it.addressTypesToMonitor + it.selectedAddressType + monitoredTypes
+                    it.copy(
+                        selectedAddressType = selectedType,
+                        addressTypesToMonitor = (watched + selectedType + DEFAULT_ADDRESS_TYPE_STRING).distinct(),
+                    )
+                }
             }
-            lightningService.setPrimaryAddressType(addressType)
-            syncMonitoredTypesFromNode()
             _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
-        }.onFailure {
-            rollback()
-            Logger.error("updateAddressType failed", it, context = TAG)
-        }
-    }
+        }.onFailure { Logger.error("updateAddressType failed", it, context = TAG) }
 
     suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = withContext(bgDispatcher) {
         if (!isChangingAddressType.compareAndSet(false, true)) {
@@ -1680,12 +1674,15 @@ class LightningRepo @Inject constructor(
         val wipesBefore = wipeCount.get()
         return executeWhenNodeRunning("watchMonitoredTypes") {
             runSuspendCatching {
-                val settings = settingsStore.data.first()
-                var missing = settings.addressTypesToMonitor.mapNotNull { it.toAddressType() } -
-                    listOfNotNull(settings.selectedAddressType.toAddressType()).toSet()
+                var missing = emptyList<AddressType>()
                 repeat(WATCH_TYPES_ATTEMPTS) { attempt ->
                     if (attempt > 0) delay(WATCH_TYPES_RETRY_DELAY)
-                    missing = (missing - lightningService.listMonitoredAddressTypes().toSet()).filter {
+                    // Read for each try, as the user may have switched one off since.
+                    val settings = settingsStore.data.first()
+                    val watched = lightningService.listMonitoredAddressTypes() +
+                        listOfNotNull(settings.selectedAddressType.toAddressType())
+                    val wanted = settings.addressTypesToMonitor.mapNotNull { it.toAddressType() }
+                    missing = (wanted - watched.toSet()).filter {
                         check(!isWiping && wipeCount.get() == wipesBefore) { "Wallet wiped" }
                         setMonitoring(it, enabled = true).isFailure
                     }
@@ -1697,39 +1694,39 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> {
-        val previousSettings = settingsStore.data.first()
-        val oldMonitored = previousSettings.addressTypesToMonitor.toList()
-
         if (!enabled) {
-            val validationError = validateDisableMonitoring(addressType, previousSettings, oldMonitored)
-            if (validationError != null) return Result.failure(validationError)
+            val settings = settingsStore.data.first()
+            validateDisableMonitoring(addressType, settings, settings.addressTypesToMonitor)
+                ?.let { return Result.failure(it) }
         }
-
-        val typeStr = addressType.toSettingsString()
-
-        // Only this type changes, as a merged or restored backup can bring others at any time.
-        fun List<String>.changed() = if (enabled) (this + typeStr).distinct() else filter { it != typeStr }
-
-        suspend fun rollback() = settingsStore.update {
-            val isUntouched = it.addressTypesToMonitor == oldMonitored.changed()
-            if (isUntouched) it.copy(addressTypesToMonitor = oldMonitored) else it
-        }
-
-        return runCatching {
-            settingsStore.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor.changed()) }
-            if (enabled) {
-                lightningService.addAddressTypeToMonitor(addressType)
-            } else {
-                lightningService.removeAddressTypeFromMonitor(addressType)
-            }
+        return runSuspendCatching {
+            withContext(NonCancellable) { if (enabled) startMonitoring(addressType) else stopMonitoring(addressType) }
             _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
-        }.onFailure {
-            if (it is CancellationException) throw it
-            rollback()
-            Logger.error("setMonitoring failed", it, context = TAG)
+        }.onFailure { Logger.error("setMonitoring failed", it, context = TAG) }
+    }
+
+    // As with the selected type, the node comes first.
+    private suspend fun startMonitoring(addressType: AddressType) {
+        runSuspendCatching { lightningService.addAddressTypeToMonitor(addressType) }.onFailure {
+            // Refused also when it watches the type already.
+            if (addressType !in lightningService.listMonitoredAddressTypes()) throw it
         }
+        updateMonitoredTypes { it + addressType.toSettingsString() }
+    }
+
+    // The settings come first here: a type a merged backup brings back meanwhile stays in them.
+    private suspend fun stopMonitoring(addressType: AddressType) {
+        updateMonitoredTypes { it - addressType.toSettingsString() }
+        runSuspendCatching { lightningService.removeAddressTypeFromMonitor(addressType) }.onFailure {
+            updateMonitoredTypes { types -> types + addressType.toSettingsString() }
+            throw it
+        }
+    }
+
+    private suspend fun updateMonitoredTypes(change: (List<String>) -> List<String>) = settingsStore.update {
+        it.copy(addressTypesToMonitor = change(it.addressTypesToMonitor).distinct())
     }
 
     private suspend fun validateDisableMonitoring(
@@ -1753,22 +1750,6 @@ class LightningRepo @Inject constructor(
             return AppError("Cannot disable monitoring: failed to verify balance")
         }
         return if (balance > 0uL) AppError("Cannot disable monitoring: address type has balance") else null
-    }
-
-    private suspend fun syncMonitoredTypesFromNode() {
-        runCatching {
-            val nodeMonitored = lightningService.listMonitoredAddressTypes()
-            val settings = settingsStore.data.first()
-            val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-            val combined = (nodeMonitored + selectedType + AddressType.P2WPKH).distinct()
-            val allOrdered = ALL_ADDRESS_TYPE_STRINGS
-            val newMonitored = allOrdered.filter { typeStr ->
-                typeStr.toAddressType() in combined
-            }
-            settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
-        }.onFailure {
-            Logger.warn("syncMonitoredTypesFromNode failed", it, context = TAG)
-        }
     }
 
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()

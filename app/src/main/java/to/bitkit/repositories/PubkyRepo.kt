@@ -55,6 +55,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import to.bitkit.async.appScope
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalStore
@@ -106,6 +107,7 @@ import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -1038,6 +1040,22 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Keeps a shop's request that Pubky Ring has to approve, see [PaykitRingShopApproval.begin]. */
+    suspend fun beginRingShop(
+        link: String,
+        pubky: String,
+        accountName: String,
+        accountId: String?,
+        usdtAddress: String?,
+    ): Result<Unit> = savingRingShop { begin(link, pubky, accountName, accountId, usdtAddress) }
+
+    /** The link to open Pubky Ring with for a shop's request, see [PaykitRingShopApproval.ringLink]. */
+    suspend fun ringShopLink(link: String): Result<String> = savingRingShop { ringLink(link) }
+
+    // A wipe waits for it or refuses it, so no request is saved after the wipe.
+    private suspend fun <T> savingRingShop(save: suspend PaykitRingShopApproval.() -> T): Result<T> =
+        identityChange { withContext(ioDispatcher) { paykitWalletService.ringShop.save() } }
+
     /**
      * Hands the [link] Pubky Ring returned with to the sign-in that waits for it, or else to the shop's request, and
      * answers what became of that.
@@ -1047,7 +1065,7 @@ class PubkyRepo @Inject constructor(
         identityChange { paykitWalletService.ringSignIn.onReturn(link) }
             .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
         _ringReturns.emit(Unit)
-        runSuspendCatching { paykitWalletService.ringShop.onReturn(link) }
+        savingRingShop { onReturn(link) }
             .onFailure { Logger.warn("Failed to take a shop's return from Ring", it, context = TAG) }
             .getOrNull()
     }
@@ -3603,7 +3621,8 @@ class PubkyRepo @Inject constructor(
 
     private fun evictPubkyImages() {
         imageLoader.memoryCache?.let { cache ->
-            cache.keys.filter { it.key.startsWith(PUBKY_SCHEME) }.forEach { cache.remove(it) }
+            cache.keys.filter { it.key.startsWith(PUBKY_SCHEME) || ContactPhotos.isReference(it.key) }
+                .forEach { cache.remove(it) }
         }
         clearPubkyImageDiskCache()
     }
