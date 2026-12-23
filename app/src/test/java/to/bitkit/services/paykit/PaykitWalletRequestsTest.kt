@@ -401,7 +401,7 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitAutomaticPayResult.WAITING, pay())
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
 
-        whenever(wallet.receive()).thenReturn(end)
+        doReturn(end).whenever(wallet).receive()
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
     }

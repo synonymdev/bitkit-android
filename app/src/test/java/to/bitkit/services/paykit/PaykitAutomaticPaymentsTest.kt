@@ -126,6 +126,10 @@ class PaykitAutomaticPaymentsTest {
             requestList(*received.toTypedArray(), leftOut = leftOut)
         }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
+        // What a payment reads before it.
+        val report = receiveReport()
+        whenever(nativeWallet.receive()).thenReturn(report)
+        whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
@@ -1065,12 +1069,13 @@ class PaykitAutomaticPaymentsTest {
     }
 
     private suspend fun read(stopped: Boolean = false) {
-        val report = mock<WalletReceiveReport> {
-            on { events } doReturn emptyList()
-            on { this.stopped } doReturn stopped
-        }
-        requests.onRead(nativeWallet, report)
+        requests.onRead(nativeWallet, receiveReport(stopped))
         sut.onReceived(isAtEnd = !stopped)
+    }
+
+    private fun receiveReport(stopped: Boolean = false) = mock<WalletReceiveReport> {
+        on { events } doReturn emptyList()
+        on { this.stopped } doReturn stopped
     }
 
     /** A read of the feed, which must not wait for a payment. */
