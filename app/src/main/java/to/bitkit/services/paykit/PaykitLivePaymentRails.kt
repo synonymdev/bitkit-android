@@ -110,9 +110,9 @@ class PaykitLivePaymentRails @Inject constructor(
         private const val LAST_CHECK = 2
 
         /**
-         * Whether a refused send went nowhere: it isn't [known], or, for an invoice paid only this once such as a swap's
-         * hold, its one try failed. A user's own invoice may be tried again under the same hash, so a failure there can
-         * be an older try's.
+         * Whether a refused send went nowhere: it isn't [known], or, for an invoice paid only this once such as a
+         * swap's hold, its one try failed. A user's own invoice may be tried again under the same hash, so a failure
+         * there can be an older try's.
          */
         fun isUnsent(known: PaykitRailPayment?, isFreshInvoice: Boolean): Boolean =
             known == null || isFreshInvoice && known.status == PaykitRailPayment.Status.FAILED
