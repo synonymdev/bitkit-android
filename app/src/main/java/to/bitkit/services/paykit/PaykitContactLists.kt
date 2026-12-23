@@ -91,7 +91,7 @@ class PaykitContactLists internal constructor(
         private const val ENDPOINT_REUSED = "endpoint_reused"
 
         // The one reason that doesn't replace a list unless the new one has an invoice.
-        private const val LIGHTNING_POSSIBLE = "lightning possible"
+        private const val LIGHTNING_READY = "lightning_ready"
     }
 
     @Inject
@@ -310,20 +310,21 @@ class PaykitContactLists internal constructor(
     ): Map<String, String> {
         val lists = record().lists.filterKeys { it in contacts }
         val waiting = waitingContacts(open.native, lists)
-        val paid = if (hasNewActivities) paidLists(lists) else emptySet()
+        val paid = if (hasNewActivities) paidLists(lists) else emptyMap()
         val unwatched = addressReservationRepo.get().unwatchedAddresses(lists.values.map { it.address })
         val usdt = usdtAddress()
         val canAddLightning = lightningRepo.get().canReceive() && open.routesWithoutHints != routes()
         return contacts.mapNotNull { contact ->
             val list = lists[contact]
             val reason = when {
-                list == null -> "none"
-                contact in waiting -> "waiting, ${waiting.getValue(contact).name.lowercase()}"
-                contact in paid -> "paid"
-                list.address in unwatched -> "address type off"
-                list.invoice?.let { isPayable(it) } == false -> "invoice unpayable"
-                usdt.getOrDefault(list.usdtAddress) != list.usdtAddress -> "usdt changed"
-                list.invoice == null && canAddLightning -> LIGHTNING_POSSIBLE
+                list == null -> "no_list"
+                contact in paid -> paid.getValue(contact)
+                list.invoice?.let { it.expiresAtMs <= clock.nowMs() } == true -> "invoice_expired"
+                list.invoice?.let { isPayable(it) } == false -> "invoice_unpayable"
+                list.address in unwatched -> "address_unwatched"
+                usdt.getOrDefault(list.usdtAddress) != list.usdtAddress -> "usdt_changed"
+                contact in waiting -> "waiting_${waiting.getValue(contact).name.lowercase()}"
+                list.invoice == null && canAddLightning -> LIGHTNING_READY
                 else -> null
             }
             reason?.let { contact to it }
@@ -346,9 +347,16 @@ class PaykitContactLists internal constructor(
             .toMap()
     }
 
-    private suspend fun paidLists(lists: Map<String, PaykitContactList>): Set<String> {
+    // Which part of their list was paid, by contact.
+    private suspend fun paidLists(lists: Map<String, PaykitContactList>): Map<String, String> {
         val used = addressReservationRepo.get().usedAddresses(lists.values.map { it.address })
-        return lists.filterValues { it.address in used || it.invoice?.let { invoice -> isPaid(invoice) } == true }.keys
+        return lists.mapNotNull { (contact, list) ->
+            when {
+                list.address in used -> contact to "address_paid"
+                list.invoice?.let { isPaid(it) } == true -> contact to "invoice_paid"
+                else -> null
+            }
+        }.toMap()
     }
 
     private suspend fun isPaid(invoice: PaykitListInvoice): Boolean {
@@ -358,7 +366,6 @@ class PaykitContactLists internal constructor(
 
     // Spark not being connected yet says nothing: its invoice is paid without the app.
     private fun isPayable(invoice: PaykitListInvoice): Boolean {
-        if (invoice.expiresAtMs <= clock.nowMs()) return false
         if (invoice.channelIds.isEmpty()) return !sparkRepo.get().state.value.isExiting
         val channels = lightningRepo.get().getChannels() ?: return true
         return channels.any { it.channelId in invoice.channelIds }
@@ -388,7 +395,7 @@ class PaykitContactLists internal constructor(
         if (contactsVersion.get() != open.contactsVersion || isHalted()) return@withLock false
         // The invoice first: one that fails takes no address.
         val invoice = newInvoice(open)
-        if (invoice == null && reason == LIGHTNING_POSSIBLE) return@withLock false
+        if (invoice == null && reason == LIGHTNING_READY) return@withLock false
         val address = addressReservationRepo.get().newContactAddress(contact).getOrThrow()
         val list = PaykitContactList(
             address = address,
