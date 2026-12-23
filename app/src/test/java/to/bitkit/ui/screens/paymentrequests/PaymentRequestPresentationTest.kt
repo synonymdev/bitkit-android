@@ -61,7 +61,7 @@ class PaymentRequestPresentationTest {
 
     @Test
     fun `a payment of 3_2 shows its amount and date among the ended requests and doesn't open`() {
-        val items = LegacyPaykitPayment.Kind.entries.associateWith {
+        val items = (LegacyPaykitPayment.Kind.entries - Kind.FAILED).associateWith {
             PaymentRequestItem.from("$it", LegacyPaykitPayment(PUBLIC_KEY, "12.34", "usd", ms(NOW), it))
         }
 

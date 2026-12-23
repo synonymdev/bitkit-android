@@ -34,33 +34,40 @@ data class LegacyPaykitPayment(
 
         @SerialName("received")
         RECEIVED,
+
+        /** Kept, so an older copy that calls it pending doesn't bring it back. The history leaves it out. */
+        @SerialName("failed")
+        FAILED,
     }
 }
 
 /**
- * The payments by their IDs: each attempt that didn't fail, each receipt written here, and each one a payee sent for a
- * payment without such an attempt. A payee's receipt also tells that an unresolved attempt went through.
+ * The payments by their IDs: each attempt, each receipt written here, and each one a payee sent for a payment without
+ * an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through.
  */
 internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
     val confirmed = receipts.filterNot { it.preparedLocally }.mapNotNull { it.occasion() }.toSet()
-    val attempts = paymentAttempts.filter { it.outcome != LegacyPaykitPaymentOutcome.FAILED }.mapNotNull { attempt ->
-        val isPaid = attempt.outcome == LegacyPaykitPaymentOutcome.SUCCEEDED || attempt.occasion() in confirmed
-        val kind = if (isPaid) LegacyPaykitPayment.Kind.PAID else LegacyPaykitPayment.Kind.PENDING
+    val attempts = paymentAttempts.mapNotNull { attempt ->
+        val kind = when {
+            attempt.outcome == LegacyPaykitPaymentOutcome.FAILED -> LegacyPaykitPayment.Kind.FAILED
+            attempt.outcome == LegacyPaykitPaymentOutcome.SUCCEEDED -> LegacyPaykitPayment.Kind.PAID
+            attempt.occasion() in confirmed -> LegacyPaykitPayment.Kind.PAID
+            else -> LegacyPaykitPayment.Kind.PENDING
+        }
         payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind)?.let { attempt to it }
     }
-    val attempted = attempts.map { (attempt, _) -> attempt.occasion() }.toSet()
+    val (failed, others) = attempts.partition { (_, payment) -> payment.kind == LegacyPaykitPayment.Kind.FAILED }
+    val attempted = others.map { (attempt, _) -> attempt.occasion() }.toSet()
     val received = receipts.filter { it.preparedLocally || it.occasion() !in attempted }.mapNotNull { receipt ->
         val kind = if (receipt.preparedLocally) LegacyPaykitPayment.Kind.RECEIVED else LegacyPaykitPayment.Kind.PAID
         payment(receipt.counterparty, receipt.amount, receipt.asset, receipt.recordedAt, kind)
             ?.let { receipt.receiptId to it }
     }
+    fun List<Pair<LegacyPaykitPaymentAttempt, LegacyPaykitPayment>>.byId() =
+        map { (attempt, payment) -> attempt.attemptId to payment }
     // Of two with one ID the first stays.
-    return (attempts.map { (attempt, payment) -> attempt.attemptId to payment } + received).asReversed().toMap()
+    return (others.byId() + received + failed.byId()).asReversed().toMap()
 }
-
-/** The IDs of the attempts that failed, which an older copy can still hold as pending payments. */
-internal fun LegacyPaykitBackup.failedPayments(): Set<String> =
-    paymentAttempts.filter { it.outcome == LegacyPaykitPaymentOutcome.FAILED }.map { it.attemptId }.toSet()
 
 /**
  * Whether a subscription, one the identity paid or its own, still ran at [now]. The old state doesn't tell, so one

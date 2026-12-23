@@ -176,11 +176,11 @@ class PaykitWalletBackupTest {
     }
 
     @Test
-    fun `a payment of 3_2 known to have gone through is never pending again, whoever still says so`() {
-        fun rows(first: String, second: String) = mapOf("a" to first, "b" to second)
-            .mapValues { Json.parseToJsonElement("""{"kind":"${it.value}"}""") }
-        val settled = PaykitWalletBackup().withLegacyRows(identity, rows("paid", "received"))
-        val pending = PaykitWalletBackup().withLegacyRows(identity, rows("pending", "pending"))
+    fun `a payment of 3_2 known to have gone through or failed is never pending again, whoever still says so`() {
+        fun rows(vararg kinds: String) = kinds.withIndex()
+            .associate { (index, kind) -> "$index" to Json.parseToJsonElement("""{"kind":"$kind"}""") }
+        val settled = PaykitWalletBackup().withLegacyRows(identity, rows("paid", "received", "failed", "later"))
+        val pending = PaykitWalletBackup().withLegacyRows(identity, rows("pending", "pending", "pending", "pending"))
         val finished = settled.withLegacyImportDone(identity)
 
         val all = listOf(
@@ -192,6 +192,25 @@ class PaykitWalletBackupTest {
 
         all.forEach { assertEquals(settled.legacyRows(identity), it.legacyRows(identity)) }
         assertTrue((pending + finished).isLegacyImportDone(identity))
+    }
+
+    @Test
+    fun `a payment of 3_2 that went through never counts as failed`() {
+        fun row(kind: String) = mapOf("a" to Json.parseToJsonElement("""{"kind":"$kind"}"""))
+        val failed = PaykitWalletBackup().withLegacyRows(identity, row("failed"))
+
+        listOf("paid", "received", "later").forEach { kind ->
+            val ended = PaykitWalletBackup().withLegacyRows(identity, row(kind))
+
+            val all = listOf(
+                failed + ended,
+                ended + failed,
+                ended.withLegacyRows(identity, row("failed")),
+                failed.withLegacyRows(identity, row(kind)),
+            )
+
+            all.forEach { assertEquals(row(kind), it.legacyRows(identity)) }
+        }
     }
 
     @Test

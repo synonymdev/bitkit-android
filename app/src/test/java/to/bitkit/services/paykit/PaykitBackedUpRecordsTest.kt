@@ -468,6 +468,8 @@ class PaykitBackedUpRecordsTest {
                 payment(alice, "12.34", "usd", 1_782_133_200_000, LegacyPaykitPayment.Kind.PAID),
             "ccccdddd-1111-4222-8333-000000000002" to
                 payment(nameless, "0.00015", "btc", 1_782_203_400_250, LegacyPaykitPayment.Kind.PENDING),
+            "ccccdddd-1111-4222-8333-000000000004" to
+                payment(nameless, "0.0002", "btc", 1_782_203_300_000, LegacyPaykitPayment.Kind.FAILED),
             "ddddaabb-1111-4222-8333-000000000003" to
                 payment(alice, "5", "usdt", 1_782_324_309_000, LegacyPaykitPayment.Kind.RECEIVED),
         )

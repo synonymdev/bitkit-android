@@ -33,7 +33,6 @@ import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
-import to.bitkit.services.paykit.failedPayments
 import to.bitkit.services.paykit.hadSubscription
 import to.bitkit.services.paykit.payments
 import to.bitkit.utils.Logger
@@ -74,6 +73,9 @@ class PaykitLegacyImport @Inject constructor(
         /** The identity, as `pubky` and z32. */
         val publicKey: String
 
+        /** Fails once the identity signed out. */
+        fun requireCurrent()
+
         /** Null when Pubky Ring holds the key and doesn't share it. */
         suspend fun secretKey(): String?
 
@@ -100,8 +102,7 @@ class PaykitLegacyImport @Inject constructor(
         } - publicKey
         val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val payments = backup?.payments().orEmpty()
-        val failedPayments = backup?.failedPayments().orEmpty()
-        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty() && failedPayments.isEmpty()
+        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
 
         fun hadSubscription(now: Instant) = backup?.hadSubscription(now) == true
 
@@ -120,7 +121,7 @@ class PaykitLegacyImport @Inject constructor(
     private val mutex = Mutex()
     private val saving = Mutex()
 
-    // The wallet's open token once the blocks were in, and once no other try was needed.
+    // The wallet's open token once the blocks and the names were in, and once no other try was needed.
     @Volatile
     private var blockedOpen = 0L
     private var finishedOpen = 0L
@@ -128,7 +129,10 @@ class PaykitLegacyImport @Inject constructor(
     // Whom each identity added itself since the app started, so an import under way doesn't take them for its own.
     private val addedHere = MutableStateFlow(emptySet<Pair<String, String>>())
 
-    /** Whether the people deleted on 3.2 are blocked. Until then a Shop import could bring them back. */
+    /**
+     * Whether the people deleted on 3.2 are blocked and the contacts' names are saved. Until then a Shop import could
+     * bring the first back, and take the names from the others.
+     */
     fun areBlocksIn(): Boolean = blockedOpen != 0L && blockedOpen == wallet.openToken.value
 
     /** The names the contacts taken over for [publicKey] had on 3.2, `""` for none. */
@@ -154,10 +158,12 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /**
-     * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
-     * names they had there. Called before they are saved.
+     * The user of [publicKey] added [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
+     * names they had there. Called once they are saved, before an import can block anyone else. A closed wallet may be
+     * one that is being wiped, for which nothing is saved any more.
      */
-    suspend fun forget(publicKey: String, contacts: Set<String>) {
+    suspend fun forget(publicKey: String, contacts: Set<String>) = saving.withLock<Unit> {
+        if (wallet.openToken.value == 0L) return@withLock
         addedHere.update { all -> all + contacts.map { publicKey to it } }
         runSuspendCatching {
             val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
@@ -170,13 +176,14 @@ class PaykitLegacyImport @Inject constructor(
     private fun addedHere(publicKey: String): Set<String> =
         addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
-    /** The payments [publicKey] made and received on 3.2 by their IDs, without those of people blocked now. */
+    /** The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. */
     suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
         val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
         if (rows.isEmpty()) return emptyMap()
         val blocked = wallet.peers().blocked
         return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
-            .filter { (_, payment) -> payment.contact !in blocked }.toMap()
+            .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
+            .toMap()
     }
 
     // Null for a kind of payment this version doesn't know.
@@ -188,10 +195,13 @@ class PaykitLegacyImport @Inject constructor(
 
     /** Calls [show] for [plans] unless it was before, and saves that with whether the import is done. */
     suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) = saving.withLock {
-        if (!_endedPlans.compareAndSet(plans, null)) return@withLock
+        if (_endedPlans.value !== plans) return@withLock
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(plans.publicKey)) { "Invalid Pubky public key" }
-        // The wallet's other phone may have shown it since, which its backup says.
-        if (savedParts()?.isLegacyNoticeShown(identity) != true) show()
+        // The wallet's other phone may have shown it since, which its backup says. While that can't be read it
+        // stays due.
+        val isShown = savedParts()?.isLegacyNoticeShown(identity) == true
+        _endedPlans.value = null
+        if (!isShown) show()
         withContext(NonCancellable) {
             walletBackup.update {
                 val told = it.withLegacyNoticeShown(identity)
@@ -204,6 +214,8 @@ class PaykitLegacyImport @Inject constructor(
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
         val open = wallet.openToken.value
         if (open == 0L) return@withLock false
+        // The wallet open now can be the next identity's already, for which this import doesn't count.
+        contacts.requireCurrent()
         if (open == finishedOpen) return@withLock true
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(contacts.publicKey)) { "Invalid Pubky public key" }
         val saved = savedParts()
@@ -227,7 +239,7 @@ class PaykitLegacyImport @Inject constructor(
                 }
             }
             if (!source.isOutdated) blockedOpen = open
-            if (source.isOutdated || kept.isFailure) return@withLock false
+            if (!isTakenOver || source.isOutdated || kept.isFailure) return@withLock false
         }
         blockedOpen = open
         finishedOpen = open
@@ -282,7 +294,6 @@ class PaykitLegacyImport @Inject constructor(
         // Read anew each time: the user can add someone meanwhile.
         fun takenOver() = savedParts()?.legacyNames(identity)?.keys.orEmpty() - addedHere(contacts.publicKey)
         source.blocked.chunked(BATCH_SIZE).forEach { contacts.block(it, ::takenOver) }
-        if (!source.isOutdated) blockedOpen = open
 
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
@@ -292,10 +303,11 @@ class PaykitLegacyImport @Inject constructor(
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
-                    .withLegacyRows(identity, rows, failed = source.failedPayments)
+                    .withLegacyRows(identity, rows)
             }
-            if (rows.isNotEmpty() || source.failedPayments.isNotEmpty()) requests.get().notifyChanged()
+            if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
+        if (!source.isOutdated) blockedOpen = open
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
             contacts.add(it)
