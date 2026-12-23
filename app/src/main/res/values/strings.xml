@@ -148,7 +148,6 @@
     <string name="contacts__nav_title">Contacts</string>
     <string name="contacts__not_saved">This contact is no longer saved</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Paying contacts isn\'t available yet for a profile linked from Pubky Ring, which can\'t approve Bitkit payments yet.</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>
     <string name="contacts__scanner_status">SCANNING QR &amp; NFC</string>
     <string name="fee__custom__description">Depends on the fee</string>
@@ -789,6 +788,7 @@
     <string name="other__shop__market__sports">Sports &amp; Outdoors</string>
     <string name="other__shop__market__toys_games">Toys &amp; Games</string>
     <string name="other__swipe">Swipe To Confirm</string>
+    <string name="other__try_again">Please try again.</string>
     <string name="other__update_button">Update</string>
     <string name="other__update_critical_button">Update Bitkit</string>
     <string name="other__update_critical_nav_title">Critical Update</string>
@@ -816,7 +816,16 @@
     <string name="profile__auth_approval_permissions">Requested permissions</string>
     <string name="profile__auth_approval_relay">Relay</string>
     <string name="profile__auth_approval_service">A service is requesting permission to access and edit your &lt;accent&gt;%1$s&lt;/accent&gt; data.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; is requesting permission to request payments for you. It cannot spend your funds.</string>
+    <string name="profile__auth_approval_service_finishing">This is taking a little longer. Bitkit will finish it by itself.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; is requesting permission to access and edit your &lt;accent&gt;%2$s&lt;/accent&gt; data.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Read your contacts</string>
+    <string name="profile__auth_approval_service_permission_received">Record received payments</string>
+    <string name="profile__auth_approval_service_permission_request">Request payments</string>
+    <string name="profile__auth_approval_service_sign_in_again">Please sign in from the service again.</string>
+    <string name="profile__auth_approval_service_success">You authorized with pubky &lt;accent&gt;%1$s&lt;/accent&gt; and gave &lt;accent&gt;%2$s&lt;/accent&gt; permission to request payments for you.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Check the service. If you aren\'t connected, sign in from it again.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Authorization Not Confirmed</string>
     <string name="profile__auth_approval_service_unknown">Unknown service</string>
     <string name="profile__auth_approval_services_separator">" and "</string>
     <string name="profile__auth_approval_share_usdt">Share my USDT address</string>
@@ -917,6 +926,7 @@
     <string name="pubky_auth__loading_identity_desc">Your sign-in request opens when your profile is ready.</string>
     <string name="pubky_auth__no_identity">Pubky Identity Required</string>
     <string name="pubky_auth__no_identity_desc">Create a Pubky identity in your profile to approve auth requests.</string>
+    <string name="pubky_auth__service_other_signer">Another app or device manages this pubky. Approve the request there.</string>
     <string name="pubky_auth__signup_description">Create a new Pubky identity on this homeserver. Only continue if you trust it.</string>
     <string name="pubky_auth__use_ring">Use Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit can\'t read the key for this pubky from Pubky Ring. Open Pubky Ring to approve this request.</string>
@@ -1334,11 +1344,13 @@
     <string name="slashtags__error_pay_not_opened_msg">No compatible payment endpoint is available.</string>
     <string name="slashtags__error_pay_title">Unable To Pay Contact</string>
     <string name="slashtags__error_pay_waiting_msg">Waiting for the contact to update their payment details. Please try again shortly.</string>
+    <string name="subscriptions__ended_by_update">This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
     <string name="subscriptions__payment_due_title">Subscription Payment Due</string>
     <string name="subscriptions__review_and_subscribe">Review &amp; Subscribe</string>
     <string name="subscriptions__subscription">Subscription</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Swipe To Subscribe &amp; Pay</string>
+    <string name="subscriptions__title">Subscriptions</string>
     <string name="usdt__address">Recipient address</string>
     <string name="usdt__amount">Amount</string>
     <string name="usdt__bridge_attention">Bridge needs attention</string>
@@ -1547,7 +1559,6 @@
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
     <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
-    <string name="wallet__contact_pay_public_title">Public Address</string>
     <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
     <string name="wallet__drawer__activity">Activity</string>

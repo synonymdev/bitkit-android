@@ -75,11 +75,16 @@ object PaykitBitcoin {
         }
     }
 
-    /** Every endpoint the wallet pays, each with the fraction digits its rail carries. */
+    /**
+     * Every endpoint the wallet pays, each with the fraction digits its rail carries. A bitcoin payment doesn't show
+     * who made it.
+     */
     fun endpointSupport(network: Network = Env.network): List<EndpointSupport> = listOf(
-        EndpointSupport(LIGHTNING_BOLT11, LIGHTNING_FRACTION_DIGITS.toUInt()),
-        EndpointSupport(LIGHTNING_LNURL, LIGHTNING_FRACTION_DIGITS.toUInt()),
-    ) + onchainIdentifiers(network).map { EndpointSupport(it, ONCHAIN_FRACTION_DIGITS.toUInt()) }
+        EndpointSupport(LIGHTNING_BOLT11, LIGHTNING_FRACTION_DIGITS.toUInt(), statesPayer = false),
+        EndpointSupport(LIGHTNING_LNURL, LIGHTNING_FRACTION_DIGITS.toUInt(), statesPayer = false),
+    ) + onchainIdentifiers(network).map {
+        EndpointSupport(it, ONCHAIN_FRACTION_DIGITS.toUInt(), statesPayer = false)
+    }
 
     private fun networkSegment(network: Network): String = when (network) {
         Network.BITCOIN -> "bitcoin"
@@ -128,19 +133,20 @@ object PaykitBitcoin {
             private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
             private val PREIMAGE = Regex("^[0-9A-Fa-f]{64}$")
             private val SCRIPT = Regex("^(?:[0-9a-f]{2})+$")
-            private val TXID = Regex("^[0-9a-f]{64}$")
+            private val SCRIPT_FORMS = mapOf(
+                "p2wpkh" to Regex("^0014[0-9a-f]{40}$"),
+                "p2tr" to Regex("^5120[0-9a-f]{64}$"),
+                "p2sh" to Regex("^a914[0-9a-f]{40}87$"),
+                "p2pkh" to Regex("^76a914[0-9a-f]{40}88ac$"),
+            )
 
             fun parse(json: ByteArray): Proof? = runCatching {
                 val fields = Json.parseToJsonElement(json.decodeToString()).jsonObject
                 val string = { name: String -> fields[name]?.jsonPrimitive?.takeIf { it.isString }?.content }
                 when (string("type")) {
                     LIGHTNING_TYPE -> string("data")?.takeIf(PREIMAGE::matches)?.let(::Lightning)
-                    ONCHAIN_TYPE -> {
-                        val txid = fields["txid"]?.let { string("txid").orEmpty() }
-                        string("script")?.takeIf { SCRIPT.matches(it) && (txid == null || TXID.matches(txid)) }
-                            ?.let { Onchain(it, txid) }
-                    }
-
+                    // Its txid is a hint that no check reads, so an odd one refuses no proof.
+                    ONCHAIN_TYPE -> string("script")?.takeIf(SCRIPT::matches)?.let { Onchain(it) }
                     else -> null
                 }
             }.getOrNull()
@@ -154,23 +160,34 @@ object PaykitBitcoin {
         val json: ByteArray
         val settlementId: ByteArray
 
+        /**
+         * Whether the proof is of the form [identifier] names: a preimage, or the script of an address of that kind on
+         * any network. One for another endpoint names no settlement.
+         */
+        fun isForEndpoint(identifier: String): Boolean
+
         /** A payment of the invoice whose hash [preimage] opens, which is the settlement's ID. */
         data class Lightning(val preimage: String) : Proof {
             override val json: ByteArray
                 get() = encode("data" to preimage.lowercase(), "type" to LIGHTNING_TYPE)
             override val settlementId: ByteArray
                 get() = MessageDigest.getInstance("SHA-256").digest(preimage.lowercase().fromHex())
+
+            override fun isForEndpoint(identifier: String) = isLightning(identifier)
         }
 
         /**
          * The payments to the address of [script]. Each address goes to one payer for one payment, so the script names
-         * the settlement whatever transaction paid it. [txid] is a hint that may be out of date; no check reads it.
+         * the settlement whatever transaction paid it. [txid] is a hint that may be out of date; it is never read.
          */
         data class Onchain(val script: String, val txid: String? = null) : Proof {
             override val json: ByteArray
                 get() = encode("script" to script, "txid" to txid?.lowercase(), "type" to ONCHAIN_TYPE)
             override val settlementId: ByteArray
                 get() = byteArrayOf(ONCHAIN_SETTLEMENT_PREFIX) + script.fromHex()
+
+            override fun isForEndpoint(identifier: String) = Network.entries.any { isOnchain(identifier, it) } &&
+                SCRIPT_FORMS[identifier.substringAfterLast('-')]?.matches(script) == true
         }
     }
 }

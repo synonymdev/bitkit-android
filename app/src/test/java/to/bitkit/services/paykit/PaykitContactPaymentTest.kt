@@ -14,7 +14,7 @@ import to.bitkit.R
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class PaykitContactPaymentTest : BaseUnitTest() {
     companion object {
@@ -40,25 +40,22 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
-    fun `only a contact that keeps no details for this wallet is paid at its public ones, while that is on`() = test {
+    fun `a contact that keeps no details for this wallet is paid at its public ones`() = test {
         val public = destination(isPublic = true)
         for (code in listOf("waiting_for_list", "no_destination")) {
             stub(private = { throw Refusal(code) }, public = { listOf(public) })
 
             assertEquals(PaykitContactPayment.Open(listOf(public)), resolve())
+            assertTrue(PaykitContactPayment.hasPublicDestinations(requests, CONTACT))
         }
     }
 
     @Test
-    fun `a contact without details for this wallet has no payments enabled while its public ones are off`() = test {
-        for (code in listOf("waiting_for_list", "no_destination")) {
+    fun `a blocked contact is never paid, at its public details either`() = test {
+        for (code in listOf("blocked", "counterparty_blocked")) {
             stub(private = { throw Refusal(code) }, public = { listOf(destination(isPublic = true)) })
 
-            assertEquals(
-                PaykitContactPayment.Failure(R.string.slashtags__error_pay_empty_msg),
-                PaykitContactPayment.resolve(requests, CONTACT),
-            )
-            assertFalse(PaykitContactPayment.hasPublicDestinations(requests, CONTACT))
+            assertEquals(PaykitContactPayment.Failure(R.string.wallet__contact_pay_refused), resolve(), code)
         }
         verifyPublicNeverRead()
     }
@@ -134,8 +131,7 @@ class PaykitContactPaymentTest : BaseUnitTest() {
         )
     }
 
-    private suspend fun resolve() =
-        PaykitContactPayment.resolve(requests, CONTACT, canPayPublicEndpoints = true)
+    private suspend fun resolve() = PaykitContactPayment.resolve(requests, CONTACT)
 
     private fun stub(
         private: () -> List<PaykitDestination>,

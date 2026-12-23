@@ -62,7 +62,6 @@ import to.bitkit.ext.isTransfer
 import to.bitkit.ext.rawId
 import to.bitkit.ext.timestamp
 import to.bitkit.ext.totalValue
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.FeeRate.Companion.getFeeShortDescription
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -183,9 +182,9 @@ fun ActivityDetailScreen(
                 val app = appViewModel ?: return@Box
                 val settings = settingsViewModel ?: return@Box
                 val hideBalance by settings.hideBalance.collectAsStateWithLifecycle()
-                val isPaykitUiEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
                 // Contacts open with Paykit payments.
-                val isPaykitEnabled = isPaykitUiEnabled && PaykitFeatureFlags.arePaymentsAvailable
+                val arePaykitPaymentsOn by settings.arePaykitPaymentsOn.collectAsStateWithLifecycle()
+                val isPaykitEnabled = arePaykitPaymentsOn == true
                 val copyToastTitle = stringResource(R.string.common__copied)
 
                 val tags by detailViewModel.tags.collectAsStateWithLifecycle()

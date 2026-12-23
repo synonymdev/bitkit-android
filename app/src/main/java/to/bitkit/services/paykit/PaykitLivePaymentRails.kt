@@ -197,9 +197,6 @@ class PaykitLivePaymentRails @Inject constructor(
         )
     }
 
-    /** The Lightning payment hash a swap-routed on-chain attempt shows as in the activity, null for others. */
-    fun swapHoldHash(attemptId: String): String? = spending.holdHash(attemptId)
-
     /** What is kept of an on-chain attempt's send, null for others and for one that can't be read. */
     fun onchainRecord(attemptId: String): PaykitRailOnchainSend? = spending.record(attemptId)
 
@@ -221,6 +218,8 @@ class PaykitLivePaymentRails @Inject constructor(
         isRequest: Boolean,
     ): PaykitSpendingQuote = spending.quote(address, sats, contact, allowsSwap = !isRequest)
 
+    override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
+
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
         PaykitSpendable(
@@ -235,8 +234,6 @@ class PaykitLivePaymentRails @Inject constructor(
     override fun began(attemptId: String) = stage.plans.began(attemptId)
 
     override fun preview(): PaykitPreview? = stage.plans.preview
-
-    override fun offers(endpoints: List<PaykitPreview.Endpoint>) = stage.plans.offers(endpoints)
 
     override fun estimatedSats(amount: Amount): ULong? = amount.value.toBigDecimalOrNull()?.let {
         currencyRepo.get().convertFiatToSats(it, amount.asset.uppercase()).getOrNull()
@@ -309,8 +306,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 throw PaykitRailNotSent("invoice amount differs", PaykitPaymentFailure.INVOICE_MISMATCH)
 
             invoiceMsats != null -> null
-            amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
-            else -> amountMsats / MSATS_PER_SAT
+            // The rails take whole sats here, so a fraction is rounded up, as the review showed it.
+            else -> PaykitBitcoin.satsRoundedUp(amountMsats)
         }
         val paymentHash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         labelled(paymentHash, tags) { setLabels ->
@@ -432,6 +429,8 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) {
             checks++
+            // A Spark send of the invoice still in doubt is another payment's, which keeps its own retry.
+            if (checks < LAST_CHECK && isSparkSendOpen(paymentHash)) return@payInvoiceRecheckedAtSubmission false
             if (checks >= LAST_CHECK) refusal = runCatching(beforeSubmit).exceptionOrNull()
             if (checks == LAST_CHECK && refusal == null) {
                 onAdmitted()
@@ -462,6 +461,11 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(refusal ?: error))
         }
         throw error
+    }
+
+    private suspend fun isSparkSendOpen(paymentHash: String): Boolean {
+        val send = lightningRepo.get().sparkLightningSend(paymentHash)
+        return send is SparkLightningSend.Found && send.status == SparkPaymentStatus.PENDING
     }
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
@@ -628,8 +632,7 @@ class PaykitLivePaymentRails @Inject constructor(
     // block once the payee spent it.
     private suspend fun signedStatus(address: String, txid: String): PaykitRailOnchainStatus {
         val outputs = runSuspendCatching {
-            val electrumUrl = settingsStore.data.first().electrumServer
-            coreService.get().onchain.unspentOutputs(address, electrumUrl, Env.network)
+            answeredInTime { coreService.get().onchain.unspentOutputs(address, it, Env.network) }
         }.onFailure { Logger.warn("Failed to look up signed transaction '$txid'", it, context = TAG) }.getOrNull()
         val isOut = outputs?.any { it.txid.equals(txid, ignoreCase = true) } == true || chain.isMined(txid) == true
         return if (isOut) PaykitRailOnchainStatus.Sent(txid) else PaykitRailOnchainStatus.Pending
@@ -713,14 +716,15 @@ class PaykitLivePaymentRails @Inject constructor(
         return isListed || sparkRepo.get().mayLackPayments() && isUsed(address)
     }
 
+    private suspend fun isUsed(address: String): Boolean =
+        answeredInTime { coreService.get().onchain.isUsed(address, it, Env.network) } ?: throw PaykitRailUnavailable()
+
     // A server that takes the question and never answers would outlast Paykit, which then calls a payment nobody sent
     // pending. The core queue can't cancel its work, so the lookup runs on its own and only the wait for it ends.
-    private suspend fun isUsed(address: String): Boolean {
+    private suspend fun <T : Any> answeredInTime(lookup: suspend (electrumUrl: String) -> T): T? {
         val electrumUrl = settingsStore.data.first().electrumServer
-        val lookup = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
-            coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
-        }
-        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { lookup.await() } ?: throw PaykitRailUnavailable()
+        val answer = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async { lookup(electrumUrl) }
+        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { answer.await() }
     }
 
     override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {

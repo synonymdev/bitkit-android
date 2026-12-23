@@ -44,11 +44,9 @@ class SendContactSelectViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
+            // The identity is known only once the repository has initialized.
             pubkyRepo.awaitInitialization()
-            val isRing = pubkyRepo.isRingAdoptedIdentity()
-            _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
-            if (isRing) return@launch
+            _uiState.update { it.copy(isIdentityChecked = true) }
             pubkyRepo.loadContacts()
         }
     }
@@ -58,8 +56,6 @@ class SendContactSelectViewModel @Inject constructor(
 data class SendContactSelectUiState(
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     val isLoading: Boolean = false,
-    /** A Pubky Ring identity's contacts stay unavailable here, as on the contacts list. */
-    val isUnavailable: Boolean = false,
-    /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */
+    /** Whether the identity is known yet: the check runs after the screen opens. */
     val isIdentityChecked: Boolean = false,
 )

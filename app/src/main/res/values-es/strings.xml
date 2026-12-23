@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contactos</string>
     <string name="contacts__not_saved">Este contacto ya no está guardado</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Pagar a contactos aún no está disponible para un perfil vinculado desde Pubky Ring, que todavía no puede aprobar pagos de Bitkit.</string>
     <string name="fee__instant__duration">±2 segundos</string>
     <string name="fee__instant__shortDescription">Instantáneo</string>
     <string name="fee__instant__title">Instantáneo</string>
@@ -526,6 +525,7 @@
     <string name="other__scanner_status_qr_bluetooth">Escaneando QR y Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Escaneando QR y NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Escaneando QR, NFC y Bluetooth</string>
+    <string name="other__try_again">Por favor, intente de nuevo.</string>
     <string name="other__update_critical_nav_title">Actualización Crítica</string>
     <string name="other__update_critical_title">Actualice\n&lt;accent&gt;Bitkit ahora&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Hay una actualización crítica de Bitkit. Debes actualizar para continuar usando Bitkit.</string>
@@ -1142,7 +1142,6 @@
     <string name="wallet__activity_contact">Contacto</string>
     <string name="wallet__activity_detach">Separar</string>
     <string name="wallet__contact_pay_clock_behind">El reloj de tu dispositivo va atrasado. Corrígelo e inténtalo de nuevo.</string>
-    <string name="wallet__contact_pay_public_title">Dirección pública</string>
     <string name="wallet__contact_pay_refused">Este pago no se puede hacer ahora mismo. No se ha enviado nada.</string>
     <string name="wallet__drawer__activity">Actividad</string>
     <string name="wallet__drawer__contacts">Contactos</string>
@@ -1675,7 +1674,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Permisos solicitados</string>
     <string name="profile__auth_approval_service">Un servicio solicita permiso para acceder a sus datos de &lt;accent&gt;%1$s&lt;/accent&gt; y editarlos.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; solicita permiso para pedir pagos en su nombre. No puede gastar sus fondos.</string>
+    <string name="profile__auth_approval_service_finishing">Esto está tardando un poco más. Bitkit lo terminará solo.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; solicita permiso para acceder a sus datos de &lt;accent&gt;%2$s&lt;/accent&gt; y editarlos.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Leer sus contactos</string>
+    <string name="profile__auth_approval_service_permission_received">Registrar los pagos recibidos</string>
+    <string name="profile__auth_approval_service_permission_request">Solicitar pagos</string>
+    <string name="profile__auth_approval_service_sign_in_again">Inicie sesión desde el servicio de nuevo.</string>
+    <string name="profile__auth_approval_service_success">Ha autorizado con pubky &lt;accent&gt;%1$s&lt;/accent&gt; y ha dado permiso a &lt;accent&gt;%2$s&lt;/accent&gt; para pedir pagos en su nombre.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Compruebe el servicio. Si no está conectado, inicie sesión desde allí de nuevo.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorización sin confirmar</string>
     <string name="profile__auth_approval_service_unknown">Servicio desconocido</string>
     <string name="profile__auth_approval_services_separator">" y "</string>
     <string name="profile__auth_approval_share_usdt">Compartir mi dirección USDT</string>
@@ -1758,6 +1766,7 @@
     <string name="pubky_auth__loading_identity_desc">Su solicitud de inicio de sesión se abrirá cuando su perfil esté listo.</string>
     <string name="pubky_auth__no_identity">Se requiere una identidad Pubky</string>
     <string name="pubky_auth__no_identity_desc">Cree una identidad Pubky en su perfil para aprobar solicitudes de autenticación.</string>
+    <string name="pubky_auth__service_other_signer">Otra aplicación o dispositivo gestiona este pubky. Apruebe la solicitud allí.</string>
     <string name="pubky_auth__signup_description">Cree una nueva identidad Pubky en este servidor principal. Continúe solo si confía en él.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">Bitkit no puede leer la clave de este pubky desde Pubky Ring. Abra Pubky Ring para aprobar esta solicitud.</string>
@@ -1794,11 +1803,13 @@
     <string name="settings__quickpay__settings__daily_label">Límite diario de QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Pague hasta ${limit} al día sin introducir su PIN. Después, confirme cada pago.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.</string>
     <string name="subscriptions__payment_due_description">Abra Bitkit para revisar el pago</string>
     <string name="subscriptions__payment_due_title">Pago de suscripción pendiente</string>
     <string name="subscriptions__review_and_subscribe">Revisar y suscribirse</string>
     <string name="subscriptions__subscription">Suscripción</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslizar para suscribirse y pagar</string>
+    <string name="subscriptions__title">Suscripciones</string>
     <string name="wallet__activity_details_unavailable">Detalles de la transacción no disponibles.</string>
     <string name="wallet__activity_pending_nav_title">Pago pendiente</string>
     <string name="wallet__lnurl_pay__error_max__description">La cantidad supera el máximo de esta factura.</string>

@@ -3,8 +3,10 @@ package to.bitkit.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
@@ -180,12 +182,15 @@ data class ActiveOnchainAttemptBackup(
         val sparkWithdrawal: Boolean = false,
     ) {
         /** 3.2 settles a started proof only through its send, but a hardware wallet's or Spark's by its own record. */
-        val needsItsSend get() = kind == LEGACY_ONCHAIN_PROOF_KIND && paymentStarted && !onchainAcceptanceVerified &&
+        val needsItsSend get() = kind in LEGACY_ONCHAIN_PROOF_KINDS && paymentStarted && !onchainAcceptanceVerified &&
             !sparkWithdrawal && (onchainWalletId == null || onchainWalletId == WalletScope.default)
     }
 
     companion object {
         private const val LEGACY_ONCHAIN_PROOF_KIND = "bitcoin-onchain-txid"
+
+        // In a backup, and where v0.1 kept it on the phone.
+        private val LEGACY_ONCHAIN_PROOF_KINDS = setOf(LEGACY_ONCHAIN_PROOF_KIND, "Onchain")
 
         /** How Bitkit iOS names the Paykit v0.2 payment a send is: a request of this counterparty. */
         private const val IOS_PAYKIT_COUNTERPARTY = "paykit-v0.2"
@@ -209,8 +214,23 @@ data class ActiveOnchainAttemptBackup(
                 proof.requestId == active?.requestId && proof.identity == active.payerIdentity
         }
 
-        /** Whether [proof] is a started on-chain one that 3.2 settles only through its send. */
-        fun needsItsSend(proof: JsonElement, json: Json): Boolean = legacyProof(proof, json)?.needsItsSend == true
+        /**
+         * [proofs] with the one [accepted] paid marked as 3.2 marks a settled one. It then stays in the backup without
+         * its send, and a 3.2 phone restored from it still knows that the request is paid.
+         */
+        fun legacyProofsSettledBy(accepted: OnchainSendAttempt, proofs: List<JsonElement>, json: Json) =
+            proofs.map { element ->
+                if (!isSettledBy(accepted, element, json)) return@map element
+                val txid = JsonPrimitive(requireNotNull(accepted.txid).lowercase())
+                val settled = mapOf("paymentIdentifier" to txid, "proofData" to txid)
+                JsonObject(element.jsonObject + settled + ("onchainAcceptanceVerified" to JsonPrimitive(true)))
+            }
+
+        /** Whether [proof] is a started on-chain one that 3.2 settles only through its send, which is [attempt]. */
+        fun isSettledBy(attempt: OnchainSendAttempt, proof: JsonElement, json: Json): Boolean {
+            val started = legacyProof(proof, json)?.takeIf { it.needsItsSend } ?: return false
+            return started.requestId == attempt.requestId && started.identity == attempt.payerIdentity
+        }
 
         private fun legacyProof(proof: JsonElement, json: Json): LegacyProof? =
             runCatching { json.decodeFromJsonElement<LegacyProof>(proof) }.getOrNull()

@@ -33,6 +33,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyContactEdits
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitWalletService
@@ -125,6 +126,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             paykitWalletService = paykitWalletService,
             clock = clock,
             vssBackupClient = mock<VssBackupClient>(),
+            paykitLegacyImport = mock<PaykitLegacyImport>(),
         )
     }
 

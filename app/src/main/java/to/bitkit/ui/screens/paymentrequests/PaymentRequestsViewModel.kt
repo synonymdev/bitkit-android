@@ -1,14 +1,19 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,18 +29,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import to.bitkit.R
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
@@ -43,6 +52,7 @@ import kotlin.time.Clock
 /** The requests this identity received and sent, reloaded when they change. */
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
     private val checks: PaykitPaymentChecks,
@@ -83,29 +93,19 @@ class PaymentRequestsViewModel @Inject constructor(
                 _uiState.update { it.copy(incoming = it.incoming.withPaying(paying).toImmutableList()) }
             }
         }
-        viewModelScope.launch {
-            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
-            pubkyRepo.awaitInitialization()
-            // Checked again on every sign-in change and after each teardown, as Home's bell is.
-            combine(
-                pubkyRepo.signIn,
-                pubkyRepo.backupStateVersion,
-                pubkyRepo.identityRefreshVersion,
-            ) { _, _, _ -> pubkyRepo.isRingAdoptedIdentity() }.collect { isRing ->
-                _uiState.update { it.copy(isUnavailable = isRing, isIdentityChecked = true) }
-            }
-        }
     }
 
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
             val incoming = requests.incomingRequests()
             val sent = requests.sentRequests()
+            val legacyPayments = pubkyRepo.legacyPayments().toImmutableMap()
             val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
                 it.copy(
                     incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
+                    legacyPayments = legacyPayments,
                     checkedHashes = checked.toImmutableSet(),
                     loadedAtMs = clock.nowMs(),
                 )
@@ -118,7 +118,12 @@ class PaymentRequestsViewModel @Inject constructor(
                 return@onFailure
             }
             _uiState.update {
-                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+                it.copy(
+                    incoming = persistentListOf(),
+                    sent = persistentListOf(),
+                    legacyPayments = persistentMapOf(),
+                    checkedHashes = persistentSetOf(),
+                )
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
@@ -141,7 +146,12 @@ class PaymentRequestsViewModel @Inject constructor(
         return try {
             val declined = runSuspendCatching { requests.decline(request.id) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
-                ToastEventBus.send(it)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.common__error),
+                    description = it.toastDescription(context)?.takeIf { text -> text.isNotBlank() }
+                        ?: context.getString(R.string.common__error_body),
+                )
             }
             load()
             declined.isSuccess
@@ -155,27 +165,28 @@ class PaymentRequestsViewModel @Inject constructor(
 data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
+    /** The payments of Bitkit 3.2, by their IDs. */
+    val legacyPayments: ImmutableMap<String, LegacyPaykitPayment> = persistentMapOf(),
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
-    /** A profile linked from Pubky Ring, which can't approve payments or requests yet. */
-    val isUnavailable: Boolean = false,
-    /** Whether [isUnavailable] is known; until then no pay or request action shows. */
-    val isIdentityChecked: Boolean = false,
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
+    /** Whether the list shows only its loading state. */
+    val isLoadingScreen: Boolean get() = !hasLoaded && items.isEmpty()
+
     val items: ImmutableList<PaymentRequestItem>
         get() = (
             incoming.map {
                 PaymentRequestItem.from(
                     request = it,
                     needsCheck = it.id.requestHash.toHex() in checkedHashes,
-                    isUnavailable = isUnavailable || !isIdentityChecked,
                     isBusy = it.key in busyKeys,
                 )
-            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) }
+            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
+                legacyPayments.map { (id, payment) -> PaymentRequestItem.from(id, payment) }
             ).toImmutableList()
 }

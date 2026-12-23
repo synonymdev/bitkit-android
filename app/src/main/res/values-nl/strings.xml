@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contacten</string>
     <string name="contacts__not_saved">Dit contact is niet meer opgeslagen</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Contacten betalen is nog niet beschikbaar voor een profiel dat via Pubky Ring is gekoppeld, omdat Pubky Ring nog geen Bitkit-betalingen kan goedkeuren.</string>
     <string name="fee__custom__description">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__duration">Afhankelijk van de vergoeding</string>
     <string name="fee__custom__shortDescription">Afhankelijk van de vergoeding</string>
@@ -611,6 +610,7 @@
     <string name="other__shop__intro__description">Leef op de Bitcoin-standaard. Besteed je Bitcoin aan digitale cadeaubonnen, eSIM\'s, telefoonopwaarderingen en meer.</string>
     <string name="other__shop__intro__title">Winkel</string>
     <string name="other__swipe">Veeg om te bevestigen</string>
+    <string name="other__try_again">Probeer het opnieuw.</string>
     <string name="other__update_button">Bijwerken</string>
     <string name="other__update_critical_button">Bitkit bijwerken</string>
     <string name="other__update_critical_nav_title">Kritieke update</string>
@@ -1224,7 +1224,6 @@
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
     <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
-    <string name="wallet__contact_pay_public_title">Openbaar adres</string>
     <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
     <string name="wallet__drawer__activity">Activiteit</string>
@@ -1677,7 +1676,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Gevraagde toestemmingen</string>
     <string name="profile__auth_approval_service">Een service vraagt toestemming om uw &lt;accent&gt;%1$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om betalingen voor je aan te vragen. Het kan je geld niet uitgeven.</string>
+    <string name="profile__auth_approval_service_finishing">Dit duurt iets langer. Bitkit rondt het vanzelf af.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; vraagt toestemming om uw &lt;accent&gt;%2$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Je contacten lezen</string>
+    <string name="profile__auth_approval_service_permission_received">Ontvangen betalingen vastleggen</string>
+    <string name="profile__auth_approval_service_permission_request">Betalingen aanvragen</string>
+    <string name="profile__auth_approval_service_sign_in_again">Log opnieuw in vanuit de service.</string>
+    <string name="profile__auth_approval_service_success">Je hebt geautoriseerd met pubky &lt;accent&gt;%1$s&lt;/accent&gt; en &lt;accent&gt;%2$s&lt;/accent&gt; toestemming gegeven om betalingen voor je aan te vragen.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Controleer de service. Als je niet verbonden bent, log dan opnieuw in vanuit de service.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorisatie niet bevestigd</string>
     <string name="profile__auth_approval_service_unknown">Onbekende service</string>
     <string name="profile__auth_approval_services_separator">" en "</string>
     <string name="profile__auth_approval_share_usdt">Mijn USDT-adres delen</string>
@@ -1760,6 +1768,7 @@
     <string name="pubky_auth__loading_identity_desc">Uw inlogverzoek wordt geopend zodra uw profiel klaar is.</string>
     <string name="pubky_auth__no_identity">Pubky-identiteit vereist</string>
     <string name="pubky_auth__no_identity_desc">Maak een Pubky-identiteit aan in uw profiel om autorisatieverzoeken goed te keuren.</string>
+    <string name="pubky_auth__service_other_signer">Een andere app of een ander apparaat beheert deze pubky. Keur het verzoek daar goed.</string>
     <string name="pubky_auth__signup_description">Maak een nieuwe Pubky-identiteit aan op deze homeserver. Ga alleen verder als u deze vertrouwt.</string>
     <string name="pubky_auth__use_ring">Pubky Ring gebruiken</string>
     <string name="pubky_auth__use_ring_desc">Bitkit kan de sleutel voor deze pubky niet uit Pubky Ring lezen. Open Pubky Ring om dit verzoek goed te keuren.</string>
@@ -1796,11 +1805,13 @@
     <string name="settings__quickpay__settings__daily_label">Dagelijkse QuickPay-limiet</string>
     <string name="settings__quickpay__settings__daily_text">Betaal tot ${limit} per dag zonder uw PIN in te voeren. Daarna bevestigt u elke betaling.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit om de betaling te bekijken</string>
     <string name="subscriptions__payment_due_title">Abonnementsbetaling verschuldigd</string>
     <string name="subscriptions__review_and_subscribe">Controleren &amp; abonneren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Veeg om te abonneren &amp; betalen</string>
+    <string name="subscriptions__title">Abonnementen</string>
     <string name="wallet__activity_details_unavailable">Transactiegegevens niet beschikbaar.</string>
     <string name="wallet__lnurl_pay__error_max__description">Het bedrag overschrijdt het maximum van deze factuur.</string>
     <string name="wallet__lnurl_pay__error_max__title">Bedrag te hoog</string>

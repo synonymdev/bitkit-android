@@ -81,14 +81,14 @@ class PaykitRequestTargetsRepo internal constructor(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val targets: Flow<PaykitPaymentRequestTargets> = combine(
-        settingsStore.isPaykitEnabled,
+        settingsStore.isPaykitSwitchOn,
         pubkyRepo.publicKey,
         pubkyRepo.contacts,
         pubkyRepo.contactsLoadVersion,
         pubkyRepo.isLoadingContacts,
-    ) { isEnabled, publicKey, contacts, loadVersion, isLoading ->
+    ) { isSwitchOn, publicKey, contacts, loadVersion, isLoading ->
         Saved(
-            isOffered = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(isEnabled),
+            isOffered = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(isSwitchOn),
             isSignedIn = publicKey != null,
             publicKeys = contacts.map { it.publicKey },
             areLoaded = loadVersion > 0L,
@@ -127,8 +127,6 @@ class PaykitRequestTargetsRepo internal constructor(
             // A stored profile whose session isn't restored has contacts that can't be checked yet.
             !saved.isSignedIn && !pubkyRepo.hasIdentity() -> none
             !saved.isSignedIn -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
-            // An identity Pubky Ring keeps has no Paykit wallet to send from.
-            pubkyRepo.isRingAdoptedIdentity() -> none
             !saved.areLoaded && saved.isLoading -> none.copy(status = PaykitPaymentRequestTargetsStatus.Loading)
             !saved.areLoaded -> none.copy(status = PaykitPaymentRequestTargetsStatus.Failed)
             else -> null

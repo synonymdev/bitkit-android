@@ -46,6 +46,16 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the Paykit switch is on until turned off, and never hides the Pubky identity`() = test {
+        assertTrue(sut.isPaykitSwitchOn.first())
+
+        sut.setPaykitSwitchOn(false)
+
+        assertFalse(SettingsStore(context).isPaykitSwitchOn.first())
+        assertTrue(sut.isPaykitEnabled.first())
+    }
+
+    @Test
     fun `swipe reports only the first visible to hidden transition`() = test {
         sut.update { it.copy(hideBalance = true) }
 

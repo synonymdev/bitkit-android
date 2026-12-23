@@ -214,7 +214,15 @@ class PaykitPaymentOutcomesTest {
             checks,
             linkContact = { _, activity -> linked += activity },
             notify = { _, _ -> },
-            swapHoldHash = { if (it == "a1") "holdhash" else null },
+            onchainSend = {
+                PaykitRailOnchainSend(
+                    route = PaykitRailOnchainSend.Route.SWAP,
+                    address = "bcrt1qpayee",
+                    sats = 1_000uL,
+                    startedAtMs = 1,
+                    holdHash = "holdhash",
+                ).takeIf { _ -> it == "a1" }
+            },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -234,6 +242,43 @@ class PaykitPaymentOutcomesTest {
         effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
         val hold: PaykitAppOutcomeEffects.Activity = PaykitAppOutcomeEffects.Activity.Wallet("holdhash")
         assertEquals(listOf(hold), linked)
+    }
+
+    @Test
+    fun `a savings payment nobody answered for is checked on the transaction that may have gone out`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            onchainSend = {
+                PaykitRailOnchainSend(
+                    route = PaykitRailOnchainSend.Route.SAVINGS,
+                    address = "bcrt1qpayee",
+                    sats = 1_000uL,
+                    startedAtMs = 1,
+                    candidateTxid = "prepared",
+                )
+            },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = "btc-regtest-p2wpkh",
+            payload = "bcrt1qpayee",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.ONCHAIN,
+            createdAtMs = 1,
+        )
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt)
+        assertTrue(checks.all().single().isFor("prepared"))
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt.copy(txid = "sent"))
+        assertTrue(checks.all().single().isFor("sent"))
     }
 
     @Test

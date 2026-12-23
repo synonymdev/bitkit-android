@@ -1,0 +1,30 @@
+package to.bitkit.models
+
+import androidx.compose.runtime.Immutable
+import com.synonym.paykit.AppRequestView
+import com.synonym.paykit.AppScope
+import to.bitkit.ext.toHex
+
+/** A shop asking to join the identity as a Paykit app of its own, as the signed request in its link names it. */
+@Immutable
+data class PubkyAuthShop(
+    val appId: String,
+    val label: String,
+) {
+    companion object {
+        /** Service name shown for a shop, whose link names only the shop's own record file. */
+        const val SERVICE_NAME = "paykit"
+
+        /**
+         * The shop behind [request], or null unless it asks for exactly the rights a shop needs, each once: to request
+         * payments under one label, to mark the payments it received, and to read the contacts. Any other app is
+         * approved in Pubky Ring.
+         */
+        fun from(request: AppRequestView): PubkyAuthShop? {
+            val label = request.scopes.filterIsInstance<AppScope.RequestLabel>().singleOrNull()?.label ?: return null
+            val rights = setOf(AppScope.RequestLabel(label), AppScope.Settlements, AppScope.Contacts)
+            if (request.scopes.size != rights.size || request.scopes.toSet() != rights) return null
+            return PubkyAuthShop(appId = request.appId.toHex(), label = label)
+        }
+    }
+}

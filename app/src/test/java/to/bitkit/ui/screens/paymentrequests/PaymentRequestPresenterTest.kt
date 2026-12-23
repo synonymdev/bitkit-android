@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -37,7 +38,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     private val paying = MutableStateFlow(emptySet<String>())
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn paying
-        onBlocking { destinations(any()) } doReturn emptyList()
+        onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
     }
     private var stored: String? = null
     private val keychain = mock<Keychain> {
@@ -135,7 +136,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenReturn(listOf(payable(), payable(2)))
         val ways = listOf(destination())
-        whenever(requests.destinations(any())).thenAnswer {
+        whenever(requests.destinations(any(), anyOrNull())).thenAnswer {
             if (PaykitIncomingRequest.key(it.getArgument(0)) == payable().key) error("waiting for the contact's list")
             ways
         }
@@ -153,7 +154,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         var isFree = true
-        whenever(requests.destinations(any())).thenAnswer {
+        whenever(requests.destinations(any(), anyOrNull())).thenAnswer {
             isFree = false
             emptyList<PaykitDestination>()
         }

@@ -100,7 +100,7 @@ fun PaymentRequestsSheet(
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val pending = uiState.items.filter { it.payable != null }.toImmutableList()
 
-    val isAnswered = uiState.hasLoaded && uiState.isIdentityChecked && pending.isEmpty()
+    val isAnswered = uiState.hasLoaded && pending.isEmpty()
     LaunchedEffect(isAnswered) { if (isAnswered) onNotNow() }
 
     PaymentRequestsSheetContent(
@@ -234,13 +234,13 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                !uiState.isIdentityChecked -> LoadingState(
+                uiState.isLoadingScreen -> LoadingState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding)
                 )
 
-                uiState.hasLoaded && items.isEmpty() -> EmptyState(
+                items.isEmpty() -> EmptyState(
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding, bottom = footerHeight)
@@ -276,7 +276,7 @@ internal fun PaymentRequestsContent(
                                 contact = contacts.contactFor(request.counterparty),
                                 subtitle = stringResource(request.statusRes)
                                     .takeUnless { request.isPaid || request.isUnconfirmed },
-                                onClick = { onDetails(request.key) },
+                                onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
                             )
@@ -287,39 +287,28 @@ internal fun PaymentRequestsContent(
             }
         }
 
-        if (uiState.isIdentityChecked) {
-            Footer(
-                isUnavailable = uiState.isUnavailable,
-                onRequestPayment = onRequestPayment,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
-            )
-        }
+        Footer(
+            onRequestPayment = onRequestPayment,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onSizeChanged { footerHeight = with(density) { it.height.toDp() } }
+        )
     }
 }
 
 @Composable
-private fun Footer(isUnavailable: Boolean, onRequestPayment: () -> Unit, modifier: Modifier = Modifier) {
+private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(16.dp)
     ) {
-        if (isUnavailable) {
-            BodyM(
-                text = stringResource(R.string.contacts__ring_pay_unavailable),
-                color = Colors.White64,
-                modifier = Modifier.testTag("PaymentRequestsUnavailable")
-            )
-        } else {
-            PrimaryButton(
-                text = stringResource(R.string.wallet__payment_request_request_payment),
-                onClick = onRequestPayment,
-                modifier = Modifier.testTag("PaymentRequestCreate")
-            )
-        }
+        PrimaryButton(
+            text = stringResource(R.string.wallet__payment_request_request_payment),
+            onClick = onRequestPayment,
+            modifier = Modifier.testTag("PaymentRequestCreate")
+        )
     }
 }
 
@@ -432,7 +421,7 @@ internal fun PaymentRequestCard(
                     BodyS(
                         text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
                         color = Colors.White64,
-                        maxLines = 1,
+                        maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -563,7 +552,6 @@ private fun Preview() {
                     ),
                 ),
                 hasLoaded = true,
-                isIdentityChecked = true,
             ),
             contacts = persistentListOf(),
             onBack = {},

@@ -1,6 +1,7 @@
 package to.bitkit.models
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -93,21 +94,150 @@ class PaykitWalletBackupTest {
     @Test
     fun `another phone's records are added one by one and only when missing`() {
         val own = Json.decodeFromString<PaykitWalletBackup>(
-            """{"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"""
+            """{"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],""" +
+                """"sentRequests":{"me":{"1":{"note":"mine"}}},"locksReaders":{"me":{"r1":true}}}"""
         )
         val stored = Json.decodeFromString<PaykitWalletBackup>(
             """{"usdtContacts":{"me":{"shared":"theirs","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],""" +
-                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"""
+                """"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}},""" +
+                """"locksReaders":{"me":{"r2":true},"you":{"r1":true}}}"""
         )
 
         val merged = own + stored
 
         assertEquals(
             """{"usdtContacts":{"me":{"shared":"mine","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],""" +
-                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}""",
+                """"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}},""" +
+                """"locksReaders":{"me":{"r1":true,"r2":true},"you":{"r1":true}}}""",
             Json.encodeToString(merged),
         )
         assertEquals(merged, merged + stored)
+    }
+
+    @Test
+    fun `a name taken over from 3_2 replaces only a missing one and blocked people go`() {
+        val saved = Json.decodeFromString<PaykitWalletBackup>(
+            """{"legacyImport":{"$identityHex":{"names":{"a":"Alice","b":"","c":"Carol"},"later":1},""" +
+                """"$otherHex":{"done":true}},"laterPart":1}"""
+        )
+
+        val names = mapOf("a" to "Alina", "b" to "Bob", "d" to "")
+        val changed = saved.withLegacyNames(identity, names, blocked = setOf("c", "e"))
+
+        assertEquals(mapOf("a" to "Alice", "b" to "Bob", "d" to ""), changed.legacyNames(identity))
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"legacyImport":{"$identityHex":{"names":{"a":"Alice","b":"Bob","d":""},"later":1},""" +
+                    """"$otherHex":{"done":true}},"laterPart":1}"""
+            ),
+            Json.encodeToJsonElement(changed),
+        )
+    }
+
+    @Test
+    fun `an import with nothing to say leaves no entry and a finished one only that`() {
+        val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
+
+        assertTrue(PaykitWalletBackup().withLegacyNames(identity, emptyMap(), blocked = setOf("a")).isEmpty)
+        assertTrue(named.withLegacyNames(identity, emptyMap(), blocked = setOf("a")).isEmpty)
+        assertFalse(named.isLegacyImportDone(identity))
+
+        val done = PaykitWalletBackup().withLegacyImportDone(identity)
+
+        assertEquals("""{"legacyImport":{"$identityHex":{"done":true}}}""", Json.encodeToString(done))
+        assertTrue(done.isLegacyImportDone(identity))
+        assertFalse(done.isLegacyImportDone(other), "Another identity's is never this one's")
+    }
+
+    @Test
+    fun `an import finished on either phone stays finished and both phones' names are kept`() {
+        val own = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
+        val stored = PaykitWalletBackup()
+            .withLegacyNames(identity, mapOf("a" to "Alina", "b" to "Bob"), blocked = emptySet())
+            .withLegacyImportDone(identity)
+
+        val merged = own + stored
+
+        assertTrue(merged.isLegacyImportDone(identity))
+        assertTrue((stored + own).isLegacyImportDone(identity))
+        assertEquals(mapOf("a" to "Alice", "b" to "Bob"), merged.legacyNames(identity))
+    }
+
+    @Test
+    fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
+        fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
+        val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))
+
+        val newer = older.withLegacyRows(identity, mapOf("a" to row("paid")))
+
+        assertEquals(mapOf("a" to row("paid"), "b" to row("later")), newer.legacyRows(identity))
+        assertEquals(emptyMap(), newer.legacyRows(other))
+        assertTrue(PaykitWalletBackup().withLegacyRows(identity, emptyMap()).isEmpty)
+
+        val stored = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "c" to row("paid")))
+        assertEquals(newer.legacyRows(identity) + ("c" to row("paid")), (newer + stored).legacyRows(identity))
+    }
+
+    @Test
+    fun `a payment of 3_2 known to have gone through or failed is never pending again, whoever still says so`() {
+        fun rows(vararg kinds: String) = kinds.withIndex()
+            .associate { (index, kind) -> "$index" to Json.parseToJsonElement("""{"kind":"$kind"}""") }
+        val settled = PaykitWalletBackup().withLegacyRows(identity, rows("paid", "received", "failed", "later"))
+        val pending = PaykitWalletBackup().withLegacyRows(identity, rows("pending", "pending", "pending", "pending"))
+        val finished = settled.withLegacyImportDone(identity)
+
+        val all = listOf(
+            pending + finished,
+            finished + pending,
+            settled.withLegacyRows(identity, pending.legacyRows(identity)),
+            pending.withLegacyRows(identity, settled.legacyRows(identity)),
+        )
+
+        all.forEach { assertEquals(settled.legacyRows(identity), it.legacyRows(identity)) }
+        assertTrue((pending + finished).isLegacyImportDone(identity))
+    }
+
+    @Test
+    fun `a payment of 3_2 that went through never counts as failed`() {
+        fun row(kind: String) = mapOf("a" to Json.parseToJsonElement("""{"kind":"$kind"}"""))
+        val failed = PaykitWalletBackup().withLegacyRows(identity, row("failed"))
+
+        listOf("paid", "received", "later").forEach { kind ->
+            val ended = PaykitWalletBackup().withLegacyRows(identity, row(kind))
+
+            val all = listOf(
+                failed + ended,
+                ended + failed,
+                ended.withLegacyRows(identity, row("failed")),
+                failed.withLegacyRows(identity, row(kind)),
+            )
+
+            all.forEach { assertEquals(row(kind), it.legacyRows(identity)) }
+        }
+    }
+
+    @Test
+    fun `a notice shown on either phone stays shown`() {
+        val told = PaykitWalletBackup().withLegacyNoticeShown(identity)
+        val finished = PaykitWalletBackup().withLegacyImportDone(identity)
+
+        assertEquals("""{"legacyImport":{"$identityHex":{"notice":true}}}""", Json.encodeToString(told))
+        assertTrue(told.isLegacyNoticeShown(identity))
+        assertFalse(told.isLegacyNoticeShown(other))
+        assertFalse(finished.isLegacyNoticeShown(identity))
+        assertTrue((finished + told).isLegacyNoticeShown(identity))
+        assertTrue((told + finished).isLegacyNoticeShown(identity))
+    }
+
+    @Test
+    fun `a handled Locks reader is kept once per seller`() {
+        val one = PaykitWalletBackup().withLocksReader(identity, byteArrayOf(1))
+        val both = one.withLocksReader(identity, byteArrayOf(2))
+
+        assertEquals(setOf("01", "02"), both.locksReaders(identity))
+        assertEquals(emptySet(), both.locksReaders(other))
+        assertEquals(both, both.withLocksReader(identity, byteArrayOf(1)))
+        assertEquals("""{"locksReaders":{"$identityHex":{"01":true,"02":true}}}""", Json.encodeToString(both))
     }
 
     @Test

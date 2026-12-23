@@ -13,5 +13,6 @@ fun memoryKeychain(): Keychain {
         onBlocking { upsertString(any(), any()) } doAnswer {
             values[it.getArgument(0)] = it.getArgument(1)
         }
+        onBlocking { delete(any()) } doAnswer { values -= it.getArgument<String>(0) }
     }
 }

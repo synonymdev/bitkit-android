@@ -117,7 +117,7 @@ class PaymentRequestPresenter internal constructor(
             forgetUnlisted(shownBefore, incoming, identity, started)
             for (request in unshown(incoming, shownBefore)) {
                 if (!canPresent()) return
-                val destinations = runSuspendCatching { requests.destinations(request.id) }.getOrElse {
+                val destinations = runSuspendCatching { requests.destinations(request.id, request.held) }.getOrElse {
                     Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
                     continue
                 }

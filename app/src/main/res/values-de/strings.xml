@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Kontakte</string>
     <string name="contacts__not_saved">Dieser Kontakt ist nicht mehr gespeichert</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Zahlungen an Kontakte sind für ein mit Pubky Ring verknüpftes Profil noch nicht verfügbar, da Pubky Ring Bitkit-Zahlungen noch nicht genehmigen kann.</string>
     <string name="fee__instant__duration">±2 Sekunden</string>
     <string name="fee__instant__shortDescription">Sofort</string>
     <string name="fee__instant__title">Sofort</string>
@@ -531,6 +530,7 @@
     <string name="other__scanner_status_qr_bluetooth">Scanne QR &amp; Bluetooth</string>
     <string name="other__scanner_status_qr_nfc">Scanne QR &amp; NFC</string>
     <string name="other__scanner_status_qr_nfc_bluetooth">Scanne QR, NFC &amp; Bluetooth</string>
+    <string name="other__try_again">Bitte versuchen Sie es erneut.</string>
     <string name="other__update_critical_nav_title">Kritisches Update</string>
     <string name="other__update_critical_title">Aktualisiere\n&lt;accent&gt;Bitkit jetzt&lt;/accent&gt;</string>
     <string name="other__update_critical_text">Es gibt ein kritisches Update für Bitkit. Du musst aktualisieren, um Bitkit weiterhin zu verwenden.</string>
@@ -1145,7 +1145,6 @@
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Trennen</string>
     <string name="wallet__contact_pay_clock_behind">Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.</string>
-    <string name="wallet__contact_pay_public_title">Öffentliche Adresse</string>
     <string name="wallet__contact_pay_refused">Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.</string>
     <string name="wallet__drawer__wallet">Wallet</string>
     <string name="wallet__drawer__activity">Aktivität</string>
@@ -1677,7 +1676,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Angeforderte Berechtigungen</string>
     <string name="profile__auth_approval_service">Ein Dienst bittet um die Berechtigung, auf deine &lt;accent&gt;%1$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; bittet um die Berechtigung, Zahlungen für dich anzufordern. Dein Guthaben kann damit nicht ausgegeben werden.</string>
+    <string name="profile__auth_approval_service_finishing">Das dauert etwas länger. Bitkit schließt es von selbst ab.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; bittet um die Berechtigung, auf deine &lt;accent&gt;%2$s&lt;/accent&gt;-Daten zuzugreifen und sie zu bearbeiten.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Deine Kontakte lesen</string>
+    <string name="profile__auth_approval_service_permission_received">Erhaltene Zahlungen vermerken</string>
+    <string name="profile__auth_approval_service_permission_request">Zahlungen anfordern</string>
+    <string name="profile__auth_approval_service_sign_in_again">Bitte melde dich vom Dienst aus erneut an.</string>
+    <string name="profile__auth_approval_service_success">Du hast mit pubky &lt;accent&gt;%1$s&lt;/accent&gt; autorisiert und &lt;accent&gt;%2$s&lt;/accent&gt; die Berechtigung gegeben, Zahlungen für dich anzufordern.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Sieh im Dienst nach. Wenn du nicht verbunden bist, melde dich von dort erneut an.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorisierung nicht bestätigt</string>
     <string name="profile__auth_approval_service_unknown">Unbekannter Dienst</string>
     <string name="profile__auth_approval_services_separator">" und "</string>
     <string name="profile__auth_approval_share_usdt">Meine USDT-Adresse teilen</string>
@@ -1760,6 +1768,7 @@
     <string name="pubky_auth__loading_identity_desc">Deine Anmeldeanfrage öffnet sich, sobald dein Profil bereit ist.</string>
     <string name="pubky_auth__no_identity">Pubky-Identität erforderlich</string>
     <string name="pubky_auth__no_identity_desc">Erstelle in deinem Profil eine Pubky-Identität, um Autorisierungsanfragen zu genehmigen.</string>
+    <string name="pubky_auth__service_other_signer">Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Genehmige die Anfrage dort.</string>
     <string name="pubky_auth__signup_description">Erstelle eine neue Pubky-Identität auf diesem Homeserver. Fahre nur fort, wenn du ihm vertraust.</string>
     <string name="pubky_auth__use_ring">Pubky Ring verwenden</string>
     <string name="pubky_auth__use_ring_desc">Bitkit kann den Schlüssel für diesen pubky nicht aus Pubky Ring lesen. Öffne Pubky Ring, um diese Anfrage zu genehmigen.</string>
@@ -1796,11 +1805,13 @@
     <string name="settings__quickpay__settings__daily_label">Tägliches QuickPay-Limit</string>
     <string name="settings__quickpay__settings__daily_text">Zahle bis zu ${limit} pro Tag, ohne deine PIN einzugeben. Danach bestätigst du jede Zahlung.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.</string>
     <string name="subscriptions__payment_due_description">Öffne Bitkit, um die Zahlung zu prüfen</string>
     <string name="subscriptions__payment_due_title">Abonnementzahlung fällig</string>
     <string name="subscriptions__review_and_subscribe">Prüfen &amp; abonnieren</string>
     <string name="subscriptions__subscription">Abonnement</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Wischen zum Abonnieren &amp; Bezahlen</string>
+    <string name="subscriptions__title">Abonnements</string>
     <string name="wallet__activity_details_unavailable">Transaktionsdetails nicht verfügbar.</string>
     <string name="wallet__lnurl_pay__error_max__description">Der Betrag überschreitet das Maximum dieser Rechnung.</string>
     <string name="wallet__lnurl_pay__error_max__title">Betrag zu hoch</string>

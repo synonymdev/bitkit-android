@@ -112,7 +112,6 @@
     <string name="contacts__nav_title">Contatos</string>
     <string name="contacts__not_saved">Este contato não está mais salvo</string>
     <string name="contacts__pubky">Pubky</string>
-    <string name="contacts__ring_pay_unavailable">Pagar contatos ainda não está disponível para um perfil vinculado pelo Pubky Ring, que ainda não pode aprovar pagamentos do Bitkit.</string>
     <string name="fee__custom__description">Depende da taxa</string>
     <string name="fee__custom__duration">Depende da taxa</string>
     <string name="fee__custom__shortDescription">Depende da taxa</string>
@@ -613,6 +612,7 @@
     <string name="other__shop__intro__description">Coloque sua vida no padrão Bitcoin. Gaste seu Bitcoin em cartões-presente digitais, eSIMs, recargas de telefone e muito mais.</string>
     <string name="other__shop__intro__title">Comprar</string>
     <string name="other__swipe">Arrastar Para Confirmar</string>
+    <string name="other__try_again">Por favor, tente novamente.</string>
     <string name="other__update_button">Atualizar</string>
     <string name="other__update_critical_button">Atualize a Bitkit</string>
     <string name="other__update_critical_nav_title">Atualização Crítica</string>
@@ -1228,7 +1228,6 @@
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_title">Impulsionar Transação</string>
     <string name="wallet__contact_pay_clock_behind">O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.</string>
-    <string name="wallet__contact_pay_public_title">Endereço público</string>
     <string name="wallet__contact_pay_refused">Este pagamento não pode ser feito agora. Nada foi enviado.</string>
     <string name="wallet__details_transfer_subtitle">Transferência chegando:</string>
     <string name="wallet__drawer__activity">Atividade</string>
@@ -1681,7 +1680,16 @@
     <string name="profile__auth_approval_ok">OK</string>
     <string name="profile__auth_approval_permissions">Permissões solicitadas</string>
     <string name="profile__auth_approval_service">Um serviço está solicitando permissão para acessar e editar seus dados de &lt;accent&gt;%1$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_description">&lt;accent&gt;%1$s&lt;/accent&gt; está solicitando permissão para pedir pagamentos por você. Ele não pode gastar seus fundos.</string>
+    <string name="profile__auth_approval_service_finishing">Isso está demorando um pouco mais. O Bitkit vai concluir sozinho.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; está solicitando permissão para acessar e editar seus dados de &lt;accent&gt;%2$s&lt;/accent&gt;.</string>
+    <string name="profile__auth_approval_service_permission_contacts">Ler seus contatos</string>
+    <string name="profile__auth_approval_service_permission_received">Registrar pagamentos recebidos</string>
+    <string name="profile__auth_approval_service_permission_request">Solicitar pagamentos</string>
+    <string name="profile__auth_approval_service_sign_in_again">Entre novamente a partir do serviço.</string>
+    <string name="profile__auth_approval_service_success">Você autorizou com o pubky &lt;accent&gt;%1$s&lt;/accent&gt; e deu a &lt;accent&gt;%2$s&lt;/accent&gt; permissão para pedir pagamentos por você.</string>
+    <string name="profile__auth_approval_service_unconfirmed">Verifique o serviço. Se você não estiver conectado, entre novamente a partir dele.</string>
+    <string name="profile__auth_approval_service_unconfirmed_title">Autorização Não Confirmada</string>
     <string name="profile__auth_approval_service_unknown">Serviço desconhecido</string>
     <string name="profile__auth_approval_services_separator">" e "</string>
     <string name="profile__auth_approval_share_usdt">Compartilhar endereço USDT</string>
@@ -1763,6 +1771,7 @@
     <string name="pubky_auth__loading_identity_desc">Sua solicitação de login será aberta quando seu perfil estiver pronto.</string>
     <string name="pubky_auth__no_identity">Identidade Pubky Necessária</string>
     <string name="pubky_auth__no_identity_desc">Crie uma identidade Pubky no seu perfil para aprovar solicitações de autenticação.</string>
+    <string name="pubky_auth__service_other_signer">Outro aplicativo ou dispositivo gerencia esta pubky. Aprove a solicitação por lá.</string>
     <string name="pubky_auth__signup_description">Crie uma nova identidade Pubky neste homeserver. Só continue se você confiar nele.</string>
     <string name="pubky_auth__use_ring">Usar Pubky Ring</string>
     <string name="pubky_auth__use_ring_desc">A Bitkit não consegue ler a chave desta pubky no Pubky Ring. Abra o Pubky Ring para aprovar esta solicitação.</string>
@@ -1799,11 +1808,13 @@
     <string name="settings__quickpay__settings__daily_label">Limite diário do QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Pague até US$ {limit} por dia sem digitar seu PIN. Depois disso, confirme cada pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
+    <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para revisar o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de Assinatura Pendente</string>
     <string name="subscriptions__review_and_subscribe">Revisar e Assinar</string>
     <string name="subscriptions__subscription">Assinatura</string>
     <string name="subscriptions__swipe_to_subscribe_and_pay">Deslize para Assinar e Pagar</string>
+    <string name="subscriptions__title">Assinaturas</string>
     <string name="wallet__activity_details_unavailable">Detalhes da transação indisponíveis.</string>
     <string name="wallet__lnurl_pay__error_max__description">O valor excede o máximo deste invoice.</string>
     <string name="wallet__lnurl_pay__error_max__title">Valor Muito Alto</string>

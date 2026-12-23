@@ -1295,7 +1295,7 @@ class LightningService internal constructor(
      * Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
      * copy of the original a node still holds, and no candidate can confirm once it does.
      */
-    suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
+    suspend fun prepareRelease(attempt: OnchainSendAttempt, address: String): PreparedOnchainSend {
         val original = attempt.originalInputs.orEmpty().toSet()
         // Only confirmed coins join the original's: nodes holding a candidate refuse a replacement that adds an
         // unconfirmed input (BIP125 rule 2), and an unconfirmed parent can still be replaced or evicted.
@@ -1308,7 +1308,6 @@ class LightningService internal constructor(
         val inputSets = releaseInputSets(spendable, original)
         if (inputSets.isEmpty() || attempt.walletIndex != currentWalletIndex) throw ServiceError.NodeNotSetup()
         val originalCoins = inputSets.first().map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }.toSet()
-        val address = newAddress()
         var lastError: Throwable = ServiceError.NodeNotSetup()
         for (utxos in inputSets) {
             var feeRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL) + 2uL
@@ -1567,22 +1566,19 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun accelerateByCpfp(
-        txid: Txid,
-        satsPerVByte: ULong,
-        toAddress: Address,
-    ): Txid {
+    /** Boosts a payment this wallet received by spending it to the wallet's own change address, given to nobody. */
+    suspend fun accelerateByCpfp(txid: Txid, satsPerVByte: ULong): Txid {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
-        Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
+        Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
         return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
             return@onLdkQueueAfterWalletSync try {
                 node.onchainPayment().accelerateByCpfp(
                     txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    destinationAddress = toAddress,
+                    feeRate = onchainFeeRateFactory(satsPerVByte),
+                    destinationAddress = null,
                 )
             } catch (e: NodeException) {
                 throw LdkError(e)

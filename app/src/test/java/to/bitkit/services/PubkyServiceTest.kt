@@ -127,7 +127,7 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `removing the Paykit v0_1 payment endpoints deletes every one past a failure and a full listing page`() = test {
+    fun `removing the Paykit v0_1 payment endpoints deletes each past a failure and a full page but no state`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
         val deleted = mutableListOf<String>()
         val flatPage = (1..100).map { "${LEGACY_ROOT}private/receipts/$it" }
@@ -137,6 +137,8 @@ class PubkyServiceTest : BaseUnitTest() {
                 "${LEGACY_ROOT}onchain",
                 "${LEGACY_ROOT}app-registry.json",
                 "${LEGACY_ROOT}shared-state.bin",
+                "${LEGACY_ROOT}shared-state-writes/",
+                "${LEGACY_ROOT}shared-state-writes/1",
             ),
             "${LEGACY_ROOT}apps/bitkit/endpoints/|null" to listOf("${LEGACY_ROOT}apps/bitkit/endpoints/lightning"),
         )

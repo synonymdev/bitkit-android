@@ -73,7 +73,7 @@ class ActivityListViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.readOnlyProfile).thenReturn(MutableStateFlow(null))
-        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(false))
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(false))
     }
 
     private fun createViewModel() = ActivityListViewModel(
