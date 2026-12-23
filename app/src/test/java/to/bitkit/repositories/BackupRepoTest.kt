@@ -154,6 +154,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.services.paykit.PaykitStoreBackups
+import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -175,8 +176,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Provider
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -1332,9 +1333,16 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `an upload of the paykit store that failed stays due and is made again`() = test {
+    fun `an upload of the paykit store that failed stays due and is made again`() =
+        testUploadIsMadeAgain(VssMergeException.Unavailable("offline"))
+
+    @Test
+    fun `an upload of the paykit store that paykit can't make now stays due and is made again`() =
+        testUploadIsMadeAgain(PaykitStoreNotBackedUp())
+
+    private fun testUploadIsMadeAgain(failure: Exception) = test {
         val statuses = stubPaykitStoreObserving()
-        var error: Exception? = VssMergeException.Unavailable("offline")
+        var error: Exception? = failure
         whenever { paykitStoreBackups.upload() }.thenAnswer { error?.let { throw it } }
         try {
             sut.startObservingBackups()
@@ -1395,14 +1403,6 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a last upload of the paykit store doesn't wait for a pay screen the reset closes`() = test {
-        stubPaykitStoreObserving()
-        paykitStoreChanges.value = 1L
-        sut.setWiping(true)
-
-        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
-
-    @Test
     fun `a last upload of the paykit store that outlasts the reset never reaches the next wallet`() = test {
         stubPaykitStoreObserving()
         paykitStoreChanges.value = 1L
@@ -1418,6 +1418,14 @@ class BackupRepoTest : BaseUnitTest() {
 
         assertFailsWith<CancellationException> { withContext(context) { vssClients.withWallet {} } }
     }
+
+    @Test
+    fun `a last upload of the paykit store doesn't wait for a pay screen the reset closes`() = test {
+        stubPaykitStoreObserving()
+        paykitStoreChanges.value = 1L
+        sut.setWiping(true)
+
+        assertTrue(sut.finishPaykitStoreBackup().isSuccess)
 
         inOrder(paykitStoreBackups) {
             verify(paykitStoreBackups).setPayScreenOpen(false)

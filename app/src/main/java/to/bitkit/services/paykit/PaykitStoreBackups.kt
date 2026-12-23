@@ -23,6 +23,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -85,8 +86,9 @@ class PaykitStoreBackups @Inject constructor(
     fun setPayScreenOpen(isOpen: Boolean) = isPayScreenOpen.update { isOpen }
 
     /**
-     * Uploads the store as it is now. When Paykit can't back it up, as once the wallet closed, the stored backup stays
-     * as it is, and the next read or change asks for another; only an upload the server didn't take fails.
+     * Uploads the store as it is now. Fails when Paykit can't back it up now, or the server didn't take it: the change
+     * then still waits for its backup. What is stored stays once the wallet closed, whose next open asks again, and
+     * once its app left or stopped.
      */
     suspend fun upload() {
         isPayScreenOpen.first { !it }
@@ -99,16 +101,17 @@ class PaykitStoreBackups @Inject constructor(
         val read = lastRead ?: return
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)
-            // Later the same call may pass, so the next read asks again also where nothing new was in it.
-            if (isPassing(it)) asked = null
+            when (it) {
+                is WalletException.Closed -> synchronized(readLock) { asked = null }
+                is WalletException.Recovery -> Unit
+                else -> throw PaykitStoreNotBackedUp()
+            }
             return
         }
         val (bytes, identity) = data
         remote.save(identity, PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes))
     }
-
-    private fun isPassing(error: Throwable): Boolean = error is WalletException.Closed ||
-        error is WalletException.RetryLater ||
-        error is WalletException.NotSent ||
-        error is WalletException.OutcomeUnknown
 }
+
+/** Paykit can't back its store up now. A later try may pass. */
+class PaykitStoreNotBackedUp : AppError("Paykit can't back up its store now")

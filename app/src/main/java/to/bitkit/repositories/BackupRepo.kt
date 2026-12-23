@@ -122,6 +122,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitBackedUpRecords
 import to.bitkit.services.paykit.PaykitStoreBackups
+import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -2800,6 +2801,7 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPubkyTemporarilyU
     is VssMergeException.OutcomeUnknown,
     is VssMergeConflict,
     is BackupIdentityUnavailable,
+    is PaykitStoreNotBackedUp,
     is VssException.ConnectionException,
     is VssException.NetworkException,
     is VssException.StoreException,
