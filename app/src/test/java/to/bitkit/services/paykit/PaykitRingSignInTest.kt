@@ -609,6 +609,46 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in that ends as its wait is left keeps no request for the grant open`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val waiting = async { sut.await() }
+        relay.afterGrant = {
+            scope.launch { sut.cancel() }
+            waiting.cancel()
+            delay(1.seconds)
+        }
+        relay.sendApproval()
+        advanceTimeBy(5.seconds)
+
+        assertTrue(waiting.isCancelled)
+        assertEquals(2, relay.requests)
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
+    fun `a request for the grant that starts late leaves the one of a newer sign-in to its own end`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val older = async { sut.await() }
+        relay.afterGrant = {
+            relay.afterGrant = {}
+            delay(1.minutes)
+        }
+        relay.sendApproval()
+        advanceTimeBy(5.seconds)
+        older.cancel()
+        sut.begin(OTHER_IDENTITY, ORIGIN)
+        val newer = async { sut.await() }
+        advanceTimeBy(2.minutes)
+        assertEquals(1, relay.listening.size)
+
+        sut.cancel()
+        runCurrent()
+
+        assertEquals(PaykitRingSignInResult.Cancelled, newer.await())
+        assertTrue(relay.listening.isEmpty())
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -788,7 +828,8 @@ class PaykitRingSignInTest : BaseUnitTest() {
         var acknowledged = 0
         var approval: DispatchApproval? = null
         var grant: PubkyGrantSession? = null
-        private var requests = 0
+        var requests = 0
+            private set
         private var sessions = 0
 
         fun approve(identity: String = IDENTITY) {
