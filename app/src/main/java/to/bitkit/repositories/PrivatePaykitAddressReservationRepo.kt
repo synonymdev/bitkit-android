@@ -230,13 +230,15 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             (!isBackedUp && given.receiveIndex <= ceiling)
     }
 
-    // One the other device reserved too is never sent to the contact here, so it is the other device's alone. Whose it
-    // is from then on, only that device's copies say.
-    private fun PrivatePaykitReservationData.withoutUnsentUpTo(
+    // One the other device reserved or showed in public too is never sent to the contact here, so it is the other
+    // device's alone. Whose it is from then on, only that device's copies say.
+    private fun PrivatePaykitReservationData.withoutUnsentTakenElsewhere(
         ceilings: Map<String, Int>,
+        publicAddresses: Set<String>,
     ): PrivatePaykitReservationData {
         val reservedElsewhere = contactAssignmentHistory.values.flatten()
-            .filter { it.address in unsentAddresses && it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
+            .filter { it.address in unsentAddresses }
+            .filter { it.address in publicAddresses || it.receiveIndex <= (ceilings[it.addressType] ?: -1) }
             .toSet()
         return copy(
             contactAssignmentHistory = contactAssignmentHistory
@@ -270,12 +272,16 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     val raised = highestReservedReceiveIndexByAddressType.filter { (type, index) ->
                         index > (ceilings[type] ?: -1)
                     }
-                    val own = current.withoutUnsentUpTo(highestReservedReceiveIndexByAddressType)
+                    val publicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses
+                    val own = current.withoutUnsentTakenElsewhere(
+                        highestReservedReceiveIndexByAddressType,
+                        publicAddresses,
+                    )
                     val next = own.copy(
                         contactAssignmentHistory = own.contactAssignmentHistory.joinedWith(givenAddresses),
                         restoredReservedReceiveIndexCeilingsByAddressType =
                         current.restoredReservedReceiveIndexCeilingsByAddressType + raised,
-                        quarantinedPublicAddresses = current.quarantinedPublicAddresses + quarantinedPublicAddresses,
+                        quarantinedPublicAddresses = publicAddresses,
                     )
                     if (next != current) {
                         persist(next)

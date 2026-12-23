@@ -692,6 +692,25 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(CONTACT_KEY, sut.contact(listOf(unsent[1])))
     }
 
+    @Test
+    fun `an unsent address another copy shows in public is no longer the contact's, and still never given again`() =
+        test {
+            givesAddressesFrom12()
+            val unsent = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+            val sent = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+            assertTrue(sut.startSending(CONTACT_KEY, sent, isBackedUp = false))
+            val reserved = reservationData.value.reservedReceiveIndexesByAddressType
+
+            // An address Paykit v0.1 showed in public can come without the index it has.
+            sut.mergeBackup(emptyMap(), setOf(unsent, sent), emptyMap()).getOrThrow()
+
+            assertNull(sut.contact(listOf(unsent)))
+            assertEquals(CONTACT_KEY, sut.contact(listOf(sent)))
+            assertFalse(sut.startSending(CONTACT_KEY, unsent, isBackedUp = false))
+            assertEquals(reserved, reservationData.value.reservedReceiveIndexesByAddressType)
+            assertTrue(sut.isUnavailableForReusableReceive(unsent))
+        }
+
     private suspend fun givesAddressesFrom12() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
