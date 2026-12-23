@@ -372,13 +372,14 @@ class PaykitWalletRequests internal constructor(
         return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
     }
 
-    /** Writes only a change to what is kept of the subscriptions. */
+    /** Writes only a change to what is kept of the subscriptions, and only while [wallet] is still the open one. */
     private fun updateSubscriptions(
+        wallet: NativeWallet,
         change: (Map<String, PaykitSubscriptionState>) -> Map<String, PaykitSubscriptionState>,
     ) = synchronized(subscriptionsLock) {
         val current = subscriptions.load()
         val changed = change(current)
-        if (changed != current) subscriptions.save(changed)
+        if (changed != current) subscriptions.save(changed) { wallet() === wallet }
     }
 
     /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
@@ -850,10 +851,10 @@ class PaykitWalletRequests internal constructor(
         val period = request.period
         if (!request.isSubscribed || period == null) return decline(request.id)
         withContext(ioDispatcher + NonCancellable) {
-            openWallet()
+            val wallet = openWallet()
             closeRequests { it == request.key }
             val key = PaykitIncomingRequest.key(request.id)
-            updateSubscriptions { kept ->
+            updateSubscriptions(wallet) { kept ->
                 val dismissedPeriods = kept[key]?.dismissedPeriods.orEmpty() + period.startsAt
                 kept + (key to PaykitSubscriptionState(dismissedPeriods))
             }

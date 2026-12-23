@@ -492,6 +492,21 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period dismissed as its wallet closes isn't kept for the next wallet`() = runTest {
+        withDays {
+            nowMs = 1
+            whenever(wallet.recurringRequests()).thenReturn(listOf(subscription()))
+            val due = sut.duePayments().single()
+            var opened = wallet
+            val switching = createSut(openWallet = { opened.also { opened = mock() } })
+
+            assertFailsWith<PaykitWalletClosedError> { switching.dismiss(due) }
+
+            assertEquals(listOf(day(0)), createSut().duePayments().map { it.period })
+        }
+    }
+
+    @Test
     fun `dismissing a request or a subscription proposal declines it`() = runTest {
         val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
 
