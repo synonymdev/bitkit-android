@@ -1312,11 +1312,17 @@ class PaykitWalletService @Inject constructor(
         val lookups = launch { lookUpOpenPayments(wallet) }
         val lists = launch { contactLists.get().follow(wallet) }
         val readers = launch { locksReaders.get().run(wallet) }
+        val sharing = launch {
+            runSuspendCatching { publicEndpoints.get().followSharing(wallet) }.onFailure {
+                Logger.warn("Failed to follow whether public endpoints are shared: '${describe(it)}'", context = TAG)
+            }
+        }
         readFeed(wallet)
         signer.cancel()
         lookups.cancel()
         lists.cancel()
         readers.cancel()
+        sharing.cancel()
     }
 
     // Once `pay` answered that a payment is pending, Paykit asks how it ended only when told to. So while one is open
