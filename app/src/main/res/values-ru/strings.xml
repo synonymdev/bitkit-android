@@ -1836,18 +1836,13 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Авторизация Не Подтверждена</string>
     <string name="profile__auth_approval_service_unknown">Неизвестный сервис</string>
     <string name="profile__auth_approval_services_separator">" и "</string>
-    <string name="profile__auth_approval_share_usdt">Поделиться моим адресом USDT</string>
     <string name="profile__auth_approval_share_usdt_optional">Также поделиться адресом USDT</string>
     <string name="profile__auth_approval_shared_bitcoin">Также вы предоставили Paykit аккаунт Bitcoin только для просмотра.</string>
     <string name="profile__auth_approval_shared_both">Также вы предоставили Paykit аккаунт Bitcoin только для просмотра и адрес USDT.</string>
-    <string name="profile__auth_approval_shared_usdt">Также вы предоставили Paykit адрес USDT.</string>
     <string name="profile__auth_approval_success">Авторизация Выполнена</string>
     <string name="profile__auth_approval_success_detail">Вы авторизовались с pubky &lt;accent&gt;%1$s&lt;/accent&gt; и дали сервису разрешение на доступ к вашим данным &lt;accent&gt;%2$s&lt;/accent&gt; и их изменение.</string>
     <string name="profile__auth_approval_success_detail_named">Вы авторизовались с pubky &lt;accent&gt;%1$s&lt;/accent&gt; и дали &lt;accent&gt;%2$s&lt;/accent&gt; разрешение на доступ к вашим данным &lt;accent&gt;%3$s&lt;/accent&gt; и их изменение.</string>
     <string name="profile__auth_approval_trust_warning">Убедитесь, что вы доверяете сервису, браузеру и устройству, прежде чем авторизоваться с вашим pubky.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT отключён.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Чтобы зарабатывать, нужно предоставить Paykit ваш адрес USDT. Paykit может видеть активность продаж, но не может тратить средства.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Вы можете предоставить Paykit ваш адрес USDT, чтобы получать заработок. Paykit может видеть активность продаж, но не может тратить средства.</string>
     <string name="profile__auth_approval_usdt_loading">Загрузка адреса USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">Ваш адрес USDT недоступен. Попробуйте ещё раз.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">Сервер %1$s</string>
@@ -1858,7 +1853,6 @@
     <string name="profile__auth_error_duplicate_claim">Эта авторизация содержит более одного заявления Bitkit.</string>
     <string name="profile__auth_error_invalid_capabilities">Запрошенный доступ не соответствует этому заявлению Bitkit.</string>
     <string name="profile__auth_error_invalid_url">Эта ссылка авторизации Pubky недействительна.</string>
-    <string name="profile__auth_error_missing_claim">В этой авторизации отсутствует обязательное заявление Bitkit.</string>
     <string name="profile__auth_error_signup_code_rejected">Домашний сервер не принял этот код регистрации. Попробуйте снова или используйте другую ссылку для регистрации.</string>
     <string name="profile__auth_error_timeout">Ретранслятор авторизации не ответил вовремя. Пожалуйста, попробуйте снова.</string>
     <string name="profile__auth_error_title">Ошибка Авторизации</string>

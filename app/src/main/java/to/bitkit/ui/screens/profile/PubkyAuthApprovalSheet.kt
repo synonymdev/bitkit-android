@@ -52,7 +52,6 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
 import to.bitkit.models.PubkyAuthClaim
-import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyProfile
@@ -351,27 +350,17 @@ private fun ColumnScope.WatchOnlyConsentContent(
             VerticalSpacer(32.dp)
             Display(
                 text = stringResource(R.string.profile__auth_approval_watch_only_intro_title)
-                    .withAccent(
-                        accentColor = if (uiState.bitkitClaim?.sharesBitcoin == true) Colors.Blue else Colors.Usdt
-                    ),
+                    .withAccent(accentColor = Colors.Blue),
             )
             VerticalSpacer(8.dp)
             BodyM(
-                text = stringResource(
-                    when {
-                        uiState.bitkitClaim?.sharesBitcoin == true -> {
-                            R.string.profile__auth_approval_watch_only_intro_description
-                        }
-                        uiState.usdtRequired -> R.string.profile__auth_approval_usdt_intro_description
-                        else -> R.string.profile__auth_approval_usdt_intro_optional
-                    }
-                ),
+                text = stringResource(R.string.profile__auth_approval_watch_only_intro_description),
                 color = Colors.White64,
                 letterSpacing = 0.sp,
             )
         }
     }
-    if (uiState.showsUsdtDetails && (!uiState.usdtRequired || uiState.usdtAddress == null)) {
+    if (uiState.showsUsdtDetails) {
         VerticalSpacer(32.dp)
         UsdtSharingChoice(uiState, onShareUsdt, onRetryUsdt)
     }
@@ -459,46 +448,43 @@ private fun UsdtSharingChoice(
     onRetryUsdt: () -> Unit,
 ) {
     Column(modifier = Modifier.testTag("PubkyAuthUsdtDetails")) {
-        if (!uiState.usdtRequired) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .toggleable(value = uiState.shareUsdt, role = Role.Switch, onValueChange = onShareUsdt)
-                    .testTag("PubkyAuthShareUsdt")
-            ) {
-                BodyM(
-                    text = stringResource(
-                        if (uiState.bitkitClaim?.sharesBitcoin == true) {
-                            R.string.profile__auth_approval_share_usdt_optional
-                        } else {
-                            R.string.profile__auth_approval_share_usdt
-                        }
-                    ),
-                    color = Colors.White64,
-                    letterSpacing = 0.sp,
-                    modifier = Modifier.weight(1f)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .toggleable(
+                    value = uiState.shareUsdt,
+                    enabled = !uiState.isAnswered,
+                    role = Role.Switch,
+                    onValueChange = onShareUsdt,
                 )
-                Switch(
-                    checked = uiState.shareUsdt,
-                    onCheckedChange = null,
-                    colors = AppSwitchDefaults.colors.copy(
-                        checkedTrackColor = Colors.Blue,
-                        checkedBorderColor = Colors.Blue,
-                        checkedIconColor = Colors.Blue,
-                    ),
-                    modifier = Modifier.clearAndSetSemantics {}
-                )
-            }
+                .testTag("PubkyAuthShareUsdt")
+        ) {
+            BodyM(
+                text = stringResource(R.string.profile__auth_approval_share_usdt_optional),
+                color = Colors.White64,
+                letterSpacing = 0.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = uiState.shareUsdt,
+                onCheckedChange = null,
+                colors = AppSwitchDefaults.colors.copy(
+                    checkedTrackColor = Colors.Blue,
+                    checkedBorderColor = Colors.Blue,
+                    checkedIconColor = Colors.Blue,
+                ),
+                modifier = Modifier.clearAndSetSemantics {}
+            )
         }
-        if (uiState.usdtAddress == null) {
+        if (uiState.usdtAddress == null && !uiState.isAnswered) {
             VerticalSpacer(8.dp)
             BodyS(
                 text = stringResource(
-                    when {
-                        uiState.usdtUnavailable && uiState.usdtRequired -> R.string.usdt__error_configuration
-                        uiState.usdtUnavailable -> R.string.profile__auth_approval_usdt_unavailable
-                        else -> R.string.profile__auth_approval_usdt_loading
+                    if (uiState.usdtUnavailable) {
+                        R.string.profile__auth_approval_usdt_unavailable
+                    } else {
+                        R.string.profile__auth_approval_usdt_loading
                     }
                 ),
                 color = Colors.White64,
@@ -611,10 +597,6 @@ private fun ColumnScope.ApprovalDetails(
                     )
                     VerticalSpacer(32.dp)
                 }
-                if (uiState.usdtRequired && !uiState.isUsdtEnabled) {
-                    BodyM(text = stringResource(R.string.profile__auth_approval_usdt_disabled), color = Colors.White64)
-                    VerticalSpacer(24.dp)
-                }
                 if (uiState.permissions.isNotEmpty()) {
                     if (uiState.isShop) {
                         ShopPermissionsSection()
@@ -662,14 +644,12 @@ private fun ColumnScope.SuccessContent(
                 .verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight)
         ) {
-            val sharedDetails = uiState.bitkitClaim?.takeIf {
-                it.sharesBitcoin || (it.sharesUsdt && uiState.shareUsdt)
-            }?.let { claim ->
+            val sharedDetails = uiState.bitkitClaim?.let { claim ->
                 stringResource(
-                    when {
-                        !claim.sharesBitcoin -> R.string.profile__auth_approval_shared_usdt
-                        claim.sharesUsdt && uiState.shareUsdt -> R.string.profile__auth_approval_shared_both
-                        else -> R.string.profile__auth_approval_shared_bitcoin
+                    if (claim.sharesUsdt && uiState.shareUsdt) {
+                        R.string.profile__auth_approval_shared_both
+                    } else {
+                        R.string.profile__auth_approval_shared_bitcoin
                     }
                 )
             }
@@ -948,7 +928,7 @@ private fun WatchOnlyConsentPreview() {
                 uiState = PubkyAuthApprovalUiState(
                     state = ApprovalState.WatchOnlyConsent,
                     serviceName = "paykit",
-                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
+                    bitkitClaim = PubkyAuthClaim.WatchOnlyAccount,
                 ),
                 isCurrentRequest = true,
                 onAuthorize = {},
@@ -970,7 +950,7 @@ private fun ChooseAccountPreview() {
                 uiState = PubkyAuthApprovalUiState(
                     state = ApprovalState.ChooseAccount,
                     serviceName = "paykit",
-                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
+                    bitkitClaim = PubkyAuthClaim.WatchOnlyAccount,
                     existingAccounts = persistentListOf(
                         previewAccount(id = "1", accountIndex = 1, name = "paykit server"),
                         previewAccount(id = "2", accountIndex = 2, name = "shop server"),
@@ -1015,7 +995,7 @@ private fun AuthorizePreview() {
                         PubkyAuthPermission(path = "/pub/paykit/", accessLevel = "rw"),
                     ),
                     relayUrl = "https://httprelay.pubky.app/inbox/",
-                    bitkitClaim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
+                    bitkitClaim = PubkyAuthClaim.WatchOnlyAccount,
                     profile = PubkyProfile(
                         publicKey = "pk8e3qm5f4kgczagxhertyuiop1gxag",
                         name = "Satoshi Nakamoto",
@@ -1050,7 +1030,7 @@ private fun ShopFinishingPreview() {
                         PubkyAuthPermission(path = "/pub/pubky-dispatch/v1/apps/1.json", accessLevel = "rw"),
                     ),
                     relayUrl = "https://httprelay.pubky.app/inbox/",
-                    shop = PubkyAuthShop(appId = "1", label = "shop"),
+                    shop = PubkyAuthShop(appId = "1", label = "shop", requestHash = "1"),
                     isFinishing = true,
                 ),
                 isCurrentRequest = true,

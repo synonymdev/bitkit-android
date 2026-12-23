@@ -829,19 +829,14 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Authorization Not Confirmed</string>
     <string name="profile__auth_approval_service_unknown">Unknown service</string>
     <string name="profile__auth_approval_services_separator">" and "</string>
-    <string name="profile__auth_approval_share_usdt">Share my USDT address</string>
     <string name="profile__auth_approval_share_usdt_optional">Also share my USDT address</string>
     <string name="profile__auth_approval_shared_bitcoin">Also, you shared a watch-only Bitcoin account with Paykit.</string>
     <string name="profile__auth_approval_shared_both">Also, you shared a watch-only Bitcoin account and USDT address with Paykit.</string>
-    <string name="profile__auth_approval_shared_usdt">Also, you shared a USDT address with Paykit.</string>
     <string name="profile__auth_approval_success">Authorization Successful</string>
     <string name="profile__auth_approval_success_detail">You authorized with pubky &lt;accent&gt;%1$s&lt;/accent&gt; and gave the service permission to access and edit your &lt;accent&gt;%2$s&lt;/accent&gt; data.</string>
     <string name="profile__auth_approval_success_detail_named">You authorized with pubky &lt;accent&gt;%1$s&lt;/accent&gt; and gave &lt;accent&gt;%2$s&lt;/accent&gt; permission to access and edit your &lt;accent&gt;%3$s&lt;/accent&gt; data.</string>
     <string name="profile__auth_approval_title">Authorize</string>
     <string name="profile__auth_approval_trust_warning">Make sure you trust the service, browser, and device before authorizing with your pubky.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT is turned off.</string>
-    <string name="profile__auth_approval_usdt_intro_description">To earn, you need to share your USDT address with Paykit. It can view sales activity, but cannot spend funds.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">You can share your USDT address with Paykit to receive earnings. It can view sales activity, but cannot spend funds.</string>
     <string name="profile__auth_approval_usdt_loading">Loading USDT address…</string>
     <string name="profile__auth_approval_usdt_unavailable">Your USDT address is unavailable. Please try again.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">%1$s server</string>
@@ -852,7 +847,6 @@
     <string name="profile__auth_error_duplicate_claim">This authorization contains more than one Bitkit claim.</string>
     <string name="profile__auth_error_invalid_capabilities">The requested access does not match this Bitkit claim.</string>
     <string name="profile__auth_error_invalid_url">This Pubky authorization link is invalid.</string>
-    <string name="profile__auth_error_missing_claim">This authorization is missing its required Bitkit claim.</string>
     <string name="profile__auth_error_other_pubky">This request is for %1$s, not this wallet\'s pubky.</string>
     <string name="profile__auth_error_signup_code_rejected">The homeserver did not accept this signup code. Try again or use another signup link.</string>
     <string name="profile__auth_error_timeout">The authorization relay did not respond in time. Please try again.</string>

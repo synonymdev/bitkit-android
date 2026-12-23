@@ -1818,19 +1818,14 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Autorisatie niet bevestigd</string>
     <string name="profile__auth_approval_service_unknown">Onbekende service</string>
     <string name="profile__auth_approval_services_separator">" en "</string>
-    <string name="profile__auth_approval_share_usdt">Mijn USDT-adres delen</string>
     <string name="profile__auth_approval_share_usdt_optional">Ook mijn USDT-adres delen</string>
     <string name="profile__auth_approval_shared_bitcoin">U heeft ook een alleen-bekijken Bitcoin-account gedeeld met Paykit.</string>
     <string name="profile__auth_approval_shared_both">U heeft ook een alleen-bekijken Bitcoin-account en een USDT-adres gedeeld met Paykit.</string>
-    <string name="profile__auth_approval_shared_usdt">U heeft ook een USDT-adres gedeeld met Paykit.</string>
     <string name="profile__auth_approval_success">Autorisatie geslaagd</string>
     <string name="profile__auth_approval_success_detail">U hebt geautoriseerd met pubky &lt;accent&gt;%1$s&lt;/accent&gt; en de service toestemming gegeven om uw &lt;accent&gt;%2$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
     <string name="profile__auth_approval_success_detail_named">U hebt geautoriseerd met pubky &lt;accent&gt;%1$s&lt;/accent&gt; en &lt;accent&gt;%2$s&lt;/accent&gt; toestemming gegeven om uw &lt;accent&gt;%3$s&lt;/accent&gt;-gegevens te bekijken en te bewerken.</string>
     <string name="profile__auth_approval_title">Autoriseren</string>
     <string name="profile__auth_approval_trust_warning">Zorg dat u de service, browser en het apparaat vertrouwt voordat u met uw pubky autoriseert.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT is uitgeschakeld.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Om te verdienen, moet u uw USDT-adres delen met Paykit. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">U kunt uw USDT-adres delen met Paykit om inkomsten te ontvangen. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.</string>
     <string name="profile__auth_approval_usdt_loading">USDT-adres laden…</string>
     <string name="profile__auth_approval_usdt_unavailable">Uw USDT-adres is niet beschikbaar. Probeer het opnieuw.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">%1$s-server</string>
@@ -1841,7 +1836,6 @@
     <string name="profile__auth_error_duplicate_claim">Deze autorisatie bevat meer dan één Bitkit-claim.</string>
     <string name="profile__auth_error_invalid_capabilities">De gevraagde toegang komt niet overeen met deze Bitkit-claim.</string>
     <string name="profile__auth_error_invalid_url">Deze Pubky-autorisatielink is ongeldig.</string>
-    <string name="profile__auth_error_missing_claim">Deze autorisatie mist de vereiste Bitkit-claim.</string>
     <string name="profile__auth_error_signup_code_rejected">De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.</string>
     <string name="profile__auth_error_timeout">De autorisatierelay reageerde niet op tijd. Probeer het opnieuw.</string>
     <string name="profile__auth_error_title">Autorisatie mislukt</string>

@@ -1817,19 +1817,14 @@
     <string name="profile__auth_approval_service_unconfirmed_title">Autorització sense confirmar</string>
     <string name="profile__auth_approval_service_unknown">Servei desconegut</string>
     <string name="profile__auth_approval_services_separator">" i "</string>
-    <string name="profile__auth_approval_share_usdt">Compartir l\'adreça USDT</string>
     <string name="profile__auth_approval_share_usdt_optional">Compartir també l\'adreça USDT</string>
     <string name="profile__auth_approval_shared_bitcoin">A més, has compartit amb Paykit un compte de Bitcoin de només lectura.</string>
     <string name="profile__auth_approval_shared_both">A més, has compartit amb Paykit un compte de Bitcoin de només lectura i una adreça USDT.</string>
-    <string name="profile__auth_approval_shared_usdt">A més, has compartit amb Paykit una adreça USDT.</string>
     <string name="profile__auth_approval_success">Autorització correcta</string>
     <string name="profile__auth_approval_success_detail">T\'has autoritzat amb el pubky &lt;accent&gt;%1$s&lt;/accent&gt; i has donat permís al servei per accedir a les teves dades de &lt;accent&gt;%2$s&lt;/accent&gt; i editar-les.</string>
     <string name="profile__auth_approval_success_detail_named">T\'has autoritzat amb el pubky &lt;accent&gt;%1$s&lt;/accent&gt; i has donat permís a &lt;accent&gt;%2$s&lt;/accent&gt; per accedir a les teves dades de &lt;accent&gt;%3$s&lt;/accent&gt; i editar-les.</string>
     <string name="profile__auth_approval_title">Autoritzar</string>
     <string name="profile__auth_approval_trust_warning">Assegura\'t que confies en el servei, el navegador i el dispositiu abans d\'autoritzar amb el teu pubky.</string>
-    <string name="profile__auth_approval_usdt_disabled">USDT està desactivat.</string>
-    <string name="profile__auth_approval_usdt_intro_description">Per guanyar, has de compartir amb Paykit la teva adreça USDT. Pot veure l\'activitat de vendes, però no pot gastar fons.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">Pots compartir amb Paykit la teva adreça USDT per rebre guanys. Pot veure l\'activitat de vendes, però no pot gastar fons.</string>
     <string name="profile__auth_approval_usdt_loading">Carregant l\'adreça USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">La teva adreça USDT no està disponible. Torna-ho a provar.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">Servidor %1$s</string>
@@ -1840,7 +1835,6 @@
     <string name="profile__auth_error_duplicate_claim">Aquesta autorització conté més d\'una declaració de Bitkit.</string>
     <string name="profile__auth_error_invalid_capabilities">L\'accés sol·licitat no coincideix amb aquesta declaració de Bitkit.</string>
     <string name="profile__auth_error_invalid_url">Aquest enllaç d\'autorització de Pubky no és vàlid.</string>
-    <string name="profile__auth_error_missing_claim">A aquesta autorització li falta la declaració de Bitkit necessària.</string>
     <string name="profile__auth_error_signup_code_rejected">El homeserver no ha acceptat aquest codi de registre. Torna-ho a provar o fes servir un altre enllaç de registre.</string>
     <string name="profile__auth_error_timeout">El relé d\'autorització no ha respost a temps. Torna-ho a provar.</string>
     <string name="profile__auth_error_title">Ha fallat l\'autorització</string>

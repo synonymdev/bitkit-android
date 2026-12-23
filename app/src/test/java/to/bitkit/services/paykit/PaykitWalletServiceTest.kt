@@ -28,6 +28,7 @@ import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
+import com.synonym.paykit.SignedStatement
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
@@ -119,6 +120,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
@@ -2316,6 +2318,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(pubkyService, times(1)) { approveAppGrant(any(), any(), any(), any()) }
         verifyBlocking(pubkyService) { approveAppGrant("link", "shop.test", "caps", RING_KEY) }
+    }
+
+    @Test
+    fun `a statement is signed only in its own wallet while that is open`() = test {
+        val fields = listOf(byteArrayOf(1))
+        val signed = SignedStatement(byteArrayOf(2), byteArrayOf(3))
+        val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
+        sut.openSigningWallet = wallet
+        assertFailsWith<PaykitWalletClosedError> { wallet.signStatement("label", fields) }
+
+        runningWallet { whenever(it.signStatement("label", fields)).thenReturn(signed) }
+        assertSame(signed, wallet.signStatement("label", fields))
+
+        sut.shutdown()
+        sut.openSigningWallet = PaykitSigningWallet(mock(), BOB, 0) {}
+        val next = runningWallet { whenever(it.signStatement("label", fields)).thenReturn(signed) }
+        assertFailsWith<PaykitWalletClosedError> { wallet.signStatement("label", fields) }
+        verifyBlocking(next, never()) { signStatement(any(), any()) }
+    }
+
+    @Test
+    fun `a sign-out lets nothing more be signed, though its wallet still waits to close`() = test {
+        val shutdown = CompletableDeferred<Unit>()
+        runningWallet { whenever(it.shutdown()).doSuspendableAnswer { shutdown.await() } }
+        val closing = launch { sut.shutdown() }
+        runCurrent()
+        val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
+        sut.openSigningWallet = wallet
+
+        val signingOut = launch { sut.signOut() }
+        runCurrent()
+        assertFailsWith<PaykitWalletClosedError> { wallet.run {} }
+
+        shutdown.complete(Unit)
+        joinAll(closing, signingOut)
     }
 
     @Test

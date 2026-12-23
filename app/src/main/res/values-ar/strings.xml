@@ -1806,19 +1806,14 @@
     <string name="profile__auth_approval_service_unconfirmed_title">لم يتم تأكيد التفويض</string>
     <string name="profile__auth_approval_service_unknown">خدمة غير معروفة</string>
     <string name="profile__auth_approval_services_separator">" و "</string>
-    <string name="profile__auth_approval_share_usdt">مشاركة عنوان USDT الخاص بي</string>
     <string name="profile__auth_approval_share_usdt_optional">مشاركة عنوان USDT الخاص بي أيضًا</string>
     <string name="profile__auth_approval_shared_bitcoin">كما شاركت حساب Bitcoin للمراقبة فقط مع Paykit.</string>
     <string name="profile__auth_approval_shared_both">كما شاركت حساب Bitcoin للمراقبة فقط وعنوان USDT مع Paykit.</string>
-    <string name="profile__auth_approval_shared_usdt">كما شاركت عنوان USDT مع Paykit.</string>
     <string name="profile__auth_approval_success">تم التفويض بنجاح</string>
     <string name="profile__auth_approval_success_detail">لقد فوّضت باستخدام pubky &lt;accent&gt;%1$s&lt;/accent&gt; ومنحت الخدمة إذنًا للوصول إلى بيانات &lt;accent&gt;%2$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
     <string name="profile__auth_approval_success_detail_named">لقد فوّضت باستخدام pubky &lt;accent&gt;%1$s&lt;/accent&gt; ومنحت &lt;accent&gt;%2$s&lt;/accent&gt; إذنًا للوصول إلى بيانات &lt;accent&gt;%3$s&lt;/accent&gt; الخاصة بك وتعديلها.</string>
     <string name="profile__auth_approval_title">تفويض</string>
     <string name="profile__auth_approval_trust_warning">تأكد من أنك تثق بالخدمة والمتصفح والجهاز قبل التفويض باستخدام pubky الخاص بك.</string>
-    <string name="profile__auth_approval_usdt_disabled">تم إيقاف USDT.</string>
-    <string name="profile__auth_approval_usdt_intro_description">لتربح، تحتاج إلى مشاركة عنوان USDT الخاص بك مع Paykit. يمكنه عرض نشاط المبيعات، لكنه لا يستطيع إنفاق الأموال.</string>
-    <string name="profile__auth_approval_usdt_intro_optional">يمكنك مشاركة عنوان USDT الخاص بك مع Paykit لاستلام الأرباح. يمكنه عرض نشاط المبيعات، لكنه لا يستطيع إنفاق الأموال.</string>
     <string name="profile__auth_approval_usdt_loading">جارٍ تحميل عنوان USDT…</string>
     <string name="profile__auth_approval_usdt_unavailable">عنوان USDT الخاص بك غير متاح. يرجى المحاولة مرة أخرى.</string>
     <string name="profile__auth_approval_watch_only_account_default_name">خادم %1$s</string>
@@ -1829,7 +1824,6 @@
     <string name="profile__auth_error_duplicate_claim">يحتوي هذا التفويض على أكثر من مطالبة Bitkit واحدة.</string>
     <string name="profile__auth_error_invalid_capabilities">الوصول المطلوب لا يطابق مطالبة Bitkit هذه.</string>
     <string name="profile__auth_error_invalid_url">رابط تفويض Pubky هذا غير صالح.</string>
-    <string name="profile__auth_error_missing_claim">ينقص هذا التفويض مطالبة Bitkit المطلوبة.</string>
     <string name="profile__auth_error_signup_code_rejected">لم يقبل الخادم الرئيسي رمز التسجيل هذا. حاول مرة أخرى أو استخدم رابط تسجيل آخر.</string>
     <string name="profile__auth_error_timeout">لم يستجب مُرحّل التفويض في الوقت المحدد. يرجى المحاولة مرة أخرى.</string>
     <string name="profile__auth_error_title">فشل التفويض</string>

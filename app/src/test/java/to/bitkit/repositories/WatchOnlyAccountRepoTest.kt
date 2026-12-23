@@ -4,6 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -35,6 +37,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
@@ -65,6 +68,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val prepared = repository(store, lightningService).prepareUnsignedClaim(
             "pubkyauth://signin?secret=new&x-bitkit-claim=watch-only-account-v1",
             "New service account",
+            SHOP,
         )
 
         assertNotEquals(active.id, prepared.account.id)
@@ -87,10 +91,11 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val prepared = repository(store, lightningService).prepareUnsignedClaim(
             "pubkyauth://signin?secret=again&x-bitkit-claim=watch-only-account-v1",
             "paykit server",
+            SHOP,
             reuseAccountId = active.id,
         )
 
-        assertSame(active, prepared.account)
+        assertEquals(active, prepared.account)
         assertEquals(WatchOnlyAccountClaimCodec.PAYLOAD_LENGTH, prepared.payload.size)
         verify(store, never()).reserveAccountIndex(any(), any())
         verify(store, never()).save(any())
@@ -110,8 +115,8 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         whenever(store.load()).thenReturn(listOf(active, pending))
         val sut = repository(store, mock<LightningService>())
 
-        assertTrue(sut.hasIncompleteSetup(RESTORED_AUTH_URL))
-        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", reuseAccountId = active.id)
+        assertTrue(sut.hasIncompleteSetup(RESTORED_AUTH_URL, SHOP))
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = active.id)
 
         assertEquals(pending.id, prepared.account.id)
         verify(store, never()).reserveAccountIndex(any(), any())
@@ -128,7 +133,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
 
         listOf(pending.id, otherWallet.id, "missing").forEach { id ->
             assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
-                sut.prepareUnsignedClaim("pubkyauth://signin?secret=again", "paykit server", reuseAccountId = id)
+                sut.prepareUnsignedClaim("pubkyauth://signin?secret=again", "paykit server", SHOP, reuseAccountId = id)
             }
         }
         verify(store, never()).reserveAccountIndex(any(), any())
@@ -240,30 +245,146 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `activation fails before persistence when the account is missing`() = test {
-        val store = mock<WatchOnlyAccountStore>()
-        val lightningService = mock<LightningService>()
-        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData()))
-        whenever(store.load()).thenReturn(emptyList())
-        val sut = repository(store, lightningService)
+    fun `a shared account takes the shop over from the account that had it right before it is sent`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+        val before = stored.shops()
+        val taken = before + mapOf("had it" to null, "chosen" to SHOP)
+        sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "chosen")
+        assertEquals(before, stored.shops())
 
-        assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
-            sut.markActive("missing")
+        sut.shareWith(SHOP, "chosen") {
+            assertEquals(taken, stored.shops())
+            assertEquals(emptySet(), stored.delivered)
         }
 
-        verify(store, never()).markActive(any())
+        assertEquals(taken, stored.shops())
+        assertEquals(setOf("chosen"), stored.delivered)
+    }
+
+    @Test
+    fun `a sharing that fails or is canceled gives the accounts their earlier shops back`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+        val before = stored.shops()
+
+        val failure = assertFailsWith<IllegalStateException> { sut.shareWith(SHOP, "chosen") { error("relay") } }
+        assertEquals("relay", failure.message)
+        assertEquals(before, stored.shops())
+        assertEquals(emptySet(), stored.delivered)
+
+        val sharing = launch { sut.shareWith(SHOP, "chosen") { awaitCancellation() } }
+        runCurrent()
+        assertEquals(SHOP, stored.shops()["chosen"])
+        sharing.cancelAndJoin()
+        assertEquals(before, stored.shops())
+    }
+
+    @Test
+    fun `a new account keeps the shop of a sharing that failed, and the earlier one gets it back`() = test {
+        val stored = StoredAccounts(
+            sharedAccount("had it", accountIndex = 1, shop = SHOP),
+            sharedAccount("new", accountIndex = 2, shop = null)
+                .copy(setupState = WatchOnlyAccountSetupState.Authorizing),
+        )
+
+        assertFailsWith<IllegalStateException> {
+            repository(stored.store, mock<LightningService>()).shareWith(SHOP, "new") { error("relay") }
+        }
+
+        assertEquals(mapOf("had it" to SHOP, "new" to SHOP), stored.shops())
+    }
+
+    @Test
+    fun `an account of another wallet is refused before any shop changes`() = test {
+        val stored = accountsOfShops()
+        val sut = repository(stored.store, mock<LightningService>())
+
+        for (id in listOf("other wallet", "missing")) {
+            assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
+                sut.shareWith(SHOP, id) { error("shared") }
+            }
+        }
+
+        verify(stored.store, never()).update(any())
+    }
+
+    @Test
+    fun `an account no shop got doesn't take the shop's next link`() = test {
+        val unsent = sharedAccount("unsent", accountIndex = 2, shop = SHOP)
+            .copy(setupState = WatchOnlyAccountSetupState.PendingDelivery)
+        val stored = StoredAccounts(sharedAccount("active", accountIndex = 1, shop = SHOP), unsent)
+        val sut = repository(stored.store, mock<LightningService>())
+
+        assertFalse(sut.hasIncompleteSetup(RESTORED_AUTH_URL, SHOP))
+        val prepared =
+            sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP, reuseAccountId = "active")
+        assertEquals("active", prepared.account.id)
+    }
+
+    @Test
+    fun `an unfinished setup goes on when its shop comes back with another link`() = test {
+        val unfinished = sharedAccount("unfinished", accountIndex = 2, shop = SHOP)
+            .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
+        val stored = StoredAccounts(sharedAccount("active", accountIndex = 1, shop = null), unfinished)
+        val sut = repository(stored.store, mock<LightningService>())
+        val shops = listOf(SHOP, SHOP.copy(appId = "other shop"), SHOP.copy(sellerPubky = "another seller"), null)
+
+        assertEquals(listOf(true, false, false, false), shops.map { sut.hasIncompleteSetup(RESTORED_AUTH_URL, it) })
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", SHOP)
+        assertEquals("unfinished", prepared.account.id)
+        verify(stored.store, never()).reserveAccountIndex(any(), any())
+    }
+
+    @Test
+    fun `two shops and two sellers of one shop each get an account of their own`() = test {
+        val stored = StoredAccounts()
+        whenever(xpubDeriver.derive(any())).thenReturn(TEST_XPUB)
+        val sut = repository(stored.store, mock<LightningService>())
+        val shops = listOf(SHOP, SHOP.copy(appId = "other shop"), SHOP.copy(sellerPubky = "another seller"))
+
+        shops.forEachIndexed { index, shop ->
+            whenever(stored.store.reserveAccountIndex(any(), any())).thenReturn(index + 1)
+            sut.prepareUnsignedClaim("pubkyauth://signin_grant?secret=$index", "paykit server", shop)
+        }
+
+        assertEquals(listOf(1, 2, 3), stored.accounts.map { it.accountIndex })
+    }
+
+    @Test
+    fun `a joined shop finishes only the setup of its own account`() = test {
+        val authorizing = WatchOnlyAccountSetupState.Authorizing
+        val stored = StoredAccounts(
+            sharedAccount("joined", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
+            sharedAccount("other shop", accountIndex = 2, shop = SHOP.copy(appId = "08"))
+                .copy(setupState = authorizing),
+            sharedAccount("other seller", accountIndex = 3, shop = SHOP.copy(sellerPubky = "another seller"))
+                .copy(setupState = authorizing),
+            sharedAccount("reused", accountIndex = 4, shop = SHOP),
+            sharedAccount("other wallet", accountIndex = 1, shop = SHOP)
+                .copy(walletIndex = 1, setupState = authorizing),
+            sharedAccount("not delivered", accountIndex = 5, shop = SHOP).copy(setupState = authorizing),
+        )
+        stored.delivered = stored.accounts.map { it.id }.toSet() - "not delivered"
+
+        repository(stored.store, mock<LightningService>()).finishSetup(SHOP)
+
+        verify(stored.store).markActive("joined")
+        verify(stored.store, times(1)).markActive(any())
     }
 
     @Test
     fun `activation persistence completes after caller cancellation while waiting for lifecycle lock`() = test {
-        val account = account().copy(setupState = WatchOnlyAccountSetupState.Authorizing)
+        val account = sharedAccount("account-id", accountIndex = 1, shop = SHOP)
+            .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
         val coordinator = WatchOnlyAccountLifecycleCoordinator()
         val lockAcquired = CompletableDeferred<Unit>()
         val releaseLock = CompletableDeferred<Unit>()
-        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(account))))
-        whenever(store.load()).thenReturn(listOf(account))
+        whenever(store.data).thenReturn(
+            flowOf(WatchOnlyAccountData(accounts = listOf(account), deliveredAccountIds = setOf(account.id))),
+        )
         val sut = repository(store, lightningService, coordinator)
         val lockHolder = launch {
             coordinator.withLock {
@@ -273,7 +394,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         }
         lockAcquired.await()
 
-        val activation = launch { sut.markActive(account.id) }
+        val activation = launch { sut.finishSetup(SHOP) }
         runCurrent()
         activation.cancel()
         runCurrent()
@@ -307,12 +428,14 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             "pubkyauth://signin?relay=https%3A%2F%2Frelay.example&secret=same&" +
                 "caps=%2Fpub%2Fpaykit%2Fv0%2Fbitkit%2Fserver%2F%3Arw&x-bitkit-claim=watch-only-account-v1",
             "Creator account",
+            SHOP,
         )
         val retry = sut.prepareUnsignedClaim(
             "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1&" +
                 "caps=%2Fpub%2Fpaykit%2Fv0%2Fbitkit%2Fserver%2F%3Arw&secret=same&" +
                 "relay=https%3A%2F%2Frelay.example",
             "Renamed account",
+            SHOP,
         )
 
         assertEquals(first.account.id, retry.account.id)
@@ -370,7 +493,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         whenever(xpubDeriver.derive(6)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
-        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Restored server")
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Restored server", SHOP)
 
         assertEquals(6, prepared.account.accountIndex)
         assertEquals(TEST_XPUB, prepared.account.xpub)
@@ -426,7 +549,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         whenever(xpubDeriver.derive(6)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
-        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Restored server")
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Restored server", SHOP)
 
         assertEquals(6, prepared.account.accountIndex)
         assertEquals(TEST_XPUB, prepared.account.xpub)
@@ -668,7 +791,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         whenever(xpubDeriver.derive(1)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
-        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Creator account")
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "Creator account", SHOP)
         sut.beginAuthorization(prepared.account.id)
 
         val stored = storedAccounts.single()
@@ -831,6 +954,37 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         return WatchOnlyAccountRepo(testDispatcher, store, lightningService, coordinator, xpubSerializer, xpubDeriver)
     }
 
+    private fun sharedAccount(id: String, accountIndex: Int, shop: WatchOnlyAccountShop?) = account().copy(
+        id = id,
+        accountIndex = accountIndex,
+        appId = shop?.appId,
+        sellerPubky = shop?.sellerPubky,
+    )
+
+    /** A store that keeps what is saved to it. */
+    private class StoredAccounts(vararg initial: WatchOnlyAccountRecord) {
+        var accounts = initial.toList()
+        var delivered = emptySet<String>()
+        val store = mock<WatchOnlyAccountStore> {
+            on { data } doAnswer { flowOf(WatchOnlyAccountData(accounts, deliveredAccountIds = delivered)) }
+            onBlocking { load() } doAnswer { accounts }
+            onBlocking { save(any()) } doAnswer { accounts = it.getArgument(0) }
+            onBlocking { update(any()) } doAnswer {
+                accounts = it.getArgument<(List<WatchOnlyAccountRecord>) -> List<WatchOnlyAccountRecord>>(0)(accounts)
+            }
+            onBlocking { markDelivered(any()) } doAnswer { delivered = delivered + it.getArgument<String>(0) }
+        }
+
+        fun shops() = accounts.associate { it.id to it.shop }
+    }
+
+    private fun accountsOfShops() = StoredAccounts(
+        sharedAccount("had it", accountIndex = 1, shop = SHOP),
+        sharedAccount("chosen", accountIndex = 2, shop = SHOP.copy(appId = "old shop")),
+        sharedAccount("same shop, other seller", accountIndex = 3, shop = SHOP.copy(sellerPubky = "another seller")),
+        sharedAccount("other wallet", accountIndex = 1, shop = SHOP).copy(walletIndex = 1),
+    )
+
     private fun account() = WatchOnlyAccountRecord(
         id = "account-id",
         walletIndex = 0,
@@ -845,6 +999,10 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     )
 
     private companion object {
+        val SHOP = WatchOnlyAccountShop(
+            appId = "07".repeat(16),
+            sellerPubky = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty",
+        )
         const val LDK_QUEUE_WAIT_BOUND_MS = 2_000L
         const val RESTORED_AUTH_URL =
             "pubkyauth://signin?relay=https%3A%2F%2Frelay.example&secret=backup&" +

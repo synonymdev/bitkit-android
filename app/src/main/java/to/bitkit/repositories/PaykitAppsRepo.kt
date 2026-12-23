@@ -29,6 +29,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyAuthShop
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitSigningWallet
@@ -48,6 +49,7 @@ class PaykitAppsRepo @Inject constructor(
     private val walletService: PaykitWalletService,
     private val pubkyService: PubkyService,
     private val pubkyRepo: PubkyRepo,
+    private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -121,21 +123,34 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     /**
-     * Lets [shop] join the identity. The user reviewed and accepted its link [authUrl] for the pubky [shownPublicKey],
-     * so no other approves it.
+     * Checks that the app behind [authUrl] can be approved here, does everything slow that has to be ready first, and
+     * returns the wallet that approves it. Its pubky is [shownPublicKey], for which the user accepted the link, and no
+     * other.
+     */
+    suspend fun open(authUrl: String, shownPublicKey: String?): Result<PaykitSigningWallet> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
+            requireShown(publicKey, shownPublicKey)
+            // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
+            walletService.startSigner()
+            val wallet = walletService.signingWallet()
+            requireShown(wallet.publicKey, publicKey)
+            withSigner(wallet) { it.reviewApp(authUrl) }.close()
+            pubkyService.republishIdentityIfNeeded()
+            wallet
+        }
+    }.onFailure { Logger.warn("Failed to open wallet: '${PaykitWalletService.describe(it)}'", context = TAG) }
+
+    /**
+     * Lets [shop] join the identity of [wallet], after [open] returned that. The link [authUrl] was reviewed and
+     * accepted by the user.
      */
     suspend fun approve(
         authUrl: String,
         shop: PubkyAuthShop,
-        shownPublicKey: String?,
+        wallet: PaykitSigningWallet,
     ): Result<AppApprovalOutcome> = runSuspendCatching {
         withContext(ioDispatcher) {
-            requireShown(pubkyRepo.checkExpectedSigner(authUrl).getOrThrow(), shownPublicKey)
-            // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
-            walletService.startSigner()
-            pubkyService.republishIdentityIfNeeded()
-            val wallet = walletService.signingWallet()
-            requireShown(wallet.publicKey, shownPublicKey)
             updateOutcomes(wallet.signInId) { it - shop.appId }
             val outcome = try {
                 approveOnce(wallet, authUrl, shop.appId)
@@ -143,6 +158,7 @@ class PaykitAppsRepo @Inject constructor(
                 // Whatever this approval left open goes on at the next return, though a resume may just have ended.
                 saveResumedAt(wallet.signInId, null)
             }
+            if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(shop.appId, wallet.publicKey)
             updateOutcomes(wallet.signInId) { it + (shop.appId to outcome) }
             outcome
         }
@@ -180,7 +196,7 @@ class PaykitAppsRepo @Inject constructor(
         }
         val (own, others) = resumed.approvals.partition { it.appId.toHex() == appId }
         // The sheet tells how this one ended.
-        report(wallet.signInId, resumed.copy(approvals = others))
+        report(wallet, resumed.copy(approvals = others))
         return own.firstOrNull()?.outcome
     }
 
@@ -226,7 +242,7 @@ class PaykitAppsRepo @Inject constructor(
                     pubkyService.republishIdentityIfNeeded()
                     it.resumeAppApprovals()
                 }
-                report(signInId, resumed)
+                report(wallet, resumed)
                 forgetEnded(signInId, pendingBefore, resumed)
                 val isFinished = resumed.periodicWorkError == null &&
                     resumed.approvals.none { it.outcome == AppApprovalOutcome.PENDING }
@@ -262,13 +278,22 @@ class PaykitAppsRepo @Inject constructor(
         Logger.warn("Failed to resume app approvals: '${PaykitWalletService.describe(error)}'", context = TAG)
     }
 
-    private fun report(signInId: Long, resumed: ResumedAppApprovals) {
+    // The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
+    private suspend fun finishSetup(appId: String, seller: String) {
+        val shop = WatchOnlyAccountShop.of(appId, seller) ?: return
+        runSuspendCatching { watchOnlyAccountRepo.finishSetup(shop) }
+            .onFailure { Logger.error("Failed to finish the setup of a shop's account", it, context = TAG) }
+    }
+
+    private suspend fun report(wallet: PaykitSigningWallet, resumed: ResumedAppApprovals) {
         resumed.periodicWorkError?.let {
             Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
+        val signInId = wallet.signInId
         resumed.approvals.forEach { approval ->
             val appId = approval.appId.toHex()
             val outcome = approval.outcome
+            if (outcome == AppApprovalOutcome.COMPLETED) finishSetup(appId, wallet.publicKey)
             // Read first, as the update below ends the wait.
             val isAwaited = signInId to appId in awaitedApps.value
             val previous = updateOutcomes(signInId) { it + (appId to outcome) }[appId]

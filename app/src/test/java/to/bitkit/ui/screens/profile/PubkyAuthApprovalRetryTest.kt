@@ -54,6 +54,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
                 mock(),
                 mock { on { enabled } doReturn flowOf(false) },
                 mock { on { signInEnds } doReturn emptyFlow() },
+                mock(),
             )
 
         sut.effects.test {

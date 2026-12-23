@@ -678,6 +678,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        openSigningWallet?.app = wallet
         listingDelay = LISTING_DELAY
         val open = opens.incrementAndGet()
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
@@ -1027,6 +1028,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun endSignIn(block: suspend () -> Unit) {
         generation.incrementAndGet()
         _signInId.update { it + 1 }
+        // At once, though [block] may have to wait for a start under way.
+        openSigningWallet?.close()
         stop(block)
     }
 
