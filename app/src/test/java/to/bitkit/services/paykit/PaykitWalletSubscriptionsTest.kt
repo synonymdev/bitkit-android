@@ -44,7 +44,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Before
 import org.junit.Rule
@@ -150,9 +149,6 @@ class PaykitWalletSubscriptionsTest {
             File(folder.root, "outcomes.json"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
-            emptySet()
-        },
         subscriptions = PaykitJsonFile(
             File(folder.root, "subscriptions.json"),
             MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),

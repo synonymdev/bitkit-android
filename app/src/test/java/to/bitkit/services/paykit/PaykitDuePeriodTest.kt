@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Rule
@@ -174,7 +173,6 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             file("outcomes"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(file("dismissed"), SetSerializer(String.serializer())) { emptySet() },
         subscriptions = PaykitJsonFile(
             file("subscriptions"),
             MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),

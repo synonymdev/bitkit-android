@@ -54,7 +54,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Before
@@ -118,7 +117,6 @@ class PaykitWalletRequestsTest {
     private val rails = mock<PaykitPaymentRails>()
     private lateinit var receipts: PaykitReceipts
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
-    private lateinit var dismissals: PaykitJsonFile<Set<String>>
     private var storeChanges = 0
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
     private lateinit var sut: PaykitWalletRequests
@@ -133,9 +131,6 @@ class PaykitWalletRequestsTest {
                 emptyList()
             },
         )
-        dismissals = PaykitJsonFile(File(folder.root, "dismissed.json"), SetSerializer(String.serializer())) {
-            emptySet()
-        }
         val report = receiveReport()
         whenever { wallet.receive() }.thenReturn(report)
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
@@ -196,7 +191,6 @@ class PaykitWalletRequestsTest {
             File(folder.root, "outcomes.json"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = dismissals,
         subscriptions = PaykitJsonFile(
             File(folder.root, "subscriptions.json"),
             MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
@@ -449,15 +443,12 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a request dismissed here reads rejected and one its sender ended canceled`() = runTest {
         val dismissed = request(1, OneTimeRequestStatus.REJECTED)
-        val dismissedEarlier = request(2, OneTimeRequestStatus.CANCELLED)
-        val withdrawn = request(3, OneTimeRequestStatus.CANCELLED)
-        whenever(wallet.requests()).thenReturn(listOf(dismissed, dismissedEarlier, withdrawn))
-        dismissals.save(setOf(PaykitIncomingRequest.key(dismissedEarlier.id)))
+        val withdrawn = request(2, OneTimeRequestStatus.CANCELLED)
+        whenever(wallet.requests()).thenReturn(listOf(dismissed, withdrawn))
 
         val statuses = sut.incomingRequests().map { it.status }
 
-        val rejected = PaykitIncomingRequest.Status.DECLINED
-        assertEquals(listOf(rejected, rejected, PaykitIncomingRequest.Status.CANCELLED), statuses)
+        assertEquals(listOf(PaykitIncomingRequest.Status.DECLINED, PaykitIncomingRequest.Status.CANCELLED), statuses)
     }
 
     @Test
@@ -470,7 +461,6 @@ class PaykitWalletRequestsTest {
 
         verify(wallet).rejectRequest(id, null)
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
-        assertEquals(emptySet(), dismissals.load())
         assertEquals(1, changes.size)
     }
 
@@ -507,7 +497,6 @@ class PaykitWalletRequestsTest {
         }
 
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
-        assertEquals(emptySet(), dismissals.load())
     }
 
     @Test

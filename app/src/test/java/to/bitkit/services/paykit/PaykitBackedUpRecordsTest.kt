@@ -11,7 +11,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -97,7 +96,6 @@ class PaykitBackedUpRecordsTest {
                 file("outcomes.json"),
                 MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
             ) { emptyMap() },
-            dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
             subscriptions = PaykitJsonFile(
                 file("subscriptions.json"),
                 MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),

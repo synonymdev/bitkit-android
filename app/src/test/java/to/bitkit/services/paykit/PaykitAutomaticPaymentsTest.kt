@@ -31,7 +31,6 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Before
 import org.junit.Rule
@@ -929,7 +928,6 @@ class PaykitAutomaticPaymentsTest {
             file("outcomes"),
             MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(file("dismissed"), SetSerializer(String.serializer())) { emptySet() },
         subscriptions = PaykitJsonFile(
             file("subscriptions"),
             MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),

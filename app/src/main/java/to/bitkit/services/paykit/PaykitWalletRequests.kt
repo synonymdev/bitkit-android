@@ -48,7 +48,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -95,8 +94,6 @@ class PaykitWalletRequests internal constructor(
     private val orders: PaykitJsonFile<List<PaykitSentRequest>>,
     val journal: PaykitMethodJournal,
     private val ledger: PaykitJsonFile<Map<String, PaykitOutcomeRank>>,
-    /** The keys of the requests dismissed before Paykit told them from the ones their payee canceled. Only read. */
-    private val dismissed: PaykitJsonFile<Set<String>>,
     /** What is kept of each subscription the user pays, by its key. */
     private val subscriptions: PaykitJsonFile<Map<String, PaykitSubscriptionState>>,
     private val plans: PaykitPaymentPlans,
@@ -132,7 +129,6 @@ class PaykitWalletRequests internal constructor(
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
-        const val DISMISSED_REQUESTS_FILE = "dismissed-requests.json"
         const val SUBSCRIPTIONS_FILE = "subscriptions.json"
         private const val SUBSCRIBED = "subscribed"
         private const val LIMIT_REACHED = "allowance_limit"
@@ -264,12 +260,6 @@ class PaykitWalletRequests internal constructor(
             store = store,
             canWrite = { walletService.get().nativeWallet != null },
         ) { emptyMap() },
-        dismissed = PaykitJsonFile(
-            store.file(DISMISSED_REQUESTS_FILE),
-            SetSerializer(String.serializer()),
-            store = store,
-            canWrite = { walletService.get().nativeWallet != null },
-        ) { emptySet() },
         subscriptions = PaykitJsonFile(
             store.file(SUBSCRIPTIONS_FILE),
             MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
@@ -396,7 +386,7 @@ class PaykitWalletRequests internal constructor(
             }
         }.filterNot { it.isOver && it.id.payee.toHex() in blocked }
         incomingExpiry.schedule(requests.filter { it.isPayable }.mapNotNull { it.expiresAtMs }, nowMs)
-        withPaymentRails(withDismissals(requests), wallet)
+        withPaymentRails(requests, wallet)
     }
 
     /**
@@ -434,7 +424,7 @@ class PaykitWalletRequests internal constructor(
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
-        withDismissals(requests)
+        requests
     }
 
     // When the next unpaid period of a renewing subscription starts, and with it is due.
@@ -473,20 +463,6 @@ class PaykitWalletRequests internal constructor(
             .filter { it.recurring && it.status == PayeeStatus.ACCEPTED }
             .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.payer) }
         (paid + received).toSet()
-    }
-
-    private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
-        if (requests.none { it.status == PaykitIncomingRequest.Status.CANCELLED }) return requests
-        val keys = runCatching { dismissed.load() }.getOrElse {
-            Logger.warn("Failed to read which requests were dismissed", it, context = TAG)
-            return requests
-        }
-        return requests.map {
-            // A subscription the user ended was canceled, not declined.
-            val isDismissed = it.status == PaykitIncomingRequest.Status.CANCELLED && it.acceptedAtMs == null &&
-                it.key in keys
-            if (isDismissed) it.copy(status = PaykitIncomingRequest.Status.DECLINED) else it
-        }
     }
 
     private suspend fun withPaymentRails(
