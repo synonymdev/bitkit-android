@@ -322,18 +322,28 @@ class PaykitAutomaticPayments internal constructor(
         request: PaykitIncomingRequest,
         tried: Set<String>,
         kept: PaykitAllowanceState,
-        active: List<PaykitAllowance>,
+        paying: List<PaykitAllowance>,
     ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
         request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
-        refusedUnder[request.key] != active.ids
+        refusedUnder[request.key] != paying.ids
 
     private suspend fun unanswered(
         requests: List<PaykitIncomingRequest>,
-        active: List<PaykitAllowance>,
+        paying: List<PaykitAllowance>,
     ): List<PaykitIncomingRequest> {
         val tried = requests().triedRequests()
-        val kept = journal.load()
-        return requests.filter { isUnanswered(it, tried, kept, active) }
+        val kept = journal.read()
+        return requests.filter { isUnanswered(it, tried, kept, paying) }
+    }
+
+    /** Whether [request] is still there to be answered, as it is now: the feed is read on, and the user can answer. */
+    private suspend fun isStillUnanswered(request: PaykitIncomingRequest, paying: List<PaykitAllowance>): Boolean {
+        val current = requests().receivedRequests().firstOrNull { it.key == request.key } ?: return false
+        // The payment that asks this holds the request, so it reads as being paid.
+        val isHeld = current.status == PaykitIncomingRequest.Status.BEING_PAID &&
+            requests().isPayingAutomatically(current.key)
+        val answerable = if (isHeld) current.copy(status = PaykitIncomingRequest.Status.PAYABLE) else current
+        return unanswered(listOf(answerable), paying).isNotEmpty()
     }
 
     private val List<PaykitAllowance>.ids: Set<String> get() = map { it.id }.toSet()
@@ -352,8 +362,7 @@ class PaykitAutomaticPayments internal constructor(
             val fitting = payers.filter { it.fits(sats) }
             when {
                 payers.isEmpty() -> Unit
-                // The feed is read meanwhile, and the user can answer the request.
-                unanswered(listOf(request), paying).isEmpty() -> Unit
+                !isStillUnanswered(request, paying) -> Unit
                 fitting.isEmpty() -> onLimitReached(request, sats)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
@@ -377,19 +386,24 @@ class PaykitAutomaticPayments internal constructor(
         request: PaykitIncomingRequest,
         sats: ULong,
         fitting: List<PaykitAllowance>,
-        active: List<PaykitAllowance>,
+        paying: List<PaykitAllowance>,
     ): Boolean {
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         when (result) {
             PaykitAutomaticPayResult.WAITING -> startWait(request)
-            PaykitAutomaticPayResult.LIMIT_REACHED -> onLimitReached(request, sats)
+            PaykitAutomaticPayResult.LIMIT_REACHED ->
+                if (isStillUnanswered(request, paying)) onLimitReached(request, sats)
+
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.REFUSED -> {
-                refusedUnder[request.key] = active.ids
+                refusedUnder[request.key] = paying.ids
                 waitingSince -= request.key
                 requests().notifyChanged()
             }
+
+            // What stopped it says when to go on, such as the app that is back on screen.
+            PaykitAutomaticPayResult.STOPPED -> Unit
         }
         return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
     }
@@ -411,10 +425,17 @@ class PaykitAutomaticPayments internal constructor(
     ): PaykitAutomaticPayResult {
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
-            val result = requests().payUnderAllowance(request.id, allowance.id, sats)
+            val result = requests().payUnderAllowance(request.id, allowance.id, sats) { stillPays(allowance, request) }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
         return if (notReady.isEmpty()) PaykitAutomaticPayResult.LIMIT_REACHED else PaykitAutomaticPayResult.WAITING
+    }
+
+    // Asked right before a payment goes out, which can be long after it was decided.
+    private suspend fun stillPays(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
+        val paying = payingAllowances()
+        return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
+            isAppOnScreen.first()
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

@@ -490,6 +490,157 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment by hand that fails while an automatic one gets ready is the only one made`() = runTest {
+        startPaying()
+        requests.onReset()
+        requests.onSynced()
+        val request = receive(1)
+        val isRead = CompletableDeferred<Unit>()
+        onReceive = {
+            onReceive = { report() }
+            isRead.await()
+            report()
+        }
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        val automatic = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
+
+        val byHand = payByHand()
+        isRead.complete(Unit)
+        automatic.join()
+        byHand.join()
+        sut.afterReceive()
+
+        verify(nativeWallet).payRequest(any(), any())
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+        assertEquals(emptySet(), requests.paying.value)
+        assertEquals(setOf(request), journal.load().manualRequests, "It holds after a restart too")
+    }
+
+    @Test
+    fun `a payment by hand waits for the automatic one, which lets go only of its own`() = runTest {
+        startPaying()
+        val request = receive(1)
+        val automaticEnds = CompletableDeferred<Unit>()
+        pay = {
+            automaticEnds.await()
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        val byHandEnds = CompletableDeferred<Unit>()
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            byHandEnds.await()
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        val automatic = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
+
+        val byHand = payByHand()
+        verify(nativeWallet, never()).payRequest(any(), any())
+        automaticEnds.complete(Unit)
+        automatic.join()
+
+        verify(nativeWallet).payRequest(any(), any())
+        assertEquals(setOf(request), requests.paying.value, "The user's payment still runs")
+        assertFalse(requests.isPayingAutomatically(request))
+        byHandEnds.complete(Unit)
+        byHand.join()
+        assertEquals(emptySet(), requests.paying.value)
+    }
+
+    @Test
+    fun `what changed since an automatic payment was decided stops it, and it goes out once that is over`() = runTest {
+        startPaying()
+        val changes = listOf<Pair<() -> Unit, () -> Unit>>(
+            { isEnabled.value = false } to { isEnabled.value = true },
+            { isAppOnScreen.value = false } to { isAppOnScreen.value = true },
+            { entries.value = listOf(allowance(isPaused = true)) } to { entries.value = listOf(allowance()) },
+            { entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) } to
+                { entries.value = listOf(allowance()) },
+            { entries.value = listOf(allowance().copy(isReadyToPay = false)) } to
+                { entries.value = listOf(allowance()) },
+        )
+
+        changes.forEachIndexed { index, (change, undo) ->
+            paid.clear()
+            val request = receive(index + 1)
+            // The payment reads the feed itself, which can take a while.
+            requests.onReset()
+            requests.onSynced()
+            onReceive = { report().also { change() } }
+            sut.pay()
+            assertEquals(emptyList(), paid, "Change $index")
+
+            undo()
+            onReceive = { report() }
+            sut.pay()
+            assertEquals(listOf(request), paid.map { it.first }, "Change $index")
+        }
+    }
+
+    @Test
+    fun `no limit is told of a request that is over by then`() = runTest {
+        val events = events()
+        startPaying()
+        fun withdraw(index: Int) {
+            received[index] = received[index].copy(status = OneTimeRequestStatus.CANCELLED)
+        }
+        pay = {
+            withdraw(1)
+            paidResult(it)
+        }
+        receive(1)
+        receive(2, sats = PER_PAYMENT + 1uL)
+        sut.afterReceive()
+
+        pay = {
+            withdraw(2)
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        receive(3)
+        sut.afterReceive()
+
+        assertEquals(2, paid.size)
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `nothing is paid automatically while what is kept of the allowances can't be read`() = runTest {
+        startPaying()
+        val first = receive(1)
+        val second = receive(2)
+        pay = {
+            file("allowances").writeText("{")
+            paidResult(it)
+        }
+
+        sut.afterReceive()
+
+        assertEquals(listOf(first), paid.map { it.first })
+        assertLeftToUser(second)
+    }
+
+    @Test
+    fun `a limit that couldn't be noted is noted with the next read`() = runTest {
+        startPaying()
+        val blocker = File(folder.root, "allowances.json.tmp")
+        pay = {
+            blocker.mkdir()
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        val request = receive(1)
+        sut.afterReceive()
+        blocker.delete()
+
+        sut.afterReceive()
+        pay = { paidResult(it) }
+        createSut().afterReceive()
+
+        assertEquals(1, paid.size)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `a request the user began to pay is never paid automatically, also when nothing was tried`() = runTest {
         startPaying()
         payingWallet.isReady = false

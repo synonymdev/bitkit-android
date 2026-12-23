@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -320,6 +319,28 @@ class PaykitWalletRequests internal constructor(
      */
     val paying: StateFlow<Set<String>> = _paying.asStateFlow()
 
+    // One payment holds a key at a time, the user's or one under an Allowance, and only that one lets go of it.
+    private val payingLock = Any()
+    private val payingAutomatically = mutableSetOf<String>()
+
+    /** Whether the payment of [paying] under way for [key] is one under an Allowance. */
+    fun isPayingAutomatically(key: String): Boolean = synchronized(payingLock) { key in payingAutomatically }
+
+    private fun take(key: String, isAutomatic: Boolean): Boolean = synchronized(payingLock) {
+        if (key in _paying.value) return@synchronized false
+        if (isAutomatic) payingAutomatically += key
+        _paying.update { it + key }
+        true
+    }
+
+    private fun release(key: String) {
+        synchronized(payingLock) {
+            payingAutomatically -= key
+            _paying.update { it - key }
+        }
+        notifyChanged()
+    }
+
     // The requests and periods the user began to pay since the app started, by key.
     private val paidByHand = ConcurrentHashMap.newKeySet<String>()
 
@@ -431,7 +452,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The keys of the requests a payment was ever begun for, by the user or under an Allowance. One of the user's that
-     * was refused before its attempt counts until the app restarts.
+     * was refused before its attempt counts here until the app restarts, and [PaykitAutomaticPayments] keeps it.
      */
     suspend fun triedRequests(): Set<String> =
         withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + paidByHand }
@@ -655,21 +676,21 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
-     * never to the payee's public endpoints. Leaves a request the user is paying alone.
+     * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
+     * before the payment goes out, once no other payment runs, and nothing is paid without its yes.
      */
     suspend fun payUnderAllowance(
         id: RequestId,
         allowanceId: String,
         sats: ULong,
+        isStillCovered: suspend () -> Boolean,
     ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(id)
-        if (key in _paying.getAndUpdate { it + key }) return@withContext PaykitAutomaticPayResult.REFUSED
+        if (!take(key, isAutomatic = true)) return@withContext PaykitAutomaticPayResult.REFUSED
         try {
             // The payee may have cancelled it, or either side ended the Allowance, since the last read.
             readFeedUnlessFresh(wallet)
-            // Or further on in the feed: it is paid once that is read.
-            if (behind === wallet) return@withContext PaykitAutomaticPayResult.WAITING
             val plan = PaykitPaymentPlan(
                 rail = PaykitMethodAttempt.Rail.LIGHTNING,
                 amountSats = sats,
@@ -679,6 +700,14 @@ class PaykitWalletRequests internal constructor(
             )
             var refusal: String? = null
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, isShown = { false }) {
+                // Or further on in the feed: it is paid once that is read.
+                if (behind === wallet) throw NotBegun(PaykitAutomaticPayResult.WAITING)
+                val isCovered = runSuspendCatching { isStillCovered() }.getOrElse {
+                    val description = PaykitWalletService.describe(it)
+                    Logger.warn("Failed to tell whether to pay under an allowance: '$description'", context = TAG)
+                    false
+                }
+                if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11).also {
                     refusal = (it.decision as? PaymentDecision.Error)?.let { refused -> refusalCode(refused.error) }
                 }
@@ -689,11 +718,15 @@ class PaykitWalletRequests internal constructor(
             automaticResult(payment.result)
         } catch (error: WalletException) {
             automaticResult(refusedResult(error, hasBegun = false))
+        } catch (error: NotBegun) {
+            error.result
         } finally {
-            _paying.update { it - key }
-            notifyChanged()
+            release(key)
         }
     }
+
+    /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
+    private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
 
     private fun automaticResult(result: PaykitPayResult): PaykitAutomaticPayResult = when (result) {
         is PaykitPayResult.Outcome if PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.FAILED ->
@@ -737,13 +770,13 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment = withContext(ioDispatcher) {
         if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
+        // First, so a payment under an Allowance that still gets ready stops, and none begins after this one.
         paidByHand += key
-        _paying.update { it + key }
+        while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
             pay(wallet).also { keepIfSentOut(key, it.result) }
         } finally {
-            _paying.update { it - key }
-            notifyChanged()
+            release(key)
         }
     }
 
@@ -897,7 +930,7 @@ class PaykitWalletRequests internal constructor(
     // Only a refusal of Paykit's own proves that nothing went out, so any other error leaves the outcome unknown.
     private suspend fun unlessUnknown(hasBegun: () -> Boolean, pay: suspend () -> PaymentResult): PaymentResult? =
         runSuspendCatching { pay() }.getOrElse { error ->
-            if (error is WalletException && !mayHavePaid(error, hasBegun())) throw error
+            if (error is NotBegun || error is WalletException && !mayHavePaid(error, hasBegun())) throw error
             Logger.warn("Paykit payment outcome unknown: '${PaykitWalletService.describe(error)}'", context = TAG)
             notifyChanged()
             null
