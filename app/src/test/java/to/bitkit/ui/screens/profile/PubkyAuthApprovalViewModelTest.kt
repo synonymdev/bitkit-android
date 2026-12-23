@@ -1783,6 +1783,37 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that completes after its sheet was closed is told by a toast`() = test {
+        whenever(context.getString(R.string.profile__auth_approval_success)).thenReturn("Authorized")
+        val outcomes = List(3) { CompletableDeferred<Result<AppApprovalOutcome>>() }
+        val answers = outcomes.iterator()
+        whenever(paykitAppsRepo.approve(SHOP_LINK, SHOP)).doSuspendableAnswer { answers.next().await() }
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            authorizeShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[0].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            authorizeShop(sut)
+            loadOther(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            outcomes[1].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            assertEquals("Authorized", awaitItem().title)
+
+            // Closed and opened again, the sheet shows it itself.
+            authorizeShop(sut)
+            sut.onSheetClosed(SHOP_LINK)
+            sut.load(SHOP_LINK)
+            outcomes[2].complete(Result.success(AppApprovalOutcome.COMPLETED))
+            advanceUntilIdle()
+            assertEquals(ApprovalState.Success, sut.uiState.value.state)
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a pending approval does not stand for a new link of the same shop`() = test {
         shopOutcomes.value = mapOf(SHOP.appId to AppApprovalOutcome.PENDING)
         whenever(paykitAppsRepo.approve(SHOP_LINK, SHOP)).thenReturn(Result.success(AppApprovalOutcome.PENDING))
