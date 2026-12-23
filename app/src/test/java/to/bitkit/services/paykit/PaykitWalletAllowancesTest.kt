@@ -27,6 +27,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -482,6 +483,45 @@ class PaykitWalletAllowancesTest {
         sut.reset()
         sut.afterReceive(wallet)
         verify(wallet, times(2)).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `this wallet can't pay under an allowance whose executor doesn't resume`() = runTest {
+        val held = mock<WalletFailure> { on { code() } doReturn "allowance_execution_held" }
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(WalletException.NeedsUser(held))
+        sut.afterReceive(wallet)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere, "A later read may still let it")
+
+        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" }
+        val setUpBeforeLoss = mock<WalletFailure> { on { code() } doReturn "not_automatic" }
+        listOf(WalletException.NeedsUser(notResumed), WalletException.Permanent(setUpBeforeLoss)).forEach {
+            sut.reset()
+            doThrow(it).whenever(wallet).resumeAllowanceExecutor(any())
+
+            sut.afterReceive(wallet)
+
+            assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
+        }
+    }
+
+    @Test
+    fun `only the app that pays under an allowance resumes its executor`() = runTest {
+        val own = ByteArray(16) { 7 }
+        whenever(wallet.appId()).thenReturn(own)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(executorAppId = ByteArray(16) { 8 })))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(false, sut.entries.value?.single()?.canPayHere)
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(executorAppId = own.copyOf())))
+        sut.afterReceive(wallet)
+
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
+        verify(wallet).resumeAllowanceExecutor(RECORD)
     }
 
     @Test

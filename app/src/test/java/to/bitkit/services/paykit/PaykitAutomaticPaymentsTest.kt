@@ -310,6 +310,37 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request of an allowance this wallet can't pay under comes to the user like any other`() = runTest {
+        val events = events()
+        startPaying()
+        val waiting = receive(1)
+        entries.value = listOf(allowance().copy(isReadyToPay = false, canPayHere = false))
+        assertLeftToUser(waiting)
+        sut.afterReceive()
+        val later = receive(2)
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(later)
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `an allowance this wallet can't pay under holds up no request over the limit of another`() = runTest {
+        val events = events()
+        startPaying()
+        entries.value = listOf(allowance(), allowance().copy(id = "0404", isReadyToPay = false, canPayHere = false))
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertLeftToUser(request)
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, 1_000uL)), events)
+    }
+
+    @Test
     fun `a payment still being submitted when the app stopped is never tried again`() = runTest {
         startPaying()
         val request = receive(1)

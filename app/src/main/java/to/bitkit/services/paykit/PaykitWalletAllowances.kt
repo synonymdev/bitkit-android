@@ -92,7 +92,9 @@ class PaykitWalletAllowances internal constructor(
         private fun isPayable(view: AllowanceView): Boolean =
             view.status == AllowanceStatus.ACCEPTED && PaykitAllowance.from(view)?.isAllower == true
 
-        fun isNotResumed(error: Throwable): Boolean = error.walletFailure()?.code() in NOT_RESUMED
+        /** Whether no wait lets this wallet pay under an Allowance whose executor answered [error]. */
+        fun isNotResumed(error: Throwable): Boolean =
+            error is WalletException.Permanent || error.walletFailure()?.code() in NOT_RESUMED
     }
 
     @Inject
@@ -112,7 +114,7 @@ class PaykitWalletAllowances internal constructor(
 
     private val lock = Any()
 
-    /** Executors that answered `allowance_not_resumed`: no wait clears that, so they aren't retried. */
+    /** The Allowances whose executor doesn't resume, see [isNotResumed]: it isn't asked again. */
     private val notResumed = mutableSetOf<String>()
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -179,17 +181,21 @@ class PaykitWalletAllowances internal constructor(
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
         val views = wallet.allowances().also(onViews)
-        publish(wallet, views, pause(views, wallet))
+        val appId = if (views.any { it.executorAppId != null }) wallet.appId() else null
+        publish(wallet, views, pause(views, wallet), appId)
     }
 
     private fun publish(
         from: NativeWallet,
         views: List<AllowanceView>,
         pause: PaykitAllowancePause?,
+        appId: ByteArray?,
     ): List<PaykitAllowance> = synchronized(lock) {
         val kept = journal.load()
         val allowances = views.mapNotNull {
-            PaykitAllowance.from(it, limits = kept.limits[it.record.toHex()], isPaused = isPaused(it))
+            val id = it.record.toHex()
+            val isExecutor = it.executorAppId == null || it.executorAppId.contentEquals(appId)
+            PaykitAllowance.from(it, kept.limits[id], isPaused(it), canPayHere = isExecutor && id !in notResumed)
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return allowances
@@ -312,8 +318,8 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
-     * each accepted Allowance this wallet pays under, until it answers. One that answers `allowance_not_resumed`
-     * stops; any other failure goes again after the next `receive`.
+     * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
+     * [isNotResumed], stops; any other failure goes again after the next `receive`.
      */
     suspend fun afterReceive(wallet: NativeWallet) {
         var views = emptyList<AllowanceView>()
@@ -321,20 +327,24 @@ class PaykitWalletAllowances internal constructor(
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
-        val waiting = views.filter { needsResume(it) && !it.resumeNeeded }
-        var hasResumed = false
-        waiting.filter { synchronized(lock) { it.record.toHex() !in notResumed } }.forEach { view ->
+        val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet()
+        val waiting = views.filter { needsResume(it) && !it.resumeNeeded && it.record.toHex() in payable }
+        var hasAnswered = false
+        waiting.forEach { view ->
             runSuspendCatching {
                 wallet.resumeAllowanceExecutor(view.record)
-                hasResumed = true
+                hasAnswered = true
             }.onFailure {
-                if (isNotResumed(it)) synchronized(lock) { notResumed.add(view.record.toHex()) }
+                if (isNotResumed(it)) {
+                    synchronized(lock) { notResumed.add(view.record.toHex()) }
+                    hasAnswered = true
+                }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
         val offers = if (isEnabled.first()) allowances.filter { it.isOfferFromAllower } else emptyList()
         offers.forEach { acceptOffer(it, wallet) }
-        if (hasResumed || offers.isNotEmpty()) refresh()
+        if (hasAnswered || offers.isNotEmpty()) refresh()
         notifyChanged()
     }
 

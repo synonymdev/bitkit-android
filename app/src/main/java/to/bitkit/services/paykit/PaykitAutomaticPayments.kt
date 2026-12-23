@@ -215,7 +215,7 @@ class PaykitAutomaticPayments internal constructor(
         if (wallet == null || wallet === unreconciled || !isEnabled.first()) return emptyList()
         val now = clock.now()
         return allowances.current().filter {
-            it.isAllower && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
+            it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE
         }
     }
 
