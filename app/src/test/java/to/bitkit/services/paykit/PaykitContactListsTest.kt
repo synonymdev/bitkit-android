@@ -650,10 +650,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     // Paykit counts the 30 days of a list from when it takes it.
     @Test
-    fun `a list that waited more than an hour goes out with a fresh invoice`() = test {
+    fun `a list that waited more than a day goes out with a fresh invoice`() = test {
         refusals += listOf("transport", "transport")
         close(open())
-        now += 1.hours
+        now += 1.days
         close(open(createSut()))
         assertEquals(1, invoices)
         now += 1.seconds
@@ -663,7 +663,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(ALICE to listOf(list(2).first(), onchain(1))), seen())
         assertEquals(1, steps.count { it == "backup" }, "A backup holds the address already")
-        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
+        assertEquals(mapOf("hash2" to ALICE), lists.contactsByPaymentHash(), "Paykit never held the first one")
 
         paidInvoices += "hash2"
         activitiesChanged.value++
@@ -671,12 +671,33 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(onchain(2), seen().single().second.last(), "A payment to the fresh invoice counts")
     }
 
+    @Test
+    fun `an invoice sent before still names the contact however long the next list can't be sent`() = test {
+        open()
+        assertEquals(listOf(ALICE to list(1)), seen())
+        waiting[ALICE] = ListWaitReason.USED
+        refusals += "transport"
+        read()
+        waiting.clear()
+
+        repeat(29 * 24) {
+            refusals.clear()
+            refusals += "transport"
+            now += 1.hours + 1.seconds
+            read()
+        }
+
+        assertEquals(emptyList(), seen())
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash1"])
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash2"], "Paykit may hold it although the call failed")
+    }
+
     // It kept the list although the call failed. It takes a changed one only with another address.
     @Test
     fun `a list paykit holds already goes out unchanged however long it waited`() = test {
         refusals += listOf("transport", "endpoint_reused")
         open()
-        now += 1.hours + 1.seconds
+        now += 1.days + 1.seconds
 
         read()
         read()
@@ -709,7 +730,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         test {
             refusals += listOf("transport", "transport")
             close(open())
-            now += 1.hours + 1.seconds
+            now += 1.days + 1.seconds
             // The app ends before Paykit answers.
             close(open(createSut()))
             held = list(1)
@@ -735,7 +756,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             close(open(createSut()))
             val held = listOf(list(invoices).first(), onchain(addresses))
             change()
-            now += 1.hours + 1.seconds
+            now += 1.days + 1.seconds
 
             close(open(createSut()))
 

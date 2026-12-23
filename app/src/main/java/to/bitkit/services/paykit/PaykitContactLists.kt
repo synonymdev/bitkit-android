@@ -88,8 +88,11 @@ class PaykitContactLists internal constructor(
          */
         private val UNDELIVERED_PAUSE = 1.days
 
-        /** How long a list still to be sent keeps its invoice, as Paykit counts its 30 days from when it takes it. */
-        private val UNSENT_INVOICE_MAX_AGE = 1.hours
+        /**
+         * How long a list still to be sent keeps its invoice, as Paykit counts its 30 days from when it takes it. A new
+         * one at every try would push the invoices of the lists sent before out of the last [MAX_PAYMENT_HASHES].
+         */
+        private val UNSENT_INVOICE_MAX_AGE = 1.days
 
         /** How long an address the server showed no money on isn't asked about again. */
         private val BALANCE_MAX_AGE = 1.days
@@ -346,7 +349,15 @@ class PaykitContactLists internal constructor(
         result
             .onSuccess {
                 sendPauses.remove(contact)
-                change { it.copy(lists = it.lists + (contact to list.copy(isSent = true))) }
+                change {
+                    // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
+                    val replaced = kept.invoice?.paymentHash.takeIf { list.invoice != kept.invoice }
+                    it.copy(
+                        lists = it.lists + (contact to list.copy(isSent = true)),
+                        paymentHashes = it.paymentHashes +
+                            (contact to it.paymentHashes[contact].orEmpty().filter { hash -> hash != replaced }),
+                    )
+                }
             }
             .onFailure {
                 if (it is WalletException.Closed) throw it
