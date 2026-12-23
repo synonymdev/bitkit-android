@@ -508,7 +508,7 @@ class PaykitWalletRequests internal constructor(
 
     /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
     suspend fun duePayments(): List<PaykitIncomingRequest> =
-        recurringRequests().flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
+        recurringRequests().filter { it.isSubscribed }.flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
 
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen

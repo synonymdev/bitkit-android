@@ -1045,6 +1045,33 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a canceled subscription keeps the rows of the periods that may have been paid, and asks for none`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val unclear = periodView(day(1)).copy(paid = false, mayBePaid = true)
+            val canceled = subscription(paid = listOf(day(0))).copy(status = RecurringRequestStatus.CANCELLED)
+                .let { it.copy(periods = it.periods + unclear) }
+            whenever(wallet.recurringRequests()).thenReturn(listOf(canceled))
+            val payment = paymentEntry(day(2), PaymentStage.PAYING)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+
+            val listed = sut.recurringRequests().single()
+
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, listed.status)
+            assertEquals(
+                listOf(
+                    PaykitIncomingRequest.key(canceled.id, day(1)) to PaykitIncomingRequest.Status.MAY_BE_PAID,
+                    PaykitIncomingRequest.key(canceled.id, day(2)) to PaykitIncomingRequest.Status.BEING_PAID,
+                ),
+                listed.duePayments().map { it.key to it.status },
+            )
+            assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.current(listed.duePayments().last())?.status)
+            // Nor is a savings payment of one sent again.
+            assertEquals(emptyList(), sut.duePayments())
+        }
+    }
+
+    @Test
     fun `a paid period says which way it was paid`() = runTest {
         withDays {
             nowMs = DAY + 1
