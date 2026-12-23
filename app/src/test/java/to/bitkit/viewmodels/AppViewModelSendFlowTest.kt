@@ -15175,6 +15175,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the swipe waits while paykit is asked where another balance pays a contact`() = test {
+        val asked = askAgainOnSavings()
+        assertFalse(sut.sendUiState.value.canSwipeToPay())
+
+        asked.complete(listOf(onchainDestination(89_000u)))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+    }
+
+    @Test
     fun `a late answer for an earlier contact never changes the request opened meanwhile`() = test {
         val asked = askAgainOnSavings()
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
@@ -15193,6 +15204,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         assertEquals(reviewed, sut.sendUiState.value)
+    }
+
+    @Test
+    fun `a contact's address that changed after the swipe is reviewed before it is paid`() = test {
+        val asked = askAgainOnSavings()
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        advanceUntilIdle()
+        val changed = onchainDestination(89_000u).copy(payload = OTHER_REGTEST_ADDRESS)
+        asked.complete(listOf(changed))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payContact(any(), any(), eq(changed), any()) }
     }
 
     @Test
