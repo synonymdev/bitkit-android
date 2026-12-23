@@ -78,6 +78,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             field = value
         }
 
+    // Moved on by each wipe, so what was worked out before one isn't kept for the next wallet.
+    private var wipes = 0
+
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
 
@@ -441,8 +444,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     private suspend fun fillInAddresses() {
-        val missing = locked { current ->
-            current.contactAssignmentHistory.values.flatten().filter { it.address == null }.distinct()
+        val (missing, wipesBefore) = locked { current ->
+            current.contactAssignmentHistory.values.flatten().filter { it.address == null }.distinct() to wipes
         }
         if (missing.isEmpty() || !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
         // One the node can't give now, such as one of a type it doesn't watch, is tried again at the next call.
@@ -451,6 +454,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }.toMap()
         if (resolved.isEmpty()) return
         persistAllocation { current ->
+            if (wipes != wipesBefore) return@persistAllocation current
             current.copy(
                 contactAssignmentHistory = current.contactAssignmentHistory.mapValues { (_, given) ->
                     given.map { it.copy(address = it.address ?: resolved[it.assignmentKey()]) }
@@ -566,6 +570,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun clear() = withContext(ioDispatcher) {
         locked {
+            wipes++
             ledger = null
             reservationStore.reset()
             ledger = PrivatePaykitReservationData()

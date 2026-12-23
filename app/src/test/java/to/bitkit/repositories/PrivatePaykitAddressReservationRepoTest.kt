@@ -1114,6 +1114,22 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe while an address is worked out keeps it out of the next wallet`() = test {
+        val given = listOf(PaykitGivenAddress("nativeSegwit", 1))
+        reservationData.value = PrivatePaykitReservationData(contactAssignmentHistory = mapOf(CONTACT_KEY to given))
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
+            sut.clear()
+            sut.restoreBackup(null, givenAddresses = mapOf(OTHER_CONTACT_KEY to given)).getOrThrow()
+            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1))
+        }
+
+        assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+
+        assertEquals(mapOf(OTHER_CONTACT_KEY to given), sut.givenAddressesSnapshot())
+    }
+
+    @Test
     fun `thousands of given addresses are compared without working any out`() = test {
         val given = List(2_000) { PaykitGivenAddress("nativeSegwit", it, "bcrt1q$it") }
         reservationData.value = PrivatePaykitReservationData(
