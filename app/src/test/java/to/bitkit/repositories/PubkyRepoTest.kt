@@ -108,6 +108,9 @@ import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitPeers
+import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopApproval
+import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -156,7 +159,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
     private val pubkyService = mock<PubkyService>()
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
-    private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
+    private val ringShop = mock<PaykitRingShopApproval>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { ringSignIn } doReturn ringSignIn
+        on { ringShop } doReturn ringShop
+    }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val imageLoader = mock<ImageLoader>()
@@ -2616,6 +2623,7 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(pubkyService).clearSessionAccess()
         // One left open would sign the identity in again once Ring has it back.
         order.verify(ringSignIn).cancel()
+        verifyBlocking(ringShop) { cancel() }
     }
 
     @Test
@@ -3614,8 +3622,32 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertNull(adoptedSource)
-        // One left open would sign the identity in again later.
+        // One left open would sign the identity in again later, or share an account of it.
         verifyBlocking(ringSignIn) { cancel() }
+        verifyBlocking(ringShop) { cancel() }
+    }
+
+    @Test
+    fun `a return from Ring reaches the sign-in and the shop's request, whichever it is for`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=1"
+        val answer = PaykitRingShopAnswer("pubkyauth://signin_grant", PaykitRingShopEnding.APPROVED)
+        whenever(ringShop.onReturn(link)).thenReturn(answer)
+
+        sut.ringReturns.test {
+            assertEquals(answer, sut.onRingReturn(link))
+            awaitItem()
+        }
+
+        verify(ringSignIn).onReturn(link)
+    }
+
+    @Test
+    fun `a keychain that can't be read leaves nothing to go on with after Ring`() = test {
+        whenever(ringShop.onReturn(any())).doSuspendableAnswer { error("keychain") }
+        whenever(ringShop.resume()).doSuspendableAnswer { error("keychain") }
+
+        assertNull(sut.onRingReturn("bitkit://paykit-ring/success?nonce=1"))
+        assertNull(sut.resumeRingShop())
     }
 
     @Test

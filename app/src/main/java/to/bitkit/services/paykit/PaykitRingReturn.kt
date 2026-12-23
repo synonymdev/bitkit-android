@@ -1,6 +1,8 @@
 package to.bitkit.services.paykit
 
+import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
 import to.bitkit.utils.encodeToUrl
 import java.net.URI
 import java.net.URLDecoder
@@ -12,13 +14,19 @@ private const val CANCEL_PATH = "/cancel"
 private const val ERROR_PATH = "/error"
 private const val NONCE = "nonce"
 
+/** What tells Ring who asks and where to return to. Ring goes by the first of each name. */
+private val RETURN_PARAMETERS = setOf("x-source", "x-success", "x-cancel", "x-error")
+
 /**
  * What a link Pubky Ring returns with means for the sign-in that waits. It only ends or shortens the wait: whether Ring
  * approved is read from the relay, never from here.
  */
 enum class PaykitRingReturn {
-    /** Ring sent its approval, or can't tell whether it did: it is on the relay within minutes, or never. */
+    /** Ring sent its approval: it is on the relay within minutes. */
     SENT,
+
+    /** Ring can't tell whether its approval was sent: it is on the relay within minutes, or never. */
+    UNCONFIRMED,
 
     /** Ring may still send an approval: it keeps one it couldn't deliver, and its screen stays open to try again. */
     OPEN,
@@ -37,7 +45,7 @@ enum class PaykitRingReturn {
         private const val ENROLLMENT_HELD = "dispatch-refused/first-enrollment-held"
 
         /** Ring lost the answer to its one delivery and never repeats it. */
-        private const val UNCONFIRMED = "dispatch-pending/unconfirmed"
+        private const val DELIVERY_UNCONFIRMED = "dispatch-pending/unconfirmed"
 
         /** Whether [link] is one of Ring's return links, of any sign-in. */
         fun isReturnLink(link: String): Boolean = link.startsWith("$RETURN_SCHEME://$RETURN_HOST/", ignoreCase = true)
@@ -61,7 +69,7 @@ enum class PaykitRingReturn {
         }
 
         private fun fromErrorCode(code: String?): PaykitRingReturn = when {
-            code == UNCONFIRMED -> SENT
+            code == DELIVERY_UNCONFIRMED -> UNCONFIRMED
             code == ENROLLMENT_HELD -> OPEN
             code?.startsWith(REFUSED_PREFIX) == true -> REFUSED
             else -> OPEN
@@ -71,15 +79,31 @@ enum class PaykitRingReturn {
 
 /**
  * The link that opens Ring for [approvalLink]: only [identity] may approve it, and Ring returns with [nonce]. All three
- * return links are always there: without the one for errors, Ring reports a refusal as a cancel.
+ * return links are always there: without the one for errors, Ring reports a refusal as a cancel. Ring refuses a link
+ * that names its signer twice, so one that names [identity] already is left at that. Throws [PaykitRingLinkError] for
+ * a link after which Ring wouldn't return to Bitkit.
  */
 fun paykitRingLink(approvalLink: String, identity: String, nonce: String): String {
     val signer = requireNotNull(PubkyPublicKeyFormat.canonicalized(identity)) { "Invalid Pubky public key" }
+    val expectedSigner = PubkyAuthRequest.parseExpectedSigner(approvalLink).getOrThrow()
+    require(PubkyAuthRequest.isExpectedSigner(expectedSigner, signer)) { "The link names another signer" }
+    if (!canReturnToBitkit(approvalLink)) throw PaykitRingLinkError()
     val returnLink = { path: String -> "$RETURN_SCHEME://$RETURN_HOST$path?$NONCE=$nonce".encodeToUrl() }
     return approvalLink +
-        "&spk=${signer.removePrefix("pubky")}" +
+        (if (expectedSigner == null) "&spk=${signer.removePrefix("pubky")}" else "") +
         "&x-source=Bitkit" +
         "&x-success=${returnLink(SUCCESS_PATH)}" +
         "&x-cancel=${returnLink(CANCEL_PATH)}" +
         "&x-error=${returnLink(ERROR_PATH)}"
 }
+
+// Behind a fragment, Ring would read nothing of what Bitkit adds.
+private fun canReturnToBitkit(link: String): Boolean {
+    val uri = URI(link)
+    return uri.rawFragment == null && uri.rawQuery.orEmpty().split('&').none {
+        URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8.name()).lowercase() in RETURN_PARAMETERS
+    }
+}
+
+/** The link keeps Ring from returning to Bitkit, which would never learn how it ended. */
+class PaykitRingLinkError : AppError("The link keeps Ring from returning")

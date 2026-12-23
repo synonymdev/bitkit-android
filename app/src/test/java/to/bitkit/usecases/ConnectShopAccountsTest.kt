@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -37,10 +38,12 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -88,9 +91,22 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
     private val wallet = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
-    private val walletService = mock<PaykitWalletService> { on { signingWallet() } doAnswer { wallet } }
-    private val sut =
-        ConnectShopUseCase(paykitAppsRepo, pubkyService, walletService, accountRepo, mock(), mock(), testDispatcher)
+    private val ringShop = PaykitRingShopApproval(memoryKeychain(), Json, ringPubky = { null })
+    private val walletService = mock<PaykitWalletService> {
+        on { ringShop } doReturn ringShop
+        on { signingWallet() } doAnswer { wallet }
+    }
+    private val sut = ConnectShopUseCase(
+        paykitAppsRepo,
+        pubkyService,
+        walletService,
+        accountRepo,
+        mock(),
+        mock(),
+        mock(),
+        mock(),
+        testDispatcher,
+    )
 
     @Before
     fun setUp() {
@@ -243,7 +259,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
             shop = SHOP,
         ),
         choice,
-    )
+    ) { error("Waited for an unlock without Ring") }
 
     private fun account(id: String, accountIndex: Int, shop: WatchOnlyAccountShop) = WatchOnlyAccountRecord(
         id = id,

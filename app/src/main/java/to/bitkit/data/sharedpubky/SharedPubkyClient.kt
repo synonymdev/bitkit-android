@@ -18,6 +18,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyContract.RING_PACKAGE
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,7 +54,7 @@ class SharedPubkyClient @Inject constructor(
 
     /** Opens the sign-in [link] in Pubky Ring, and in no other app: the link carries the sign-in's secret. */
     fun openRing(link: String): Result<Unit> = runCatching {
-        check(isRingProviderTrusted()) { "Ring provider unavailable" }
+        if (!isRingProviderTrusted()) throw RingUnavailableError()
         val intent = Intent(Intent.ACTION_VIEW, link.toUri())
             .setPackage(RING_PACKAGE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -83,3 +84,6 @@ class SharedPubkyClient @Inject constructor(
             packageManager.checkSignatures(context.packageName, RING_PACKAGE) == PackageManager.SIGNATURE_MATCH
     }
 }
+
+/** Pubky Ring isn't installed, or what is installed isn't Ring. */
+class RingUnavailableError : AppError("Ring provider unavailable")

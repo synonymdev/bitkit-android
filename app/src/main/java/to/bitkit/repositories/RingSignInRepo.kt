@@ -22,6 +22,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.paykit.PaykitRingSignInResult
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -91,15 +92,39 @@ class RingSignInRepo @Inject constructor(
      */
     suspend fun retryPaykitWallet(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            signInMutex.withLock {
-                resuming?.cancelAndJoin()
-                val pubky = paykitWalletService.ringPubky() ?: return@runSuspendCatching
-                val mustAsk = paykitWalletService.ringSignIn.isOpenFor(pubky) || isManagedByRing()
-                // The identity may have signed out, or another signed in, before the wallet answered.
-                if (!mustAsk || paykitWalletService.ringPubky() != pubky) return@runSuspendCatching
-                if (askRing(pubky)) paykitWalletService.startIfInUse()
-            }
+            requestWallet()
+            Unit
         }
+    }
+
+    /**
+     * Has the wallet of the signed-in Ring identity open, for a step that needs it now. It asks Ring as
+     * [retryPaykitWallet] does and waits for the wallet too. False when the user cancelled in Ring.
+     */
+    suspend fun openPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (paykitWalletService.nativeWallet == null) {
+                val isApproved = requestWallet {
+                    // Ring's answer can arrive while Ring is still in front, and until Bitkit is no wallet opens.
+                    paykitWalletService.awaitInUse()
+                    paykitWalletService.launchStart().join()
+                }
+                if (!isApproved) return@runSuspendCatching false
+                if (paykitWalletService.nativeWallet == null) throw PaykitWalletClosedError()
+            }
+            true
+        }
+    }
+
+    private suspend fun requestWallet(
+        open: suspend () -> Unit = { paykitWalletService.startIfInUse() },
+    ): Boolean = signInMutex.withLock {
+        resuming?.cancelAndJoin()
+        val pubky = paykitWalletService.ringPubky() ?: return@withLock true
+        val mustAsk = paykitWalletService.ringSignIn.isOpenFor(pubky) || isManagedByRing()
+        // The identity may have signed out, or another signed in, before the wallet answered.
+        if (!mustAsk || paykitWalletService.ringPubky() != pubky) return@withLock true
+        askRing(pubky).also { if (it) open() }
     }
 
     /** Opens Ring for the sign-in with [pubky], with the same request while it is open. */

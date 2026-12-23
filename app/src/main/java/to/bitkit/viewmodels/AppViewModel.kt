@@ -240,6 +240,8 @@ import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingReturn
+import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
@@ -843,6 +845,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             paykitAppsRepo.resumedOutcomes.collect { it.showToast(context) }
         }
+        viewModelScope.launch { pubkyRepo.resumeRingShop()?.let { showRingShopAnswer(it) } }
         viewModelScope.launch {
             // Delays are required for auth check on launch functionality
             delay(AUTH_CHECK_INITIAL_DELAY_MS)
@@ -7871,7 +7874,7 @@ class AppViewModel @Inject constructor(
         if (intent.action !in DEEPLINK_ACTIONS) return
         intent.data?.let { uri ->
             if (PaykitRingReturn.isReturnLink(uri.toString())) {
-                viewModelScope.launch { pubkyRepo.onRingReturn(uri.toString()) }
+                viewModelScope.launch { pubkyRepo.onRingReturn(uri.toString())?.let { showRingShopAnswer(it) } }
                 return
             }
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
@@ -8090,6 +8093,39 @@ class AppViewModel @Inject constructor(
                 description = context.getString(R.string.pubky_auth__use_ring_desc),
             )
         }
+    }
+
+    /**
+     * Tells how a shop's request ended in Pubky Ring. Its sheet goes on by itself once Ring approved it, and opens as
+     * for any sign-in link when it isn't open: after the unlock, and with the wallet and the pubky ready.
+     */
+    private suspend fun showRingShopAnswer(answer: PaykitRingShopAnswer) {
+        val message = when (answer.ending) {
+            PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED -> {
+                val sheet = Sheet.PubkyAuth(answer.link)
+                val isShown = _currentSheet.value == sheet ||
+                    (sheetTransitionJob?.isActive == true && transitionSheet == sheet)
+                if (!isShown) {
+                    launchScan(
+                        source = ScanSource.DEEPLINK,
+                        data = answer.link,
+                        startDelay = SCREEN_TRANSITION_DELAY,
+                        allowPubkyAuth = true,
+                    )
+                }
+                return
+            }
+
+            PaykitRingShopEnding.CANCELLED -> return
+            PaykitRingShopEnding.FAILED -> R.string.authorized_apps__try_again
+            PaykitRingShopEnding.REFUSED, PaykitRingShopEnding.TIMED_OUT ->
+                R.string.profile__auth_approval_service_sign_in_again
+        }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.profile__auth_error_title),
+            description = context.getString(message),
+        )
     }
 
     private fun showPubkyAuthSheet(authUrl: String, walletGeneration: Long?) {

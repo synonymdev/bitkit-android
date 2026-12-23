@@ -225,6 +225,8 @@ import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
 import to.bitkit.services.paykit.PaykitSpendingQuote
@@ -264,6 +266,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -1239,6 +1242,108 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(pubkyRepo).onRingReturn(link)
         verify(coreService, never()).decode(any())
         assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a shop ring approved opens its sheet, which is left alone when it is open`() = test {
+        stubShopSeller()
+        val shopLink = "pubkyauth://signin_grant?secret=a"
+        for (ending in listOf(PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED)) {
+            sut.hideSheet()
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer(shopLink, ending))
+
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            val sheet = sut.currentSheet.value
+            assertEquals(Sheet.PubkyAuth(shopLink), sheet)
+
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            assertSame(sheet, sut.currentSheet.value)
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a shop ring didn't approve opens nothing and says what to do, unless the user cancelled`() = test {
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
+        whenever(context.getString(R.string.profile__auth_approval_service_sign_in_again)).thenReturn("Start again")
+        val messages = mapOf(
+            PaykitRingShopEnding.CANCELLED to null,
+            PaykitRingShopEnding.FAILED to "Try again",
+            PaykitRingShopEnding.REFUSED to "Start again",
+            PaykitRingShopEnding.TIMED_OUT to "Start again",
+        )
+        for ((ending, message) in messages) {
+            clearInvocations(toastManager)
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer("pubkyauth://a", ending))
+
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+
+            assertNull(sut.currentSheet.value)
+            val toasts = if (message == null) never() else times(1)
+            verify(toastManager, toasts).enqueue(check { assertEquals(message, it.description) })
+        }
+    }
+
+    @Test
+    fun `a shop ring approved before bitkit ended opens its sheet once bitkit is unlocked`() = test {
+        stubShopSeller()
+        val shopLink = "pubkyauth://signin_grant?secret=a"
+        whenever(pubkyRepo.resumeRingShop())
+            .thenReturn(PaykitRingShopAnswer(shopLink, PaykitRingShopEnding.APPROVED))
+
+        sut = createViewModel()
+        whenever(pubkyRepo.onRingReturn(any()))
+            .thenReturn(PaykitRingShopAnswer(shopLink, PaykitRingShopEnding.APPROVED))
+        sut.handleDeeplinkIntent(ringReturnIntent())
+        advanceTimeBy(100)
+        assertNull(sut.currentSheet.value)
+
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.PubkyAuth(shopLink), sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a shop's sheet stays open under the lock that comes up on the way to ring`() = test {
+        stubShopSeller()
+        val shopLink = "pubkyauth://signin_grant?secret=a"
+        whenever(pubkyRepo.onRingReturn(any()))
+            .thenReturn(PaykitRingShopAnswer(shopLink, PaykitRingShopEnding.APPROVED))
+        settingsData.value = SettingsData(isPinEnabled = true)
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.PubkyAuth(shopLink))
+        advanceUntilIdle()
+        val sheet = sut.currentSheet.value
+
+        sut.lockOnBackground()
+        sut.handleDeeplinkIntent(ringReturnIntent())
+        advanceUntilIdle()
+        assertFalse(sut.isAuthenticated.value)
+        assertSame(sheet, sut.currentSheet.value)
+
+        sut.setIsAuthenticated(true)
+        advanceUntilIdle()
+        assertSame(sheet, sut.currentSheet.value)
+        assertEquals(Sheet.PubkyAuth(shopLink), sheet)
+    }
+
+    private suspend fun stubShopSeller() {
+        enablePaykitUi()
+        pubkyPublicKey.value = testPublicKey
+        whenever(pubkyRepo.hasSecretKey()).thenReturn(true)
+    }
+
+    private fun ringReturnIntent(): Intent {
+        val uri = mock<Uri> { on { toString() }.thenReturn("bitkit://paykit-ring/success?nonce=1") }
+        return mock<Intent> {
+            on { action }.thenReturn(Intent.ACTION_VIEW)
+            on { data }.thenReturn(uri)
+        }
     }
 
     @Test

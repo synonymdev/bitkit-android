@@ -19,6 +19,9 @@
   authorized.
 - `signin-unreadable-app-request.xml` checks a `pubkyauth://signin_grant` link that carries an app's request to
   join the identity, or a part of one, which Bitkit can't read: it is an invalid request, never an ordinary sign-in.
+- `shop-approved-in-ring.xml` checks a Paykit Server's sign-in link for a pubky that Pubky Ring manages: Ring approves
+  it, and Bitkit shares the account afterwards, also when Bitkit was closed meanwhile. It is the one journey here that
+  needs Pubky Ring, and it completes the authorization.
 
 ## Authorized Apps
 

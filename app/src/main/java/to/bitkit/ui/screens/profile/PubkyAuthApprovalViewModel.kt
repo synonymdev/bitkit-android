@@ -13,10 +13,12 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -87,6 +89,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 if (newlyEnabled) loadUsdtAddress(_uiState.value.authUrl)
             }
         }
+        viewModelScope.launch {
+            // Only the user can finish it in Ring, so the sheet doesn't say that Bitkit does.
+            connectShop.isAskingRing.filter { it }.collect { _uiState.update { it.copy(isFinishing = false) } }
+        }
+        viewModelScope.launch { connectShop.linksApprovedByRing.collect { goOnAfterRing(it) } }
         viewModelScope.launch { paykitAppsRepo.signInEnds.collect { dropShops() } }
     }
 
@@ -98,6 +105,9 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     // The link of the sheet the user has open, if any.
     private var openUrl: String? = null
+
+    // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
+    private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
 
     // A shop joins the pubky its sheet shows. Once that signed out, neither the sheet nor how its approval ends is for
     // whoever is here next.
@@ -114,8 +124,9 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         _uiState.compareAndSet(shown, PubkyAuthApprovalUiState())
     }
 
-    fun load(authUrl: String) {
+    fun load(authUrl: String, isUnlocked: Flow<Boolean>) {
         openUrl = authUrl
+        this.isUnlocked = isUnlocked
         inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl }?.let { authorization ->
             if (_uiState.value.authUrl != authUrl) {
                 authorization.uiState?.let { authorizingState ->
@@ -202,7 +213,33 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 )
             }
             if (usdtEnabled) loadUsdtAddress(authUrl)
+            if (request.shop != null) goOnAfterRing(authUrl)
         }
+    }
+
+    /** Shares what the seller chose once Ring approved the shop, without asking again: they said yes to it before. */
+    private suspend fun goOnAfterRing(authUrl: String) {
+        if (_uiState.value.authUrl != authUrl) return
+        awaitUnlock()
+        if (_uiState.value.authUrl != authUrl || !_uiState.value.state.isBeforeAuthorizing) return
+        val sharesUsdt = connectShop.sharesUsdtAfterRing(authUrl).getOrElse {
+            handleApprovalFailure(it, authUrl)
+            dismiss(authUrl)
+            return
+        } ?: return
+        _uiState.update { state ->
+            if (state.authUrl == authUrl && state.state.isBeforeAuthorizing) {
+                state.withoutAccountChoice()
+                    .copy(state = ApprovalState.Authorize, isAnswered = true, shareUsdt = sharesUsdt)
+            } else {
+                state
+            }
+        }
+        confirmAuthorize(authUrl)
+    }
+
+    private suspend fun awaitUnlock() {
+        isUnlocked.first { it }
     }
 
     fun setShareUsdt(enabled: Boolean) {
@@ -305,7 +342,16 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     /** The user left the sheet. An approval that still runs goes on, and a toast tells how it ended. */
     fun onSheetClosed(authUrl: String) {
         cancelLocalAuth(authUrl)
+        stopAskingRing(authUrl)
         if (openUrl == authUrl) openUrl = null
+    }
+
+    // With the sheet closed nobody waits for Ring to approve Bitkit, so the shop isn't handed to Ring after it.
+    private fun stopAskingRing(authUrl: String) {
+        val authorization = inFlightAuthorization.get()?.takeIf { it.authUrl == authUrl } ?: return
+        if (!connectShop.isAskingRing.value) return
+        authorization.job?.cancel()
+        _uiState.update { if (it.authUrl == authUrl) it.copy(state = ApprovalState.Authorize) else it }
     }
 
     fun confirmAuthorize(authUrl: String) {
@@ -380,10 +426,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         pendingApproval?.cancel()
         val finishing = viewModelScope.launch {
             delay(FINISHING_DELAY)
-            showFinishing(authUrl)
+            if (!connectShop.isAskingRing.value) showFinishing(authUrl)
         }
         val result = try {
-            connectShop(request, choice)
+            connectShop(request, choice, ::awaitUnlock)
         } finally {
             finishing.cancel()
         }
@@ -397,7 +443,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
             startOver(request, shop)
             return
-        }
+        } ?: return showAuthorize(authUrl)
         Logger.info("Shop approval ended as '$outcome'", context = TAG)
         if (outcome == AppApprovalOutcome.PENDING) {
             showFinishing(authUrl)
@@ -478,10 +524,14 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
             dropAccountChoiceIfSetupUnfinished(authUrl, shop)
             if (shown.choice?.usdtAddress != null) loadUsdtAddress(authUrl)
-        } else if (connectShop.answerTo(request) == null) {
+        } else if (connectShop.answerTo(request) == null && !isApprovedByRing(authUrl)) {
             askAgain(request, watchOnlyAccountShop(shop, shown.profile?.publicKey))
         }
     }
+
+    // What the user chose before Ring opened is kept with its approval, so nothing is chosen anew.
+    private suspend fun isApprovedByRing(authUrl: String) =
+        connectShop.sharesUsdtAfterRing(authUrl).map { it != null }.getOrDefault(true)
 
     // An answer goes with the wallet it was made in. What the user chose on this sheet before still counts. One that
     // opened with the answer hasn't asked them, so they choose now, and the USDT address is shared only if they say so.
@@ -636,6 +686,10 @@ data class PubkyAuthApprovalUiState(
 }
 
 sealed interface ApprovalState {
+    /** Whether the request is shown and the user hasn't authorized it. */
+    val isBeforeAuthorizing: Boolean
+        get() = this == WatchOnlyConsent || this == ChooseAccount || this == Authorize || this == Authenticating
+
     data object Loading : ApprovalState
     data object WatchOnlyConsent : ApprovalState
     data object ChooseAccount : ApprovalState

@@ -196,7 +196,7 @@ class PaykitRingSignIn<W>(
             null, PaykitRingReturn.OPEN -> Unit
             PaykitRingReturn.CANCELLED -> end(state.nonce, PaykitRingSignInResult.Cancelled)
             PaykitRingReturn.REFUSED -> end(state.nonce, PaykitRingSignInResult.Refused)
-            PaykitRingReturn.SENT -> {
+            PaykitRingReturn.SENT, PaykitRingReturn.UNCONFIRMED -> {
                 val sentUntilMs = clock.nowMs() + RELAY_LIFETIME.inWholeMilliseconds
                 change(state) { saved ->
                     saved.copy(expiresAtMs = minOf(saved.expiresAtMs, sentUntilMs))

@@ -103,6 +103,7 @@ import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
@@ -1032,13 +1033,24 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Hands the [link] Pubky Ring returned with to the sign-in that waits for it. */
-    suspend fun onRingReturn(link: String) {
-        withContext(ioDispatcher) {
-            runSuspendCatching { paykitWalletService.ringSignIn.onReturn(link) }
-                .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
-            _ringReturns.emit(Unit)
-        }
+    /**
+     * Hands the [link] Pubky Ring returned with to the sign-in that waits for it, or else to the shop's request, and
+     * answers what became of that.
+     */
+    suspend fun onRingReturn(link: String): PaykitRingShopAnswer? = withContext(ioDispatcher) {
+        runSuspendCatching { paykitWalletService.ringSignIn.onReturn(link) }
+            .onFailure { Logger.warn("Failed to take a return from Ring", it, context = TAG) }
+        _ringReturns.emit(Unit)
+        runSuspendCatching { paykitWalletService.ringShop.onReturn(link) }
+            .onFailure { Logger.warn("Failed to take a shop's return from Ring", it, context = TAG) }
+            .getOrNull()
+    }
+
+    /** What became of a shop's request that waited for Pubky Ring when Bitkit ended, or null with nothing to do. */
+    suspend fun resumeRingShop(): PaykitRingShopAnswer? = withContext(ioDispatcher) {
+        runSuspendCatching { paykitWalletService.ringShop.resume() }
+            .onFailure { Logger.warn("Failed to go on with a shop's request", it, context = TAG) }
+            .getOrNull()
     }
 
     fun clearAdoptedSourceLost() {
@@ -1070,7 +1082,7 @@ class PubkyRepo @Inject constructor(
                     stopPaykitWallet()
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
-                    endRingSignIn()
+                    endRingRequests()
                     clearLocalState(isPaykitWalletStopped = true)
                 }
                 _adoptedSourceLost.update { true }
@@ -3482,7 +3494,7 @@ class PubkyRepo @Inject constructor(
                         }
                         signOutRemotely()
                     } ?: Logger.warn("Signed out before the network finished", context = TAG)
-                    endRingSignIn()
+                    endRingRequests()
                     if (publicKey != null && isRemovalOwed) oweLegacyPaymentEndpointsRemoval(publicKey)
                     // Forgets a session the homeserver didn't revoke, too.
                     val forgotten = runSuspendCatching { pubkyService.clearSessionAccess() }
@@ -3496,9 +3508,11 @@ class PubkyRepo @Inject constructor(
         }
 
     // Left open or approved, it would sign the identity in again at a later start.
-    private suspend fun endRingSignIn() {
+    private suspend fun endRingRequests() {
         runSuspendCatching { paykitWalletService.ringSignIn.cancel() }
             .onFailure { Logger.warn("Failed to end the Ring sign-in", it, context = TAG) }
+        runSuspendCatching { paykitWalletService.ringShop.cancel() }
+            .onFailure { Logger.warn("Failed to forget a shop's request", it, context = TAG) }
     }
 
     private suspend fun signOutRemotely() {
@@ -3513,7 +3527,7 @@ class PubkyRepo @Inject constructor(
                 tearingDown {
                     stopPaykitWallet()
                     pubkyService.clearSessionAccess()
-                    endRingSignIn()
+                    endRingRequests()
                     clearLocalState(isPaykitWalletStopped = true)
                 }
                 true

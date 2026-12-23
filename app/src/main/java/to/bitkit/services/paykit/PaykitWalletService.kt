@@ -684,9 +684,17 @@ class PaykitWalletService @Inject constructor(
         approve = pubkyService::approveAppGrant,
     )
 
+    private val _isInUse = MutableStateFlow(false)
+
     /** Whether the wallet may be open, as [PaykitWalletStarter] follows the app, its node and the wipe gate. */
-    @Volatile
-    var isInUse = false
+    var isInUse: Boolean
+        get() = _isInUse.value
+        set(value) = _isInUse.update { value }
+
+    /** Waits until the wallet may be open, as when Pubky Ring answers while it is still in front of Bitkit. */
+    suspend fun awaitInUse() {
+        _isInUse.first { it }
+    }
 
     /** Opens the wallet of an identity that became active; one that did before is opened by [PaykitWalletStarter]. */
     fun startIfInUse() {
@@ -1156,6 +1164,9 @@ class PaykitWalletService @Inject constructor(
             clientId = PubkyService.clientId,
         )
     }
+
+    /** Has Pubky Ring approve a shop for a pubky it manages. */
+    val ringShop: PaykitRingShopApproval by lazy { PaykitRingShopApproval(keychain, json, ::ringPubky) }
 
     /** The payment method of the wallet opened next, which lets that one pay until a stop. */
     @VisibleForTesting
