@@ -146,6 +146,7 @@ class PaykitRingSignIn<W>(
      * another identity ends.
      */
     suspend fun begin(identity: String, dispatchOrigin: String): String? {
+        requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
         val cancelled = mutex.withLock { cancels }
         endSaved {}

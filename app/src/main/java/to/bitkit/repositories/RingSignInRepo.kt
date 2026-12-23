@@ -69,6 +69,7 @@ class RingSignInRepo @Inject constructor(
         knownProfile: () -> PubkyProfile? = { null },
     ): Result<Boolean?> = withContext(ioDispatcher) {
         runSuspendCatching {
+            requireNotNull(PubkyPublicKeyFormat.toBytes(pubky)) { "Invalid Pubky public key" }
             signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn

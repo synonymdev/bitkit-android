@@ -461,6 +461,17 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invalid pubky leaves the open sign-in alone`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        val open = signInStore.state
+
+        assertFailsWith<IllegalArgumentException> { sut.begin("invalid", ORIGIN) }
+
+        assertEquals(open, signInStore.state)
+        assertEquals(1, steps.begun)
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }

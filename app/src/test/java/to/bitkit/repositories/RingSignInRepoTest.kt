@@ -227,6 +227,14 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invalid pubky leaves the open sign-in alone`() = test {
+        assertTrue(sut.signIn("invalid").isFailure)
+
+        verify(ringSignIn, never()).cancel()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+    }
+
+    @Test
     fun `a sign-in goes on after a restart without opening ring`() = test {
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
 
