@@ -9167,6 +9167,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change of the watched address types is announced also when its screen closes meanwhile`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
+        var nodeAnswers = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer { nodeAnswers.await() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).doSuspendableAnswer { nodeAnswers.await() }
+        val changes = listOf<suspend () -> Any>(
+            { sut.updateAddressType("taproot", listOf("taproot")) },
+            { sut.setMonitoring(AddressType.P2PKH, enabled = true) },
+        )
+        for ((index, start) in changes.withIndex()) {
+            nodeAnswers = CompletableDeferred()
+            val change = CoroutineScope(testDispatcher).async { start() }
+            testScheduler.advanceUntilIdle()
+            change.cancel()
+            nodeAnswers.complete(Unit)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(index + 1L, sut.monitoredTypesVersion.value)
+        }
+    }
+
+    @Test
     fun `a type switched off between two tries is not switched on again`() = test {
         startNodeForTesting()
         val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))

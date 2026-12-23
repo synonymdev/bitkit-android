@@ -1635,7 +1635,7 @@ class LightningRepo @Inject constructor(
     }
 
     // The node takes a change before the settings do, so one it refuses leaves them alone, with the types a merged
-    // backup adds meanwhile. Both are done also when the screen that asked is closed by then.
+    // backup adds meanwhile. Both are done, and announced, also when the screen that asked is closed by then.
     private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> =
         runSuspendCatching {
             withContext(NonCancellable) {
@@ -1648,8 +1648,8 @@ class LightningRepo @Inject constructor(
                         addressTypesToMonitor = (watched + selectedType + DEFAULT_ADDRESS_TYPE_STRING).distinct(),
                     )
                 }
+                _monitoredTypesVersion.update { it + 1 }
             }
-            _monitoredTypesVersion.update { it + 1 }
             sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
             Unit
         }.onFailure { Logger.error("updateAddressType failed", it, context = TAG) }
@@ -1700,8 +1700,10 @@ class LightningRepo @Inject constructor(
                 ?.let { return Result.failure(it) }
         }
         return runSuspendCatching {
-            withContext(NonCancellable) { if (enabled) startMonitoring(addressType) else stopMonitoring(addressType) }
-            _monitoredTypesVersion.update { it + 1 }
+            withContext(NonCancellable) {
+                if (enabled) startMonitoring(addressType) else stopMonitoring(addressType)
+                _monitoredTypesVersion.update { it + 1 }
+            }
             sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
             Unit
         }.onFailure { Logger.error("setMonitoring failed", it, context = TAG) }
