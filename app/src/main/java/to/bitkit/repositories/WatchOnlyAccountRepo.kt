@@ -197,11 +197,11 @@ class WatchOnlyAccountRepo @Inject constructor(
     suspend fun finishSetup(shop: WatchOnlyAccountShop) = finishSetups(shop) { true }
 
     /**
-     * As [finishSetup], once [shop] has joined by an earlier link than [newerLink], a [requestFingerprint]. An account
-     * that was set up for the newer one waits for its approval.
+     * As [finishSetup], once [shop] has joined by an earlier link than [waitingLinks], each a [requestFingerprint]. An
+     * account that was set up for one of them waits for its own approval.
      */
-    suspend fun finishEarlierSetup(shop: WatchOnlyAccountShop, newerLink: String?) =
-        finishSetups(shop) { it.requestFingerprint != newerLink }
+    suspend fun finishEarlierSetup(shop: WatchOnlyAccountShop, waitingLinks: Set<String>) =
+        finishSetups(shop) { it.requestFingerprint !in waitingLinks }
 
     private suspend fun finishSetups(
         shop: WatchOnlyAccountShop,
