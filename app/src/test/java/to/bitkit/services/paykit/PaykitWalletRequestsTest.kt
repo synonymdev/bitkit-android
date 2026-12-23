@@ -778,10 +778,34 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `only the preview of a request with rates says that it has them`() = runTest {
+        val rated = request(2, OneTimeRequestStatus.OPEN)
+        whenever(rated.conversion).thenReturn(RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))))
+        val requests = listOf(request(1, OneTimeRequestStatus.OPEN), rated)
+        whenever(wallet.requests()).thenReturn(requests)
+        val previews = mutableListOf<PaykitPreview?>()
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown(reviewed))
+        }
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown(reviewed))
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+
+        requests.forEach { sut.destinations(it.id, held = null) }
+        sut.contactDestinations(PAYER, reviewed.amount, isPublic = false, isEntered = true)
+
+        assertEquals(listOf<PaykitPreview?>(PaykitPreview(), PaykitPreview(hasRates = true), PaykitPreview()), previews)
+    }
+
+    @Test
     fun `a preview Paykit refuses ends with that refusal, and none is confirmed for the user`() = runTest {
         for (code in listOf("held_after_restore", "may_be_paid", "counterparty_blocked", "unsupported_endpoint")) {
             val error = WalletException.NeedsUser(failure(code, mock()))
             val wallet = mock<NativeWallet>()
+            whenever(wallet.requests()).thenReturn(emptyList())
             whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer { throw error }
             sut = createSut { wallet }
 
@@ -2182,6 +2206,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request whose send ended unclear stays sending while the kept requests can't be read`() = runTest {
+        val file = File(folder.root, "sent.json")
+        var kept: String? = null
+        whenever(wallet.sendRequest(any(), any()))
+            .thenAnswer { throw WalletException.OutcomeUnknown(failure("transport_no_answer")) }
+        whenever(wallet.payeeActivity()).thenAnswer {
+            if (kept == null) {
+                kept = file.readText()
+                file.writeText("unreadable")
+            }
+            listOf(sold())
+        }
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sendCoffee().status)
+
+        file.writeText(requireNotNull(kept))
+        sut.afterReceive(wallet)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, orders.load().single().status)
+        verify(wallet).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a request whose send ended unclear stays sending until the feed is read to its end`() = runTest {
         var read: () -> WalletReceiveReport = { throw WalletException.RetryLater(failure("transport")) }
         whenever(wallet.receive()).thenAnswer { read() }
@@ -2334,6 +2380,24 @@ class PaykitWalletRequestsTest {
             assertEquals(listOf(null, second.toHex()), orders.load().map { it.requestHash })
             assertEquals(PaykitSentRequest.Status.FAILED, orders.load().first().status)
         }
+    }
+
+    @Test
+    fun `an unclear request for only usdt never takes the record of one that asks for bitcoin too`() = runTest {
+        val order = PaykitSentRequest("usdt", PAYER, 0uL, "coffee", 0L, usdCents = 500uL, usdtUnits = 5_000_000uL)
+        orders.save(listOf(order, order.copy(id = "both", sats = 5_000uL, invoice = "lnbc")))
+        val endpoints = listOf(
+            ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, "lnbc"),
+            ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc"),
+        )
+        val record = sold().copy(amount = Amount("usd", "5"), destination = RequestDestination.Endpoints(endpoints))
+        whenever(wallet.payeeActivity()).thenReturn(listOf(record))
+
+        sut.afterReceive(wallet)
+
+        val (usdtOnly, both) = orders.load()
+        assertEquals(PaykitSentRequest.Status.FAILED, usdtOnly.status)
+        assertEquals(PaykitSentRequest.Status.REQUESTED to HASH.toHex(), both.status to both.requestHash)
     }
 
     @Test

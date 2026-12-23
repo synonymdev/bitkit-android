@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -359,18 +360,19 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
     @Test
     fun `the paykit wallet closes as signed out when the sign-in ends, also together with the node`() = test {
-        started()
+        // Queued, so the starter sees both changes only once both are made.
+        sut.start(backgroundScope + StandardTestDispatcher(testScheduler))
         for (isNodeStopping in listOf(false, true)) {
             nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
             pubkySignIn.value = PubkySignIn("pubky-key", 1)
-            advanceUntilIdle()
+            runCurrent()
             clearInvocations(paykitWalletService)
 
             if (isNodeStopping) {
                 nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
             }
             pubkySignIn.value = null
-            advanceUntilIdle()
+            runCurrent()
 
             verifyBlocking(paykitWalletService) { close() }
             verifyBlocking(paykitWalletService, never()) { shutdown() }

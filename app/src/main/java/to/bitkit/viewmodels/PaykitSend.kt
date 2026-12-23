@@ -30,6 +30,12 @@ data class ContactPaymentContext(
     /** Whether it goes to the contact's public details, which anyone can see and pay. */
     val isPublic: Boolean get() = destinations.any { it.isPublic }
 
+    fun reviewedWay(state: SendUiState): PaykitReviewedWay {
+        val way = destinations.firstOrNull { it.rail == state.paykitRail }
+        val spending = state.spendingOnchain
+        return PaykitReviewedWay(way?.endpoint, way?.payload, spending?.feeSats, spending?.swapProvider)
+    }
+
     /**
      * The way the reviewed payment in [state] goes, which costs what the review shows. Null while the picked balance
      * has no such way.
@@ -68,6 +74,14 @@ internal val SendUiState.enteredAmount: Amount?
     } else {
         amount.takeIf { it > 0uL }?.let(PaykitBitcoin::amount)
     }
+
+/** The endpoint a contact is paid at, and what Spending takes to reach an on-chain one, as the review shows them. */
+data class PaykitReviewedWay(
+    val endpoint: String?,
+    val payload: String?,
+    val spendingFeeSats: ULong?,
+    val swapProvider: String?,
+)
 
 /** What the payee takes, as the review shows it, and how Spending reaches it. */
 @Stable

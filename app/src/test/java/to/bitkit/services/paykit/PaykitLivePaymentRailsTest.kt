@@ -1265,6 +1265,34 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), sut.onchainSend(ATTEMPT))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a mined signed transaction went out though the electrum server never answers`() = runTest {
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<List<AccountUtxo>>()
+        val onchain = mock<OnchainService> {
+            onBlocking { unspentOutputs(eq(ADDRESS), any(), anyOrNull()) } doSuspendableAnswer {
+                ServiceQueue.CORE.background {
+                    asked.complete(Unit)
+                    answer.await()
+                }
+            }
+        }
+        val chain = mock<SparkPayoutChain> { onBlocking { isMined(SIGNED.txid) } doReturn true }
+        val trezor = broadcaster(Result.failure(BroadcastException.ElectrumException("connection lost")))
+        val sut = rails(mock(), store = sendsStore(), trezor = trezor, onchain = onchain, chain = chain)
+        assertFailsWith<PaykitRailInDoubt> { sut.sendSigned(ADDRESS, 1_000uL, SIGNED, ATTEMPT) }
+
+        val status = async { sut.onchainSend(ATTEMPT) }
+        asked.await()
+        advanceTimeBy(11.seconds)
+        val hasEnded = status.isCompleted
+        answer.complete(emptyList())
+
+        assertTrue(hasEnded, "Still waiting for the server")
+        assertEquals(PaykitRailOnchainStatus.Sent(SIGNED.txid), status.await())
+    }
+
     @Test
     fun `an unspent output of a signed transaction at the payee's address shows it went out`() = runTest {
         val unanswered = BroadcastException.ElectrumException("broadcast failed: connection lost")

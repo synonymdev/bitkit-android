@@ -459,7 +459,12 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    // How many starts found that Ring manages the identity. A start that waited for one takes its answer, as when a new
+    // sign-in opens the wallet while the screen asks who manages it.
+    private val ringManagedAnswers = AtomicLong(0L)
+
     private suspend fun startLocked(dispatchOrigin: String): OtherSigner? {
+        val answered = ringManagedAnswers.get()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
@@ -467,6 +472,9 @@ class PaykitWalletService @Inject constructor(
         if (isRunning || !isInUse || isTearingDown || isWipeOrRestorePending()) return null
         if (!settingsStore.isPaykitSwitchOn.first()) return null
         val key = identityKey() ?: return null
+        // A sign-out ends the sign-in first and deletes the key last. An app Ring approved opens without the identity's
+        // session, whose lock a start would wait for.
+        if (key.ringPubky != null && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
         ensureSession(key, isCurrent).onFailure {
@@ -477,13 +485,16 @@ class PaykitWalletService @Inject constructor(
             // A stop, sign-out or switch since this start began wins, as does leaving the app: the wallet stays closed.
             if (!isCurrent() || nativeWallet != null) return@withLock null
             if (identityKey()?.secretKeyHex != key.secretKeyHex) return@withLock null
+            if (ringManagedAnswers.get() != answered) return@withLock OtherSigner.RING
             val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
-                return@withLock when {
+                val signer = when {
                     !isManagedElsewhere(it) -> null
                     key.ringPubky != null -> OtherSigner.RING
                     else -> OtherSigner.UNKNOWN
                 }
+                if (signer == OtherSigner.RING && isCurrent()) ringManagedAnswers.incrementAndGet()
+                return@withLock signer
             }
             // A reset that began during the open finds the wallet closed, never running.
             runIfCurrent(wallet, isCurrent())

@@ -41,6 +41,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -784,6 +786,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that waited for another takes its answer that ring manages the identity`() = test {
+        val sut = createSut(testDispatcher)
+        stubRingIdentity()
+        val answer = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).doSuspendableAnswer {
+            answer.await()
+            throw WalletException.NotSigner()
+        }
+
+        val starts = List(2) { async { sut.start(DISPATCH_ORIGIN) } }
+        runCurrent()
+        answer.complete(Unit)
+
+        assertEquals(listOf(true, true), starts.awaitAll())
+        verifyBlocking(pubkyService, times(1)) { publicKeyFromSecret(RING_KEY) }
+
+        // A later one, as of the user's retry, asks again.
+        assertTrue(sut.start(DISPATCH_ORIGIN))
+        verifyBlocking(pubkyService, times(2)) { publicKeyFromSecret(RING_KEY) }
+    }
+
+    @Test
     fun `a Ring identity stays closed while ring shares no key, and nobody is asked`() = test {
         stubRingIdentity()
         whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.failure(AppError("not installed")))
@@ -796,13 +820,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an app ring approved needs no session of the identity`() = test {
+    fun `an app ring approved needs no session of the identity, but opens only while it is signed in`() = test {
         stubRingIdentity()
         val approved = PaykitEnrollmentState("ref", "key", "auth", "0102", PaykitEnrollmentState.SCOPES, ALICE)
             .withRingSession("ring_session")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(approved))
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenAnswer { throw AppError("stops here") }
 
+        // A sign-out ends the sign-in first and deletes the identity's keys last.
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+        sut.start(DISPATCH_ORIGIN)
+        verifyBlocking(pubkyService, never()) { publicKeyFromSecret(any()) }
+
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, generation = 1))
         sut.start(DISPATCH_ORIGIN)
 
         verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
@@ -814,6 +844,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         whenever(sharedPubkyClient.ringCredential(RING_PUBKY)).thenReturn(Result.success(RING_KEY))
         whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, generation = 1))
     }
 
     @Test
