@@ -44,6 +44,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
@@ -357,7 +358,7 @@ class PaykitWalletService @Inject constructor(
         val startedAt = generation.get()
         // A wallet set but not yet named by its token is still opening: the lock below waits for it.
         val isRunning = nativeWallet != null && _openToken.value != 0L
-        if (isRunning || isTearingDown || isRestorePending()) return
+        if (isRunning || isTearingDown || isWipeOrRestorePending()) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -377,12 +378,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Whether a wallet restore has to end first: until then, the signer its backup names may be missing here. A state
-     * that cannot be read counts as pending.
+     * Whether a wipe has to be finished first, or a wallet restore: until that ends, the signer its backup names may be
+     * missing here. A state that cannot be read counts as pending.
      */
-    private fun isRestorePending(): Boolean = runCatching { keychain.hasPendingWalletRestore() }
-        .onFailure { Logger.warn("Failed to read the pending wallet restore for Paykit", it, context = TAG) }
-        .getOrDefault(true)
+    private fun isWipeOrRestorePending(): Boolean = keychain.isWipePendingOrUnreadable() ||
+        runCatching { keychain.hasPendingWalletRestore() }
+            .onFailure { Logger.warn("Failed to read the pending wallet restore for Paykit", it, context = TAG) }
+            .getOrDefault(true)
 
     /**
      * Opens the wallet for a push wake, as from a WorkManager worker in a cold process: it reads the feed and returns
@@ -399,7 +401,9 @@ class PaykitWalletService @Inject constructor(
     internal suspend fun openForWake(load: suspend (ByteArray) -> NativeWallet): List<PaykitIncomingRequest>? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
-            if (nativeWallet != null || isTearingDown) return@withContext null
+            if (nativeWallet != null || isTearingDown || keychain.isWipePendingOrUnreadable()) {
+                return@withContext null
+            }
             val secretKeyHex = ownSecretKeyHex() ?: return@withContext null
             val appId = wakeAppId(secretKeyHex) ?: return@withContext null
             val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -463,7 +467,7 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Whether the app is on screen or its node runs, as [PaykitWalletStarter] follows them. */
+    /** Whether the wallet may be open, as [PaykitWalletStarter] follows the app, its node and the wipe gate. */
     @Volatile
     var isInUse = false
 

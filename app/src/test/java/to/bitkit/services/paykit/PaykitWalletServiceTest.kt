@@ -186,6 +186,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the wallet stays closed while a wipe is pending or its intent cannot be read`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        var isReadable = true
+        whenever(keychain.loadWipePending()).thenAnswer { if (isReadable) "{}" else throw AppError("unreadable") }
+
+        sut.start(DISPATCH_ORIGIN)
+        isReadable = false
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+    }
+
+    @Test
     fun `a start during a wallet reset signs in to nothing and leaves the wallet closed`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         var isSessionCurrent: Boolean? = null
@@ -1215,6 +1229,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.shutdown()
         assertNull(sut.openForWake { throw StorageException.InUse() })
+    }
+
+    @Test
+    fun `a wake while a wipe is pending opens nothing`() = test {
+        stubWakeEnrollment()
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+        var loads = 0
+
+        assertNull(
+            sut.openForWake {
+                loads++
+                mock<NativeWallet>()
+            },
+        )
+        assertEquals(0, loads)
     }
 
     @Test

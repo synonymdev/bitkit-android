@@ -24,6 +24,7 @@ import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.security.WipeCoordinator
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,9 +32,9 @@ import javax.inject.Singleton
 /**
  * Opens the Paykit wallet while the identity's session is active and the app is on screen or its node runs, and shuts
  * it down once neither is so. On screen the requests show before the node runs, and also if it never does; the payment
- * method pays nothing and judges no payment until then. It follows both for the whole process, so a node stop with no
- * Activity left still closes the wallet. Its dependencies resolve on its own IO scope, so starting it from
- * `App.onCreate` builds no wallet graph there.
+ * method pays nothing and judges no payment until then. Behind the wipe gate it stays shut down. It follows all of
+ * this for the whole process, so a node stop with no Activity left still closes the wallet. Its dependencies resolve on
+ * its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -41,6 +42,7 @@ class PaykitWalletStarter @Inject constructor(
     private val pubkyRepo: Lazy<PubkyRepo>,
     private val connectivityRepo: Lazy<ConnectivityRepo>,
     private val walletService: Lazy<PaykitWalletService>,
+    private val wipeCoordinator: Lazy<WipeCoordinator>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -79,8 +81,13 @@ class PaykitWalletStarter @Inject constructor(
         val paykitWalletService = walletService.get()
         val lightning = lightningRepo.get()
         val isNodeRunning = lightning.lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged()
-        val isInUse = combine(isNodeRunning, isOnScreen, lightning.isRecoveryMode) { isRunning, isShown, isRecovery ->
-            isRunning || isShown && !isRecovery
+        val isInUse = combine(
+            isNodeRunning,
+            isOnScreen,
+            lightning.isRecoveryMode,
+            wipeCoordinator.get().state,
+        ) { isRunning, isShown, isRecovery, wipe ->
+            !wipe.isGateUp && (isRunning || isShown && !isRecovery)
         }.onEach { paykitWalletService.isInUse = it }
         combine(isInUse, pubkyRepo.get().signIn) { isUsed, signIn -> signIn.takeIf { isUsed } }
             .distinctUntilChanged()

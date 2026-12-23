@@ -25,7 +25,11 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.security.WipeCoordinator
+import to.bitkit.security.WipeState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.WipeStep
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -42,12 +46,15 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
     private val pubkyRepo = mock<PubkyRepo> { on { signIn } doReturn pubkySignIn }
     private val connectivityRepo = mock<ConnectivityRepo> { on { isOnline } doReturn online }
+    private val wipe = MutableStateFlow<WipeState>(WipeState.Idle)
+    private val wipeCoordinator = mock<WipeCoordinator> { on { state } doReturn wipe }
     private val sut =
         PaykitWalletStarter(
             { lightningRepo },
             { pubkyRepo },
             { connectivityRepo },
             { paykitWalletService },
+            { wipeCoordinator },
             testDispatcher,
         )
 
@@ -66,6 +73,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("pubky", pubkyRepo),
             lazy("connectivity", connectivityRepo),
             lazy("wallet", paykitWalletService),
+            lazy("wipe", wipeCoordinator),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -73,7 +81,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "wipe"), resolved.toSet())
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -181,6 +189,32 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService, never()) { start() }
+    }
+
+    @Test
+    fun `behind the wipe gate the paykit wallet closes and stays closed until the gate is down`() = test {
+        started()
+        sut.onForeground()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { start() }
+
+        wipe.value = WipeState.Running
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService) { shutdown() }
+
+        // A wipe that failed keeps the gate up, on screen and with the node stopped or still running.
+        wipe.value = WipeState.Failed(WipeStep.LDK_STORAGE, AppError("locked"))
+        advanceUntilIdle()
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        sut.onForeground()
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(1)) { start() }
+
+        wipe.value = WipeState.Idle
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, times(2)) { start() }
     }
 
     @Test
