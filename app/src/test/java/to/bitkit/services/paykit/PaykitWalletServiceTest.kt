@@ -1921,7 +1921,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.shutdown()
 
-        verify(allowances, times(2)).reload()
+        // The wallet may open again, so what they show stays until then.
+        verify(allowances).reload(keepsEntries = true)
     }
 
     @Test
