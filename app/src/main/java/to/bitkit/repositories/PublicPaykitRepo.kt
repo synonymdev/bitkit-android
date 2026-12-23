@@ -449,7 +449,7 @@ class PublicPaykitRepo @Inject constructor(
         if (isLightningPaymentOptionEnabled(settings)) {
             publicBolt11(inputs)?.let { endpoints += PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, it) }
         } else {
-            clearPublicBolt11()
+            leaveOutPublicBolt11()
         }
         // A withdrawal, wipe or restore while the invoice was made reserves no address for an offer it drops.
         if (isHalted()) return null
@@ -491,7 +491,7 @@ class PublicPaykitRepo @Inject constructor(
         }
         if (!inputs.canReceive) {
             if (!inputs.isNodeRunning) return stored
-            clearPublicBolt11()
+            leaveOutPublicBolt11()
             return null
         }
         return runSuspendCatching {
@@ -546,6 +546,14 @@ class PublicPaykitRepo @Inject constructor(
             )
         }
         return bolt11.takeIf { isCurrent } to isCurrent
+    }
+
+    // A store that fails to write holds back no other option: the next pass drops the invoice.
+    private suspend fun leaveOutPublicBolt11() {
+        runSuspendCatching { clearPublicBolt11() }.onFailure {
+            Logger.warn("Failed to drop the public invoice", it, context = TAG)
+            requestSync()
+        }
     }
 
     private suspend fun clearPublicBolt11() {

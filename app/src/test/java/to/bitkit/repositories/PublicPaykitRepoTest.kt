@@ -768,6 +768,40 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that cannot be dropped from the settings holds back no other option`() = test {
+        val address = PublicEndpoint(ONCHAIN, ADDRESS)
+        val changes = listOf<Pair<String, () -> Unit>>(
+            "lightning switched off" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = false) }
+            },
+            "nothing to receive with" to {
+                settings.update { it.copy(publicPaykitLightningEnabled = true) }
+                whenever(lightningRepo.canReceive()).thenReturn(false)
+            },
+        )
+        for ((name, change) in changes) {
+            settings.update { it.copy(publicPaykitBolt11 = INVOICE) }
+            held = listOf(
+                PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+                address,
+                PublicEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS),
+            )
+            change()
+            sut.requestSync()
+            whenever { settingsStore.update(any()) }.thenAnswer { throw AppError("disk full") }
+
+            sut.syncIfOwed(wallet)
+            assertEquals(listOf(address), held, name)
+
+            whenever { settingsStore.update(any()) }.thenAnswer {
+                settings.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+            }
+            sut.syncIfOwed(wallet)
+            assertEquals("", settings.value.publicPaykitBolt11, name)
+        }
+    }
+
+    @Test
     fun `usdt switched off goes down while the node is stopped, and the rest stays`() = test {
         sut.syncIfOwed(wallet)
         val rest = held
