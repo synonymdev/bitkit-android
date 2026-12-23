@@ -99,8 +99,8 @@ class PaykitAppsRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val resumeRequests = Channel<Unit>(Channel.CONFLATED)
 
-    // Held for a whole approval and for a whole resume of the approvals, so that each records what it found before the
-    // other one starts. Any other use of the signer holds it for its call.
+    // Held for a whole approval, a whole resume of the approvals and the whole disconnect of an app, so that each
+    // records what it found before the next one starts. Any other use of the signer holds it for its call.
     private val signerTurn = Mutex()
 
     private val _approvals = MutableStateFlow(Approvals(signInId = 0L))
@@ -286,7 +286,8 @@ class PaykitAppsRepo @Inject constructor(
         withContext(ioDispatcher + NonCancellable) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            endAccess(wallet, appId).also { if (!it) resumeAtNextReturn(wallet.signInId) }
+            signerTurn.withLock { endAccess(wallet, appId) }
+                .also { if (!it) resumeAtNextReturn(wallet.signInId) }
         }
     }.onFailure { logFailure("disconnect app", it) }
 
@@ -401,9 +402,14 @@ class PaykitAppsRepo @Inject constructor(
         val finished = finishedDisconnects(wallet)
         val areFinished = withSigner(wallet) { it.apps() }
             .filter { it.isRevoked() && it.appId.toHex() !in finished }
-            .map { app -> attempt("finish disconnecting an app") { endAccess(wallet, app.appId.toHex()) } }
+            .map { app -> attempt("finish disconnecting an app") { finishDisconnect(wallet, app.appId.toHex()) } }
         if (areFinished.any { it }) _listChanges.tryEmit(Unit)
         return areFinished.all { it }
+    }
+
+    // The user's own disconnect may have finished it while this waited for its turn.
+    private suspend fun finishDisconnect(wallet: PaykitSigningWallet, appId: String): Boolean = signerTurn.withLock {
+        appId in finishedDisconnects(wallet) || endAccess(wallet, appId)
     }
 
     private suspend fun finishedDisconnects(wallet: PaykitSigningWallet): Set<String> =
@@ -411,11 +417,12 @@ class PaykitAppsRepo @Inject constructor(
 
     private fun PaykitSigningWallet.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
 
-    // Each step can be repeated, so a disconnect that was cut short starts over. None is made once the wallet closed.
+    // Only while signerTurn is held. Each step can be repeated, so a disconnect that was cut short starts over. None is
+    // made once the wallet closed.
     private suspend fun endAccess(wallet: PaykitSigningWallet, appId: String): Boolean {
         val revoked = revoke(wallet, appId)
         return runSuspendCatching {
-            withSigner(wallet) { it.endGrants(revoked.appRecordPath) }
+            callSigner(wallet) { it.endGrants(revoked.appRecordPath) }
             // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
             val isRemoved = revoked.standing is AppStandingView.Removed
             if (isRemoved) saveDisconnected(wallet, appId)
@@ -433,7 +440,7 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     private suspend fun revoke(wallet: PaykitSigningWallet, appId: String): RevokedApp = runSuspendCatching {
-        withSigner(wallet) { it.revokeApp(appId.fromHex()) }
+        callSigner(wallet) { it.revokeApp(appId.fromHex()) }
     }.getOrElse { error ->
         // Paykit can keep the revocation and still fail. Unless it is this device's to make, nothing is kept.
         val isOurs = error !is WalletException.NotSigner && error !is WalletException.SignerRestoreRequired
@@ -444,7 +451,7 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     private suspend fun findRevoked(wallet: PaykitSigningWallet, appId: String): AppSummaryView? =
-        runSuspendCatching { withSigner(wallet) { it.apps() } }
+        runSuspendCatching { callSigner(wallet) { it.apps() } }
             .getOrNull()
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 

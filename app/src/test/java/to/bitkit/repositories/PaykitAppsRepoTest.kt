@@ -946,6 +946,29 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a disconnect and a resume that finishes the same one run one after the other, and only one ends it`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        for (isResumeFirst in listOf(true, false)) {
+            stored.value = PubkyStoreData()
+            signer.disconnects.clear()
+            val gate = CompletableDeferred<Unit>()
+            signer.endGrantsGate = gate
+            val disconnect = suspend { assertTrue(sut.disconnect(SHOP.appId).getOrThrow()) }
+            val calls = listOf(disconnect, sut::resumeOnce).let { if (isResumeFirst) it.reversed() else it }
+            val running = calls.map { launch { it() } }
+            runCurrent()
+            assertEquals(listOf("revoke 07", "end $RECORD_PATH"), signer.disconnects)
+
+            gate.complete(Unit)
+            running.joinAll()
+
+            // The user's own one always asks Paykit, whatever a resume did before.
+            assertEquals(if (isResumeFirst) 2 else 1, signer.disconnects.count { it.startsWith("revoke") })
+            assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
+        }
+    }
+
+    @Test
     fun `a failed resume of the approvals doesn't hold up a disconnect`() = test {
         signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
         signer.failures += WalletException.RuntimeUnavailable()
@@ -1058,6 +1081,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         var standing: AppStandingView = AppStandingView.Removed
         var revokeFailure: WalletException? = null
         var grantsFailure: Exception? = null
+        var endGrantsGate: CompletableDeferred<Unit>? = null
         val disconnects = mutableListOf<String>()
 
         override suspend fun apps(): List<AppSummaryView> {
@@ -1074,6 +1098,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         override suspend fun endGrants(path: String) {
             disconnects += "end $path"
+            endGrantsGate?.await()
             onEndGrants()
             grantsFailure?.let { throw it }
         }
