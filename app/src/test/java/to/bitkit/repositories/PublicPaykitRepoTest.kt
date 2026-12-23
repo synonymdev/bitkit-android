@@ -1044,6 +1044,33 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a saved profile's endpoints go out at once, and a failed try is left to the next receive`() = test {
+        settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
+        isSetupPending.value = true
+        val following = launch { sut.followSharing(wallet) }
+        sut.syncIfOwed(wallet)
+        verify(wallet, times(1)).setPublicEndpoints(any(), anyOrNull())
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("offline")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+
+        isSetupPending.value = false
+        sut.enableForNewProfile()
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        assertEquals(emptyList(), held)
+        sut.syncIfOwed(wallet)
+        assertTrue(held.isNotEmpty())
+
+        // Nor does it wait to withdraw, as after the profile was deleted on another phone.
+        isSetupPending.value = true
+        assertEquals(emptyList(), held)
+        following.cancel()
+    }
+
+    @Test
     fun `turns public sharing on and asks for a sync`() = test {
         settings.update { it.copy(sharesPublicPaykitEndpoints = false) }
         sut.syncIfOwed(wallet)

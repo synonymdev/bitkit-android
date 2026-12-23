@@ -4613,6 +4613,46 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Locks reader another phone handled during the profile look-up isn't saved again`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { it.getArgument<List<String>>(0) }
+        val bob = createSnapshot(VALID_CONTACT_KEY_B, createPubkyProfile(name = "Bob"))
+        var isHandled = false
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).doSuspendableAnswer {
+            isHandled = true
+            bob
+        }
+
+        assertTrue(sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) { isHandled })
+
+        verify(paykitWalletService, never()).importContacts(any())
+    }
+
+    @Test
+    fun `a Locks reader the sign-out closes the wallet under is no failed look-up`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(Result.success(null))
+        stubProfileRead(VALID_CONTACT_KEY_B, name = "Bob")
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
+        whenever { paykitWalletService.importContacts(any()) }.doSuspendableAnswer {
+            signOut.start()
+            revocation.started.await()
+            throw PaykitWalletClosedError()
+        }
+
+        assertFailsWith<PubkyContactError.SignInChanged> { sut.importLocksReader(VALID_SELF_KEY, VALID_CONTACT_KEY_B) }
+        revocation.release.complete(Unit)
+
+        assertTrue(signOut.await().isSuccess)
+    }
+
+    @Test
     fun `a sign-out during the read of deleted contacts keeps them out`() = test {
         val store = stubGatedPubkyStore()
         whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })

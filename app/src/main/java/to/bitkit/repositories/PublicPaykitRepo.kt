@@ -14,6 +14,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -231,6 +234,27 @@ class PublicPaykitRepo @Inject constructor(
 
             is Event.OnchainTransactionReceived, is Event.OnchainTransactionConfirmed -> requestSync()
             else -> Unit
+        }
+    }
+
+    /**
+     * Publishes or withdraws the offer at once when sharing starts or ends, as when a profile is saved, and not only
+     * with the next receive. What fails stays owed, so that one tries it again.
+     */
+    internal suspend fun followSharing(wallet: NativeWallet) {
+        combine(
+            settingsStore.data,
+            settingsStore.isPubkyProfileSetupPending,
+            settingsStore.deletedPubkyProfile,
+        ) { settings, isSetupPending, deleted ->
+            settings.sharesPublicPaykitEndpoints && !isSetupPending && deleted == null
+        }.distinctUntilChanged().drop(1).collect {
+            runSuspendCatching { syncIfOwed(wallet) }.onFailure {
+                Logger.warn(
+                    "Failed to publish endpoints at once: '${PaykitWalletService.describe(it)}'",
+                    context = TAG,
+                )
+            }
         }
     }
 

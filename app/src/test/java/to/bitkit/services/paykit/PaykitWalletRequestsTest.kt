@@ -65,8 +65,10 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.check
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -346,6 +348,36 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, receiveReport(more = true))
         sut.onRead(mock(), receiveReport())
         assertEquals(1, reads(), "a read that stopped early, or of another wallet, says nothing")
+    }
+
+    @Test
+    fun `a payment reads on while more of the feed waits, but not for long`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val more = receiveReport(more = true)
+        val end = receiveReport()
+        var nowMs = 1_000L
+        val clock = mock<Clock> { on { now() } doAnswer { Instant.fromEpochMilliseconds(nowMs) } }
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val sut = createSut(clock = clock)
+        suspend fun reads(vararg reports: WalletReceiveReport, takeMs: Long): Int {
+            clearInvocations(wallet)
+            val left = ArrayDeque(reports.toList())
+            whenever(wallet.receive()).thenAnswer {
+                nowMs += takeMs
+                left.removeFirstOrNull() ?: more
+            }
+            assertFailsWith<WalletException.NotSent> { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+            val calls = mockingDetails(wallet).invocations.map { it.method.name }
+            return calls.take(calls.indexOf("payRequest")).count { it == "receive" }
+        }
+
+        sut.onRead(wallet, end)
+        sut.onRead(wallet, more)
+        assertEquals(3, reads(more, more, end, takeMs = 100L), "A cancellation may be further on")
+        nowMs += 60_000L
+        assertEquals(1, reads(receiveReport(stopped = true, more = true), takeMs = 100L))
+        assertEquals(20, reads(takeMs = 100L))
+        assertEquals(2, reads(takeMs = 15_000L), "The user waits")
     }
 
     @Test
@@ -1390,6 +1422,57 @@ class PaykitWalletRequestsTest {
         assertRequestStaysBeingPaid(WalletException.RestoreQuestionOpen(), isThrown = true)
 
     @Test
+    fun `an unclear answer leaves the request payable only when this payment's own attempt sent nothing`() = runTest {
+        val open = request(9, OneTimeRequestStatus.OPEN)
+        val key = PaykitIncomingRequest.key(open.id)
+        val failed = lightningAttempt().copy(paysFor = key, state = PaykitMethodAttempt.State.FAILED)
+        whenever(wallet.requests()).thenReturn(listOf(open))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val cases = listOf<Triple<String, Boolean, suspend (PaykitWalletRequests) -> Unit>>(
+            Triple("The method sent nothing", true) {
+                it.journal.begin(failed)
+                stage.began("attempt")
+            },
+            Triple("Its failure came first", true) {
+                it.journal.begin(lightningAttempt())
+                stage.began("attempt")
+                it.handleOutcomes(listOf(PaymentOutcome.Failed("attempt", "no route")), wallet)
+            },
+            Triple("It may have gone out", false) {
+                it.journal.begin(lightningAttempt())
+                stage.began("attempt")
+            },
+            Triple("Only an earlier one failed", false) {
+                it.journal.begin(failed)
+                stage.began("later")
+            },
+            Triple("Nothing was begun", false) { it.journal.begin(failed) },
+            Triple("The journal can't be read", false) {
+                it.journal.begin(failed)
+                stage.began("attempt")
+                File(folder.root, "journal.json").writeText("damaged")
+            },
+        )
+        val unclear = listOf(WalletException.OutcomeUnknown(failure("timeout")), WalletException.Closed())
+        for ((reason, isPayable, happens) in cases) {
+            for (error in unclear.take(if (reason == "Nothing was begun") 1 else 2)) {
+                folder.root.listFiles()?.forEach { it.delete() }
+                val sut = createSut()
+                whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                    happens(sut)
+                    PaymentResult(PaymentDecision.Error(error), emptyList())
+                }
+
+                val result = sut.pay(open.id, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING))
+
+                assertEquals(PaykitPayResult.Pending, result, reason)
+                File(folder.root, "journal.json").takeIf { "read" in reason }?.delete()
+                assertEquals(isPayable, sut.incomingRequests().single().isPayable, "$reason: $error")
+            }
+        }
+    }
+
+    @Test
     fun `an error Paykit doesn't know keeps the request from being paid again`() =
         assertRequestStaysBeingPaid(IllegalStateException("the call ended early"), isThrown = true)
 
@@ -1725,7 +1808,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment to a shop's or a Locks request names its payer until the store is deleted`() = runTest {
+    fun `a payment to a shop's or a Locks request names its payer until a whole read lists it no more`() = runTest {
         val reader = ByteArray(32) { 6 }
         fun service(payer: ByteArray, address: String, reference: String) =
             payee(PayeeStatus.REQUESTED, label = "service").copy(
@@ -1758,8 +1841,28 @@ class PaykitWalletRequestsTest {
         assertEquals(setOf("shop", "locks"), sut.serviceRecords().map { it.requestHash?.decodeToString() }.toSet())
         assertEquals(emptyList(), orders.load())
 
-        sut.forgetPayments()
+        // While more waits the list can be short.
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        for (part in listOf(receiveReport(more = true), receiveReport(recordsUnlisted = "listing"))) {
+            sut.onRead(wallet, part)
+            sut.followOrders(wallet)
+            assertEquals(setOf(PAYER), payers("shop"))
+            assertEquals(2, sut.serviceRecords().size)
+        }
+        sut.onRead(wallet, receiveReport())
+        sut.followOrders(wallet)
         assertTrue(payers("shop").isEmpty())
+        assertEquals(emptyList(), sut.serviceRecords())
+    }
+
+    @Test
+    fun `the requests a connected service sent are gone with the store`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED, label = "shop")))
+        sut.followOrders(wallet)
+        assertEquals(1, sut.serviceRecords().size)
+
+        sut.forgetPayments()
+
         assertEquals(emptyList(), sut.serviceRecords())
     }
 
@@ -2057,7 +2160,7 @@ class PaykitWalletRequestsTest {
 
         sut.followOrders(wallet)
 
-        verify(wallet).confirmPayment(RECORD, null)
+        verify(wallet, atLeastOnce()).confirmPayment(RECORD, null)
         val order = orders.load().single()
         assertEquals(PaykitSentRequest.Status.PAID, order.status)
         assertEquals(RECORD.toHex(), order.record)
@@ -2107,9 +2210,10 @@ class PaykitWalletRequestsTest {
         sut.afterReceive(wallet)
         assertEquals(mapOf("txid" to PaykitReceiptStatus.SENT), receipts.statuses.first())
 
+        clearInvocations(wallet)
         sut.afterReceive(wallet)
         // One once kept isn't asked for again.
-        verify(wallet, times(2)).confirmPayment(RECORD, null)
+        verify(wallet, never()).confirmPayment(any(), anyOrNull())
     }
 
     // As a wallet backup brings it back after Paykit credited its payment: without the message of its receipt.
@@ -2338,6 +2442,28 @@ class PaykitWalletRequestsTest {
         assertEquals(received, kept.usdtReceived)
         assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, kept.usdtResult)
         assertTrue(changes.isNotEmpty())
+    }
+
+    @Test
+    fun `a receipt that couldn't be kept is asked for again in the same pass`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 5uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity()).thenReturn(
+            listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")),
+            listOf(payee(PayeeStatus.RECEIPTED, attemptId = "a1")),
+        )
+        // Nothing can be written to a directory.
+        val blocked = File(folder.root, "receipts.json.tmp").apply { mkdirs() }
+        var checks = 0
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            if (++checks == 2) blocked.delete()
+            sut.onPaymentVerified("a1", listOf("hash"))
+            "receipt"
+        }
+
+        sut.followOrders(wallet)
+
+        assertEquals("receipt", orders.load().single().receiptMsgId)
+        assertEquals(2, checks)
     }
 
     @Test

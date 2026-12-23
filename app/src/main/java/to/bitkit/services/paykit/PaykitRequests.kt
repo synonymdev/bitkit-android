@@ -204,13 +204,14 @@ data class PaykitIncomingRequest(
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
             val acceptedAtMs = (request.acceptanceCreatedAtMs ?: paidPeriods.minOfOrNull { it.startsAt })?.toLong()
-            val due = if (isSubscribed) {
-                PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
-                    .filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
-            } else {
-                emptyList()
-            }
             val unclear = attempted + request.periods.filter { it.mayBePaid }.map { it.billingPeriod }
+            val started = when {
+                isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
+                // It asks for nothing any more, but money may have gone out for these.
+                request.status == RecurringRequestStatus.CANCELLED -> unclear.sortedBy { it.startsAt }
+                else -> emptyList()
+            }
+            val due = started.filter { it !in paidPeriods && it.startsAt !in dismissedPeriods }
             // One past its deadline is no longer paid by anyone.
             val open = due.filter { period ->
                 period in unclear || payableUntilMs(period, request.periodDeadlineS)?.let { it > nowMs } != false
@@ -341,7 +342,8 @@ data class PaykitIncomingRequest(
     val key: String get() = if (isSubscribed && period != null) key(id, period) else key(id)
 
     /**
-     * One payment per due period, as each is paid on its own. An ended subscription's stay due, a canceled one's don't.
+     * One payment per due period, as each is paid on its own. An ended subscription's stay due, of a canceled one only
+     * those that may have been paid are left.
      */
     fun duePayments(): List<PaykitIncomingRequest> = duePeriods.map {
         payment(
@@ -352,7 +354,7 @@ data class PaykitIncomingRequest(
                 status == Status.HELD || status == Status.UNAVAILABLE -> status
                 else -> Status.PAYABLE
             },
-        )
+        ).copy(isSubscribed = true)
     }
 
     /** One payment per period paid already, also of a subscription that was canceled since. */

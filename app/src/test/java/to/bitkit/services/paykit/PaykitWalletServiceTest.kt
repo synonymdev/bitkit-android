@@ -1243,6 +1243,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open wallet follows whether its public endpoints are shared, and a failure ends nothing else`() = test {
+        val followed = CompletableDeferred<NativeWallet>()
+        whenever { publicEndpoints.followSharing(any()) }.doSuspendableAnswer {
+            followed.complete(it.getArgument(0))
+            throw AppError("offline")
+        }
+
+        val wallet = runningWallet(receive = { awaitCancellation() })
+
+        assertEquals(wallet, followed.await())
+        verifyBlocking(wallet, timeout(1_000)) { receive() }
+        verifyBlocking(wallet, never()) { shutdown() }
+        sut.shutdown()
+    }
+
+    @Test
     fun `the requests are presented and the outbox sent while the public endpoints are still being published`() = test {
         val wallet = readWallet()
         whenever { publicEndpoints.syncIfOwed(wallet) }.doSuspendableAnswer { awaitCancellation() }
@@ -2152,6 +2168,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
         advanceTimeBy(1.hours)
         assertEquals(listOf(0L, 3_605), lookups)
+        service.shutdown()
+    }
+
+    @Test
+    fun `payments whose resume the node stopped under resume once more when it runs`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var resumes = 0
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            if (++resumes == 1) nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            emptyList()
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(1.hours)
+        assertEquals(1, resumes)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceTimeBy(1.hours)
+        assertEquals(2, resumes)
         service.shutdown()
     }
 
