@@ -14,8 +14,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import org.lightningdevkit.ldknode.SpendableUtxo
+import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
+import to.bitkit.di.json
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
@@ -233,6 +235,7 @@ class OnchainSendAttemptStore @Inject constructor(
     private val keychain: Keychain,
     private val lightningService: LightningService,
     private val clock: Clock,
+    private val paykitLegacyBackupStore: PaykitLegacyBackupStore = PaykitLegacyBackupStore(keychain, json),
 ) {
     companion object {
         private val KEY = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
@@ -623,6 +626,8 @@ class OnchainSendAttemptStore @Inject constructor(
                 ) {
                     "Original local follow-up context is unavailable"
                 }
+                // Before the backup drops the send, whose proof would no longer go up without it.
+                if (current.requestId != null) paykitLegacyBackupStore.settleProof(current)
                 persist(current.copy(localFollowupComplete = true))
                 retainedPositive.remove(walletIndex)
             }
