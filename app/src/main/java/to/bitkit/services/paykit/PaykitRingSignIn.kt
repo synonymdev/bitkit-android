@@ -112,6 +112,7 @@ class PaykitRingSignIn<W>(
     private val signInStore: PaykitRingSignInStateStore,
     private val enrollmentStore: PaykitEnrollmentStateStore,
     private val clientId: String,
+    private val hasStore: () -> Boolean,
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -192,7 +193,12 @@ class PaykitRingSignIn<W>(
         val state = mutex.withLock {
             signInStore.load()?.also { saved -> wait.update { Wait(saved.nonce, saved.expiresAtMs) } }
         } ?: return PaykitRingSignInResult.Cancelled
-        state.sessionSecret?.let { return PaykitRingSignInResult.Approved(it) }
+        state.sessionSecret?.let {
+            if (hasStore()) return PaykitRingSignInResult.Approved(it)
+            // The app Ring approved went with the store, so there is nothing to install.
+            end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
+            return PaykitRingSignInResult.Refused
+        }
         val result = merge(ending(state.nonce), flow { emit(receive(state)) }).first()
         if (result !is PaykitRingSignInResult.Approved) end(state.nonce, result)
         return result
@@ -239,12 +245,20 @@ class PaykitRingSignIn<W>(
     fun isApprovedFor(identity: String): Boolean =
         signInStore.load()?.let { it.isFor(identity) && it.sessionSecret != null } == true
 
-    /** Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. */
+    /**
+     * Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. When
+     * Paykit's store no longer has that app, the sign-in ends, so the next one asks Ring anew.
+     */
     suspend fun install(identity: String): W? {
         val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
         val approved = state.enrollment.withRingSession(state.sessionSecret ?: return null)
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
-        return steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
+        return try {
+            steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
+        } catch (error: WalletException.EnrollmentUnavailable) {
+            end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
+            throw error
+        }
     }
 
     // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.

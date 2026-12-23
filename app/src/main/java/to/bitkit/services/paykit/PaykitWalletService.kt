@@ -735,6 +735,7 @@ class PaykitWalletService @Inject constructor(
             signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
             clientId = PubkyService.clientId,
+            hasStore = { store.exists },
         )
     }
 

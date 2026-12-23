@@ -57,6 +57,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
     private val steps = FakeSteps()
     private val signInStore = MemorySignInStore()
     private val enrollmentStore = MemoryEnrollmentStore()
+    private var hasStore = true
     private var sut = signIn()
 
     @Test
@@ -472,6 +473,51 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approved sign-in whose store is gone fails, and the next one asks ring anew`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        restart()
+        hasStore = false
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertNull(signInStore.state)
+        assertNotNull(sut.begin(IDENTITY, ORIGIN))
+    }
+
+    @Test
+    fun `an app that is no longer in the store ends its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { throw WalletException.EnrollmentUnavailable() }
+
+        assertFailsWith<WalletException.EnrollmentUnavailable> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertEquals(listOf("session-1"), relay.revoked)
+        assertFalse(sut.isOpenFor(IDENTITY))
+        assertNull(enrollmentStore.state)
+    }
+
+    @Test
+    fun `an app that can't be installed now keeps its sign-in`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { error("disk") }
+
+        assertFailsWith<IllegalStateException> { sut.install(IDENTITY) }
+        runCurrent()
+
+        assertTrue(relay.revoked.isEmpty())
+        assertTrue(sut.isApprovedFor(IDENTITY))
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -575,6 +621,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         signInStore = signInStore,
         enrollmentStore = enrollmentStore,
         clientId = CLIENT_ID,
+        hasStore = { hasStore },
         clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
         },
