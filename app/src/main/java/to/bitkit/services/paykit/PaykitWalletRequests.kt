@@ -1,6 +1,8 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AcceptOptions
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
@@ -14,6 +16,9 @@ import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
+import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.PeriodView
+import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,13 +54,16 @@ import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitRequestPrice
+import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -79,7 +88,7 @@ class PaykitPaymentPlanStage @Inject constructor() {
 }
 
 /** The payer and payee calls the request flows make on the open Paykit wallet. */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 @Singleton
 class PaykitWalletRequests internal constructor(
     private val wallet: () -> NativeWallet?,
@@ -88,6 +97,8 @@ class PaykitWalletRequests internal constructor(
     private val ledger: PaykitJsonFile<Map<String, PaykitOutcomeRank>>,
     /** The keys of the requests dismissed before Paykit told them from the ones their payee canceled. Only read. */
     private val dismissed: PaykitJsonFile<Set<String>>,
+    /** What is kept of each subscription the user pays, by its key. */
+    private val subscriptions: PaykitJsonFile<Map<String, PaykitSubscriptionState>>,
     private val plans: PaykitPaymentPlans,
     private val effects: () -> PaykitOutcomeEffects?,
     private val usdtAddress: suspend () -> String,
@@ -100,6 +111,10 @@ class PaykitWalletRequests internal constructor(
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
     private val onBackupChanged: () -> Unit = {},
+    private val scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+    /** Which of the requests an Allowance pays, given the ones a payment was already begun for. */
+    private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
+        { _, _ -> PaykitCoveredRequests() },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -114,6 +129,18 @@ class PaykitWalletRequests internal constructor(
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
         const val DISMISSED_REQUESTS_FILE = "dismissed-requests.json"
+        const val SUBSCRIPTIONS_FILE = "subscriptions.json"
+        private const val SUBSCRIBED = "subscribed"
+        private const val LIMIT_REACHED = "allowance_limit"
+
+        /** Refusals the next read can lift: the payee's payment details, or a record, haven't arrived yet. */
+        private val WAITING = setOf("waiting_for_list", "record_read_owed", "read_again")
+
+        /** Refusals of the payee's details: they were replaced or withdrawn since they were looked up. */
+        private val CHANGED_DETAILS = setOf("destination", DESTINATION_CHANGED)
+
+        /** The most an automatic payment pays in routing fees: 1 % of its amount. */
+        private const val AUTOMATIC_FEE_MSATS_PER_SAT = 10uL
 
         /** How long the payer's proof may take once the money is here, before the request is closed without it. */
         private val PROOF_WAIT = 1.hours
@@ -136,6 +163,12 @@ class PaykitWalletRequests internal constructor(
             OneTimeRequestStatus.REJECTED,
             OneTimeRequestStatus.PAID,
         )
+
+        /** A subscription that is over: none of its Billing Periods is paid any more. */
+        private val STOPPED = setOf(RecurringRequestStatus.CANCELLED, RecurringRequestStatus.REJECTED)
+
+        /** The stages of an attempt that is over: any other may still pay. */
+        private val ENDED_STAGES = setOf(PaymentStage.FINISHED, PaymentStage.ABANDONED)
 
         /** Refusals of a send that say the contact takes no request from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -164,6 +197,22 @@ class PaykitWalletRequests internal constructor(
             }
         }
 
+        /**
+         * Where [order] stands by its [record]. A subscription stays accepted while its periods are paid, until either
+         * side ends it; a cancel of this wallet's stands until the payer's app answers it.
+         */
+        fun status(record: PayeeRequest, order: PaykitSentRequest): PaykitSentRequest.Status {
+            if (order.frequency == null) return status(record.status, order.status)
+            val isCancelledHere = order.status == PaykitSentRequest.Status.CANCELLED
+            return when (record.status) {
+                PayeeStatus.ACCEPTED if isCancelledHere -> order.status
+                PayeeStatus.CANCELLED if isCancelledHere || record.acceptanceCreatedAtMs != null ->
+                    PaykitSentRequest.Status.CANCELLED
+
+                else -> status(record.status, order.status)
+            }
+        }
+
         /** A request asks the payer once their inbox took it; until then Paykit holds it and tries again. */
         fun status(delivery: MessageDelivery?): PaykitSentRequest.Status = when (delivery) {
             is MessageDelivery.Accepted -> PaykitSentRequest.Status.REQUESTED
@@ -184,6 +233,8 @@ class PaykitWalletRequests internal constructor(
         receipts: PaykitReceipts,
         usdtPreferences: Lazy<UsdtPreferencesRepo>,
         walletBackup: PaykitWalletBackupStore,
+        reminders: Lazy<PaykitSubscriptionReminders>,
+        automaticPayments: Lazy<PaykitAutomaticPayments>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -213,6 +264,12 @@ class PaykitWalletRequests internal constructor(
             store = store,
             canWrite = { walletService.get().nativeWallet != null },
         ) { emptySet() },
+        subscriptions = PaykitJsonFile(
+            store.file(SUBSCRIPTIONS_FILE),
+            MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+            store = store,
+            canWrite = { walletService.get().nativeWallet != null },
+        ) { emptyMap() },
         plans = stage.plans,
         effects = { effects.get() },
         usdtAddress = { usdtRail.get().ownAddress() },
@@ -225,12 +282,16 @@ class PaykitWalletRequests internal constructor(
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
         onBackupChanged = walletBackup::onRecordsChanged,
+        scheduleReminders = { reminders.get().reschedule(it) },
+        covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
     )
 
     private val scope = appScope(ioDispatcher, TAG)
-    private val incomingExpiry = ExpiryReload()
-    private val sentExpiry = ExpiryReload()
+    private val incomingExpiry = TimedReload()
+    private val dueChange = TimedReload()
+    private val sentExpiry = TimedReload()
     private val ordersLock = Any()
+    private val subscriptionsLock = Any()
 
     // The orders a send is under way for, by ID, which decides them itself.
     private val sendsInFlight = mutableSetOf<String>()
@@ -263,13 +324,16 @@ class PaykitWalletRequests internal constructor(
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
-     * The incoming requests being paid now, by key. Paykit lists its requests only once a payment under way has
-     * ended, which can take a minute, so until then only this says which one it pays.
+     * The incoming requests and Billing Periods being paid now, by key. Paykit lists its requests only once a payment
+     * under way has ended, which can take a minute, so until then only this says which one it pays.
      */
     val paying: StateFlow<Set<String>> = _paying.asStateFlow()
 
-    // The requests a payment went out for, or may have, by key: Paykit can still read one open then. A failed attempt
-    // takes its request out again, also when the feed brings the failure before the pay call returns.
+    // The requests and periods the user began to pay since the app started, by key.
+    private val paidByHand = ConcurrentHashMap.newKeySet<String>()
+
+    // The requests and periods a payment went out for, or may have, by key: Paykit can still read one open then. A
+    // failed attempt takes its request out again, also when the feed brings the failure before the pay call returns.
     private val sentOutLock = Any()
     private val sentOut = mutableSetOf<String>()
     private val failedAttempts = mutableSetOf<String>()
@@ -280,10 +344,35 @@ class PaykitWalletRequests internal constructor(
     // region Payer
 
     /**
-     * The requests this identity received, without the open and the ended ones of payees it blocked, as on Bitkit 3.2.
-     * One being paid, or that a payment may have gone out for, reads as being paid.
+     * The one-time requests this identity received, as [receivedRequests] tells them. One an Allowance pays now is
+     * being paid from the start, as the user has nothing to decide; one it can't pay yet stays payable meanwhile.
      */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+        val received = receivedRequests()
+        runSuspendCatching { withAutomaticPayments(received) }.getOrElse {
+            Logger.warn("Failed to read which requests are paid automatically", it, context = TAG)
+            received
+        }
+    }
+
+    private suspend fun withAutomaticPayments(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
+        val covered = covered(requests, triedRequests())
+        return requests.map {
+            when (it.key) {
+                in covered.waiting -> it.copy(awaitsAutomaticPayment = true)
+                in covered.beingPaid ->
+                    it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = true)
+
+                else -> it
+            }
+        }
+    }
+
+    /**
+     * The one-time requests, without the open and the ended ones of payees this identity blocked, as on Bitkit 3.2.
+     * One being paid, or that a payment may have gone out for, reads as being paid.
+     */
+    suspend fun receivedRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         val listed = wallet.requests()
@@ -299,6 +388,82 @@ class PaykitWalletRequests internal constructor(
         withPaymentRails(withDismissals(requests), wallet)
     }
 
+    /**
+     * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
+     * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
+     */
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val listed = wallet.recurringRequests()
+        if (listed.isEmpty()) return@withContext emptyList()
+        val nowMs = clock.nowMs()
+        val states = synchronized(subscriptionsLock) { subscriptions.load() }
+        val payments = wallet.payments().filter { it.period != null }
+        val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
+        val blocked = blockedPeers(wallet)
+        val requests = listed.mapNotNull { request ->
+            val payee = PubkyPublicKeyFormat.fromBytes(request.id.payee) ?: return@mapNotNull null
+            val key = PaykitIncomingRequest.key(request.id)
+            val own = payments.filter {
+                it.requestHash.contentEquals(request.id.requestHash) && it.payee.contentEquals(request.id.payee)
+            }
+            val paidHere = beingPaid.mapNotNullTo(mutableSetOf()) { PaykitIncomingRequest.period(it, request) }
+            val isBlocked = request.status == RecurringRequestStatus.BLOCKED
+            PaykitIncomingRequest.from(
+                request = request,
+                payee = payee,
+                nowMs = nowMs,
+                state = states[key],
+                attempted = own.filter { it.stage !in ENDED_STAGES }.mapNotNullTo(paidHere) { it.period },
+                paidEndpoints = own.filter { it.stage == PaymentStage.FINISHED }
+                    .mapNotNull { payment -> payment.period?.let { it to payment.endpoint } }.toMap(),
+            ).takeUnless {
+                (isBlocked || it.isOver && it.id.payee.toHex() in blocked) && it.unclearPeriods.isEmpty()
+            }
+        }
+        val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
+        dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
+        withDismissals(requests)
+    }
+
+    // When the next unpaid period of a renewing subscription starts, and with it is due.
+    private fun nextStartMs(request: PaykitIncomingRequest, nowMs: Long): Long? {
+        val recurrence = request.recurrence?.takeIf { request.isRenewing } ?: return null
+        return PaykitBillingPeriods.upcoming(recurrence, request.paidPeriods, nowMs).firstOrNull()?.startsAt?.toLong()
+    }
+
+    /** Writes only a change to what is kept of the subscriptions. */
+    private fun updateSubscriptions(
+        change: (Map<String, PaykitSubscriptionState>) -> Map<String, PaykitSubscriptionState>,
+    ) = synchronized(subscriptionsLock) {
+        val current = subscriptions.load()
+        val changed = change(current)
+        if (changed != current) subscriptions.save(changed)
+    }
+
+    /**
+     * The keys of the requests a payment was ever begun for, by the user or under an Allowance. One of the user's that
+     * was refused before its attempt counts until the app restarts.
+     */
+    suspend fun triedRequests(): Set<String> =
+        withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + paidByHand }
+
+    /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
+    suspend fun duePayments(): List<PaykitIncomingRequest> =
+        recurringRequests().flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
+
+    /**
+     * The other side of each subscription still running, whichever side pays it. A labeled one is a shop's and runs
+     * without this wallet.
+     */
+    suspend fun activeSubscriptions(): Set<String> = withContext(ioDispatcher) {
+        val paid = recurringRequests().filter { it.isRunning }.map { it.payee }
+        val received = ownActivity(openWallet())
+            .filter { it.recurring && it.status == PayeeStatus.ACCEPTED }
+            .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.payer) }
+        (paid + received).toSet()
+    }
+
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
         if (requests.none { it.status == PaykitIncomingRequest.Status.CANCELLED }) return requests
         val keys = runCatching { dismissed.load() }.getOrElse {
@@ -306,7 +471,9 @@ class PaykitWalletRequests internal constructor(
             return requests
         }
         return requests.map {
-            val isDismissed = it.status == PaykitIncomingRequest.Status.CANCELLED && it.key in keys
+            // A subscription the user ended was canceled, not declined.
+            val isDismissed = it.status == PaykitIncomingRequest.Status.CANCELLED && it.acceptedAtMs == null &&
+                it.key in keys
             if (isDismissed) it.copy(status = PaykitIncomingRequest.Status.DECLINED) else it
         }
     }
@@ -345,13 +512,14 @@ class PaykitWalletRequests internal constructor(
         }.toMap()
     }
 
-    // Nothing arrives when a request expires, so the lists that show it are told at that moment.
-    private inner class ExpiryReload {
+    // Nothing arrives when a request expires or a Billing Period starts, so the lists that show it are told at that
+    // moment.
+    private inner class TimedReload {
         private var job: Job? = null
 
-        fun schedule(expiriesMs: List<Long>, nowMs: Long) = synchronized(this) {
+        fun schedule(changesMs: List<Long>, nowMs: Long) = synchronized(this) {
             job?.cancel()
-            job = expiriesMs.filter { it > nowMs }.minOrNull()?.let {
+            job = changesMs.filter { it > nowMs }.minOrNull()?.let {
                 scope.launch {
                     delay((it - nowMs).milliseconds)
                     notifyChanged()
@@ -360,10 +528,11 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** The note of the request [payment] paid, empty when it has none. */
+    /** The note of the request [payment] paid, or the name of its subscription; empty when it has none. */
     suspend fun paidNote(payment: PaymentEntry): String {
         val requestHash = payment.requestHash ?: return ""
-        return incomingRequests().firstOrNull {
+        val requests = if (payment.period == null) receivedRequests() else recurringRequests()
+        return requests.firstOrNull {
             it.id.requestHash.contentEquals(requestHash) && it.id.payee.contentEquals(payment.payee)
         }?.note.orEmpty()
     }
@@ -379,6 +548,20 @@ class PaykitWalletRequests internal constructor(
             val wallet = openWallet()
             preview(PaykitPreview(), isPublic = false, confirmed = listOfNotNull(held)) {
                 wallet.requestDestinationPreview(id, it)
+            }
+        }
+
+    /**
+     * The ways the Billing Period of [request] can be paid now, as [destinations] tells them for a one-time request.
+     * The feed is read first, as the payee may have sent the period's details.
+     */
+    suspend fun periodDestinations(request: PaykitIncomingRequest): List<PaykitDestination> =
+        withContext(ioDispatcher) {
+            val period = request.period ?: throw PaykitRequestsError.NoDestination()
+            val wallet = openWallet()
+            readFeedUnlessFresh(wallet)
+            preview(PaykitPreview(), isPublic = false, confirmed = listOfNotNull(request.held)) {
+                wallet.periodDestinationPreview(request.id, period, it)
             }
         }
 
@@ -439,12 +622,94 @@ class PaykitWalletRequests internal constructor(
         plan: PaykitPaymentPlan,
         destination: PaykitDestination,
         isShown: () -> Boolean,
-    ): PaykitPayment = paying(id, plan) { wallet ->
+    ): PaykitPayment = paying(PaykitIncomingRequest.key(id), plan) { wallet ->
         val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
         val invoiced = invoiced(plan, destination)
         readFeedUnlessFresh(wallet)
-        payReviewed(invoiced.copy(request = reviewed(id, wallet), payee = payee), id.requestHash, wallet, isShown) {
+        val staged = invoiced.copy(request = reviewed(id, wallet), payee = payee)
+        payReviewed(staged, PaidObligation(id.requestHash), wallet, isShown) {
             wallet.payRequest(id, destination.paymentOptions)
+        }
+    }
+
+    /**
+     * Pays the Billing Period of [request], of a subscription the user accepted, to exactly the reviewed [destination].
+     * See [pay] for the rest.
+     */
+    suspend fun payPeriod(
+        request: PaykitIncomingRequest,
+        plan: PaykitPaymentPlan,
+        destination: PaykitDestination,
+        isShown: () -> Boolean,
+    ): PaykitPayment {
+        val period = request.period ?: throw PaykitRequestsError.NoDestination()
+        try {
+            return paying(request.key, plan) { wallet ->
+                val invoiced = invoiced(plan, destination)
+                readFeedUnlessFresh(wallet)
+                val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
+                val staged = invoiced.copy(request = reviewed, payee = request.payee)
+                payReviewed(staged, PaidObligation(request.id.requestHash, period), wallet, isShown) {
+                    wallet.payPeriod(request.id, period, destination.paymentOptions)
+                }
+            }
+        } finally {
+            // A payment whose caller is gone still moves the subscription's reminders.
+            withContext(NonCancellable) { rescheduleReminders() }
+        }
+    }
+
+    /**
+     * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
+     * never to the payee's public endpoints. Leaves a request the user is paying alone.
+     */
+    suspend fun payUnderAllowance(
+        id: RequestId,
+        allowanceId: String,
+        sats: ULong,
+    ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val key = PaykitIncomingRequest.key(id)
+        if (key in _paying.getAndUpdate { it + key }) return@withContext PaykitAutomaticPayResult.REFUSED
+        try {
+            // The payee may have cancelled it, or either side ended the Allowance, since the last read.
+            readFeedUnlessFresh(wallet)
+            val plan = PaykitPaymentPlan(
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                amountSats = sats,
+                lightningFeeCapMsats = sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(),
+                request = reviewed(id, wallet),
+                payee = PubkyPublicKeyFormat.fromBytes(id.payee),
+            )
+            var refusal: String? = null
+            val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, isShown = { false }) {
+                wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11).also {
+                    refusal = (it.decision as? PaymentDecision.Error)?.let { refused -> refusalCode(refused.error) }
+                }
+            }
+            keepIfSentOut(key, payment.result)
+            // Nothing was reviewed that could be gone: the payee offers no invoice this wallet can pay now.
+            if (refusal == UNSUPPORTED_ENDPOINT) return@withContext PaykitAutomaticPayResult.REFUSED
+            automaticResult(payment.result)
+        } catch (error: WalletException) {
+            automaticResult(refusedResult(error, hasBegun = false))
+        } finally {
+            _paying.update { it - key }
+            notifyChanged()
+        }
+    }
+
+    private fun automaticResult(result: PaykitPayResult): PaykitAutomaticPayResult = when (result) {
+        is PaykitPayResult.Outcome if PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.FAILED ->
+            PaykitAutomaticPayResult.LEFT_TO_USER
+
+        is PaykitPayResult.Outcome, is PaykitPayResult.Pending -> PaykitAutomaticPayResult.STARTED
+        is PaykitPayResult.MayBePaid -> PaykitAutomaticPayResult.LEFT_TO_USER
+        is PaykitPayResult.Refused -> when (result.code) {
+            LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
+            in WAITING -> PaykitAutomaticPayResult.WAITING
+            in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
+            else -> PaykitAutomaticPayResult.REFUSED
         }
     }
 
@@ -470,13 +735,13 @@ class PaykitWalletRequests internal constructor(
     }
 
     private suspend fun paying(
-        id: RequestId,
+        key: String,
         plan: PaykitPaymentPlan,
         pay: suspend (NativeWallet) -> PaykitPayment,
     ): PaykitPayment = withContext(ioDispatcher) {
         if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
-        val key = PaykitIncomingRequest.key(id)
+        paidByHand += key
         _paying.update { it + key }
         try {
             pay(wallet).also { keepIfSentOut(key, it.result) }
@@ -486,10 +751,13 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** What a payment is for: a request, or a Billing Period of it. */
+    private class PaidObligation(val requestHash: ByteArray, val period: BillingPeriod? = null)
+
     /** Pays with [plan] staged, and keeps the warning of a payment that began and that Paykit gave no answer for. */
     private suspend fun payReviewed(
         plan: PaykitPaymentPlan,
-        requestHash: ByteArray?,
+        obligation: PaidObligation?,
         wallet: NativeWallet,
         isShown: () -> Boolean,
         pay: suspend () -> PaymentResult,
@@ -513,7 +781,7 @@ class PaykitWalletRequests internal constructor(
             val attempt = (decided ?: began)?.let { runCatching { journal.attempt(it) }.getOrNull() }
             return PaykitPayment(result, attempt)
         } finally {
-            if (!isAnswered) keepUnanswered(began, requestHash)
+            if (!isAnswered) keepUnanswered(began, obligation)
         }
     }
 
@@ -535,13 +803,15 @@ class PaykitWalletRequests internal constructor(
 
     // Nothing went out when the method never began an attempt or knows it failed, and an outcome that came meanwhile
     // says more than the missing answer.
-    private suspend fun keepUnanswered(attemptId: String?, requestHash: ByteArray?) = withContext(NonCancellable) {
+    private suspend fun keepUnanswered(attemptId: String?, paid: PaidObligation?) = withContext(NonCancellable) {
         attemptId ?: return@withContext
         runSuspendCatching {
             outcomesMutex.withLock {
                 val attempt = journal.attempt(attemptId)?.takeIf { it.state != PaykitMethodAttempt.State.FAILED }
                 val rank = ledger.load()[attemptId] ?: PaykitOutcomeRank.OPEN
-                if (attempt != null && rank == PaykitOutcomeRank.OPEN) effects()?.keepUnanswered(attempt, requestHash)
+                if (attempt != null && rank == PaykitOutcomeRank.OPEN) {
+                    effects()?.keepUnanswered(attempt, paid?.requestHash, paid?.period)
+                }
             }
         }.onFailure { Logger.warn("Failed to keep that a Paykit payment may have gone out", it, context = TAG) }
         notifyChanged()
@@ -562,7 +832,8 @@ class PaykitWalletRequests internal constructor(
     private fun releaseFailed(attemptId: String, payment: PaymentEntry?) = synchronized(sentOutLock) {
         failedAttempts += attemptId
         val requestHash = payment?.requestHash ?: return@synchronized
-        sentOut -= PaykitIncomingRequest.key(RequestId(payment.payee, requestHash))
+        val id = RequestId(payment.payee, requestHash)
+        sentOut -= payment.period?.let { PaykitIncomingRequest.key(id, it) } ?: PaykitIncomingRequest.key(id)
     }
 
     /**
@@ -588,7 +859,7 @@ class PaykitWalletRequests internal constructor(
         val wallet = openContactWallet()
         val invoiced = invoiced(plan, destination)
         val reviewed = invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee))
-        payReviewed(reviewed, requestHash = null, wallet, isShown) {
+        payReviewed(reviewed, obligation = null, wallet, isShown) {
             wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
         }
     }
@@ -669,17 +940,75 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
+     * Subscribes to the proposal [request], held after a restore or not, and returns the payment due now, null while
+     * the first period hasn't started. A subscription is accepted without an Allowance, so nothing pays it by itself.
+     */
+    suspend fun subscribe(request: PaykitIncomingRequest): PaykitIncomingRequest? = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
+        val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
+        runSuspendCatching {
+            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) {
+                wallet.acceptSubscription(request.id, held)
+            }
+        }.onFailure {
+            // One accepted earlier, as on another device, is subscribed to all the same.
+            if ((it as? WalletException)?.let(::failure)?.code() != SUBSCRIBED) throw it
+        }
+        notifyChanged()
+        // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
+        withContext(NonCancellable) { rescheduleReminders() }
+        val key = PaykitIncomingRequest.key(request.id)
+        recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }?.duePayments()
+            ?.firstOrNull { it.isPayable }
+    }
+
+    /**
+     * Takes a request off the user's list: a subscription's due period is only no longer asked for here, and the
+     * subscription goes on; any other request is declined.
+     */
+    suspend fun dismiss(request: PaykitIncomingRequest) {
+        val period = request.period
+        if (!request.isSubscribed || period == null) return decline(request.id)
+        withContext(ioDispatcher + NonCancellable) {
+            openWallet()
+            closeRequests { it == request.key }
+            val key = PaykitIncomingRequest.key(request.id)
+            updateSubscriptions { kept ->
+                val dismissedPeriods = kept[key]?.dismissedPeriods.orEmpty() + period.startsAt
+                kept + (key to PaykitSubscriptionState(dismissedPeriods))
+            }
+            notifyChanged()
+            rescheduleReminders()
+        }
+    }
+
+    // A period paid or a subscription ended here moves its reminder now, not at the next `receive`.
+    private suspend fun rescheduleReminders() {
+        runSuspendCatching { scheduleReminders { recurringRequests() } }
+            .onFailure { Logger.warn("Failed to reschedule subscription reminders", it, context = TAG) }
+    }
+
+    /**
      * Declines the request, to the end even when the screen that asked for it closes. Paykit refuses that while a
      * payment of it is under way or may have gone out, and the request stays.
      */
-    suspend fun decline(id: RequestId) = withContext(ioDispatcher + NonCancellable) {
-        val wallet = openWallet()
-        // At once: Paykit takes the decline only after a payment under way, which then sends nothing any more.
-        val key = PaykitIncomingRequest.key(id)
-        closeRequests { it == key }
-        reject(id, wallet)
-        notifyChanged()
-    }
+    suspend fun decline(id: RequestId) = end(id) { reject(id, it) }
+
+    /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
+    suspend fun endSubscription(id: RequestId) = end(id) { it.cancelRequest(id, null) }
+
+    private suspend fun end(id: RequestId, answer: suspend (NativeWallet) -> Unit) =
+        withContext(ioDispatcher + NonCancellable) {
+            val wallet = openWallet()
+            // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
+            // can be one of a subscription's Billing Period.
+            val key = PaykitIncomingRequest.key(id)
+            closeRequests { PaykitIncomingRequest.isOf(it, key) }
+            PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) { answer(wallet) }
+            notifyChanged()
+            rescheduleReminders()
+        }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
         runSuspendCatching { wallet.rejectRequest(id, null) }.getOrElse {
@@ -702,8 +1031,19 @@ class PaykitWalletRequests internal constructor(
         val ended = wallet.requests().filter { it.status in ENDED || it.receipt != null }
             .map { PaykitIncomingRequest.key(it.id) }.toSet()
         closeRequests { it in ended }
+        closeEndedPeriods(wallet)
         val blocked = blockedPeers(wallet)
         closeRequests { key -> blocked.any(key::startsWith) }
+    }
+
+    private suspend fun closeEndedPeriods(wallet: NativeWallet) {
+        if (beingPaid().none { PaykitIncomingRequest.isPeriod(it.key) }) return
+        val requests = wallet.recurringRequests()
+        val stopped = requests.filter { it.status in STOPPED }.map { PaykitIncomingRequest.key(it.id) }
+        val paid = requests.flatMap { request ->
+            request.periods.filter { it.paid }.map { PaykitIncomingRequest.key(request.id, it.billingPeriod) }
+        }.toSet()
+        closeRequests { key -> key in paid || stopped.any { PaykitIncomingRequest.isOf(key, it) } }
     }
 
     // Whom the user blocked, from the wallet's own copy: nothing asks the server.
@@ -753,10 +1093,49 @@ class PaykitWalletRequests internal constructor(
         ListEndpoint(PaykitUsdtProfile.IDENTIFIER, usdtAddress())
     }
 
+    /**
+     * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
+     * payer finds then, of the kinds the user accepts.
+     */
+    suspend fun sendSubscription(
+        payer: String,
+        draft: PaykitSubscriptionDraft,
+    ): PaykitSentRequest = withContext(ioDispatcher) {
+        val nowMs = clock.nowMs()
+        val order = PaykitSentRequest(
+            id = UUID.randomUUID().toString(),
+            payer = payer,
+            sats = draft.amount.atomic.takeIf { draft.amount.asset == PaykitAsset.BTC } ?: 0uL,
+            note = draft.name,
+            createdAtMs = nowMs,
+            expiresAtMs = nowMs + draft.expiresIn.inWholeMilliseconds,
+            usdCents = draft.amount.atomic.takeIf { draft.amount.asset == PaykitAsset.USD },
+            frequency = draft.frequency,
+            description = draft.description.ifEmpty { null },
+            iconUri = draft.iconUri,
+            acceptedEndpointIdentifiers = draft.acceptedEndpointIdentifiers,
+        )
+        val rates = PaykitRequestPricing.rates(
+            requested = draft.amount.asset,
+            endpoints = draft.acceptedEndpointIdentifiers,
+            market = null,
+            at = clock.now(),
+        )
+        runSuspendCatching { send(order, rates, endpoints = null) }
+            .getOrElse { throw if (isTooLong(it)) PaykitRequestsError.SubscriptionTooLong() else it }
+    }
+
+    // Its name goes out as the payment reference, which has a limit of its own.
+    private fun isTooLong(error: Throwable): Boolean = when (error) {
+        is WalletException.InvalidInput -> error.field == "payment_reference"
+        is WalletException -> failure(error)?.code() == "message_too_large"
+        else -> false
+    }
+
     private suspend fun send(
         order: PaykitSentRequest,
         rates: List<ConversionRate>,
-        endpoints: List<ListEndpoint>,
+        endpoints: List<ListEndpoint>?,
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openWallet()
@@ -771,19 +1150,23 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    private fun draft(order: PaykitSentRequest, rates: List<ConversionRate>, endpoints: List<ListEndpoint>) =
+    private fun draft(order: PaykitSentRequest, rates: List<ConversionRate>, endpoints: List<ListEndpoint>?) =
         RequestDraft(
             amount = amountOf(order),
-            destination = RequestDestination.Endpoints(endpoints),
+            destination = endpoints?.let { RequestDestination.Endpoints(it) } ?: RequestDestination.Any,
             paymentReference = PaykitPaymentReference.of(order.note, order.id),
             proposalExpiresAtMs = order.expiresAtMs?.toULong(),
             paymentDeadlineMs = order.paymentDeadlineMs?.toULong(),
-            acceptedEndpointIdentifiers = null,
+            // An empty list goes along as it is, for Paykit to refuse: none at all would mean any way to pay.
+            acceptedEndpointIdentifiers = order.acceptedEndpointIdentifiers.takeIf { order.frequency != null },
             conversion = rates.takeIf { it.isNotEmpty() }?.let { RequestConversion.Fixed(it) },
-            recurrence = null,
+            recurrence = order.recurrence,
             periodDeadlineS = null,
             perPeriodEndpoints = false,
-            metadataJson = null,
+            metadataJson = order.frequency?.let {
+                PaykitSubscriptionMetadata(order.description, iconUri = order.iconUri)
+                    .toJson(order.note).encodeToByteArray()
+            },
             inviteCode = null,
         )
 
@@ -898,14 +1281,15 @@ class PaykitWalletRequests internal constructor(
         val inFlight = synchronized(ordersLock) { sendsInFlight - order.id }
         return orders.any {
             it.id in inFlight && it.amount == order.amount && it.note == order.note && it.invoice == order.invoice &&
-                it.address == order.address && PubkyPublicKeyFormat.matches(it.payer, order.payer)
+                it.address == order.address && it.recurrence == order.recurrence &&
+                PubkyPublicKeyFormat.matches(it.payer, order.payer)
         }
     }
 
     /**
      * The record of [order]'s request, by the payment reference it was sent with. A note is the reference of every
-     * request that carries it, so the payer, the amount and the order's own invoice or address must be the record's
-     * too, and one that another order holds is not this one's.
+     * request that carries it, so the payer, the amount and the order's own invoice or address, or a subscription's
+     * periods, must be the record's too, and one that another order holds is not this one's.
      */
     private fun recordOf(
         order: PaykitSentRequest,
@@ -919,7 +1303,8 @@ class PaykitWalletRequests internal constructor(
         return records.firstOrNull { record ->
             val hash = record.requestHash?.toHex()
             val payloads = (record.destination as? RequestDestination.Endpoints)?.endpoints.orEmpty().map { it.payload }
-            hash != null && hash !in linked && !record.recurring && record.paymentReference == reference &&
+            hash != null && hash !in linked && record.paymentReference == reference &&
+                record.recurring == (order.recurrence != null) && record.recurrence == order.recurrence &&
                 record.payer.contentEquals(peer) && record.amount == amount &&
                 payloads.containsAll(listOfNotNull(order.invoice, order.address))
         }
@@ -959,6 +1344,24 @@ class PaykitWalletRequests internal constructor(
 
     private fun backedUp(orders: List<PaykitSentRequest>): Map<String, PaykitBackedUpRequest> =
         orders.mapNotNull { order -> PaykitBackedUpRequest.of(order)?.let { order.id to it } }.toMap()
+
+    /** Ends a subscription this identity proposed, whether or not the payer accepted it. */
+    suspend fun cancelSubscription(id: String) = withContext(ioDispatcher + NonCancellable) {
+        val wallet = openWallet()
+        // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
+        if (order(id)?.record == null) followOrders(wallet)
+        val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()
+        PaykitRecordReadOwed.retrying(receive = { readFeed(wallet) }) {
+            wallet.cancelSentRequest(record.fromHex(), null)
+        }
+        mutateOrders(wallet) { orders ->
+            orders.map { if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it }
+        }
+        notifyChanged()
+    }
+
+    private fun order(id: String): PaykitSentRequest? =
+        synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == id }
 
     // endregion
 
@@ -1005,7 +1408,7 @@ class PaykitWalletRequests internal constructor(
 
     // A read made here goes through the feed as the service's does, so what it brings is handled and reaches the lists.
     // As a payment or a look-up waits for it, it leaves the orders to the next pass.
-    private suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
+    internal suspend fun readFeed(wallet: NativeWallet): PaykitFeedReadEnd {
         val report = wallet.receive()
         val end = onRead(wallet, report)
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
@@ -1073,7 +1476,24 @@ class PaykitWalletRequests internal constructor(
                     )
                 }
             }
-        // A confirmation leaves the records read above stale.
+        // A recurring request is credited by Billing Period, each with its own record (host guide, "Selling with a
+        // request").
+        records.filter { it.recurring }.flatMap { request -> request.periods.filter { it.paid && !it.credited } }
+            .forEach { period ->
+                runSuspendCatching {
+                    val receive: suspend () -> Unit = {
+                        isStale = true
+                        readFeed(wallet)
+                    }
+                    PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(period.record, null) }
+                }.onSuccess { isStale = true }.onFailure {
+                    Logger.warn(
+                        "Failed to credit a subscription's period: '${PaykitWalletService.describe(it)}'",
+                        context = TAG,
+                    )
+                }
+            }
+        // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
         val current = if (isStale) ownActivity(wallet) else records
         if (isStale && follow(current, wallet)) isChanged = true
         if (creditReceived(wallet)) isChanged = true
@@ -1095,18 +1515,23 @@ class PaykitWalletRequests internal constructor(
                 val status = if (isSending) {
                     status(deliveries[order.msgId])
                 } else {
-                    status(record.status, order.status)
+                    status(record, order)
                 }
                 val followed = order.copy(
                     record = record.record.toHex(),
                     status = status,
                     attemptId = record.attemptId ?: order.attemptId,
                     stopReason = PaykitStopReason.of(record.stopReason),
+                    submittedPeriods = record.periods.filter { it.paid }.toBillingPeriods(),
+                    paidPeriods = record.periods.filter { it.credited }.toBillingPeriods(),
                 )
                 updated.toMutableList().apply { set(index, followed) }
             }
         }
     }
+
+    private fun List<PeriodView>.toBillingPeriods() =
+        map { it.billingPeriod.toPaykitBillingPeriod() }.sortedBy { it.startsAt }
 
     /**
      * Keeps the USDT transfer that the proof of [attemptId] names, found in this wallet as Paykit checked the proof,
@@ -1276,6 +1701,7 @@ class PaykitWalletRequests internal constructor(
         isSynced = false
         lastRead = null
         incomingExpiry.schedule(emptyList(), nowMs = 0)
+        dueChange.schedule(emptyList(), nowMs = 0)
         sentExpiry.schedule(emptyList(), nowMs = 0)
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
@@ -1293,14 +1719,42 @@ interface PaykitOutcomeEffects {
     )
 
     /** Keeps, also across a restart, that [attempt] may have paid: it began, and Paykit didn't answer how it ended. */
-    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?)
+    suspend fun keepUnanswered(attempt: PaykitMethodAttempt, requestHash: ByteArray?, period: BillingPeriod? = null)
 }
 
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
+    class UnknownRequest : PaykitRequestsError("Unknown payment request")
     class NoDestination : PaykitRequestsError("No way to pay this request")
     class Blocked : PaykitRequestsError("The payee is blocked")
     class FixedAmount : PaykitRequestsError("A payment request is paid its own amount")
     class RecipientUnavailable : PaykitRequestsError("The contact can't receive payment requests")
+    class SubscriptionTooLong : PaykitRequestsError("The subscription's name or description is too long")
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
+}
+
+/** The ways [request] can be paid now, whether it is a one-time request or a Billing Period of a subscription. */
+suspend fun PaykitWalletRequests.destinationsOf(request: PaykitIncomingRequest): List<PaykitDestination> =
+    if (request.isDuePeriod) periodDestinations(request) else destinations(request.id, request.held)
+
+/** Pays [request], a one-time request or a Billing Period of a subscription, to the reviewed [destination]. */
+suspend fun PaykitWalletRequests.payRequest(
+    request: PaykitIncomingRequest,
+    plan: PaykitPaymentPlan,
+    destination: PaykitDestination,
+    isShown: () -> Boolean,
+): PaykitPayment = if (request.isDuePeriod) {
+    payPeriod(request, plan, destination, isShown)
+} else {
+    pay(request.id, plan, destination, isShown)
+}
+
+/** [request] as it is now, null when the wallet lists it no more. */
+suspend fun PaykitWalletRequests.current(request: PaykitIncomingRequest): PaykitIncomingRequest? {
+    if (!request.isDuePeriod) return incomingRequests().firstOrNull { it.key == request.key }
+    val key = PaykitIncomingRequest.key(request.id)
+    val subscription = recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key } ?: return null
+    // A period neither due nor paid was dismissed, passed its deadline or ended with its subscription.
+    return (subscription.duePayments() + subscription.paidPayments()).firstOrNull { it.key == request.key }
+        ?: request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE)
 }

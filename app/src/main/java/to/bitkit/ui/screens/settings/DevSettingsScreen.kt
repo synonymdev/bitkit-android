@@ -52,6 +52,7 @@ fun DevSettingsScreen(
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
     val isPaykitSwitchOn by settings.isPaykitSwitchOn.collectAsStateWithLifecycle()
     var showPaykitWarning by remember { mutableStateOf(false) }
+    val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
 
     ScreenColumn {
@@ -109,6 +110,12 @@ fun DevSettingsScreen(
                         }
                     },
                     switchTestTag = "PaykitUiToggle",
+                )
+                SettingsSwitchRow(
+                    title = "Enable Allowances",
+                    isChecked = areAllowancesEnabled,
+                    onClick = { settings.setAreAllowancesEnabled(!areAllowancesEnabled) },
+                    switchTestTag = "AllowancesToggle",
                 )
             }
 

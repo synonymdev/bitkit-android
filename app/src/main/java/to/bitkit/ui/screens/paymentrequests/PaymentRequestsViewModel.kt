@@ -33,12 +33,12 @@ import to.bitkit.R
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -97,16 +97,18 @@ class PaymentRequestsViewModel @Inject constructor(
 
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
-            val incoming = requests.incomingRequests()
-            val sent = requests.sentRequests()
+            // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
+            val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
+            val incoming = requests.incomingRequests() + periods
+            val sent = requests.sentRequests().filter { it.frequency == null }
             val legacyPayments = pubkyRepo.legacyPayments().toImmutableMap()
-            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
+            val openChecks = withContext(bgDispatcher) { checks.all() }
             _uiState.update {
                 it.copy(
                     incoming = incoming.withPaying(requests.paying.value).toImmutableList(),
                     sent = sent.toImmutableList(),
                     legacyPayments = legacyPayments,
-                    checkedHashes = checked.toImmutableSet(),
+                    checks = openChecks.toImmutableList(),
                     loadedAtMs = clock.nowMs(),
                 )
             }
@@ -122,7 +124,7 @@ class PaymentRequestsViewModel @Inject constructor(
                     incoming = persistentListOf(),
                     sent = persistentListOf(),
                     legacyPayments = persistentMapOf(),
-                    checkedHashes = persistentSetOf(),
+                    checks = persistentListOf(),
                 )
             }
         }
@@ -131,7 +133,11 @@ class PaymentRequestsViewModel @Inject constructor(
 
     // Paid from the tap on: neither paid again nor dismissed.
     private fun List<PaykitIncomingRequest>.withPaying(paying: Set<String>) = map {
-        if (it.isPayable && it.key in paying) it.copy(status = PaykitIncomingRequest.Status.BEING_PAID) else it
+        if (it.isPayable && it.key in paying) {
+            it.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = false)
+        } else {
+            it
+        }
     }
 
     fun decline(request: PaykitIncomingRequest) {
@@ -144,7 +150,7 @@ class PaymentRequestsViewModel @Inject constructor(
         if (key in _uiState.value.busyKeys) return false
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
         return try {
-            val declined = runSuspendCatching { requests.decline(request.id) }.onFailure {
+            val declined = runSuspendCatching { requests.dismiss(request) }.onFailure {
                 Logger.error("Failed to decline a payment request", it, context = TAG)
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
@@ -170,8 +176,8 @@ data class PaymentRequestsUiState(
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-    /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
-    val checkedHashes: ImmutableSet<String> = persistentSetOf(),
+    /** The payments that may already have been made and need checking. */
+    val checks: ImmutableList<PaykitPaymentCheck> = persistentListOf(),
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
@@ -180,13 +186,16 @@ data class PaymentRequestsUiState(
 
     val items: ImmutableList<PaymentRequestItem>
         get() = (
-            incoming.map {
+            incoming.map { request ->
                 PaymentRequestItem.from(
-                    request = it,
-                    needsCheck = it.id.requestHash.toHex() in checkedHashes,
-                    isBusy = it.key in busyKeys,
+                    request = request,
+                    needsCheck = checks.any { it.isFor(request) },
+                    isBusy = request.key in busyKeys,
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
                 legacyPayments.map { (id, payment) -> PaymentRequestItem.from(id, payment) }
             ).toImmutableList()
+
+    /** The [items] the list shows. */
+    val listed: ImmutableList<PaymentRequestItem> get() = items.filterNot { it.isUnlisted }.toImmutableList()
 }

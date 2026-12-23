@@ -1,0 +1,21 @@
+<journey name="Subscriptions Payments Tab">
+  <description>
+    The Payments tab inside Subscriptions: the pending badge on the tab, an incoming request with its
+    Dismiss and Pay actions, an outgoing request with its status, a row's details, and Request Payment
+    at the bottom. The list and the details themselves are covered by
+    ../payment-requests/request-list-and-details.xml. Requires one incoming and one outgoing Paykit
+    Payment Request.
+  </description>
+  <actions>
+    <action>Launch Bitkit built with PaykitFeatureFlags.arePaymentsAvailable set to true, with one incoming Payment Request payable and one outgoing Payment Request awaiting the recipient</action>
+    <action>Open the drawer menu and tap Subscriptions (testTag "DrawerSubscriptions")</action>
+    <action>Verify the Payments tab (testTag "Tab-payments") follows Overview and Allowances and shows a badge with the payable incoming count, rendered immediately after the label with a 6.dp gap, the label still centred in the tab, and its indicator level with the other tabs</action>
+    <action>Tap the Payments tab</action>
+    <action>Verify the payment requests list (testTag "PaymentRequestsScreen") appears under the PAYMENT REQUESTS header, with no second top bar above it</action>
+    <action>Verify the incoming request card (testTag "PaymentRequestRow-&lt;requestHash&gt;") shows Dismiss (testTag "PaymentRequestDismiss-&lt;requestHash&gt;") and Pay (testTag "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the outgoing request card (testTag "PaymentRequestRow-&lt;sentId&gt;") shows its status</action>
+    <action>Verify Request Payment (testTag "PaymentRequestCreate") is visible at the bottom and that list rows scroll underneath it</action>
+    <action>Tap the incoming request's row, verify its details (testTag "PaymentRequestDetailsScreen") open, press Android back and verify the Payments tab is shown again</action>
+    <action>Tap Overview, then Payments again, and verify the same list is shown</action>
+  </actions>
+</journey>

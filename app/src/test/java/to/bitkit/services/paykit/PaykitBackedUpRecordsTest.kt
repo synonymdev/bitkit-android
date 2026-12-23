@@ -91,6 +91,10 @@ class PaykitBackedUpRecordsTest {
                 MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
             ) { emptyMap() },
             dismissed = PaykitJsonFile(file("dismissed.json"), SetSerializer(String.serializer())) { emptySet() },
+            subscriptions = PaykitJsonFile(
+                file("subscriptions.json"),
+                MapSerializer(String.serializer(), PaykitSubscriptionState.serializer()),
+            ) { emptyMap() },
             plans = PaykitPaymentPlans(),
             effects = { null },
             usdtAddress = { "0xabc" },
@@ -230,6 +234,15 @@ class PaykitBackedUpRecordsTest {
             sut.restore(wallet)
             assertEquals(rail, orders.load().single().paidWith)
         }
+    }
+
+    @Test
+    fun `a subscription this phone proposed stays out of the backup, which can't tell its periods`() = runTest {
+        enroll(IDENTITY)
+        val (request, other) = sampleOrders()
+        orders.save(listOf(request, other.copy(frequency = SubscriptionFrequency.MONTHLY)))
+
+        assertEquals(setOf(IOS_REQUEST), json(sut.snapshot()).sent().keys)
     }
 
     @Test

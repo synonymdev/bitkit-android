@@ -398,7 +398,9 @@ class EditProfileViewModel @Inject constructor(
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
-                _uiState.update { it.copy(showDeleteFailureDialog = true) }
+                val description = R.string.profile__delete_active_subscription
+                    .takeIf { error == PubkyContactError.ActiveSubscription }
+                _uiState.update { it.copy(showDeleteFailureDialog = true, deleteFailureDescription = description) }
             }
         } finally {
             _uiState.update { it.copy(isDeleting = false) }
@@ -428,6 +430,8 @@ data class EditProfileUiState(
     val isDeleting: Boolean = false,
     val showDeleteDialog: Boolean = false,
     val showDeleteFailureDialog: Boolean = false,
+    /** Replaces the removal's own failure text, as when a subscription must be canceled first. */
+    @StringRes val deleteFailureDescription: Int? = null,
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
 ) {

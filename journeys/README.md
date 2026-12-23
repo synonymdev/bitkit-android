@@ -132,6 +132,7 @@ journey PR, which is what made this file conflict on every merge.
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker` over the Bridge transport, with the USB attach intent injected by `adb`; USB enumeration, permission grants, the OS picker and BLE are not simulated — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with `PaykitFeatureFlags.arePaymentsAvailable` set to true — [payment-requests](payment-requests/README.md) |
+| Two Bitkit wallets for a subscription or allowance lifecycle | a second Bitkit instance saved as a contact, both built with `PaykitFeatureFlags.arePaymentsAvailable` set to true, so a proposal can be paid or answered — [subscriptions](subscriptions), [allowances](allowances/README.md) |
 | A Pubky identity and a Paykit Server watch-only setup | the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, with the app started by `just run docker`, which builds with `E2E=true` and forwards its ports over `adb reverse`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint — [lnurl](lnurl) |
 | Spark connected (App Status Spark row, spending through Spark) | a dev build, which connects Spark to its hosted regtest with no key (the transfer also needs `ESPLORA_URL` from `scripts/spark-regtest-esplora.py`), or bitkit-docker's local `./spark` stack, built and forwarded as [spark-regtest](../.claude/plugins/spark-regtest/skills/spark-regtest/SKILL.md) says — [app status](settings/app-status-spark-row.xml), [transfer](transfer/spark-transfer-to-spending.xml) |
@@ -150,7 +151,6 @@ that drive them are removed here and come back with the PR that brings their flo
 
 | Journeys | Back with |
 | --- | --- |
-| `allowances/`, `subscriptions/`, `payment-requests/delete-contact-with-active-subscription.xml` | the allowances and subscriptions PR |
 | `pubky-marketplace/local-paykit-fallback.md`, `pubky-marketplace/local-paykit-fallback.xml`, `pubky-marketplace/paykit-only-approval.xml`, `pubky-marketplace/paykit-reconnect.xml`, `pubky-marketplace/reapprove-server-account.xml`, `pubky-marketplace/wallet-leg.xml` | the public endpoints PR |
 | `backup-restore/wallet-snapshot-consistency.md` | the backup, restore and reconcile PR |
 | `hardware-wallet/shop-onchain-proof.xml` | the receipts, proofs and push PR; until then `hardware-wallet/payment-request-onchain.xml` pays a contact's request from a hardware wallet |
@@ -288,6 +288,10 @@ Three of those are unreconciled rather than intentional: the Send screen emittin
 `AvailableAmount` and `available_balance`, the background-payments row name, and the Pubky Ring choice
 row. Settling any of them is a code change on one side, not a journey change. The contact import
 row names Android testTags not added yet; adding them with the iOS names would settle it too.
+
+`SubscriptionRow-<id>` matches on both platforms; on Paykit v0.2 Android's id is the Paykit request's key. iOS appends the billing period to
+`PaymentRequestRow` because every recurring payment of one subscription shares the same id, so a
+journey that must run on both platforms matches on the `PaymentRequestRow-<id>` prefix.
 
 One asymmetry worth knowing when comparing: Android builds `Tab-*` from the enum name
 (`CustomTabRowWithSpacing`), so `Tab-all` is stable in any locale, while iOS derives it from the

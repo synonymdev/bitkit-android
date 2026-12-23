@@ -213,7 +213,7 @@ internal fun PaymentRequestsContent(
     showsNavigationBar: Boolean = true,
     topPadding: Dp = 0.dp,
 ) {
-    val items = uiState.items
+    val items = uiState.listed
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
@@ -273,8 +273,7 @@ internal fun PaymentRequestsContent(
                             PaymentRequestCard(
                                 request = request,
                                 contact = contacts.contactFor(request.counterparty),
-                                subtitle = stringResource(request.statusRes)
-                                    .takeUnless { request.isPaid || request.isUnconfirmed },
+                                subtitle = paymentRequestHistorySubtitle(request),
                                 onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
@@ -405,7 +404,7 @@ internal fun PaymentRequestCard(
                 Column(modifier = Modifier.weight(1f)) {
                     BodyMSB(text = contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BodyS(
-                        text = subtitle ?: request.note.ifBlank { paymentRequestDate(request) },
+                        text = subtitle ?: paymentRequestNote(request),
                         color = Colors.White64,
                         maxLines = if (request.needsCheck) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
@@ -479,6 +478,20 @@ internal fun PaymentRequestRailIcon(request: PaymentRequestItem, size: Dp) {
         backgroundColor = request.railBackgroundColor,
         size = size,
     )
+}
+
+@Composable
+private fun paymentRequestHistorySubtitle(request: PaymentRequestItem): String = when {
+    !request.isPaid && !request.isUnconfirmed -> stringResource(request.statusRes)
+    request.isAutoPaid ->
+        "${paymentRequestNote(request)} · ${stringResource(R.string.subscriptions__allowance_auto_paid)}"
+
+    else -> paymentRequestNote(request)
+}
+
+@Composable
+private fun paymentRequestNote(request: PaymentRequestItem): String = request.note.ifBlank {
+    if (request.isSubscription) stringResource(R.string.subscriptions__subscription) else paymentRequestDate(request)
 }
 
 @Composable

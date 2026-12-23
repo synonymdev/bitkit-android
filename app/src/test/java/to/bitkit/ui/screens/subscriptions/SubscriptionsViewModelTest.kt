@@ -1,0 +1,175 @@
+package to.bitkit.ui.screens.subscriptions
+
+import androidx.lifecycle.viewModelScope
+import app.cash.turbine.test
+import com.synonym.paykit.RequestId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Test
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitSubscriptionRole
+import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SubscriptionsViewModelTest : BaseUnitTest() {
+    private val requestChanges = MutableSharedFlow<Unit>()
+    private val requests = mock<PaykitWalletRequests> { on { changes } doReturn requestChanges }
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { contacts } doReturn MutableStateFlow(emptyList())
+    }
+
+    private fun incoming(id: Byte, status: PaykitIncomingRequest.Status, isSubscribed: Boolean) =
+        PaykitIncomingRequest(
+            id = RequestId(ByteArray(32) { 1 }, ByteArray(32) { id }),
+            payee = "payee",
+            amount = PaykitBitcoin.amount(1_000uL),
+            note = "",
+            createdAtMs = 0L,
+            expiresAtMs = null,
+            status = status,
+            manualOnly = false,
+            recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+            isSubscribed = isSubscribed,
+        )
+
+    private val running = incoming(1, PaykitIncomingRequest.Status.PAYABLE, isSubscribed = true)
+    private val proposal = incoming(2, PaykitIncomingRequest.Status.PAYABLE, isSubscribed = false)
+    private val sentSubscription = PaykitSentRequest(
+        id = "sent",
+        payer = "payer",
+        sats = 1_000uL,
+        note = "",
+        createdAtMs = 0L,
+        frequency = SubscriptionFrequency.MONTHLY,
+    )
+    private val sentOnce = sentSubscription.copy(id = "once", frequency = null)
+
+    private fun createSut() = SubscriptionsViewModel(
+        requests = requests,
+        pubkyRepo = pubkyRepo,
+    )
+
+    private fun SubscriptionsViewModel.subscription(id: String) = uiState.value.subscriptions.first { it.id == id }
+
+    private suspend fun stubLoaded() {
+        whenever(requests.recurringRequests()).thenReturn(listOf(running, proposal))
+        whenever(requests.sentRequests()).thenReturn(listOf(sentSubscription, sentOnce))
+    }
+
+    @Test
+    fun `loads subscriptions and leaves one-time requests out`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(listOf(running.key, proposal.key, sentSubscription.id), state.subscriptions.map { it.id })
+        assertEquals(
+            listOf(PaykitSubscriptionRole.Payer, PaykitSubscriptionRole.Payer, PaykitSubscriptionRole.Payee),
+            state.subscriptions.map { it.role },
+        )
+        assertTrue(state.hasLoaded)
+    }
+
+    @Test
+    fun `a closed wallet shows nothing of the identity before`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.subscriptions.isEmpty())
+    }
+
+    @Test
+    fun `subscribing returns the payment due now`() = test {
+        stubLoaded()
+        whenever(requests.subscribe(proposal)).thenReturn(running)
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(running, sut.subscribe(sut.subscription(proposal.key)).getOrThrow())
+    }
+
+    @Test
+    fun `cancelling a subscription it pays declines it`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.cancel(sut.subscription(running.key)).isSuccess)
+
+        verify(requests).endSubscription(running.id)
+    }
+
+    @Test
+    fun `cancelling a created subscription withdraws it`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isSuccess)
+
+        verify(requests).cancelSubscription(sentSubscription.id)
+    }
+
+    @Test
+    fun `a cancel finishes and reloads after its sheet closed`() = test {
+        stubLoaded()
+        val gate = CompletableDeferred<Unit>()
+        var isCanceled = false
+        whenever(requests.endSubscription(running.id)).doSuspendableAnswer {
+            gate.await()
+            isCanceled = true
+        }
+        val sut = createSut()
+        advanceUntilIdle()
+        val canceling = backgroundScope.launch { sut.cancel(sut.subscription(running.key)) }
+        advanceUntilIdle()
+
+        canceling.cancel()
+        sut.viewModelScope.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(isCanceled)
+        verify(requests, times(2)).recurringRequests()
+    }
+
+    @Test
+    fun `a failed cancel is a failure and says so`() = test {
+        stubLoaded()
+        whenever(requests.cancelSubscription(sentSubscription.id)).thenAnswer { throw PaykitWalletClosedError() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        ToastEventBus.events.test {
+            assertTrue(sut.cancel(sut.subscription(sentSubscription.id)).isFailure)
+            assertEquals(Toast.ToastType.ERROR, awaitItem().type)
+        }
+    }
+}
