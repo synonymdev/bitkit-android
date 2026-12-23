@@ -1106,6 +1106,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import blocks who isn't blocked yet, but no contact the user added`() = test {
+        val dave = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 9 })!!
+        val list = allowList(
+            peers = listOf(ALICE_BYTES, CAROL_BYTES).map { AllowedPeer(it, kept = true, reply = null) },
+            deny = listOf(BOB_BYTES),
+        )
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.importBlocks(listOf(ALICE, BOB, CAROL, dave), takenOver = setOf(CAROL))
+
+        verify(wallet, never()).block(ALICE_BYTES)
+        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet).block(CAROL_BYTES)
+        verify(wallet).block(ByteArray(32) { 9 })
+        verify(wallet, never()).unblock(any())
+        verify(wallet, never()).removeKeptPeer(any())
+    }
+
+    @Test
     fun `an import keeps only peers that are neither contacts nor blocked`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())),

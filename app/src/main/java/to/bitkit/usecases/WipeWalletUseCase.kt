@@ -31,6 +31,7 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PaykitLegacyImport
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
@@ -81,6 +82,7 @@ class WipeWalletUseCase @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
     private val paymentRequestPresenter: Provider<PaymentRequestPresenter>,
+    private val paykitLegacyImport: Provider<PaykitLegacyImport>,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -188,6 +190,7 @@ class WipeWalletUseCase @Inject constructor(
         step("end Ring sign-in") { paykitWalletService.ringSignIn.cancel() }
         pubkySwapsRouteRepo.resetForWipe()
         paymentRequestPresenter.get().resetForWipe()
+        paykitLegacyImport.get().resetForWipe()
         onCredentialWipe()
         requiredStep(WipeStep.KEYCHAIN) {
             usdtRepo.wipe { keychain.wipe(retaining = RETAINED_KEYS) }

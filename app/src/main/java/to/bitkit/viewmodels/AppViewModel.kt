@@ -8030,7 +8030,7 @@ class AppViewModel @Inject constructor(
         pubkyMaintenanceJob = null
     }
 
-    // Until the saved contacts are read once, there is no list to refresh or to add a Shop seller to.
+    // Until the saved contacts are read once, there is no list to refresh or to add anyone to.
     private suspend fun refreshPubkyContactsWhileOnline() {
         combine(isOnline, pubkyRepo.publicKey, pubkyRepo.contactsLoadVersion) { connectivity, publicKey, version ->
             publicKey.takeIf { connectivity == ConnectivityState.CONNECTED && version > 0L }
@@ -8038,6 +8038,7 @@ class AppViewModel @Inject constructor(
             if (publicKey == null) return@collectLatest
             coroutineScope {
                 launch { pubkyRepo.refreshContacts() }
+                launch { while (!pubkyRepo.importLegacyContacts()) delay(LEGACY_CONTACT_IMPORT_RETRY) }
                 while (true) {
                     pubkyRepo.importShopContacts()
                     delay(SHOP_CONTACT_IMPORT_INTERVAL)
@@ -8114,6 +8115,7 @@ class AppViewModel @Inject constructor(
 
         /** Delay between two looks for new Shop contacts while the app is open. */
         private val SHOP_CONTACT_IMPORT_INTERVAL = 10.seconds
+        private val LEGACY_CONTACT_IMPORT_RETRY = 1.minutes
 
         /** Test tag of the toast shown while a sign-in link waits for the Pubky session. */
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"

@@ -81,6 +81,23 @@
       }
     }
   },
+  "legacyImport": {
+    "0404040404040404040404040404040404040404040404040404040404040404": {
+      "names": {
+        "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady": "Alice",
+        "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo": ""
+      },
+      "done": true
+    },
+    "0505050505050505050505050505050505050505050505050505050505050505": {
+      "names": {
+        "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady": "Bob"
+      },
+      "laterField": {
+        "kept": true
+      }
+    }
+  },
   "laterPart": {
     "kept": [
       1,

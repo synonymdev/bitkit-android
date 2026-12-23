@@ -255,6 +255,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import com.synonym.bitkitcore.Activity as BitkitActivity
@@ -745,6 +746,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             pubkyPublicKey.value == it.getArgument<PubkySignIn>(0).publicKey
         }
         whenever(pubkyRepo.contactsLoadVersion).thenReturn(pubkyContactsLoadVersion)
+        whenever { pubkyRepo.importLegacyContacts() }.thenReturn(true)
         whenever { pubkyRepo.importShopContacts() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.republishIdentityIfNeeded() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.hasIdentity() }.thenAnswer { pubkyPublicKey.value != null }
@@ -12822,6 +12824,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.toast(WalletException.Closed())
 
         verify(toastManager, times(2)).enqueue(check { assertEquals("Please try again.", it.description) })
+    }
+
+    @Test
+    fun `a failed import from 3_2 repeats after a minute or a reconnect until it ends`() = test {
+        pubkyPublicKey.value = testPublicKey
+        pubkyContactsLoadVersion.value = 1L
+        whenever { pubkyRepo.importLegacyContacts() }.thenReturn(false)
+        try {
+            sut.startPubkyMaintenance()
+            advanceTimeBy(59.seconds)
+            verifyBlocking(pubkyRepo) { importLegacyContacts() }
+            advanceTimeBy(2.seconds)
+            verifyBlocking(pubkyRepo, times(2)) { importLegacyContacts() }
+
+            connectivityState.value = ConnectivityState.DISCONNECTED
+            advanceTimeBy(10.minutes)
+            verifyBlocking(pubkyRepo, times(2)) { importLegacyContacts() }
+
+            whenever { pubkyRepo.importLegacyContacts() }.thenReturn(true)
+            connectivityState.value = ConnectivityState.CONNECTED
+            advanceTimeBy(10.minutes)
+            verifyBlocking(pubkyRepo, times(3)) { importLegacyContacts() }
+        } finally {
+            sut.stopPubkyMaintenance()
+        }
     }
 
     @Test
