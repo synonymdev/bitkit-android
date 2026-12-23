@@ -295,8 +295,11 @@ class PaykitAppsRepo @Inject constructor(
         withContext(ioDispatcher + NonCancellable) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            disconnectTurn(wallet, appId).withLock { endAccess(wallet, appId) }
-                .also { if (!it) resumeAtNextReturn(wallet.signInId) }
+            disconnectTurn(wallet, appId).withLock { endAccess(wallet, appId) }.also {
+                if (!it) resumeAtNextReturn(wallet.signInId)
+                // The list may have been opened anew meanwhile.
+                _listChanges.tryEmit(Unit)
+            }
         }
     }.onFailure { logFailure("disconnect app", it) }
 

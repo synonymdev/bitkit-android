@@ -702,7 +702,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an open list hears of an app that joined and of a disconnect that was finished`() = test {
+    fun `an open list hears of an app that joined and of a disconnect, whoever made it`() = test {
         sut.listChanges.test {
             approve()
             awaitItem()
@@ -720,6 +720,9 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             awaitItem()
             sut.resumeOnce()
             expectNoEvents()
+
+            sut.disconnect(SHOP.appId).getOrThrow()
+            awaitItem()
         }
     }
 
