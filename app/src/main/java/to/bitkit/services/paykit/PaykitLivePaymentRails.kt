@@ -633,8 +633,7 @@ class PaykitLivePaymentRails @Inject constructor(
     // block once the payee spent it.
     private suspend fun signedStatus(address: String, txid: String): PaykitRailOnchainStatus {
         val outputs = runSuspendCatching {
-            val electrumUrl = settingsStore.data.first().electrumServer
-            coreService.get().onchain.unspentOutputs(address, electrumUrl, Env.network)
+            answeredInTime { coreService.get().onchain.unspentOutputs(address, it, Env.network) }
         }.onFailure { Logger.warn("Failed to look up signed transaction '$txid'", it, context = TAG) }.getOrNull()
         val isOut = outputs?.any { it.txid.equals(txid, ignoreCase = true) } == true || chain.isMined(txid) == true
         return if (isOut) PaykitRailOnchainStatus.Sent(txid) else PaykitRailOnchainStatus.Pending
@@ -718,14 +717,15 @@ class PaykitLivePaymentRails @Inject constructor(
         return isListed || sparkRepo.get().mayLackPayments() && isUsed(address)
     }
 
+    private suspend fun isUsed(address: String): Boolean =
+        answeredInTime { coreService.get().onchain.isUsed(address, it, Env.network) } ?: throw PaykitRailUnavailable()
+
     // A server that takes the question and never answers would outlast Paykit, which then calls a payment nobody sent
     // pending. The core queue can't cancel its work, so the lookup runs on its own and only the wait for it ends.
-    private suspend fun isUsed(address: String): Boolean {
+    private suspend fun <T : Any> answeredInTime(lookup: suspend (electrumUrl: String) -> T): T? {
         val electrumUrl = settingsStore.data.first().electrumServer
-        val lookup = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async {
-            coreService.get().onchain.isUsed(address, electrumUrl, Env.network)
-        }
-        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { lookup.await() } ?: throw PaykitRailUnavailable()
+        val answer = CoroutineScope(currentCoroutineContext() + SupervisorJob()).async { lookup(electrumUrl) }
+        return withTimeoutOrNull(ADDRESS_LOOKUP_TIMEOUT) { answer.await() }
     }
 
     override suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived? {
