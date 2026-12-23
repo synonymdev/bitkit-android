@@ -62,6 +62,7 @@ class GivenAddressFixture(
         lightningRepo = lightningRepo,
         cacheStore = mock<CacheStore> { on { data } doReturn flowOf(AppCacheData()) },
         keychain = mock(),
+        backupRepo = { mock() },
     )
 
     fun nextAddress(): AddressDerivationInfo {

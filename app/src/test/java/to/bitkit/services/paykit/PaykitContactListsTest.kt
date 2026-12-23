@@ -103,6 +103,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val waiting = mutableMapOf<String, ListWaitReason>()
     private val usedAddresses = mutableSetOf<String>()
 
+    /** The addresses and payment hashes the activities can't be read for. */
+    private val unreadable = mutableSetOf<String>()
+
     /** Those the server says hold money, and each it was asked about. */
     private val fundedAddresses = mutableSetOf<String>()
     private val askedAddresses = mutableListOf<String>()
@@ -125,6 +128,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val givenElsewhere = mutableSetOf<String>()
     private var now = NOW
     private val refusals = ArrayDeque<String>()
+
+    /** A list Paykit kept although it can't send it: it refuses another with the same address or invoice. */
+    private var held: List<PrivateListEndpoint>? = null
+    private val withdrawalRefusals = ArrayDeque<String>()
     private var addresses = 0
     private var invoices = 0
 
@@ -151,8 +158,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             steps += "address"
             Result.success("bcrt1qaddress${++addresses}")
         }
-        whenever(addressReservationRepo.usedAddresses(any()))
-            .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
+        whenever(addressReservationRepo.areUsed(any())).thenAnswer {
+            (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
+        }
         whenever(addressReservationRepo.areFunded(any())).thenAnswer {
             val asked = it.getArgument<Collection<String>>(0)
             askedAddresses += asked
@@ -176,6 +184,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(activityRepo.activitiesChanged).thenReturn(activitiesChanged)
         whenever(activityRepo.getActivity(any(), any())).doSuspendableAnswer {
             val hash = it.getArgument<String>(0)
+            if (hash in unreadable) return@doSuspendableAnswer Result.failure<Activity?>(AppError("no database"))
             Result.success(Activity.Lightning(received(hash)).takeIf { hash in paidInvoices })
         }
         whenever(backupRepo.isWiping).thenReturn(isWiping)
@@ -234,14 +243,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             AllowList(peers = peers.toList(), deny = denied.toList(), flagged = emptyList(), inviteCodes = emptyList())
         }
         whenever(wallet.publishListTo(any(), any())).thenAnswer {
-            refusals.removeFirstOrNull()?.let { code ->
-                val failure = mock<WalletFailure> { on { code() } doReturn code }
-                throw WalletException.NotSent(failure)
-            }
+            refusals.removeFirstOrNull()?.let(::refuse)
+            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
+            if (endpoints == held) refuse("transport")
+            if (endpoints.any { endpoint -> endpoint in held.orEmpty() }) refuse("endpoint_reused")
             steps += "send"
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
         }
-        whenever(wallet.withdrawListFrom(any())).thenAnswer { steps += "withdraw" }
+        whenever(wallet.withdrawListFrom(any())).thenAnswer {
+            steps += "withdraw"
+            withdrawalRefusals.removeFirstOrNull()?.let(::refuse)
+            Unit
+        }
         whenever(wallet.listsWaitingForEndpoints()).thenAnswer {
             waiting.map { (contact, reason) ->
                 ListWaitingForEndpoints(checkNotNull(PubkyPublicKeyFormat.toBytes(contact)), reason)
@@ -249,6 +262,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         return wallet
     }
+
+    private fun refuse(code: String): Nothing =
+        throw WalletException.NotSent(mock<WalletFailure> { on { code() } doReturn code })
 
     /** Opens the wallet and reads its feed whole once. */
     private suspend fun TestScope.open(
@@ -577,6 +593,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `lists in one backup all count as backed up before the first of them goes out`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        whenever(wallet.publishListTo(any(), any())).thenAnswer {
+            // The backup comes back through the other phone, which so counts both addresses as reserved.
+            reservedElsewhere += listOf("bcrt1qaddress1", "bcrt1qaddress2")
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+
+        open(wallet = wallet)
+
+        assertEquals(listOf(ALICE to list(1), BOB to list(2)), seen())
+    }
+
+    @Test
     fun `a list in the backup is replaced only once another phone gave its address to someone else`() = test {
         refusals += listOf("transport", "transport")
         val first = open()
@@ -613,7 +644,103 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         now += 1.hours
         read()
 
+        assertEquals(listOf(onchain(1)), seen().single().second.drop(1))
+        assertEquals(2, addresses)
+    }
+
+    // Paykit counts the 30 days of a list from when it takes it.
+    @Test
+    fun `a list that waited more than an hour goes out with a fresh invoice`() = test {
+        refusals += listOf("transport", "transport")
+        close(open())
+        now += 1.hours
+        close(open(createSut()))
+        assertEquals(1, invoices)
+        now += 1.seconds
+
+        val lists = createSut()
+        open(lists)
+
+        assertEquals(listOf(ALICE to listOf(list(2).first(), onchain(1))), seen())
+        assertEquals(1, steps.count { it == "backup" }, "A backup holds the address already")
+        assertEquals(mapOf("hash1" to ALICE, "hash2" to ALICE), lists.contactsByPaymentHash())
+
+        paidInvoices += "hash2"
+        activitiesChanged.value++
+        runCurrent()
+        assertEquals(onchain(2), seen().single().second.last(), "A payment to the fresh invoice counts")
+    }
+
+    // It kept the list although the call failed. It takes a changed one only with another address.
+    @Test
+    fun `a list paykit holds already goes out unchanged however long it waited`() = test {
+        refusals += listOf("transport", "endpoint_reused")
+        open()
+        now += 1.hours + 1.seconds
+
+        read()
+        read()
+
         assertEquals(listOf(ALICE to list(1)), seen())
+        assertEquals(1, addresses)
+    }
+
+    // The contact can get it from Paykit at any time. An invoice more at each try would push its own out of the record.
+    @Test
+    fun `a payment to a list paykit holds still names the contact however often it was tried`() = test {
+        held = list(1)
+        open()
+
+        repeat(101) {
+            now += 1.hours + 1.seconds
+            read()
+        }
+
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash1"])
+        assertEquals(2, invoices)
+        held = null
+        now += 1.hours
+        read()
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `a list whose fresh invoice paykit refuses only after a restart is replaced and still names the contact`() =
+        test {
+            refusals += listOf("transport", "transport")
+            close(open())
+            now += 1.hours + 1.seconds
+            // The app ends before Paykit answers.
+            close(open(createSut()))
+            held = list(1)
+
+            val lists = createSut()
+            open(lists)
+            now += 1.minutes
+            read(lists)
+
+            assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(2))), seen())
+            assertEquals(List(3) { ALICE }, listOf("hash1", "hash2", "hash3").map(lists.contactsByPaymentHash()::get))
+        }
+
+    @Test
+    fun `a list that waited goes out as it is when no invoice can be made`() = test {
+        val withoutInvoice = listOf({ isInvoiceFailing = true }, { hasRouteHints = false }, { canReceive = false })
+        for (change in withoutInvoice) {
+            folder.root.listFiles()?.forEach { it.delete() }
+            isInvoiceFailing = false
+            hasRouteHints = true
+            canReceive = true
+            refusals += "transport"
+            close(open(createSut()))
+            val held = listOf(list(invoices).first(), onchain(addresses))
+            change()
+            now += 1.hours + 1.seconds
+
+            close(open(createSut()))
+
+            assertEquals(listOf(ALICE to held), seen())
+        }
     }
 
     @Test
@@ -656,19 +783,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a payment the activities miss is found at the next open`() = test {
+    fun `a payment the activities miss is found once the app starts again`() = test {
         close(open())
         seen()
         fundedAddresses += "bcrt1qaddress1"
 
-        open()
+        open(createSut())
 
         assertEquals(listOf(ALICE to list(2)), seen())
     }
 
     @Test
-    fun `the server is asked about an unpaid address once a day, not at every sync`() = test {
+    fun `the server is asked about an unpaid address once a day, not at every sync or open`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        repeat(3) { close(open()) }
         open()
         seen()
         repeat(5) {
@@ -690,6 +818,61 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         activitiesChanged.update { it + 1 }
         runCurrent()
         assertTrue("bcrt1qaddress1" in askedAddresses, "A clock set back doesn't put the next request off")
+    }
+
+    @Test
+    fun `the server isn't asked about the address of a list that is replaced anyway`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        seen()
+        askedAddresses.clear()
+        waiting[ALICE] = ListWaitReason.USED
+        now += 1.days
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf("bcrt1qaddress2"), askedAddresses.distinct())
+        assertEquals(listOf(ALICE to list(3)), seen())
+    }
+
+    @Test
+    fun `a list still to be sent stays back while its payments can't be looked up`() = test {
+        for ((part, next) in listOf("bcrt1qaddress1" to 2, "hash3" to 4)) {
+            val lists = createSut()
+            refusals += "transport"
+            val following = open(lists)
+            assertEquals(emptyList(), seen(), part)
+            unreadable += part
+            now += 1.hours
+
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+            assertEquals(emptyList(), seen(), part)
+
+            // Looked up again although no activity changed since.
+            unreadable -= part
+            usedAddresses += part
+            paidInvoices += part
+            read(lists)
+            assertEquals(listOf(ALICE to list(next)), seen(), part)
+            close(following)
+            // So the next round starts with a new list.
+            waiting[ALICE] = ListWaitReason.USED
+        }
+    }
+
+    @Test
+    fun `a new list goes out although the payments to the one before can't be looked up`() = test {
+        open()
+        seen()
+        unreadable += "bcrt1qaddress1"
+        waiting[ALICE] = ListWaitReason.USED
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(ALICE to list(2), seen().first())
     }
 
     @Test
@@ -955,6 +1138,53 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a withdrawal that fails at a removal is repeated until paykit kept it`() = test {
+        val wallet = wallet()
+        val following = open(wallet = wallet)
+        steps.clear()
+        withdrawalRefusals += listOf("transport", "transport", "transport", "list_delivery_unknown")
+
+        sut.removing(wallet, ALICE) { peers.clear() }
+        repeat(3) { read() }
+        assertEquals(List(2) { "withdraw" }, steps, "At once, then after a pause")
+        now += 1.minutes
+        read()
+        assertEquals(List(3) { "withdraw" }, steps)
+
+        // Also once the app starts again.
+        close(following)
+        val restarted = createSut()
+        assertTrue(restarted.hasListsToWithdraw)
+        open(restarted, wallet)
+        repeat(3) {
+            now += 1.hours
+            read(restarted)
+        }
+        assertEquals(List(4) { "withdraw" }, steps)
+        assertFalse(restarted.hasListsToWithdraw)
+    }
+
+    @Test
+    fun `a contact added again after a failed withdrawal gets a list, and nothing is withdrawn any more`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+
+        peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        repeat(3) {
+            now += 1.hours
+            read()
+        }
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+        assertFalse("withdraw" in steps)
+    }
+
+    @Test
     fun `a contact whose removal was cut short gets a new list`() = test {
         val wallet = wallet()
         open(wallet = wallet)
@@ -984,17 +1214,39 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `withdrawing all lists forgets them, also when the time for it runs out`() = test {
+    fun `once all lists were withdrawn a contact gets a new one, also when the time for it ran out`() = test {
         val wallet = wallet()
         close(open(wallet = wallet))
         seen()
         whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
 
+        assertTrue(sut.hasListsToWithdraw)
         assertNull(withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
+        assertTrue(sut.hasListsToWithdraw)
         open()
 
         assertEquals(listOf(ALICE to list(2)), seen())
         assertEquals(setOf("hash1", "hash2"), sut.contactsByPaymentHash().keys)
+    }
+
+    @Test
+    fun `a list not withdrawn as the identity left is withdrawn once it signs in again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        seen()
+        steps.clear()
+        withdrawalRefusals += listOf("transport", "transport")
+
+        sut.withdrawAll(wallet)
+        assertEquals(List(2) { "withdraw" }, steps)
+        assertTrue(sut.hasListsToWithdraw)
+
+        // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
+        peers.removeAt(1)
+        open()
+        assertEquals(listOf(ALICE to list(3)), seen())
+        assertEquals(3, steps.count { it == "withdraw" })
     }
 
     @Test

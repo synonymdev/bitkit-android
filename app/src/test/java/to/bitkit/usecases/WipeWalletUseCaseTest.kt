@@ -289,6 +289,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo,
             cacheStore,
             keychain,
+            backupRepo = { mock() },
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
