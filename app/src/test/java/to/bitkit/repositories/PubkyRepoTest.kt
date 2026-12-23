@@ -369,8 +369,8 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
-        assertTrue(sut.checkExpectedSigner(base).isSuccess)
-        assertTrue(sut.checkExpectedSigner("$base&spk=$signer").isSuccess)
+        assertEquals(signer, sut.checkExpectedSigner(base).getOrThrow())
+        assertEquals(signer, sut.checkExpectedSigner("$base&spk=$signer").getOrThrow())
         assertEquals(
             PubkyAuthRequestError.SignerMismatch(other),
             sut.checkExpectedSigner("$base&spk=$other").exceptionOrNull(),

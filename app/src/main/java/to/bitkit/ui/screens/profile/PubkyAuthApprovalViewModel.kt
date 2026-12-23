@@ -153,7 +153,9 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 _effects.emit(PubkyAuthApprovalEffect.Dismiss)
                 return@launch
             }
-            val profile = approvalProfile(identityPublicKey)
+            // A shop joins the pubky shown here, so one of Ring's is shown before its session is restored, too.
+            val shownPublicKey = identityPublicKey ?: request.shop?.let { pubkyRepo.storedIdentityPublicKey() }
+            val profile = approvalProfile(shownPublicKey)
             val existingAccounts = runSuspendCatching {
                 if (request.bitkitClaim?.sharesBitcoin == true &&
                     !watchOnlyAccountRepo.hasIncompleteSetup(authUrl)
@@ -339,7 +341,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return
         }
         if (request.shop != null) {
-            approveShop(request.shop, authUrl)
+            approveShop(request.shop, authUrl, approvalState.profile?.publicKey)
             return
         }
         val reuseAccountId = approvalState.deliveredAccountId
@@ -358,13 +360,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         showSuccess(authUrl)
     }
 
-    private suspend fun approveShop(shop: PubkyAuthShop, authUrl: String) {
+    private suspend fun approveShop(shop: PubkyAuthShop, authUrl: String, shownPublicKey: String?) {
         pendingApproval?.cancel()
         val finishing = viewModelScope.launch {
             delay(FINISHING_DELAY)
             showFinishing(authUrl)
         }
-        val outcome = paykitAppsRepo.approve(authUrl, shop).also { finishing.cancel() }.getOrElse {
+        val outcome = paykitAppsRepo.approve(authUrl, shop, shownPublicKey).also { finishing.cancel() }.getOrElse {
             handleApprovalFailure(it, authUrl)
             if (it.isRefusedAppLink()) dismiss(authUrl)
             return

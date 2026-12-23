@@ -62,6 +62,8 @@ A shop's `pubkyauth://signin_grant` link carries a Pubky Dispatch request: the s
 
 A shop joins a pubky linked from Pubky Ring the same way. Everything signed as the identity uses the key the wallet opened with, Bitkit's own or the one Ring shares, which is read at each use and never stored. Without it nothing is approved or sent. When Ring manages the pubky, Bitkit approves nothing and the sheet says to approve the request there.
 
+An approval belongs to the pubky the sheet showed and to one opening of the wallet, `PaykitSigningWallet`. If another pubky has signed in since, it is refused. Closing the wallet lets no signer call start and waits for the ones that run, so a wipe deletes the store and the key only after them. A sign-out waits with them for the network, for five seconds at most, and a wallet that opens later waits for the rest.
+
 `PaykitAppsRepo.approve()` opens the Paykit wallet, republishes the homeserver record and lets Paykit approve the link. One tap on Authorize is one approval on a review of its own, never repeated by Bitkit: when it could not be saved, a resume tells whether Paykit kept it and how it ended, and with nothing kept the sheet offers Authorize again. Opening the link of a running or pending approval again shows that approval. `PaykitGrantApprover` makes the homeserver grant for Paykit. It reports `NotSent` only when nothing can have reached the homeserver, because Paykit repeats a grant only then, and gives a grant up after 30 seconds as unknown. A link whose relay isn't public HTTPS on port 443 is refused by Paykit and shown as an invalid link. The approval ends in one of four ways:
 
 | Outcome | Meaning | Shown |

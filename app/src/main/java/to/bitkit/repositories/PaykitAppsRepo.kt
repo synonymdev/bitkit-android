@@ -23,9 +23,12 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyAuthShop
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitSigner
+import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
@@ -79,16 +82,25 @@ class PaykitAppsRepo @Inject constructor(
     /** How approvals ended that were still open when the user last saw them, each once. */
     val resumedOutcomes = _resumedOutcomes.receiveAsFlow()
 
-    /** Lets [shop] join the identity. Its link [authUrl] was reviewed and accepted by the user. */
-    suspend fun approve(authUrl: String, shop: PubkyAuthShop): Result<AppApprovalOutcome> = runSuspendCatching {
+    /**
+     * Lets [shop] join the identity. The user reviewed and accepted its link [authUrl] for the pubky [shownPublicKey],
+     * so no other approves it.
+     */
+    suspend fun approve(
+        authUrl: String,
+        shop: PubkyAuthShop,
+        shownPublicKey: String?,
+    ): Result<AppApprovalOutcome> = runSuspendCatching {
         withContext(ioDispatcher) {
-            pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
+            requireShown(pubkyRepo.checkExpectedSigner(authUrl).getOrThrow(), shownPublicKey)
             // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
             walletService.startSigner()
             pubkyService.republishIdentityIfNeeded()
+            val wallet = walletService.signingWallet()
+            requireShown(wallet.publicKey, shownPublicKey)
             _outcomes.update { it - shop.appId }
             val outcome = try {
-                approveOnce(authUrl, shop.appId)
+                approveOnce(wallet, authUrl, shop.appId)
             } finally {
                 // Whatever this approval left open goes on at the next return, though a resume may just have ended.
                 resumedAt = null
@@ -100,19 +112,31 @@ class PaykitAppsRepo @Inject constructor(
 
     // The user's yes goes to Paykit once, on a review of its own. If saving it failed, Paykit may have kept it all the
     // same, which only a resume tells. With nothing kept the approval failed, and the user decides about another one.
-    private suspend fun approveOnce(authUrl: String, appId: String): AppApprovalOutcome = signerTurn.withLock {
-        callSigner { it.reviewApp(authUrl) }.use { app ->
+    private suspend fun approveOnce(
+        wallet: PaykitSigningWallet,
+        authUrl: String,
+        appId: String,
+    ): AppApprovalOutcome = signerTurn.withLock {
+        callSigner(wallet) { it.reviewApp(authUrl) }.use { app ->
             try {
-                walletService.withSigner { it.approveApp(app) }
+                walletService.withSigner(wallet) { it.approveApp(app) }
             } catch (e: WalletException.Storage) {
                 Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-                resumeAfterFailedSave(appId) ?: throw e
+                resumeAfterFailedSave(wallet, appId) ?: throw e
             }
         }
     }
 
-    private suspend fun resumeAfterFailedSave(appId: String): AppApprovalOutcome? {
-        val resumed = runSuspendCatching { callSigner { it.resumeAppApprovals() } }.getOrElse {
+    // The pubky may have changed since the user saw it, as when they signed in with another one meanwhile.
+    private fun requireShown(publicKey: String, shownPublicKey: String?) {
+        if (PubkyPublicKeyFormat.matches(publicKey, shownPublicKey)) return
+        Logger.warn("Refused to approve an app for another pubky than shown", context = TAG)
+        throw shownPublicKey?.let { PubkyAuthRequestError.SignerMismatch(it.removePrefix("pubky")) }
+            ?: PubkyAuthRequestError.RequesterChanged
+    }
+
+    private suspend fun resumeAfterFailedSave(wallet: PaykitSigningWallet, appId: String): AppApprovalOutcome? {
+        val resumed = runSuspendCatching { callSigner(wallet) { it.resumeAppApprovals() } }.getOrElse {
             logResumeFailure(it)
             return null
         }
@@ -205,19 +229,19 @@ class PaykitAppsRepo @Inject constructor(
         filterValues { it == AppApprovalOutcome.PENDING }.keys
 
     private suspend fun <T> withSigner(block: suspend (PaykitSigner) -> T): T =
-        signerTurn.withLock { callSigner(block) }
+        signerTurn.withLock { callSigner(walletService.signingWallet(), block) }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again. An
     // approval is the exception, because its review can't be used again.
-    private suspend fun <T> callSigner(block: suspend (PaykitSigner) -> T): T {
+    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
         repeat(IN_USE_RETRIES) {
             try {
-                return walletService.withSigner(block)
+                return walletService.withSigner(wallet, block)
             } catch (e: WalletException.Storage) {
                 if (e.failure !is StorageException.InUse) throw e
             }
             delay(IN_USE_DELAY)
         }
-        return walletService.withSigner(block)
+        return walletService.withSigner(wallet, block)
     }
 }
