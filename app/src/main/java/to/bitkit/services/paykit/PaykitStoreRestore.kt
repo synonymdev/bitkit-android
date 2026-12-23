@@ -50,9 +50,11 @@ internal suspend fun NativeWallet.isAppRemoved(
     // It may have brought a new receive key, which no later read reports.
     if (!hasLeft) onRead(this, report)
     hasLeft.takeIf { it || !report.more && !report.stopped }
-} catch (e: WalletException) {
-    val hasLeft = e is WalletException.Recovery && e.failure.code() == LEFT
-    if (!hasLeft && !isRemoved(e)) throw e
+} catch (e: WalletException.Recovery) {
+    if (e.failure.code() != LEFT) throw e
+    true
+} catch (e: WalletException.NeedsUser) {
+    if (!isRemoved(e)) throw e
     true
 }
 
