@@ -5,11 +5,10 @@ import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -18,6 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,6 +75,9 @@ class PaykitAutomaticPayments internal constructor(
     companion object {
         private const val TAG = "PaykitAutomaticPayments"
 
+        /** How many events wait to be told, the latest ones. */
+        private const val EVENTS_KEPT = 16
+
         /** How long a request that waits for its contact's payment details stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
 
@@ -131,8 +134,11 @@ class PaykitAutomaticPayments internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
     )
 
-    private val _events = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<PaykitAllowanceEvent> = _events.asSharedFlow()
+    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
+    private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+
+    /** What the user is told, once and by one listener. */
+    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow()
 
     private val scope = appScope(ioDispatcher, TAG)
     private val passMutex = Mutex()
@@ -333,7 +339,7 @@ class PaykitAutomaticPayments internal constructor(
     // For good: a limit that frees up later never pays a request the user was asked about.
     private fun onLimitReached(request: PaykitIncomingRequest, sats: ULong) {
         settle(request)
-        _events.tryEmit(PaykitAllowanceEvent.LimitReached(request.payee, sats))
+        _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
     /** Never tries [request] again, also after a restart. */
@@ -347,6 +353,6 @@ class PaykitAutomaticPayments internal constructor(
 
     /** An automatic payment of [sats] to [counterparty] went through. */
     fun onPaid(counterparty: String, sats: ULong) {
-        _events.tryEmit(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
+        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
     }
 }
