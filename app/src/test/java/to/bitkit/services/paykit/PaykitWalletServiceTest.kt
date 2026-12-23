@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -66,6 +68,7 @@ import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.data.paykit.PaykitWalletStoreHandle
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -1211,6 +1214,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe waits only seconds for an approval that never returns, which then writes nothing`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
+        whenever(store.acquire(any(), any())).thenReturn(true)
+        whenever(store.commitIf(any(), any(), any())).thenReturn(true)
+        val owner = byteArrayOf(1)
+        val handle = PaykitWalletStoreHandle(store)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque())
+        service.runWallet(wallet)
+        service.openSigningWallet = PaykitSigningWallet(mock(), ALICE, handle::revoke)
+        val network = CompletableDeferred<Unit>()
+        val approval = async {
+            service.withSigner {
+                assertTrue(handle.acquire("signer", owner))
+                assertTrue(handle.commitIf("signer", owner, emptyList()))
+                network.await()
+                handle.commitIf("signer", owner, emptyList())
+            }
+        }
+        runCurrent()
+        val startedAt = testScheduler.currentTime
+
+        service.wipe()
+
+        val waited = (testScheduler.currentTime - startedAt).milliseconds
+        assertEquals(PaykitSigningWallet.CLOSE_LIMIT, waited)
+        inOrder(store) {
+            verify(store).release("signer", owner)
+            verify(store).delete()
+        }
+        network.complete(Unit)
+        assertFalse(approval.await())
+        verify(store, times(1)).commitIf(any(), any(), any())
+    }
+
+    @Test
     fun `a Ring identity signs with the key ring shares, read each time, and not at all once ring is gone`() = test {
         stubRingIdentity()
         ringSigningWallet(mock())
@@ -1307,13 +1348,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         runningWallet()
-        return PaykitSigningWallet(mock(), ALICE).also { sut.openSigningWallet = it }
+        return PaykitSigningWallet(mock(), ALICE) {}.also { sut.openSigningWallet = it }
     }
 
     private suspend fun ringSigningWallet(host: WalletHost) {
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         runningWallet()
-        sut.openSigningWallet = PaykitSigningWallet(host, ALICE)
+        sut.openSigningWallet = PaykitSigningWallet(host, ALICE) {}
     }
 
     private suspend fun runningWallet(

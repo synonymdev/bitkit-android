@@ -59,7 +59,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     private val pubkyService = mock<PubkyService>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val signer = FakeSigner()
-    private val wallet = PaykitSigningWallet(mock(), SELLER)
+    private val wallet = PaykitSigningWallet(mock(), SELLER) {}
     private val clock = mock<Clock>()
     private val start = Instant.fromEpochMilliseconds(1_000_000)
     private val sut by lazy { PaykitAppsRepo(walletService, pubkyService, pubkyRepo, clock, testDispatcher) }
@@ -106,7 +106,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         verifyBlocking(walletService, never()) { startSigner() }
 
         // Another pubky signed in while the wallet opened.
-        doReturn(PaykitSigningWallet(mock(), OTHER)).whenever(walletService).signingWallet()
+        doReturn(PaykitSigningWallet(mock(), OTHER) {}).whenever(walletService).signingWallet()
         assertEquals(
             PubkyAuthRequestError.SignerMismatch(SELLER),
             sut.approve(LINK, SHOP, SELLER).exceptionOrNull(),
@@ -115,7 +115,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         openWallet()
         signer.onReview = {
-            doReturn(PaykitSigningWallet(mock(), SELLER)).whenever(walletService).signingWallet()
+            doReturn(PaykitSigningWallet(mock(), SELLER) {}).whenever(walletService).signingWallet()
         }
         sut.approve(LINK, SHOP, "pubky$SELLER").getOrThrow()
         verifyBlocking(walletService, times(2)) { withSigner<Any>(eq(wallet), any()) }
