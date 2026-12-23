@@ -61,6 +61,7 @@ class PaykitContactLists internal constructor(
     private val activityRepo: Lazy<ActivityRepo>,
     private val backupRepo: Lazy<BackupRepo>,
     private val requests: Lazy<PaykitWalletRequests>,
+    private val isOpen: (NativeWallet) -> Boolean,
     private val parseInvoice: (String) -> Bolt11Invoice = Bolt11Invoice::fromStr,
     private val clock: Clock = Clock.System,
 ) {
@@ -117,6 +118,7 @@ class PaykitContactLists internal constructor(
         activityRepo = activityRepo,
         backupRepo = backupRepo,
         requests = requests,
+        isOpen = { walletService.get().nativeWallet === it },
     )
 
     private class SendPause(val length: Duration, val endsAtMs: Long)
@@ -194,8 +196,12 @@ class PaykitContactLists internal constructor(
         passes.update { it?.plus(1) }
     }
 
-    /** Removes [contact] with [remove] once their list is withdrawn, so no pass gives them another in between. */
+    /**
+     * Removes [contact] with [remove] once their list is withdrawn, so no pass gives them another in between. It fails
+     * when [wallet] closed before its turn, as the lists kept here are then the next wallet's.
+     */
     suspend fun <T> removing(wallet: NativeWallet, contact: String, remove: suspend () -> T): T = mutex.withLock {
+        if (!isOpen(wallet)) throw PaykitWalletClosedError()
         try {
             withdraw(wallet, contact)
             remove()
