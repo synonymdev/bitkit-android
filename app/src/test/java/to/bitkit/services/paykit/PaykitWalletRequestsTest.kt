@@ -1890,7 +1890,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `usdt counts only in full, and within the time its request allows`() {
+    fun `usdt that isn't credited says only that it came too early, too late or was too little`() {
         val day = 24 * 60 * 60 * 1_000L
         val request = PaykitSentRequest(
             id = "id",
@@ -1901,22 +1901,41 @@ class PaykitWalletRequestsTest {
             expiresAtMs = 11 * day,
             usdCents = 500uL,
             usdtUnits = 5_000_000uL,
+            status = PaykitSentRequest.Status.PROOF_RECEIVED,
         )
         fun result(units: ULong, atMs: Long, of: PaykitSentRequest = request) =
             of.copy(usdtReceived = PaykitUsdtReceived("0xab:1", units, atMs)).usdtResult
 
         assertNull(request.usdtResult)
-        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 12 * day))
+        assertNull(result(5_000_000uL, 12 * day))
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day))
         assertEquals(PaykitSentRequest.UsdtResult.AFTER_EXPIRY, result(5_000_000uL, 12 * day + 1))
         assertEquals(PaykitSentRequest.UsdtResult.UNDERPAID, result(4_999_999uL, 12 * day + 1))
         // A time is taken to be up to two hours off, as the payment method tells Paykit.
-        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, result(5_000_000uL, 10 * day - 2 * 60 * 60 * 1_000L))
+        assertNull(result(5_000_000uL, 10 * day - 2 * 60 * 60 * 1_000L))
         assertEquals(PaykitSentRequest.UsdtResult.BEFORE_REQUEST, result(1uL, 9 * day))
-        assertEquals(
-            PaykitSentRequest.UsdtResult.VERIFIED,
-            result(5_000_000uL, 99 * day, of = request.copy(usdCents = null)),
+        assertNull(result(5_000_000uL, 99 * day, of = request.copy(usdCents = null)))
+    }
+
+    @Test
+    fun `usdt is verified only for a paid request with its receipt`() {
+        val paid = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            usdtUnits = 5uL,
+            status = PaykitSentRequest.Status.PAID,
+            usdtReceived = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L),
+            receiptMsgId = "receipt",
         )
+
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, paid.usdtResult)
+        assertNull(paid.copy(receiptMsgId = null).usdtResult)
+        assertNull(paid.copy(receiptMsgId = null, usdtUnits = 6uL).usdtResult)
+        assertNull(paid.copy(status = PaykitSentRequest.Status.PROOF_RECEIVED).usdtResult)
+        assertNull(paid.copy(paidWith = PaykitMethodAttempt.Rail.LIGHTNING).usdtResult)
     }
 
     @Test
