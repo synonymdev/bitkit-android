@@ -1066,11 +1066,11 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             val calls = listOf(disconnect, sut::resumeOnce).let { if (isResumeFirst) it.reversed() else it }
             val running = calls.map { launch { it() } }
             runCurrent()
-            assertEquals(listOf("revoke 07", "end $RECORD_PATH"), signer.disconnects)
-
+            val started = signer.disconnects.toList()
             gate.complete(Unit)
             running.joinAll()
 
+            assertEquals(listOf("revoke 07", "end $RECORD_PATH"), started)
             // The user's own one always asks Paykit, whatever a resume did before.
             assertEquals(if (isResumeFirst) 2 else 1, signer.disconnects.count { it.startsWith("revoke") })
             assertEquals(finished(SHOP.appId), stored.value.disconnectedApps)
