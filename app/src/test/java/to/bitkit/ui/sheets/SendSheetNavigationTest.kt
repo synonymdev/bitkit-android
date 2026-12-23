@@ -1,6 +1,7 @@
 package to.bitkit.ui.sheets
 
 import android.content.Context
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.ViewModelStore
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
@@ -8,14 +9,29 @@ import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.composable
 import androidx.navigation.createGraph
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.mock
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.send.SEND_CONFIRM_RESET_RESULT_KEY
+import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendUiState
+import to.bitkit.viewmodels.WalletViewModel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -24,6 +40,37 @@ import kotlin.test.assertTrue
 @Config(sdk = [34])
 @RunWith(RobolectricTestRunner::class)
 class SendSheetNavigationTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `the sheet tells when it shows a payment's result and when it no longer does`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState())
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+            on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.Error()) }
+        }
+        composeRule.waitForIdle()
+        val order = inOrder(app)
+        order.verify(app).onPaymentResultShown(true)
+
+        effects.tryEmit(SendEffect.NavigateToComingSoon)
+        composeRule.waitForIdle()
+        order.verify(app).onPaymentResultShown(false)
+    }
+
     @Test
     fun `payment results stay visible after a stopped-node Spark payment reduces the balance`() {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
