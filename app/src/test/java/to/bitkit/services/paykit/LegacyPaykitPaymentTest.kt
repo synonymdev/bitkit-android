@@ -43,7 +43,7 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
-    fun `only an unresolved payment without the payee's receipt is pending, and a failed one isn't there`() {
+    fun `only an unresolved payment without the payee's receipt is pending`() {
         val old = state(
             listOf(
                 legacyAttempt("paid", ALICE),
@@ -62,6 +62,7 @@ class LegacyPaykitPaymentTest {
                 "open" to LegacyPaykitPayment.Kind.PENDING,
                 "confirmed" to LegacyPaykitPayment.Kind.PAID,
                 "next" to LegacyPaykitPayment.Kind.PENDING,
+                "failed" to LegacyPaykitPayment.Kind.FAILED,
             ),
             old.kinds(),
         )
@@ -84,6 +85,7 @@ class LegacyPaykitPaymentTest {
         assertEquals(
             mapOf(
                 "a" to LegacyPaykitPayment.Kind.PAID,
+                "failed" to LegacyPaykitPayment.Kind.FAILED,
                 "other contact" to LegacyPaykitPayment.Kind.PAID,
                 "after a failed try" to LegacyPaykitPayment.Kind.PAID,
                 "without a request" to LegacyPaykitPayment.Kind.PAID,
@@ -94,15 +96,16 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
-    fun `of two with one ID the first stays, and a payment before a receipt`() {
+    fun `of two with one ID the first stays, a payment before a receipt and a failed one last`() {
         val old = state(
-            listOf(legacyAttempt("same", ALICE, amount = "1")),
+            listOf(legacyAttempt("same", ALICE, amount = "1"), legacyAttempt("failed", ALICE, outcome = FAILED)),
             legacyReceipt("same", BOB, amount = "2"),
+            legacyReceipt("failed", ALICE, amount = "5"),
             legacyReceipt("twice", BOB, amount = "3"),
             legacyReceipt("twice", BOB, amount = "4", preparedLocally = true),
         )
 
-        assertEquals(mapOf("same" to "1", "twice" to "3"), old.payments().mapValues { it.value.value })
+        assertEquals(mapOf("same" to "1", "failed" to "5", "twice" to "3"), old.payments().mapValues { it.value.value })
     }
 
     @Test

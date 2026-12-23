@@ -742,8 +742,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
         assertFalse(isDone())
 
+        // The older copy still says so.
         keep(export = true)
-        reader.export = { payments("paid" to open) }
         reader.server = { unavailable() }
         openToken.value = 3
         sut.run(list)

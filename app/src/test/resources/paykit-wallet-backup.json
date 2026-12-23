@@ -102,6 +102,13 @@
           "at": 1782203400250,
           "kind": "pending"
         },
+        "ccccdddd-1111-4222-8333-000000000004": {
+          "contact": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo",
+          "value": "0.0002",
+          "asset": "btc",
+          "at": 1782203300000,
+          "kind": "failed"
+        },
         "ddddaabb-1111-4222-8333-000000000003": {
           "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
           "value": "5",

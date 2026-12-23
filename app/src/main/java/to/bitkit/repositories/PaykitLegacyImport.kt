@@ -32,7 +32,6 @@ import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.PaykitWalletService.Companion.describe
-import to.bitkit.services.paykit.failedPayments
 import to.bitkit.services.paykit.hadSubscription
 import to.bitkit.services.paykit.payments
 import to.bitkit.utils.Logger
@@ -102,8 +101,7 @@ class PaykitLegacyImport @Inject constructor(
         } - publicKey
         val blocked = if (isOutdated) emptyList() else backup?.blockedPublicKeys.orEmpty().map(::key) - publicKey
         val payments = backup?.payments().orEmpty()
-        val failedPayments = backup?.failedPayments().orEmpty()
-        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty() && failedPayments.isEmpty()
+        val isEmpty = contacts.isEmpty() && blocked.isEmpty() && payments.isEmpty()
 
         fun hadSubscription(now: Instant) = backup?.hadSubscription(now) == true
 
@@ -177,13 +175,14 @@ class PaykitLegacyImport @Inject constructor(
     private fun addedHere(publicKey: String): Set<String> =
         addedHere.value.filter { it.first == publicKey }.mapTo(mutableSetOf()) { it.second }
 
-    /** The payments [publicKey] made and received on 3.2 by their IDs, without those of people blocked now. */
+    /** The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. */
     suspend fun payments(publicKey: String): Map<String, LegacyPaykitPayment> {
         val rows = PubkyPublicKeyFormat.toBytes(publicKey)?.let { savedParts()?.legacyRows(it) }.orEmpty()
         if (rows.isEmpty()) return emptyMap()
         val blocked = wallet.peers().blocked
         return rows.mapNotNull { (id, row) -> payment(row)?.let { id to it } }
-            .filter { (_, payment) -> payment.contact !in blocked }.toMap()
+            .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED && payment.contact !in blocked }
+            .toMap()
     }
 
     // Null for a kind of payment this version doesn't know.
@@ -300,9 +299,9 @@ class PaykitLegacyImport @Inject constructor(
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)
-                    .withLegacyRows(identity, rows, failed = source.failedPayments)
+                    .withLegacyRows(identity, rows)
             }
-            if (rows.isNotEmpty() || source.failedPayments.isNotEmpty()) requests.get().notifyChanged()
+            if (rows.isNotEmpty()) requests.get().notifyChanged()
         }
         if (!source.isOutdated) blockedOpen = open
         contacts.reload()
