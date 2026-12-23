@@ -2172,11 +2172,7 @@ class PubkyRepo @Inject constructor(
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
                         data.copy(
                             ownerPublicKey = signIn.publicKey,
-                            ringContacts = if (left.isEmpty()) {
-                                data.ringContacts - key
-                            } else {
-                                data.ringContacts + (key to left)
-                            },
+                            ringContacts = data.withRingContacts(key, left),
                             contactEdits = data.withEdits(key, names + data.contactEdits[key].orEmpty()),
                         )
                     }
@@ -2482,9 +2478,8 @@ class PubkyRepo @Inject constructor(
                 requireContactWritable(signIn)
                 // Once the removal starts, a cancelled caller still finishes it and its cleanup, as for an add.
                 withContext(NonCancellable) {
-                    if (keepsRingContacts()) {
-                        updateRingContacts(signIn) { current -> current.filter { it.publicKey != prefixedKey } }
-                    } else {
+                    // A Ring identity's contacts are in the store alone, which forgets this one below.
+                    if (!keepsRingContacts()) {
                         // A sign-out closes the wallet under the removal, which then fails as closed: that is the
                         // sign-out's.
                         runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
@@ -3776,13 +3771,14 @@ class PubkyRepo @Inject constructor(
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an override.
             if (!isCurrent(signIn)) return@update data
-            val contacts = transform(data.ringContacts[key].orEmpty())
-            val ringContacts = data.ringContacts - key
-            data.copy(ringContacts = if (contacts.isEmpty()) ringContacts else ringContacts + (key to contacts))
+            data.copy(ringContacts = data.withRingContacts(key, transform(data.ringContacts[key].orEmpty())))
         }
         requireCurrent(signIn)
         notifyBackupStateChanged()
     }
+
+    private fun PubkyStoreData.withRingContacts(identity: String, contacts: List<RingContact>) =
+        if (contacts.isEmpty()) ringContacts - identity else ringContacts + (identity to contacts)
 
     private fun requireCurrent(signIn: PubkySignIn) {
         if (!isCurrent(signIn)) throw PubkyContactError.SignInChanged
@@ -3809,14 +3805,17 @@ class PubkyRepo @Inject constructor(
         requireCurrent(signIn)
     }
 
+    // In one write, or another device's copy merged in between would bring back what is gone already.
     private suspend fun forgetDeletedContact(publicKey: String, signIn: PubkySignIn) {
         val prefixedKey = publicKey.ensurePubkyPrefix()
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
             val identity = ringKey(signIn.publicKey)
+            val ringContacts = data.ringContacts[identity].orEmpty().filter { it.publicKey != prefixedKey }
             data.copy(
                 ownerPublicKey = signIn.publicKey,
+                ringContacts = data.withRingContacts(identity, ringContacts),
                 contactEdits = data.withEdits(identity, data.contactEdits[identity].orEmpty() - prefixedKey),
                 contactNames = data.contactNames - prefixedKey,
                 deletedContacts = data.withDeleted(signIn, listOf(prefixedKey)),

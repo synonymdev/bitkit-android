@@ -5551,6 +5551,33 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a merge while a contact is removed doesn't bring it back`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        sut.loadContacts()
+        val theirs = metadataBackup(ringContacts = stored().ringContacts)
+        var data = stored()
+        var isMerging = false
+        whenever(pubkyStore.data).thenAnswer { flowOf(data) }
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            data = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(data)
+            // After each write of the removal, another device's copy is merged.
+            if (!isMerging) {
+                isMerging = true
+                sut.mergeStoredContacts(theirs).getOrThrow()
+                isMerging = false
+            }
+        }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+
+        val kept = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
+        assertEquals(kept, sut.snapshotRingContacts().getOrThrow())
+        assertEquals(mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_B)), sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
     fun `an edit made while a backup is built doesn't leave the one before without its identity`() = test {
         stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
