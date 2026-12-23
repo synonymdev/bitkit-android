@@ -55,10 +55,10 @@ data class PaykitCoveredRequests(
 
 /**
  * Pays the one-time requests an Allowance covers without asking, over Lightning only, and says which ones it does.
- * A subscription's periods are always paid by hand. A request waits for the payee's payment details, the node and the
- * balance. One that was refused is the user's until the app restarts or the Allowances change; one that failed, is
- * above the limits or whose payee's details changed is the user's for good, and one that may have gone out is never
- * tried again. Paykit checks the limits and that nothing is paid twice.
+ * A subscription's periods are always paid by hand. A request waits for the payee's payment details, the node, the
+ * balance and an Allowance that Paykit doesn't pay under yet. One that was refused is the user's until the app restarts
+ * or the Allowances change; one that failed, is above the limits or whose payee's details changed is the user's for
+ * good, and one that may have gone out is never tried again. Paykit checks the limits and that nothing is paid twice.
  */
 @Singleton
 class PaykitAutomaticPayments internal constructor(
@@ -223,18 +223,19 @@ class PaykitAutomaticPayments internal constructor(
 
     private fun PaykitAllowance.fits(sats: ULong): Boolean = perPaymentMaxSats != null && sats <= perPaymentMaxSats
 
+    private fun List<PaykitAllowance>.anyCovers(request: PaykitIncomingRequest): Boolean =
+        request.sats?.let { sats -> any { it.isFrom(request) && it.fits(sats) } } == true
+
     /** Which of the [incoming] requests an Allowance pays. [tried] are the ones a payment was already begun for. */
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {
         val kept = journal.load()
         val active = activeAllowances()
         val paying = active.filter { it.id in kept.paying }
-        val covered = incoming.filter { request ->
-            val sats = request.sats ?: return@filter false
-            isUnanswered(request, tried, kept, active) && paying.any { it.isFrom(request) && it.fits(sats) }
-        }
+        val covered = incoming.filter { isUnanswered(it, tried, kept, active) && paying.anyCovers(it) }
         val isPaying = requests().isSynced && wallet().let { it != null && it === reconciled }
+        val ready = paying.filter { it.isReadyToPay }
         val (beingPaid, waiting) = covered.partition { request ->
-            isPaying && request.sats?.let(::canPay) == true && !hasWaitedLong(request)
+            isPaying && request.sats?.let(::canPay) == true && ready.anyCovers(request) && !hasWaitedLong(request)
         }
         return PaykitCoveredRequests(
             beingPaid = beingPaid.map { it.key }.toSet(),
@@ -273,8 +274,8 @@ class PaykitAutomaticPayments internal constructor(
             when {
                 payers.isEmpty() -> Unit
                 fitting.isEmpty() -> onLimitReached(request, sats)
-                // It is shown meanwhile, and paid once the node and the balance can.
-                !canPay(sats) -> Unit
+                // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
+                !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
                 pay(request, sats, fitting, active) -> hasStarted = true
             }
         }
@@ -314,17 +315,18 @@ class PaykitAutomaticPayments internal constructor(
         }
     }
 
-    /** Pays under the first of the [fitting] Allowances whose limits still allow it. */
+    /** Pays under the first of the [fitting] Allowances whose limits still allow it, or waits for one not ready yet. */
     private suspend fun payUnderFirst(
         request: PaykitIncomingRequest,
         sats: ULong,
         fitting: List<PaykitAllowance>,
     ): PaykitAutomaticPayResult {
-        for (allowance in fitting) {
+        val (ready, notReady) = fitting.partition { it.isReadyToPay }
+        for (allowance in ready) {
             val result = requests().payUnderAllowance(request.id, allowance.id, sats)
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
-        return PaykitAutomaticPayResult.LIMIT_REACHED
+        return if (notReady.isEmpty()) PaykitAutomaticPayResult.LIMIT_REACHED else PaykitAutomaticPayResult.WAITING
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

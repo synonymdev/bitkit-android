@@ -142,6 +142,16 @@ class PaykitAllowanceTest {
         assertNull(checkNotNull(PaykitAllowance.from(view())).paidSats)
     }
 
+    @Test
+    fun `nothing is paid under one without this wallet's consent or a known total`() {
+        val totals = AllowanceTotals(paid = PaykitBitcoin.amount(0uL), reserved = PaykitBitcoin.amount(0uL))
+        val ready = view(totals = totals).copy(consented = true)
+
+        assertEquals(true, PaykitAllowance.from(ready)?.isReadyToPay)
+        assertEquals(false, PaykitAllowance.from(ready.copy(consented = false))?.isReadyToPay)
+        assertEquals(false, PaykitAllowance.from(ready.copy(totals = null))?.isReadyToPay)
+    }
+
     private fun terms() = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
 
     private fun view(

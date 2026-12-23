@@ -40,6 +40,11 @@ data class PaykitAllowance(
     val isPaused: Boolean = false,
     /** What the payer's wallet paid under it, null while Paykit can't vouch for an amount. */
     val paidSats: ULong? = null,
+    /**
+     * Whether Paykit pays under it now. It doesn't before this wallet's consent is written, nor while it can't tell
+     * what was already paid.
+     */
+    val isReadyToPay: Boolean = false,
 ) {
     enum class Role { ALLOWER, ALLOWEE }
 
@@ -121,6 +126,7 @@ data class PaykitAllowance(
                 limits = limits,
                 isPaused = isPaused,
                 paidSats = view.totals?.paid?.let(PaykitBitcoin::sats),
+                isReadyToPay = view.consented && view.totals != null,
             )
         }
 

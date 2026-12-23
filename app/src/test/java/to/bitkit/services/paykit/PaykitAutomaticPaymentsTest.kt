@@ -264,6 +264,48 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a covered request waits while Paykit doesn't pay under its allowance, and is paid once it does`() = runTest {
+        val events = events()
+        startPaying()
+        entries.value = listOf(allowance().copy(isReadyToPay = false))
+        val request = receive(1)
+
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+        assertAwaited(request)
+
+        entries.value = listOf(allowance())
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a request over one allowance's limit waits for another that isn't ready yet`() = runTest {
+        val events = events()
+        startPaying()
+        val other = allowance().copy(id = "0404")
+        entries.value = listOf(allowance(), other.copy(isReadyToPay = false))
+        sut.afterReceive()
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        val request = receive(1)
+
+        sut.afterReceive()
+        nowMs += 60.seconds.inWholeMilliseconds
+        assertAwaited(request)
+
+        pay = { paidResult(it) }
+        entries.value = listOf(allowance().copy(isReadyToPay = false), other)
+        sut.afterReceive()
+
+        assertEquals(listOf(request, request), paid.map { it.first })
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `a payment still being submitted when the app stopped is never tried again`() = runTest {
         startPaying()
         val request = receive(1)
@@ -735,6 +777,7 @@ class PaykitAutomaticPaymentsTest {
         perPaymentMaxSats = PER_PAYMENT,
         monthlyLimitSats = 50_000uL,
         isPaused = isPaused,
+        isReadyToPay = true,
     )
 
     private val destination = PaykitDestination(

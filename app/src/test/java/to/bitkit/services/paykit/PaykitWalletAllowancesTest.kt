@@ -6,6 +6,7 @@ import com.synonym.paykit.AllowanceResumeOffer
 import com.synonym.paykit.AllowanceResumeToken
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.NativeWallet
@@ -336,6 +337,17 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true)))
         sut.afterReceive(wallet)
         verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `an allowance pays from the pass that writes its consent`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+            .copy(totals = AllowanceTotals(PaykitBitcoin.amount(0uL), PaykitBitcoin.amount(0uL)))
+        whenever(wallet.allowances()).thenReturn(listOf(accepted), listOf(accepted.copy(consented = true)))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(true, sut.entries.value?.single()?.isReadyToPay)
     }
 
     @Test

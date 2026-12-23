@@ -5,6 +5,7 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.FeedWake
@@ -157,7 +158,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         hold = mock(),
         resumeNeeded = false,
         blocked = null,
-        totals = null,
+        totals = AllowanceTotals(paid = PaykitBitcoin.amount(0uL), reserved = PaykitBitcoin.amount(0uL)),
     )
 
     private fun requests() = PaykitWalletRequests(

@@ -299,17 +299,19 @@ class PaykitWalletAllowances internal constructor(
             return
         }
         val waiting = views.filter { needsResume(it) && !it.resumeNeeded }
+        var hasResumed = false
         waiting.filter { synchronized(lock) { it.record.toHex() !in notResumed } }.forEach { view ->
-            runSuspendCatching { wallet.resumeAllowanceExecutor(view.record) }.onFailure {
+            runSuspendCatching {
+                wallet.resumeAllowanceExecutor(view.record)
+                hasResumed = true
+            }.onFailure {
                 if (isNotResumed(it)) synchronized(lock) { notResumed.add(view.record.toHex()) }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
         val offers = if (isEnabled.first()) allowances.filter { it.isOfferFromAllower } else emptyList()
-        if (offers.isNotEmpty()) {
-            offers.forEach { acceptOffer(it, wallet) }
-            refresh()
-        }
+        offers.forEach { acceptOffer(it, wallet) }
+        if (hasResumed || offers.isNotEmpty()) refresh()
         notifyChanged()
     }
 
