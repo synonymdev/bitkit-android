@@ -1023,6 +1023,7 @@ class PubkyRepo @Inject constructor(
                 tearingDown {
                     runSuspendCatching { pubkyService.clearSessionAccess() }
                         .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
+                    endRingSignIn()
                     clearLocalState()
                 }
                 _adoptedSourceLost.update { true }

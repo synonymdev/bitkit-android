@@ -2340,6 +2340,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertTrue(sut.adoptedSourceLost.value)
         verifyBlocking(pubkyService) { clearSessionAccess() }
+        // One left open would sign the identity in again once Ring has it back.
+        verifyBlocking(ringSignIn) { cancel() }
     }
 
     @Test
