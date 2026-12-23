@@ -1524,13 +1524,14 @@ class PaykitWalletService @Inject constructor(
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
-        if (isListed && !report.more && !report.stopped) {
+        val isAtEnd = isListed && !report.more && !report.stopped
+        if (isAtEnd) {
             saveFirstRead(wallet)
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
         // Paykit pays nothing before its records are listed, as after an enrollment.
-        if (isListed) automaticPayments.get().afterReceive()
+        if (isListed) automaticPayments.get().onReceived(isAtEnd)
         val flush = runSuspendCatching { wallet.flush() }
         // Last, since each of its steps can wait for the network, but also after a flush that failed: a withdrawal may
         // be owed.
