@@ -161,6 +161,18 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `a name from 3_2 is never lost to another phone that has none`() {
+        fun named(vararg names: Pair<String, String>) =
+            PaykitWalletBackup().withLegacyNames(identity, names.toMap(), blocked = emptySet())
+        val own = named("a" to "", "b" to "Bob", "c" to "")
+        val stored = named("a" to "Alice", "b" to "", "c" to "")
+
+        val names = mapOf("a" to "Alice", "b" to "Bob", "c" to "")
+        assertEquals(names, (own + stored).legacyNames(identity))
+        assertEquals(names, (stored + own).legacyNames(identity))
+    }
+
+    @Test
     fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
         fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
         val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))

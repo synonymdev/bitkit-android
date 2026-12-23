@@ -89,8 +89,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     fun withLegacyNames(identity: ByteArray, names: Map<String, String>, blocked: Set<String>) =
         withLegacyImport(identity) { saved ->
             val known = (saved[NAMES] as? JsonObject).orEmpty()
-            val added = names.filterKeys { known[it]?.text.isNullOrEmpty() }.mapValues { JsonPrimitive(it.value) }
-            val all = JsonObject((known + added) - blocked)
+            val all = JsonObject(known.namedBy(names.mapValues { JsonPrimitive(it.value) }) - blocked)
             if (all.isEmpty()) saved - NAMES else saved + (NAMES to all)
         }
 
@@ -159,8 +158,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
     /**
      * Adds what [other] has and this lacks; what is here already stays. Signer IDs are compared identity by identity,
      * and the one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added
-     * entry by entry and field by field, where a payment ends as the one that knows more of it says, and a part this
-     * version doesn't know as a whole.
+     * entry by entry and field by field, where a payment ends as the one that knows more of it says and a name replaces
+     * a missing one, and a part this version doesn't know as a whole.
      */
     operator fun plus(other: PaykitWalletBackup): PaykitWalletBackup {
         val added = other.parts.filterValues { it !is JsonNull }.mapValues { (name, theirs) ->
@@ -169,7 +168,7 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
                 name == SIGNER_IDS && own is JsonObject && theirs is JsonObject -> own.withLater(theirs)
                 name == RECEIPTS && own is JsonArray && theirs is JsonArray -> JsonArray(own + (theirs - own.toSet()))
                 name in listOf(USDT_CONTACTS, SENT_REQUESTS) -> own.withMissing(theirs)
-                name == LEGACY_IMPORT -> own.withMissing(theirs).withSettledRows(theirs)
+                name == LEGACY_IMPORT -> own.withMissing(theirs).withLegacyOf(theirs)
                 own is JsonNull -> theirs
                 else -> own
             }
@@ -187,18 +186,31 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         else -> this
     }
 
-    // What was taken over from Bitkit 3.2, with each payment as [other] has it where that knows more.
-    private fun JsonElement.withSettledRows(other: JsonElement): JsonElement {
+    // What was taken over from Bitkit 3.2, with each name and payment as [other] has it where that knows more.
+    private fun JsonElement.withLegacyOf(other: JsonElement): JsonElement {
         if (this !is JsonObject || other !is JsonObject) return this
         return JsonObject(
             mapValues { (identity, saved) ->
-                val rows = (saved as? JsonObject)?.get(ROWS) as? JsonObject
-                val theirs = (other[identity] as? JsonObject)?.get(ROWS) as? JsonObject
-                if (rows == null || theirs == null) return@mapValues saved
-                JsonObject(saved + (ROWS to JsonObject(rows.settledBy(theirs))))
+                val theirs = other[identity] as? JsonObject
+                if (saved !is JsonObject || theirs == null) return@mapValues saved
+                JsonObject(
+                    saved.mapValues { (field, own) ->
+                        val added = theirs[field]
+                        when {
+                            own !is JsonObject || added !is JsonObject -> own
+                            field == NAMES -> JsonObject(own.namedBy(added))
+                            field == ROWS -> JsonObject(own.settledBy(added))
+                            else -> own
+                        }
+                    }
+                )
             }
         )
     }
+
+    // The names of both: one replaces only a missing one.
+    private fun Map<String, JsonElement>.namedBy(names: Map<String, JsonElement>) =
+        this + names.filterKeys { this[it]?.text.isNullOrEmpty() }
 
     // The payments of both: one that ended is never pending again, whoever still says so.
     private fun Map<String, JsonElement>.settledBy(rows: Map<String, JsonElement>) =
