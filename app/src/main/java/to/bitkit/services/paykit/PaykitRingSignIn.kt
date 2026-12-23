@@ -263,9 +263,9 @@ class PaykitRingSignIn<W>(
         runSuspendCatching { receiveBoth(state) }.getOrElse {
             when (it) {
                 is PubkyException.Refused -> PaykitRingSignInResult.Cancelled
-                is PubkyException.AuthFailed, is DispatchApprovalException, is WalletException.ApprovalRefused,
-                is WalletException.EnrollmentConflict, is WalletException.EnrollmentUnavailable,
-                is WalletException.InvalidInput,
+                is PubkyException.AuthFailed, is PubkyException.Identity, is DispatchApprovalException,
+                is WalletException.ApprovalRefused, is WalletException.EnrollmentConflict,
+                is WalletException.EnrollmentUnavailable, is WalletException.InvalidInput,
                 -> PaykitRingSignInResult.Refused
 
                 else -> throw it

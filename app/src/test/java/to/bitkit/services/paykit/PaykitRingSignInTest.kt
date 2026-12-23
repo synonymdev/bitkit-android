@@ -437,6 +437,12 @@ class PaykitRingSignInTest : BaseUnitTest() {
         relay.grantErrors += PubkyException.AuthFailed("grant")
         assertEquals(PaykitRingSignInResult.Refused, sut.await())
         assertNull(signInStore.state)
+
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        relay.grantErrors += PubkyException.Identity("client")
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        assertNull(signInStore.state)
     }
 
     @Test
