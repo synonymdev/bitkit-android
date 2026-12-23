@@ -2135,20 +2135,21 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt = null,
         maxTotalRoutingFeeMsat = null,
         isAuthorizedAtSubmission = isAuthorizedAtSubmission,
-        onBeforeSend = onBeforeSend,
+        onBeforeSend = { onBeforeSend() },
     )
 
     /**
      * Like [payInvoice], with [onBeforeSend] run again where the send is submitted, after the last journal write: on
-     * the node's queue, or right before Spark sends. It is for a check such as a payment request's authorization. When
-     * it is false there, nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
+     * the node's queue, or right before Spark sends. It is for a check such as a payment request's authorization, and
+     * is told the rail the send leaves on. When it is false there, nothing is sent and the result fails with
+     * [ServiceError.PaymentStoppedAtSubmission].
      */
     suspend fun payInvoiceRecheckedAtSubmission(
         bolt11: String,
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong? = null,
-        onBeforeSend: suspend () -> Boolean,
+        onBeforeSend: suspend (LightningRail) -> Boolean,
     ): Result<PaymentId> = payInvoiceChecked(
         bolt11 = bolt11,
         sats = sats,
@@ -2171,7 +2172,7 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt = paymentDeadlineAt,
         maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
         isAuthorizedAtSubmission = null,
-        onBeforeSend = onBeforeSend,
+        onBeforeSend = { onBeforeSend() },
     )
 
     @Suppress("LongParameterList")
@@ -2183,7 +2184,7 @@ class LightningRepo @Inject constructor(
         isAuthorizedAtSubmission: (() -> Boolean)?,
         rechecksBeforeSend: Boolean = false,
         isRetryAfterNodeStart: Boolean = false,
-        onBeforeSend: suspend () -> Boolean,
+        onBeforeSend: suspend (LightningRail) -> Boolean,
     ): Result<PaymentId> {
         // The rail is picked again on every attempt, so each one checks the other holds no live send of the invoice.
         val paymentHash = runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
@@ -2225,11 +2226,11 @@ class LightningRepo @Inject constructor(
                 // the send's admission and recheck only the caller's check at submission, which has no side effects:
                 // the whole check for a caller that rechecks it, else its check at submission.
                 if (isChecked) {
-                    if (rechecksBeforeSend) return@authorize onBeforeSend()
+                    if (rechecksBeforeSend) return@authorize onBeforeSend(LightningRail.Spark)
                     return@authorize isAuthorizedAtSubmission?.invoke() ?: true
                 }
                 isChecked = true
-                val isAuthorized = onBeforeSend().also { if (it) requireWalletRestoreComplete() }
+                val isAuthorized = onBeforeSend(LightningRail.Spark).also { if (it) requireWalletRestoreComplete() }
                 if (isAuthorized) {
                     isAdmitted = admitSend(key, LightningRail.Spark) {
                         (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore ||
@@ -2277,7 +2278,7 @@ class LightningRepo @Inject constructor(
             maxTotalRoutingFeeMsat,
             isAuthorizedAtSubmission = isAuthorizedAtSubmission,
             rechecksBeforeSend = rechecksBeforeSend,
-            onBeforeSend = onBeforeSend,
+            onBeforeSend = { onBeforeSend(LightningRail.Ldk) },
         )
     }
 
@@ -2590,6 +2591,9 @@ class LightningRepo @Inject constructor(
         val tip = _lightningState.value.block()?.height ?: return@withContext null
         if (tip < confirmed.height) 0u else tip - confirmed.height + 1u
     }
+
+    /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
+    fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
@@ -3735,8 +3739,12 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. */
-    suspend fun sparkLightningSend(paymentHash: String): SparkLightningSend = sparkRepo.lightningSend(paymentHash)
+    /**
+     * Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. One
+     * the activity list has as paid never reads as failed or not sent.
+     */
+    suspend fun sparkLightningSend(paymentHash: String): SparkLightningSend =
+        sparkRepo.lightningSend(paymentHash, checksActivity = true)
 
     /** Spark's Lightning sends that may have paid, or null while Spark can't list them yet. */
     suspend fun sparkLightningSends(): List<SparkSentLightning>? = sparkRepo.lightningSends()

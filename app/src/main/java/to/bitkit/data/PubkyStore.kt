@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.PubkyStoreSerializer
 import to.bitkit.models.PubkyContactEdits
+import to.bitkit.models.PubkyPublicKeyFormat
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -30,8 +31,8 @@ class PubkyStore @Inject constructor(
 
     /**
      * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, the
-     * Ring identities' contacts and every identity's edits, so signing in again shows them, and which contacts the user
-     * deleted, so no import brings them back.
+     * Ring identities' contacts and every identity's edits, so signing in again shows them, which contacts the user
+     * deleted, so no import brings them back, and what is known of the identities' apps.
      */
     suspend fun reset() {
         store.updateData { it.signedOut() }
@@ -70,6 +71,17 @@ data class PubkyStoreData(
      * until the user adds them again.
      */
     val deletedContacts: Map<String, Set<String>> = emptyMap(),
+    /**
+     * What each app the user approved on this phone calls itself, by its App ID and keyed by the identity's canonical
+     * pubky: one app can be connected to several identities, each through a link of its own.
+     */
+    val authorizedAppNames: Map<String, Map<String, String>> = emptyMap(),
+    /**
+     * App IDs of the disconnected apps with nothing left to end, keyed by the identity's canonical pubky: one app can
+     * be disconnected from one identity and connected to another. Paykit lists a removed app for good, so without this
+     * its access would be ended again at every start.
+     */
+    val disconnectedApps: Map<String, Set<String>> = emptyMap(),
 ) {
     /** What stays once the identity signed out, as [PubkyStore.reset] tells. */
     fun signedOut() = PubkyStoreData(
@@ -79,11 +91,16 @@ data class PubkyStoreData(
         ringContacts = ringContacts,
         deletedContacts = deletedContacts,
         legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved,
+        authorizedAppNames = authorizedAppNames,
+        disconnectedApps = disconnectedApps,
     )
 
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
+
+    fun hasRemovedLegacyPaykitEndpoints(publicKey: String): Boolean =
+        legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }
 }
 
 /** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */

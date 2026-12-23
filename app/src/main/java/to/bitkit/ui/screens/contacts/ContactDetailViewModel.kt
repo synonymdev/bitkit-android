@@ -74,6 +74,11 @@ class ContactDetailViewModel @Inject constructor(
     init {
         loadContact()
         observeContactUpdates()
+        viewModelScope.launch {
+            pubkyRepo.isRingWalletPending().collect { isPending ->
+                _uiState.update { it.copy(isRequestAvailable = !isPending) }
+            }
+        }
     }
 
     fun loadContact() {
@@ -219,10 +224,12 @@ class ContactDetailViewModel @Inject constructor(
                         _uiState.update { state -> state.copy(isLoading = false) }
                         return@onFailure
                     }
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.contacts__delete_error),
-                    )
+                    val error = if (it == PubkyContactError.ActiveSubscription) {
+                        R.string.contacts__delete_active_subscription
+                    } else {
+                        R.string.contacts__delete_error
+                    }
+                    ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
                     Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { state -> state.copy(isLoading = false) }
                 }
@@ -325,6 +332,8 @@ data class ContactDetailUiState(
     val showDeleteDialog: Boolean = false,
     val isPayLoading: Boolean = false,
     val showRequestOrPaySheet: Boolean = false,
+    /** A Ring identity can send no request until its wallet first opened. */
+    val isRequestAvailable: Boolean = true,
 )
 
 sealed interface ContactDetailEffect {

@@ -55,6 +55,17 @@ class PubkyStoreTest {
     }
 
     @Test
+    fun `the names and finished disconnects of apps are stored under their json keys`() = runTest {
+        val stored = """{"authorizedAppNames":{"pubkyalice":{"07":"shop.example"}},"disconnectedApps":""" +
+            """{"pubkyalice":["08"]}}"""
+
+        val data = PubkyStoreSerializer.readFrom(stored.byteInputStream())
+
+        assertEquals(mapOf("pubkyalice" to mapOf("07" to "shop.example")), data.authorizedAppNames)
+        assertEquals(mapOf("pubkyalice" to setOf("08")), data.disconnectedApps)
+    }
+
+    @Test
     fun `edits of a version before 3-3 go to the identity they were kept for`() = runTest {
         val alice = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         val overrides = """"contactProfileOverrides":{"pubkybob":{"name":"Bob","bio":""}}"""
@@ -77,6 +88,8 @@ class PubkyStoreTest {
             contactEdits = mapOf("pubkyalice" to mapOf("pubkybob" to PubkyContactEdit(PubkyProfileData("Bob", "")))),
             ringContacts = mapOf("pubkyalice" to listOf(RingContact("pubkybob", "Bob"))),
             deletedContacts = mapOf("pubkyalice" to setOf("pubkycarol")),
+            authorizedAppNames = mapOf("pubkyalice" to mapOf("07" to "shop.example")),
+            disconnectedApps = mapOf("pubkyalice" to setOf("08")),
         )
 
         assertEquals(data.copy(ownerPublicKey = null, contactNames = emptyMap()), data.signedOut())

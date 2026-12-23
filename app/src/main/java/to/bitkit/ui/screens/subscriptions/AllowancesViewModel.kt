@@ -1,0 +1,420 @@
+package to.bitkit.ui.screens.subscriptions
+
+import android.content.Context
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTerms
+import com.synonym.paykit.WalletException
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import to.bitkit.R
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.requiresPaymentAuth
+import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.Toast
+import to.bitkit.models.USD
+import to.bitkit.models.USD_SYMBOL
+import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitAllowanceError
+import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.ui.screens.paymentrequests.contactFor
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
+import javax.inject.Inject
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
+
+@Suppress("LongParameterList")
+@HiltViewModel
+class AllowancesViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val walletAllowances: PaykitWalletAllowances,
+    private val pubkyRepo: PubkyRepo,
+    private val targetsRepo: PaykitRequestTargetsRepo,
+    private val currencyRepo: CurrencyRepo,
+    private val settingsStore: SettingsStore,
+    private val clock: Clock,
+) : ViewModel() {
+    companion object {
+        /** How often time-based statuses (not active yet, expired) are re-evaluated while the UI is visible. */
+        private val STATUS_REFRESH_INTERVAL = 1.minutes
+
+        /** Keeps the state alive across short configuration changes. */
+        private const val STOP_TIMEOUT_MS = 5_000L
+    }
+
+    private val isWorking = MutableStateFlow(false)
+    private val failures = MutableStateFlow(0)
+    private val authorization = MutableStateFlow<AllowanceAuthorization?>(null)
+    private var authorizedAction: (() -> Unit)? = null
+
+    private val now: Flow<Instant> = flow {
+        while (true) {
+            emit(clock.now())
+            delay(STATUS_REFRESH_INTERVAL)
+        }
+    }
+
+    private val allowances: Flow<ImmutableList<AllowanceUi>> = combine(
+        walletAllowances.entries.filterNotNull(),
+        pubkyRepo.contacts,
+        currencyRepo.currencyState,
+        now,
+    ) { entries, contacts, _, now ->
+        entries.map { it.toUi(contacts, now) }.toImmutableList()
+    }
+
+    // Who can be asked is checked over the network, which the Allowances never wait for.
+    private val contactChoices: Flow<ImmutableList<PubkyProfile>> = combine(
+        pubkyRepo.contacts,
+        targetsRepo.targets.map { it.targets }.onStart { emit(emptyList()) },
+    ) { contacts, targets ->
+        contacts.filter { contact ->
+            targets.any { PubkyPublicKeyFormat.matches(it.publicKey, contact.publicKey) }
+        }.map { it.withNameFallback() }.toImmutableList()
+    }
+
+    // A fresh subscriber starts from the unloaded state, so a sheet never renders a stale entry list.
+    val uiState: StateFlow<AllowancesUiState> = combine(
+        allowances,
+        contactChoices,
+        combine(isWorking, failures, ::Pair),
+        authorization,
+        combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
+            // Paykit pays nothing while the alarm stands, so there is nothing to resume.
+            if (hasAlarm) PaykitAllowancePause.UNAVAILABLE else pause
+        },
+    ) { allowances, contacts, (isWorking, failures), authorization, pause ->
+        AllowancesUiState(
+            isLoaded = true,
+            allowances = allowances,
+            contacts = contacts,
+            isWorking = isWorking,
+            authorization = authorization,
+            automaticPaymentPause = pause,
+            failures = failures,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS, replayExpirationMillis = 0),
+        initialValue = AllowancesUiState(),
+    )
+
+    fun refresh() {
+        viewModelScope.launch { walletAllowances.refresh() }
+    }
+
+    fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
+        val terms = terms(perPaymentUsd, monthlyUsd)
+        if (terms == null) {
+            viewModelScope.launch { toastError(context.getString(R.string.subscriptions__allowance_error_unavailable)) }
+            return
+        }
+        val limits = PaykitAllowanceLimits(perPaymentUsd, monthlyUsd)
+        authorizeThen(isGated = true) {
+            runAction(onSuccess) { walletAllowances.propose(contact.publicKey, terms, limits) }
+        }
+    }
+
+    fun accept(entryId: String, onSuccess: () -> Unit) = authorizeThen(isGated = isAllower(entryId)) {
+        runAction(onSuccess) { walletAllowances.accept(entryId) }
+    }
+
+    fun decline(entryId: String, onSuccess: () -> Unit) = runAction(onSuccess) { walletAllowances.reject(entryId) }
+
+    fun end(entryId: String, onSuccess: () -> Unit) = authorizeThen(isGated = isAllower(entryId)) {
+        runAction(onSuccess) { walletAllowances.end(entryId) }
+    }
+
+    fun resumeAutomaticPayments() {
+        // What the user sees now is what they confirm, whatever is read while they do.
+        val paused = walletAllowances.paused
+        authorizeThen(isGated = true) {
+            runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(paused) }
+        }
+    }
+
+    fun onAuthorized() {
+        val action = authorizedAction ?: return
+        authorizedAction = null
+        authorization.update { null }
+        action()
+    }
+
+    fun onAuthorizationCancelled() {
+        authorizedAction = null
+        authorization.update { null }
+    }
+
+    private fun isAllower(entryId: String): Boolean =
+        walletAllowances.entries.value?.firstOrNull { it.id == entryId }?.isAllower == true
+
+    /**
+     * Runs [action] after the same PIN or biometric check as Send when the user requires a PIN for payments. Gated
+     * actions are the payer's: they create or change the spending power that later pays without asking. The yes is for
+     * the identity it was asked of, so nothing runs once that one signed out.
+     */
+    private fun authorizeThen(isGated: Boolean, action: () -> Unit) {
+        if (!isGated) return action()
+        if (isWorking.value || authorization.value != null) return
+        val signIn = pubkyRepo.currentSignIn()
+        val boundAction = { if (pubkyRepo.currentSignIn() == signIn) action() }
+        viewModelScope.launch {
+            val settings = settingsStore.data.first()
+            if (!settings.requiresPaymentAuth) return@launch boundAction()
+            authorizedAction = boundAction
+            authorization.update { AllowanceAuthorization(useBiometrics = settings.isBiometricEnabled) }
+        }
+    }
+
+    private fun runAction(onSuccess: () -> Unit, action: suspend () -> Result<Unit>) {
+        if (isWorking.value) return
+        isWorking.update { true }
+        viewModelScope.launch {
+            // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
+            val result = withContext(NonCancellable) {
+                action().onFailure { toastError(errorDescription(it)) }.also { isWorking.update { false } }
+            }
+            // With its sheet gone, closing would close the one open now.
+            ensureActive()
+            if (result.isSuccess) onSuccess() else failures.update { it + 1 }
+        }
+    }
+
+    private fun errorDescription(error: Throwable): String = when (error) {
+        PaykitAllowanceError.ContactNotLinked -> context.getString(R.string.subscriptions__allowance_error_not_linked)
+        PaykitAllowanceError.Unavailable, is PaykitWalletClosedError, is WalletException ->
+            context.getString(R.string.subscriptions__allowance_error_unavailable)
+
+        else -> error.toastDescription(context)?.takeIf(String::isNotBlank)
+            ?: context.getString(R.string.common__error_body)
+    }
+
+    private suspend fun toastError(description: String) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = description,
+    )
+
+    private fun terms(perPaymentUsd: Int, monthlyUsd: Int): AllowanceTerms? {
+        val perPaymentSats = currencyRepo.convertFiatToSats(BigDecimal(perPaymentUsd), USD).getOrNull() ?: return null
+        val monthlySats = currencyRepo.convertFiatToSats(BigDecimal(monthlyUsd), USD).getOrNull() ?: return null
+        return PaykitWalletAllowances.terms(perPaymentSats, monthlySats)
+    }
+
+    private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {
+        val profile = contacts.contactFor(counterparty)
+        val status = status(now)
+        val isAllowee = role == PaykitAllowance.Role.ALLOWEE
+        return AllowanceUi(
+            id = id,
+            counterparty = profile,
+            status = status,
+            subtitle = subtitle(status),
+            explanation = explanation(status),
+            reviewHeadline = context.getString(
+                if (isAllowee) {
+                    R.string.subscriptions__allowance_offer_headline
+                } else {
+                    R.string.subscriptions__allowance_request_headline
+                }
+            ).replace("{name}", profile.name),
+            reviewExplanation = context.getString(
+                if (isAllowee) {
+                    R.string.subscriptions__allowance_offer_explanation
+                } else {
+                    R.string.subscriptions__allowance_request_explanation
+                }
+            ).replace("{name}", profile.name),
+            monthlyAmount = limitAmount(limits?.monthlyUsd, monthlyLimitSats),
+            perPaymentUpTo = upTo(limits?.perPaymentUsd, perPaymentMaxSats),
+            monthlyUpTo = upTo(limits?.monthlyUsd, monthlyLimitSats),
+            perPaymentSats = perPaymentMaxSats?.toDisplaySats(),
+            monthlySats = monthlyLimitSats?.toDisplaySats(),
+            paidSoFar = USD_SYMBOL + (paidSats?.let(::fiatValue) ?: AllowanceAmountText.UNKNOWN),
+            isAnswerable = isAnswerable,
+            canEnd = canEnd,
+            isProposal = lifecycle == AllowanceStatus.PROPOSED,
+        )
+    }
+
+    private fun PaykitAllowance.subtitle(status: PaykitAllowance.Status): String = when (status) {
+        PaykitAllowance.Status.ACTIVE -> listOfNotNull(
+            context.getString(R.string.subscriptions__allowance_status_active),
+            perPaymentShort(),
+        ).joinToString(" · ")
+        PaykitAllowance.Status.ENDED -> {
+            val ended = context.getString(R.string.subscriptions__allowance_status_ended)
+            if (paidSats == null || paidSats == 0uL) {
+                ended
+            } else {
+                val paid = context.getString(R.string.subscriptions__allowance_paid_automatically)
+                    .replace("{amount}", USD_SYMBOL + fiatValue(paidSats))
+                "$ended · $paid"
+            }
+        }
+        else -> statusText(status)
+    }
+
+    private fun PaykitAllowance.explanation(status: PaykitAllowance.Status): String = when (status) {
+        PaykitAllowance.Status.ACTIVE -> context.getString(
+            if (role == PaykitAllowance.Role.ALLOWER) {
+                R.string.subscriptions__allowance_detail_active_allower
+            } else {
+                R.string.subscriptions__allowance_detail_active_allowee
+            }
+        )
+        PaykitAllowance.Status.ENDED -> context.getString(R.string.subscriptions__allowance_detail_ended)
+        else -> statusText(status)
+    }
+
+    private fun statusText(status: PaykitAllowance.Status): String = context.getString(
+        when (status) {
+            PaykitAllowance.Status.ACTIVE -> R.string.subscriptions__allowance_status_active
+            PaykitAllowance.Status.AWAITING_ANSWER -> R.string.subscriptions__allowance_status_waiting
+            PaykitAllowance.Status.AWAITING_MY_ANSWER -> R.string.subscriptions__allowance_status_needs_answer
+            PaykitAllowance.Status.NOT_YET_ACTIVE -> R.string.subscriptions__allowance_status_scheduled
+            PaykitAllowance.Status.EXPIRED -> R.string.subscriptions__allowance_status_expired
+            PaykitAllowance.Status.DECLINED -> R.string.subscriptions__allowance_status_declined
+            PaykitAllowance.Status.ENDED -> R.string.subscriptions__allowance_status_ended
+            PaykitAllowance.Status.CONFLICTED -> R.string.subscriptions__allowance_status_conflicted
+        }
+    )
+
+    private fun PaykitAllowance.perPaymentShort(): String? {
+        val amount = limits?.perPaymentUsd?.let(AllowanceAmountText::short)
+            ?: perPaymentMaxSats?.let(::shortLimitValue)
+            ?: return null
+        return context.getString(R.string.subscriptions__allowance_per_payment_short).replace("{amount}", amount)
+    }
+
+    private fun upTo(usd: Int?, sats: ULong?): String {
+        val amount = usd?.let { USD_SYMBOL + AllowanceAmountText.formatted(BigDecimal(it)) }
+            ?: sats?.let { USD_SYMBOL + limitValue(it) }
+            ?: AllowanceAmountText.UNKNOWN
+        return context.getString(R.string.subscriptions__allowance_up_to).replace("{amount}", amount)
+    }
+
+    private fun limitAmount(usd: Int?, sats: ULong?): String =
+        usd?.let { AllowanceAmountText.formatted(BigDecimal(it)) }
+            ?: sats?.let(::limitValue)
+            ?: AllowanceAmountText.UNKNOWN
+
+    private fun fiatValue(sats: ULong): String = usdValue(sats)?.let(AllowanceAmountText::formatted)
+        ?: AllowanceAmountText.UNKNOWN
+
+    private fun limitValue(sats: ULong): String = usdValue(sats)?.let(AllowanceAmountText::limit)
+        ?: AllowanceAmountText.UNKNOWN
+
+    private fun shortLimitValue(sats: ULong): String = usdValue(sats)?.let(AllowanceAmountText::shortLimit)
+        ?: (USD_SYMBOL + AllowanceAmountText.UNKNOWN)
+
+    private fun usdValue(sats: ULong): BigDecimal? =
+        currencyRepo.convertSatsToFiat(sats.toDisplaySats(), USD).getOrNull()?.value
+}
+
+@Stable
+data class AllowancesUiState(
+    val isLoaded: Boolean = false,
+    val allowances: ImmutableList<AllowanceUi> = persistentListOf(),
+    val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
+    val isWorking: Boolean = false,
+    val authorization: AllowanceAuthorization? = null,
+    val automaticPaymentPause: PaykitAllowancePause? = null,
+    /** Failed actions so far: a swipe starts over on each. */
+    val failures: Int = 0,
+)
+
+/** A pending PIN or biometric check before a gated allowance action. */
+@Immutable
+data class AllowanceAuthorization(val useBiometrics: Boolean)
+
+/** One allowance entry as the UI shows it, with every amount already converted to US dollars. */
+@Stable
+data class AllowanceUi(
+    val id: String,
+    val counterparty: PubkyProfile,
+    val status: PaykitAllowance.Status,
+    val subtitle: String,
+    val explanation: String,
+    val reviewHeadline: String,
+    val reviewExplanation: String,
+    val monthlyAmount: String,
+    val perPaymentUpTo: String,
+    val monthlyUpTo: String,
+    val perPaymentSats: Long?,
+    val monthlySats: Long?,
+    val paidSoFar: String,
+    val isAnswerable: Boolean,
+    val canEnd: Boolean,
+    val isProposal: Boolean,
+) {
+    val isInactive: Boolean
+        get() = when (status) {
+            PaykitAllowance.Status.ENDED,
+            PaykitAllowance.Status.DECLINED,
+            PaykitAllowance.Status.EXPIRED,
+            PaykitAllowance.Status.CONFLICTED,
+            -> true
+            else -> false
+        }
+}
+
+/** US dollar amounts as iOS shows them: grouped, en_US, with limits set in whole dollars rounded back to the dollar. */
+internal object AllowanceAmountText {
+    /** Shown when an amount cannot be converted, e.g. before exchange rates load. */
+    const val UNKNOWN = "—"
+
+    fun formatted(usd: BigDecimal): String = DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US)).format(usd)
+
+    fun short(usd: Int): String = USD_SYMBOL + DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US)).format(usd)
+
+    /**
+     * A limit set in whole dollars on the other wallet, shown back from its BTC terms at today's rate:
+     * rounded to the dollar so a small rate move does not turn $5 into $4.99.
+     */
+    fun limit(usd: BigDecimal): String =
+        formatted(if (usd >= BigDecimal.ONE) usd.setScale(0, RoundingMode.HALF_UP) else usd)
+
+    /** [limit] in the payer's short form: whole dollars without cents once it rounds to a dollar or more. */
+    fun shortLimit(usd: BigDecimal): String =
+        if (usd >= BigDecimal.ONE) short(usd.setScale(0, RoundingMode.HALF_UP).toInt()) else USD_SYMBOL + formatted(usd)
+}
+
+private fun ULong.toDisplaySats(): Long = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()

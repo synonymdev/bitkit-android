@@ -1367,6 +1367,76 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a short balance during a send is a refusal once the operators show no live send of the invoice`() = test {
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+
+        for (status in listOf(null, PaymentStatus.FAILED)) {
+            whenever(sparkService.lightningSendStatus(BOLT11)).thenReturn(status)
+
+            assertIs<SendError.InsufficientBalance>(sut.send(preparedSend()).exceptionOrNull(), "$status")
+            assertTrue(uncertainSends.sends.isEmpty(), "$status")
+        }
+    }
+
+    @Test
+    fun `a short balance during a send is unknown while the operators show the invoice's send live`() = test {
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+
+        for (status in listOf(PaymentStatus.PENDING, PaymentStatus.COMPLETED)) {
+            whenever(sparkService.lightningSendStatus(BOLT11)).thenReturn(status)
+
+            val error = assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull(), "$status")
+            assertEquals("key-0", error.paymentId)
+            assertEquals(setOf("key-0"), uncertainSends.sends.keys, "$status")
+            assertEquals(setOf("key-0"), uncertainSends.watchedSends.keys, "$status")
+            uncertainSends.settle("key-0")
+        }
+    }
+
+    @Test
+    fun `a short balance during a send is unknown when the operators cannot be asked`() = test {
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+        var answer: suspend () -> PaymentStatus? = { throw SdkException.NetworkException("offline") }
+        whenever(sparkService.lightningSendStatus(BOLT11)).doSuspendableAnswer { answer() }
+
+        assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
+        assertEquals(setOf("key-0"), uncertainSends.sends.keys)
+
+        uncertainSends.settle("key-0")
+        answer = { CompletableDeferred<PaymentStatus?>().await() }
+
+        assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
+        assertEquals(setOf("key-0"), uncertainSends.sends.keys)
+    }
+
+    @Test
+    fun `a short balance during a send that pays the invoice's spark address is unknown`() = test {
+        whenever(sparkService.prefersSpark).thenReturn(true)
+        whenever(sparkService.prepareSend(eq(BOLT11), anyOrNull())).thenReturn(prepared(sparkTransferFeeSats = 0uL))
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.InsufficientFunds(null) }
+
+        assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
+        assertEquals(setOf("key-0"), uncertainSends.sends.keys)
+    }
+
+    @Test
+    fun `a short balance during a transfer is unknown, and its retry goes out under the same key`() = test {
+        val keys = stubTransfer()
+        whenever(sparkService.send(any(), any())).thenAnswer {
+            keys += it.arguments[1] as String
+            throw SdkException.InsufficientFunds(null)
+        }
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+
+        repeat(2) {
+            assertIs<SendError.Unknown>(sut.send(sut.prepare(request, 500uL).getOrThrow()).exceptionOrNull())
+        }
+
+        assertEquals(2, keys.size)
+        assertEquals(1, keys.distinct().size)
+    }
+
+    @Test
     fun `a send that throws without a trace has an unknown outcome, never a plain failure`() = test {
         whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.NetworkException("reset") }
 

@@ -35,6 +35,37 @@ class WatchOnlyAccountStoreTest {
     }
 
     @Test
+    fun `the index of an unfinished account is not reserved again for another seller of its link`() {
+        val unfinished = account(accountIndex = 3).copy(
+            requestFingerprint = "link",
+            setupState = WatchOnlyAccountSetupState.Authorizing,
+        )
+        val data = WatchOnlyAccountData(
+            accounts = listOf(unfinished),
+            highestAccountIndexByWallet = mapOf("0" to 3),
+            pendingAccountIndexByRequest = mapOf("0:link" to 3),
+        )
+
+        assertEquals(4, data.reserveAccountIndex(walletIndex = 0, requestFingerprint = "link").accountIndex)
+    }
+
+    @Test
+    fun `restore keeps the unfinished accounts two sellers have for one link`() {
+        val unfinished = listOf("a", "b").mapIndexed { index, seller ->
+            account(accountIndex = index + 1).copy(
+                requestFingerprint = "link",
+                setupState = WatchOnlyAccountSetupState.Authorizing,
+                appId = "07",
+                sellerPubky = seller,
+            )
+        }
+
+        val restored = WatchOnlyAccountData().restoreTestAccounts(unfinished)
+
+        assertEquals(listOf("a", "b"), restored.accounts.map { it.sellerPubky })
+    }
+
+    @Test
     fun `another device's account indexes only raise this device's, under canonical wallet keys`() {
         val data = WatchOnlyAccountData(highestAccountIndexByWallet = mapOf("0" to 5, "1" to 9))
 
@@ -175,10 +206,13 @@ class WatchOnlyAccountStoreTest {
             accounts = listOf(pendingAccount),
             highestAccountIndexByWallet = mapOf("0" to 7),
             pendingAccountIndexByRequest = mapOf(requestKey to 7, "0:other" to 8),
-        )
+        ).markAccountDelivered(pendingAccount.id)
+        assertEquals(setOf(pendingAccount.id), data.deliveredAccountIds)
 
         val activated = data.markAccountActive(pendingAccount.id)
 
+        assertEquals(emptySet(), activated.deliveredAccountIds)
+        assertEquals(activated, activated.markAccountDelivered(pendingAccount.id))
         assertTrue(activated.accounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Active, activated.accounts.single().setupState)
         assertFalse(requestKey in activated.pendingAccountIndexByRequest)

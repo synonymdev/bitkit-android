@@ -47,6 +47,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     private val requestTargetsRepo: PaykitRequestTargetsRepo = mock()
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
     private val signInFlow = MutableStateFlow<PubkySignIn?>(signIn)
+    private val isRingWalletPending = MutableStateFlow(false)
 
     @Test
     fun `deleting contact emits deleted effect`() = test {
@@ -67,6 +68,22 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             assertFalse(sut.uiState.value.showDeleteDialog)
             assertEquals(ContactDetailEffect.ContactDeleted, awaitItem())
         }
+    }
+
+    @Test
+    fun `a request is offered once the wallet of a ring identity opened`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val sut = createSut()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isRequestAvailable)
+
+        isRingWalletPending.value = true
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isRequestAvailable)
+
+        isRingWalletPending.value = false
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isRequestAvailable)
     }
 
     @Test
@@ -185,6 +202,26 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact an active subscription keeps says to end it first`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__delete_active_subscription)).thenReturn("End it first")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals(listOf("End it first"), toasts.map { it.title })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a delete belongs to the sign-in the contact loaded under`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
@@ -205,6 +242,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         whenever(pubkyRepo.signIn).thenReturn(signInFlow)
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(isRingWalletPending)
         val initialized = CompletableDeferred<Unit>()
         whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
         whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.takeIf { initialized.isCompleted } }
@@ -232,6 +270,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         whenever(pubkyRepo.signIn).thenReturn(signInFlow)
+        whenever(pubkyRepo.isRingWalletPending()).thenReturn(isRingWalletPending)
         var current: PubkySignIn? = signIn
         whenever(pubkyRepo.currentSignIn()).thenAnswer { current }
         whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
@@ -620,6 +659,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             whenever(it.currentSignIn()).thenReturn(signIn)
             whenever(it.isCurrent(signIn)).thenReturn(true)
             whenever(it.signIn).thenReturn(signInFlow)
+            whenever(it.isRingWalletPending()).thenReturn(isRingWalletPending)
         },
         requestTargetsRepo = requestTargetsRepo,
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),

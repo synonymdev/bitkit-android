@@ -1,0 +1,824 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AllowanceHold
+import com.synonym.paykit.AllowanceResume
+import com.synonym.paykit.AllowanceResumeOffer
+import com.synonym.paykit.AllowanceResumeToken
+import com.synonym.paykit.AllowanceRole
+import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTotals
+import com.synonym.paykit.AllowanceView
+import com.synonym.paykit.DispatchAlarm
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PeriodView
+import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.ResumeOutcome
+import com.synonym.paykit.ResumeUnavailable
+import com.synonym.paykit.SentAllowance
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PaykitWalletBackup
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.memoryKeychain
+import java.io.File
+import java.io.IOException
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaykitWalletAllowancesTest {
+    companion object {
+        private val RECORD = ByteArray(8) { 3 }
+        private val CONTACT = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }))
+        private val IDENTITY = ByteArray(32) { 5 }
+        private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
+        private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val wallet = mock<NativeWallet> {
+        onBlocking { identity() } doReturn IDENTITY
+        onBlocking { allowanceResume(any()) } doReturn AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD)
+    }
+    private var openWallet: NativeWallet? = wallet
+    private var canWrite = true
+    private val journal by lazy {
+        PaykitAllowanceJournal(
+            PaykitJsonFile(
+                File(folder.root, "allowances.json"),
+                PaykitAllowanceState.serializer(),
+                canWrite = { canWrite },
+            ) { PaykitAllowanceState() },
+        )
+    }
+    private val keychain = memoryKeychain()
+    private val walletBackup = PaykitWalletBackupStore(keychain, Json)
+    private val isEnabled = MutableStateFlow(true)
+    private var isSettingUnread = false
+    private var storeChanges = 0
+    private var onReceive: suspend () -> Unit = {}
+    private val sut by lazy {
+        PaykitWalletAllowances(
+            wallet = { openWallet },
+            journal = journal,
+            walletBackup = walletBackup,
+            ioDispatcher = Dispatchers.Unconfined,
+            isEnabled = isEnabled.onStart { if (isSettingUnread) throw IOException("settings") },
+            receive = { onReceive() },
+            onStoreChanged = { storeChanges++ },
+        )
+    }
+
+    @Test
+    fun `a ledger alarm stands until Paykit or the wallet is done with it`() = runTest {
+        assertFalse(sut.hasLedgerAlarm.value)
+
+        whenever(wallet.ledgerAlarm()).thenReturn(DispatchAlarm.Rollback("fork"))
+        sut.refreshLedgerAlarm(wallet)
+        assertTrue(sut.hasLedgerAlarm.value)
+
+        whenever(wallet.ledgerAlarm()).thenThrow(IllegalStateException())
+        sut.refreshLedgerAlarm(wallet)
+        assertTrue(sut.hasLedgerAlarm.value, "Unread, it still stands")
+
+        openWallet = null
+        sut.reload()
+        assertFalse(sut.hasLedgerAlarm.value)
+        openWallet = wallet
+
+        doReturn(null).whenever(wallet).ledgerAlarm()
+        sut.refreshLedgerAlarm(wallet)
+        assertFalse(sut.hasLedgerAlarm.value)
+    }
+
+    @Test
+    fun `propose sends the limits in sats and keeps the dollars picked for them`() = runTest {
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)))
+
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+
+        verify(wallet).proposeExecutableAllowance(any(), eq(TERMS), eq(true))
+        assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+        val limits = """{"${RECORD.toHex()}":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}"""
+        val expected = """{"allowances":{"${IDENTITY.toHex()}":$limits}}"""
+        assertEquals(Json.decodeFromString<PaykitWalletBackup>(expected), walletBackup.load())
+        whenever(wallet.identity()).thenReturn(ByteArray(32) { 6 })
+        sut.refresh()
+        assertNull(sut.entries.value?.single()?.limits, "They are that identity's")
+    }
+
+    @Test
+    fun `a closing wallet waits until the limits of a proposal are kept`() = runTest {
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val writing = CompletableDeferred<Unit>()
+        val written = CompletableDeferred<Unit>()
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            writing.complete(Unit)
+            written.await()
+        }
+        val proposal = async { sut.propose(CONTACT, TERMS, LIMITS) }
+        writing.await()
+
+        val closing = async { sut.awaitLimits() }
+        runCurrent()
+        assertFalse(closing.isCompleted, "The wipe would clear the keychain before this write")
+
+        written.complete(Unit)
+        closing.await()
+        assertTrue(proposal.await().isSuccess)
+    }
+
+    @Test
+    fun `a restored wallet shows the picked dollars, and resumes and accepts nothing by itself`() = runTest {
+        val limits = """{"${RECORD.toHex()}":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}"""
+        val restored = """{"allowances":{"${IDENTITY.toHex()}":$limits}}"""
+        walletBackup.update { it + Json.decodeFromString<PaykitWalletBackup>(restored) }
+        val asked = allowance(AllowanceStatus.PROPOSED).copy(record = ByteArray(8) { 4 })
+        whenever(wallet.allowances())
+            .thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true), asked))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(listOf(LIMITS, null), sut.entries.value?.map { it.limits })
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+        verify(wallet, never()).confirmAllowanceResume(any(), any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        assertEquals(0, storeChanges)
+    }
+
+    @Test
+    fun `a proposal that may have gone out isn't sent again, and shows once the feed was read`() = runTest {
+        val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenThrow(WalletException.OutcomeUnknown(mock()))
+        onReceive = { whenever(wallet.allowances()).thenReturn(listOf(proposed)) }
+
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+
+        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+        assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
+    }
+
+    @Test
+    fun `a proposal that may have gone out isn't sent again when the feed can't be read either`() = runTest {
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenThrow(WalletException.OutcomeUnknown(mock()))
+        onReceive = { throw WalletException.RetryLater(mock()) }
+
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+
+        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `a contact that takes no message from this identity can't be asked yet`() = runTest {
+        val refused = WalletException.NeedsUser(
+            mock<WalletFailure> { on { code() } doReturn "dispatch_not_admitted" },
+        )
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenThrow(refused)
+
+        val result = sut.propose(CONTACT, TERMS, LIMITS)
+
+        assertEquals(PaykitAllowanceError.ContactNotLinked, result.exceptionOrNull())
+    }
+
+    @Test
+    fun `only the payer's yes lets this wallet pay, and an answered allowance isn't answered again`() = runTest {
+        val asked = allowance(AllowanceStatus.PROPOSED)
+        whenever(wallet.allowances()).thenReturn(listOf(asked))
+        sut.refresh()
+        assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+        verify(wallet).acceptExecutableAllowance(RECORD, true)
+
+        whenever(wallet.allowances()).thenReturn(listOf(asked.copy(role = AllowanceRole.ALLOWEE)))
+        sut.refresh()
+        assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+        verify(wallet).acceptAllowance(RECORD)
+
+        whenever(wallet.allowances()).thenReturn(listOf(asked.copy(status = AllowanceStatus.ENDED)))
+        sut.refresh()
+        assertEquals(PaykitAllowanceError.Unavailable, sut.accept(RECORD.toHex()).exceptionOrNull())
+        assertEquals(PaykitAllowanceError.Unavailable, sut.reject(RECORD.toHex()).exceptionOrNull())
+        assertEquals(PaykitAllowanceError.Unavailable, sut.end(RECORD.toHex()).exceptionOrNull())
+        verify(wallet, never()).endAllowance(any())
+    }
+
+    @Test
+    fun `resuming confirms every allowance that waits for it, also when one fails`() = runTest {
+        val other = ByteArray(8) { 4 }
+        val hold = mock<AllowanceHold>()
+        val failing = mock<AllowanceHold>()
+        whenever(wallet.allowances()).thenReturn(
+            listOf(
+                allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(record = other, hold = failing),
+                allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(hold = hold),
+                allowance(AllowanceStatus.ACCEPTED).copy(record = ByteArray(8) { 5 }),
+            ),
+        )
+        whenever(wallet.confirmAllowanceExecutor(failing, true)).thenThrow(WalletException.Closed())
+        sut.refresh()
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isFailure)
+
+        verify(wallet).confirmAllowanceExecutor(hold, true)
+        verify(wallet, times(2)).confirmAllowanceExecutor(any(), any())
+    }
+
+    @Test
+    fun `after a restore resuming confirms the offer of each allowance, and one that can't resume keeps none back`() =
+        runTest {
+            val (offered, own, ended) = List(3) { ByteArray(8) { _ -> (it + 4).toByte() } }
+            val token = mock<AllowanceResumeToken>()
+            val hold = mock<AllowanceHold>()
+            whenever(wallet.allowanceResume(offered)).thenReturn(
+                AllowanceResume.Offered(AllowanceResumeOffer(offered, mock(), confirmsAllowance = true, token)),
+            )
+            whenever(wallet.allowanceResume(own)).thenReturn(AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD))
+            whenever(wallet.allowanceResume(ended)).thenReturn(AllowanceResume.NotOffered(ResumeUnavailable.INACTIVE))
+            whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
+            val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(resumeNeeded = true)
+            val waiting = listOf(ended, own, offered).map { paused.copy(record = it, hold = hold) }
+            whenever(wallet.allowances()).thenReturn(waiting)
+            sut.refresh()
+
+            assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+
+            verify(wallet).confirmAllowanceResume(token, true)
+            verify(wallet).confirmAllowanceExecutor(hold, true)
+            verify(wallet, times(1)).confirmAllowanceExecutor(any(), any())
+        }
+
+    @Test
+    fun `an allowance that changed while it was resumed shows as it is now, and resumes with what stands now`() =
+        runTest {
+            val (seen, now) = List(2) { mock<AllowanceResumeToken>() }
+            val offers = listOf(seen, now).map {
+                AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = false, it))
+            }
+            val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+            whenever(wallet.allowances()).thenReturn(listOf(paused))
+            whenever(wallet.allowanceResume(any())).thenReturn(offers.first())
+            whenever(wallet.confirmAllowanceResume(seen, true)).doSuspendableAnswer {
+                doReturn(listOf(paused.copy(terms = PaykitWalletAllowances.terms(2_000uL, 60_000uL))))
+                    .whenever(wallet).allowances()
+                doReturn(offers.last()).whenever(wallet).allowanceResume(any())
+                ResumeOutcome.Changed(offers.last())
+            }
+            sut.refresh()
+
+            assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+
+            assertEquals(2_000uL, sut.entries.value?.single()?.perPaymentMaxSats)
+            assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value, "The user can still resume")
+            whenever(wallet.confirmAllowanceResume(now, true)).doSuspendableAnswer {
+                doReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true))).whenever(wallet).allowances()
+                ResumeOutcome.Resumed
+            }
+            assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+            assertNull(sut.automaticPaymentPause.value)
+            verify(wallet, times(1)).confirmAllowanceResume(seen, true)
+        }
+
+    @Test
+    fun `a confirmation under an older hold isn't repeated, the next one is for the hold in force`() = runTest {
+        val (older, inForce) = List(2) { mock<AllowanceHold>() }
+        val refused = WalletException.NeedsUser(
+            mock<WalletFailure> { on { code() } doReturn "allowance_confirmation_needed" },
+        )
+        val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)
+        whenever(wallet.allowances()).thenReturn(listOf(paused.copy(hold = older)))
+        whenever(wallet.confirmAllowanceExecutor(older, true)).doSuspendableAnswer {
+            doReturn(listOf(paused.copy(hold = inForce))).whenever(wallet).allowances()
+            throw refused
+        }
+        sut.refresh()
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isFailure)
+        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, sut.automaticPaymentPause.value, "The user can still resume")
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+        verify(wallet, times(1)).confirmAllowanceExecutor(older, true)
+        verify(wallet, times(1)).confirmAllowanceExecutor(inForce, true)
+    }
+
+    @Test
+    fun `resuming confirms the offer and the hold the user saw, whatever was read since`() = runTest {
+        val (seen, later) = List(2) { mock<AllowanceResumeToken>() }
+        val (seenHold, laterHold) = List(2) { mock<AllowanceHold>() }
+        val held = ByteArray(8) { 4 }
+        fun offer(token: AllowanceResumeToken) =
+            AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = false, token))
+        fun views(hold: AllowanceHold) = listOf(
+            allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true),
+            allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(record = held, hold = hold),
+        )
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Changed(offer(later)))
+        whenever(wallet.allowances()).thenReturn(views(seenHold))
+        whenever(wallet.allowanceResume(RECORD)).thenReturn(offer(seen))
+        sut.refresh()
+        val shown = sut.paused
+        whenever(wallet.allowances()).thenReturn(views(laterHold))
+        whenever(wallet.allowanceResume(RECORD)).thenReturn(offer(later))
+        sut.refresh()
+
+        assertTrue(sut.resumeAutomaticPayments(shown).isSuccess)
+
+        verify(wallet).confirmAllowanceResume(seen, true)
+        verify(wallet, never()).confirmAllowanceResume(later, true)
+        verify(wallet).confirmAllowanceExecutor(seenHold, true)
+        verify(wallet, never()).confirmAllowanceExecutor(laterHold, true)
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value, "The user can still resume")
+    }
+
+    @Test
+    fun `an executor that doesn't resume can pay again only once the user's yes went through`() = runTest {
+        val offer = AllowanceResume.Offered(
+            AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = false, mock<AllowanceResumeToken>()),
+        )
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(WalletException.Permanent(mock()))
+        sut.afterReceive(wallet)
+        assertEquals(listOf(false), sut.entries.value?.map { it.canPayHere })
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)))
+        whenever(wallet.allowanceResume(any())).thenReturn(offer)
+        sut.refresh()
+
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Changed(offer))
+        sut.resumeAutomaticPayments(sut.paused)
+        assertEquals(listOf(false), sut.entries.value?.map { it.canPayHere })
+
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
+        sut.resumeAutomaticPayments(sut.paused)
+        assertEquals(listOf(true), sut.entries.value?.map { it.canPayHere })
+    }
+
+    @Test
+    fun `a yes given for one wallet resumes nothing on the next one`() = runTest {
+        val paused = listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true))
+        whenever(wallet.allowances()).thenReturn(paused)
+        sut.refresh()
+        val shown = sut.paused
+        val next = mock<NativeWallet> {
+            onBlocking { allowanceResume(any()) } doReturn AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD)
+            onBlocking { allowances() } doReturn paused
+        }
+        openWallet = next
+
+        assertTrue(sut.resumeAutomaticPayments(shown).isFailure)
+
+        verify(next, never()).confirmAllowanceExecutor(any(), any())
+        verify(wallet, never()).confirmAllowanceExecutor(any(), any())
+    }
+
+    @Test
+    fun `an allowance the user resumes counts as one that starts to pay`() = runTest {
+        journal.update { it.copy(paying = setOf(RECORD.toHex(), "0505")) }
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
+        sut.refresh()
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+
+        assertEquals(setOf("0505"), journal.load().paying)
+    }
+
+    @Test
+    fun `the pause says why, and offers to resume while one allowance can`() = runTest {
+        val other = ByteArray(8) { 4 }
+        val reasons = mutableMapOf<String, AllowanceResume>()
+        whenever(wallet.allowanceResume(any())).thenAnswer {
+            reasons.getValue(it.getArgument<ByteArray>(0).toHex())
+        }
+        val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+        whenever(wallet.allowances()).thenReturn(listOf(paused, paused.copy(record = other)))
+        val refused = AllowanceResume.NotOffered(ResumeUnavailable.PROVIDER_LOSS)
+        reasons += mapOf(RECORD.toHex() to refused, other.toHex() to refused)
+
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.UNAVAILABLE, sut.automaticPaymentPause.value)
+
+        reasons[other.toHex()] =
+            AllowanceResume.Offered(AllowanceResumeOffer(other, mock(), confirmsAllowance = false, mock()))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+    }
+
+    @Test
+    fun `an allowance that may have ended after the backup resumes only once the pause said so`() = runTest {
+        val token = mock<AllowanceResumeToken>()
+        val offer = AllowanceResume.Offered(AllowanceResumeOffer(RECORD, mock(), confirmsAllowance = true, token))
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)))
+        whenever(wallet.confirmAllowanceResume(any(), any())).thenReturn(ResumeOutcome.Resumed)
+        whenever(wallet.allowanceResume(any())).thenThrow(WalletException.RetryLater(mock()))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.RESTORED, sut.automaticPaymentPause.value)
+        doReturn(offer).whenever(wallet).allowanceResume(any())
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+        verify(wallet, never()).confirmAllowanceResume(any(), any())
+        assertEquals(PaykitAllowancePause.RESTORED_MAYBE_ENDED, sut.automaticPaymentPause.value)
+
+        assertTrue(sut.resumeAutomaticPayments(sut.paused).isSuccess)
+        verify(wallet).confirmAllowanceResume(token, true)
+    }
+
+    @Test
+    fun `an executor waiting for the user after a restore isn't resumed by itself`() = runTest {
+        whenever(wallet.allowanceResume(any())).thenReturn(AllowanceResume.NotOffered(ResumeUnavailable.NOT_HELD))
+        whenever(wallet.allowances())
+            .thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)))
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+    }
+
+    @Test
+    fun `nothing is answered, resumed or confirmed under an allowance that isn't listed`() = runTest {
+        val terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL)
+            .copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL))
+        val accepted = allowance(AllowanceStatus.ACCEPTED).copy(terms = terms)
+        whenever(wallet.allowances()).thenReturn(
+            listOf(
+                allowance(AllowanceStatus.PROPOSED).copy(terms = terms),
+                offer().copy(terms = terms.copy(asset = "usd")),
+                accepted,
+                accepted.copy(confirmationNeeded = true),
+                accepted.copy(resumeNeeded = true),
+            ),
+        )
+
+        sut.afterReceive(wallet)
+        sut.resumeAutomaticPayments(sut.paused)
+
+        assertEquals(emptyList(), sut.entries.value)
+        assertNull(sut.automaticPaymentPause.value)
+        verify(wallet, never()).acceptAllowance(any())
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+        verify(wallet, never()).confirmAllowanceExecutor(any(), any())
+        verify(wallet, never()).allowanceResume(any())
+    }
+
+    @Test
+    fun `automatic payments show as paused while an allowance waits for the user's yes`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
+        sut.refresh()
+        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, sut.automaticPaymentPause.value)
+
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        sut.refresh()
+        assertNull(sut.automaticPaymentPause.value)
+    }
+
+    @Test
+    fun `offer from the allower is accepted without asking, whatever it limits, and announced once`() = runTest {
+        val limited = offer().terms?.copy(lifetimeAmountLimit = PaykitBitcoin.amount(100_000uL))
+        val offer = offer().copy(terms = limited)
+        whenever(wallet.allowances()).thenReturn(listOf(offer))
+        whenever(wallet.acceptAllowance(any())).doSuspendableAnswer {
+            assertEquals(setOf(RECORD.toHex()), journal.load().unannouncedOffers, "Marked before the accept")
+            whenever(wallet.allowances()).thenReturn(listOf(offer.copy(status = AllowanceStatus.ACCEPTED)))
+            "message"
+        }
+
+        sut.afterReceive(wallet)
+
+        val announced = sut.offersToAnnounce.value
+        assertEquals(listOf(RECORD.toHex()), announced.map { it.id })
+        sut.markOffersAnnounced(announced)
+        sut.afterReceive(wallet)
+        assertEquals(emptyList(), sut.offersToAnnounce.value)
+        assertEquals(emptySet(), journal.load().unannouncedOffers)
+        verify(wallet).acceptAllowance(any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+    }
+
+    @Test
+    fun `no offer is accepted while allowances are off`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(offer()))
+        isEnabled.value = false
+
+        sut.afterReceive(wallet)
+        verify(wallet, never()).acceptAllowance(any())
+
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        isEnabled.value = true
+        sut.afterReceive(wallet)
+        verify(wallet).acceptAllowance(any())
+    }
+
+    @Test
+    fun `a setting that can't be read leaves the offers to the next receive and doesn't stop this one`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(offer()))
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        isSettingUnread = true
+
+        sut.afterReceive(wallet)
+        verify(wallet, never()).acceptAllowance(any())
+
+        isSettingUnread = false
+        sut.afterReceive(wallet)
+        verify(wallet).acceptAllowance(any())
+    }
+
+    @Test
+    fun `a failed accept is tried again after the next receive, and announced only then`() = runTest {
+        val offer = offer()
+        whenever(wallet.allowances()).thenReturn(listOf(offer))
+        whenever(wallet.acceptAllowance(any())).thenThrow(WalletException.RetryLater(mock()))
+
+        sut.afterReceive(wallet)
+        assertEquals(emptyList(), sut.offersToAnnounce.value)
+        assertEquals(AllowanceStatus.PROPOSED, sut.entries.value?.single()?.lifecycle)
+
+        doReturn("message").whenever(wallet).acceptAllowance(any())
+        sut.afterReceive(wallet)
+        verify(wallet, times(2)).acceptAllowance(any())
+    }
+
+    @Test
+    fun `an offer whose accept went through as the app stopped is announced by the next start`() = runTest {
+        journal.update { it.copy(unannouncedOffers = setOf(RECORD.toHex())) }
+        whenever(wallet.allowances()).thenReturn(listOf(offer().copy(status = AllowanceStatus.ACCEPTED)))
+
+        sut.refresh()
+
+        assertEquals(listOf(RECORD.toHex()), sut.offersToAnnounce.value.map { it.id })
+        verify(wallet, never()).acceptAllowance(any())
+    }
+
+    @Test
+    fun `an offer isn't accepted while its mark can't be saved`() = runTest {
+        canWrite = false
+        whenever(wallet.allowances()).thenReturn(listOf(offer()))
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, never()).acceptAllowance(any())
+    }
+
+    @Test
+    fun `an ask from the allowee and an own offer wait for an answer`() = runTest {
+        val ask = allowance(AllowanceStatus.PROPOSED)
+        val sent = offer().copy(record = ByteArray(8) { 4 }, proposedHere = true)
+        whenever(wallet.allowances()).thenReturn(listOf(ask, sent))
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, never()).acceptAllowance(any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        assertEquals(emptyList(), sut.offersToAnnounce.value)
+    }
+
+    @Test
+    fun `a closed wallet shows no allowances of the identity before`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
+        sut.refresh()
+        assertEquals(1, sut.entries.value?.size)
+
+        openWallet = null
+        sut.reload()
+
+        assertEquals(emptyList(), sut.entries.value)
+        assertNull(sut.automaticPaymentPause.value)
+        assertTrue(sut.refresh().isFailure)
+    }
+
+    @Test
+    fun `a freshly accepted allowance resumes its executor until its consent is held`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        sut.afterReceive(wallet)
+        verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true)))
+        sut.afterReceive(wallet)
+        verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `an allowance pays from the pass that writes its consent`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+            .copy(totals = AllowanceTotals(PaykitBitcoin.amount(0uL), PaykitBitcoin.amount(0uL)))
+        whenever(wallet.allowances()).thenReturn(listOf(accepted), listOf(accepted.copy(consented = true)))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(true, sut.entries.value?.single()?.isReadyToPay)
+    }
+
+    @Test
+    fun `an executor waiting for the user's confirmation isn't resumed`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+    }
+
+    @Test
+    fun `an executor that isn't resumed is left until a reset`() = runTest {
+        val notResumed = WalletException.Permanent(
+            mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" },
+        )
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(notResumed)
+
+        sut.afterReceive(wallet)
+        sut.afterReceive(wallet)
+        verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+
+        sut.reset()
+        sut.afterReceive(wallet)
+        verify(wallet, times(2)).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `this wallet can't pay under an allowance whose executor doesn't resume`() = runTest {
+        val held = mock<WalletFailure> { on { code() } doReturn "allowance_execution_held" }
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        whenever(wallet.resumeAllowanceExecutor(any())).thenThrow(WalletException.NeedsUser(held))
+        sut.afterReceive(wallet)
+        assertEquals(true, sut.entries.value?.single()?.canPayHere, "A later read may still let it")
+
+        val notResumed = mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" }
+        val setUpBeforeLoss = mock<WalletFailure> { on { code() } doReturn "not_automatic" }
+        listOf(WalletException.NeedsUser(notResumed), WalletException.Permanent(setUpBeforeLoss)).forEach {
+            sut.reset()
+            doThrow(it).whenever(wallet).resumeAllowanceExecutor(any())
+
+            sut.afterReceive(wallet)
+
+            assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
+        }
+    }
+
+    @Test
+    fun `only the app that pays under an allowance resumes its executor`() = runTest {
+        val own = ByteArray(16) { 7 }
+        whenever(wallet.appId()).thenReturn(own)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(executorAppId = ByteArray(16) { 8 })))
+
+        sut.afterReceive(wallet)
+
+        assertEquals(false, sut.entries.value?.single()?.canPayHere)
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(executorAppId = own.copyOf())))
+        sut.afterReceive(wallet)
+
+        assertEquals(true, sut.entries.value?.single()?.canPayHere)
+        verify(wallet).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `an allowance that runs or is still offered keeps its counterparty`() = runTest {
+        val counterparty = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 })
+        val offered = allowance(AllowanceStatus.PROPOSED)
+        listOf(
+            allowance(AllowanceStatus.ACCEPTED) to true,
+            allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true) to true,
+            offered.copy(proposedHere = true) to true,
+            offered to false,
+            allowance(AllowanceStatus.REJECTED) to false,
+            allowance(AllowanceStatus.ENDED) to false,
+        ).forEach { (view, isActive) ->
+            whenever(wallet.allowances()).thenReturn(listOf(view))
+
+            assertEquals(setOfNotNull(counterparty.takeIf { isActive }), sut.activeCounterparties(), "${view.status}")
+        }
+    }
+
+    @Test
+    fun `an executor that needs confirming can still be ended`() {
+        val view = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)
+        val allowance = checkNotNull(PaykitAllowance.from(view))
+
+        assertTrue(allowance.canEnd)
+    }
+
+    @Test
+    fun `an allowance that waits for its conflict check can still be ended`() = runTest {
+        val accepted = allowance(AllowanceStatus.AWAITING_CONFLICT_CHECK).copy(acceptanceCreatedAtMs = 1uL)
+        whenever(wallet.allowances()).thenReturn(listOf(accepted))
+        sut.refresh()
+
+        assertTrue(sut.end(RECORD.toHex()).isSuccess)
+        verify(wallet).endAllowance(RECORD)
+
+        // One asked of this wallet that it never accepted is declined, not ended.
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(acceptanceCreatedAtMs = null)))
+        sut.refresh()
+        assertEquals(PaykitAllowanceError.Unavailable, sut.end(RECORD.toHex()).exceptionOrNull())
+    }
+
+    @Test
+    fun `each change of an allowance asks for a backup of the store, and a read of none doesn't`() = runTest {
+        val asked = allowance(AllowanceStatus.PROPOSED)
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
+            "an allowance proposed" to (accepted to { sut.propose(CONTACT, TERMS, LIMITS).getOrThrow() }),
+            "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
+            "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
+            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
+            "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
+            "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
+        )
+        for ((name, change) in changes) {
+            val (view, act) = change
+            whenever(wallet.allowances()).thenReturn(listOf(view))
+            sut.refresh()
+            storeChanges = 0
+            act()
+            assertTrue(storeChanges > 0, name)
+        }
+
+        whenever(wallet.allowances()).thenReturn(emptyList())
+        storeChanges = 0
+        sut.afterReceive(wallet)
+        assertEquals(0, storeChanges)
+    }
+
+    @Test
+    fun `subscribed covers every running status, and held ones only with a period record`() {
+        val period = mock<PeriodView>()
+        listOf(
+            RecurringRequestStatus.SUBSCRIBED,
+            RecurringRequestStatus.BEING_PAID_HERE,
+            RecurringRequestStatus.BEING_HANDLED_BY_OTHER_WALLET,
+            RecurringRequestStatus.MAY_BE_PAID,
+            RecurringRequestStatus.PAID,
+        ).forEach { assertTrue(PaykitIncomingRequest.isSubscribed(recurring(it, emptyList())), "$it") }
+        listOf(RecurringRequestStatus.HELD, RecurringRequestStatus.BLOCKED, RecurringRequestStatus.DIVERGENT).forEach {
+            assertFalse(PaykitIncomingRequest.isSubscribed(recurring(it, emptyList())), "$it")
+            assertTrue(PaykitIncomingRequest.isSubscribed(recurring(it, listOf(period))), "$it")
+        }
+        assertFalse(PaykitIncomingRequest.isSubscribed(recurring(RecurringRequestStatus.OPEN, emptyList())))
+    }
+
+    private fun recurring(status: RecurringRequestStatus, periods: List<PeriodView>) = mock<RecurringRequest> {
+        on { this.status } doReturn status
+        on { this.periods } doReturn periods
+    }
+
+    private fun offer() = allowance(AllowanceStatus.PROPOSED).copy(role = AllowanceRole.ALLOWEE)
+
+    private fun allowance(
+        status: AllowanceStatus,
+        needsConfirmation: Boolean = false,
+        consented: Boolean = false,
+    ) = AllowanceView(
+        record = RECORD,
+        counterparty = ByteArray(32) { 1 },
+        allowanceId = "id",
+        role = AllowanceRole.ALLOWER,
+        proposedHere = false,
+        terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL),
+        acceptanceCreatedAtMs = null,
+        status = status,
+        executorAppId = null,
+        consented = consented,
+        confirmationNeeded = needsConfirmation,
+        hold = mock(),
+        resumeNeeded = false,
+        blocked = null,
+        totals = null,
+    )
+}

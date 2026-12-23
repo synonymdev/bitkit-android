@@ -18,6 +18,10 @@ class PaykitRingSigner @Inject constructor(
     private val json: Json,
     private val walletBackup: PaykitWalletBackupStore,
 ) {
+    companion object {
+        private const val SIGNER_ID_BYTES = 16
+    }
+
     class Signer(val pubky: String, val signerId: String)
 
     fun load(): Signer? {
@@ -26,7 +30,10 @@ class PaykitRingSigner @Inject constructor(
         val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return null
         // An app Ring approved has another signer, and so may one that isn't installed yet.
         if (!enrollment.isFor(pubky) || enrollment.appId == null || enrollment.ringSession != null) return null
-        val signerId = PubkyPublicKeyFormat.toBytes(pubky)?.let { walletBackup.load().signerId(it) } ?: return null
+        val signerId = PubkyPublicKeyFormat.toBytes(pubky)
+            ?.let { walletBackup.load().signerId(it) }
+            ?.takeIf { it.size == SIGNER_ID_BYTES }
+            ?: return null
         return Signer(pubky, signerId.toHex())
     }
 }

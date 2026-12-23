@@ -3,12 +3,15 @@ package to.bitkit.repositories
 import com.synonym.paykit.NativeWallet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -20,10 +23,13 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.sharedpubky.SharedPubkyClient
+import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitRingSignInResult
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -47,7 +53,11 @@ class RingSignInRepoTest : BaseUnitTest() {
     private var ending: PaykitRingSignInResult? = null
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
+    private val ringShop = mock<PaykitRingShopApproval>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { ringSignIn } doReturn ringSignIn
+        on { ringShop } doReturn ringShop
+    }
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val sut = RingSignInRepo(pubkyRepo, paykitWalletService, sharedPubkyClient, testDispatcher)
 
@@ -180,6 +190,22 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `opening ring again asks with the open request only, and ends none`() = test {
+        whenever(ringSignIn.openLink(PUBKY)).thenReturn(LINK)
+        whenever(sharedPubkyClient.openRing(LINK)).thenReturn(Result.failure(AppError("not installed")))
+        assertEquals("not installed", sut.reopenRing(PUBKY).exceptionOrNull()?.message)
+        verify(sharedPubkyClient).openRing(LINK)
+
+        // It ended before the tap.
+        whenever(ringSignIn.openLink(PUBKY)).thenReturn(null)
+        assertTrue(sut.reopenRing(PUBKY).isSuccess)
+
+        verify(sharedPubkyClient, times(1)).openRing(any())
+        verify(pubkyRepo, never()).ringSignInLink(any())
+        verify(ringSignIn, never()).cancel()
+    }
+
+    @Test
     fun `leaving keeps the request open, and choosing the identity again goes on with it`() = test {
         whenever(paykitWalletService.start()).thenReturn(true)
         val left = async { sut.signIn(PUBKY) }
@@ -214,6 +240,25 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring doesn't open once the user left while its link was made`() = test {
+        val link = CompletableDeferred<String>()
+        whenever(paykitWalletService.start()).thenReturn(true)
+        whenever(pubkyRepo.ringSignInLink(PUBKY)).doSuspendableAnswer {
+            withContext(NonCancellable) { Result.success(link.await()) }
+        }
+        val left = async { sut.signIn(PUBKY) }
+        runCurrent()
+
+        left.cancel()
+        link.complete(LINK)
+        left.join()
+
+        verify(pubkyRepo).ringSignInLink(PUBKY)
+        verify(sharedPubkyClient, never()).openRing(any())
+        verify(ringSignIn, never()).await()
+    }
+
+    @Test
     fun `a failed adoption opens neither the wallet nor ring`() = test {
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.failure(AppError("no key")))
 
@@ -221,6 +266,14 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService, never()).start()
         verify(sharedPubkyClient, never()).openRing(any())
+    }
+
+    @Test
+    fun `an invalid pubky leaves the open sign-in alone`() = test {
+        assertTrue(sut.signIn("invalid").isFailure)
+
+        verify(ringSignIn, never()).cancel()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 
     @Test
@@ -342,6 +395,61 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a step that needs the wallet asks ring for bitkit's approval and waits until the wallet is open`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.start()).thenReturn(true)
+        val opening = Job()
+        whenever(paykitWalletService.launchStart()).thenReturn(opening)
+        val result = async { sut.openPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+        assertFalse(result.isCompleted)
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        opening.complete()
+
+        assertEquals(true, result.await().getOrThrow())
+        assertEquals(true, sut.openPaykitWallet().getOrThrow())
+        verify(sharedPubkyClient, times(1)).openRing(any())
+    }
+
+    @Test
+    fun `a step that needs the wallet opens it once the user is back from ring`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.start()).thenReturn(true)
+        val isInUse = Job()
+        whenever(paykitWalletService.awaitInUse()).doSuspendableAnswer { isInUse.join() }
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        val result = async { sut.openPaykitWallet() }
+        runCurrent()
+        verify(paykitWalletService, never()).launchStart()
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        isInUse.complete()
+        assertEquals(true, result.await().getOrThrow())
+        verify(paykitWalletService).launchStart()
+    }
+
+    @Test
+    fun `a step that needs the wallet learns of a cancel, a refusal and a wallet that stays closed`() = test {
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.start()).thenReturn(true)
+
+        ending = PaykitRingSignInResult.Cancelled
+        assertEquals(false, sut.openPaykitWallet().getOrThrow())
+        ending = PaykitRingSignInResult.Refused
+        assertIs<RingSignInError>(sut.openPaykitWallet().exceptionOrNull())
+
+        whenever(paykitWalletService.start()).thenReturn(false)
+        assertIs<PaykitWalletClosedError>(sut.openPaykitWallet().exceptionOrNull())
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
     fun `a retry goes on after a restart with the identity signed in`() = test {
         identityExists.value = true
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
@@ -356,6 +464,31 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService).startIfInUse()
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+    }
+
+    @Test
+    fun `after a restart a shop that waits for the sign-in learns how ring answered`() = test {
+        identityExists.value = true
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
+
+        sut.resume()
+        runCurrent()
+        verifyNoInteractions(ringShop)
+        approval.complete(PaykitRingSignInResult.Refused)
+        runCurrent()
+
+        verify(ringShop).onSignIn(PUBKY, PaykitRingSignInResult.Refused)
+        verify(paykitWalletService, never()).startIfInUse()
+
+        val approved = PaykitRingSignInResult.Approved("session")
+        ending = approved
+        whenever(ringSignIn.isApprovedFor(PUBKY)).thenReturn(false)
+        ringReturns.emit(Unit)
+        runCurrent()
+
+        verify(ringShop).onSignIn(PUBKY, approved)
+        verify(paykitWalletService).startIfInUse()
     }
 
     @Test

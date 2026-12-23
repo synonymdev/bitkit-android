@@ -79,6 +79,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
+| AuthorizedAppsScreen.kt | `todo` |
 | CreateProfileScreen.kt | Profile › Profile Create |
 | EditProfileScreen.kt | Profile › Profile Edit |
 | PayContactsScreen.kt | Profile › Pay Contacts Setup |
@@ -118,6 +119,14 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | ShopIntroScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Onboarding |
 | shopDiscover/ShopDiscoverScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Discover |
 | shopWebView/ShopWebViewScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Gift Cards |
+
+## ui/screens/subscriptions
+
+| Android | Figma |
+| - | - |
+| AllowancesScreen.kt | `todo` |
+| CreateSubscriptionScreen.kt | Subscriptions › Create Subscription / Choose Subscription Recipient / Sent Subscription Proposal |
+| SubscriptionsScreen.kt | Subscriptions › Subscriptions Intro / Subscriptions overview |
 
 ## ui/screens/transfer
 

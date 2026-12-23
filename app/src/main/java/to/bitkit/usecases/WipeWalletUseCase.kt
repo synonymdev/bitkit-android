@@ -115,8 +115,8 @@ class WipeWalletUseCase @Inject constructor(
                 // Before the admission below, which ends a session restore this still needs. A contact still on Paykit
                 // v0.1 would pay these after the wipe.
                 remoteStep("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
-                // While the wallet is open, which the node's stop closes: that alone leaves the lists payable.
-                remoteStep("withdraw payment lists") { paykitWalletService.withdrawContactLists() }
+                // The node's stop closes the wallet and leaves the payment lists and the public endpoints payable.
+                remoteStep("withdraw payment lists and public endpoints") { paykitWalletService.withdrawPublished() }
                 // Drain identity work first: backup reset must follow it and still precede VSS client suspension.
                 pubkyRepo.withWalletWipeAdmission {
                     connectionRecovery.withIdentityChange(
@@ -160,6 +160,8 @@ class WipeWalletUseCase @Inject constructor(
                 backupRepo.setWiping(false)
                 if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
                     backupRepo.startObservingBackups()
+                    // A wipe that stopped before it erased anything leaves the profile, which shares them again.
+                    paykitWalletService.resumePublicEndpoints()
                 }
             }
             wipeMutex.unlock()

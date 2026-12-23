@@ -1,8 +1,10 @@
 package to.bitkit.data.sharedpubky
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.ContentProvider
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.ProviderInfo
@@ -25,6 +27,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -91,12 +96,25 @@ class SharedPubkyClientTest : BaseUnitTest() {
 
     @Test
     fun `openRing gives the link to no app without the trusted ring`() = test {
-        assertTrue(sut.openRing(SIGN_IN_LINK).isFailure)
+        assertIs<RingUnavailableError>(sut.openRing(SIGN_IN_LINK).exceptionOrNull())
         installRing("dead")
 
         assertTrue(sut.openRing(SIGN_IN_LINK).isFailure)
 
         assertNull(Shadows.shadowOf(context as Application).nextStartedActivity)
+    }
+
+    @Test
+    fun `an openRing that fails doesn't tell the link`() = test {
+        installRing(TRUSTED_SIGNATURE)
+        val failing = object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) =
+                throw ActivityNotFoundException("No Activity found to handle ${intent.dataString}")
+        }
+
+        val error = assertNotNull(SharedPubkyClient(failing, testDispatcher).openRing(SIGN_IN_LINK).exceptionOrNull())
+
+        assertFalse("signin_grant" in error.stackTraceToString())
     }
 
     private fun installRing(signature: String) {

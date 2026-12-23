@@ -206,6 +206,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         advanceUntilIdle()
         verifyBlocking(paykitWalletService) { shutdown() }
+        // A node stop leaves the public endpoints up.
+        verifyBlocking(paykitWalletService, never()) { close() }
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
@@ -490,24 +492,24 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `app approvals resume once the wallet has started and, if due, when the app comes back`() = test {
+    fun `approvals and disconnects resume once the wallet has started and, if due, when the app comes back`() = test {
         started()
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
-        verify(appsRepo, never()).resumeApprovals()
+        verify(appsRepo, never()).resume()
 
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
         advanceUntilIdle()
         inOrder(paykitWalletService, appsRepo) {
             verifyBlocking(paykitWalletService) { start() }
-            verify(appsRepo).resumeApprovals()
+            verify(appsRepo).resume()
         }
 
         whenever(paykitWalletService.nativeWallet).thenReturn(mock())
         sut.onForeground()
         advanceUntilIdle()
-        verify(appsRepo, times(1)).resumeApprovals()
-        verify(appsRepo).resumeApprovalsIfDue()
+        verify(appsRepo, times(1)).resume()
+        verify(appsRepo).resumeIfDue()
         verifyBlocking(paykitWalletService, times(1)) { start() }
     }
 

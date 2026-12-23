@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.profile
 import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
@@ -54,10 +55,14 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
                 mock(),
                 mock { on { enabled } doReturn flowOf(false) },
                 mock { on { signInEnds } doReturn emptyFlow() },
+                mock {
+                    on { isAskingRing } doReturn MutableStateFlow(false)
+                    on { linksReadyAfterRing } doReturn MutableSharedFlow()
+                },
             )
 
         sut.effects.test {
-            sut.load(authUrl)
+            sut.load(authUrl, flowOf(true))
             advanceUntilIdle()
             sut.requestAuthorize(authUrl)
             assertEquals(PubkyAuthApprovalEffect.RequestLocalAuth(authUrl), awaitItem())

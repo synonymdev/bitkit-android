@@ -24,6 +24,7 @@ import to.bitkit.models.takeCodePoints
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.toastDescription
@@ -34,6 +35,7 @@ import javax.inject.Inject
 class CreateProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val publicPaykitRepo: PublicPaykitRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreateProfileViewModel"
@@ -227,6 +229,8 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun completeCreate() {
+        publicPaykitRepo.enableForNewProfile()
+            .onFailure { Logger.warn("Failed to enable public payments for new profile", it, context = TAG) }
         _effects.emit(CreateProfileEffect.CreateSuccess)
     }
 }

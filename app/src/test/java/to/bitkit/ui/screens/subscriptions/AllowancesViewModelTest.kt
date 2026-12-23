@@ -1,0 +1,408 @@
+package to.bitkit.ui.screens.subscriptions
+
+import android.content.Context
+import androidx.lifecycle.viewModelScope
+import com.synonym.paykit.AllowanceStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Before
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.models.ConvertedAmount
+import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PaykitPaymentRequestTarget
+import to.bitkit.models.PaykitPaymentRequestTargetsStatus
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.USD
+import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.PaykitPaymentRequestTargets
+import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitAllowanceError
+import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitWalletAllowances
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
+import java.math.BigDecimal
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AllowancesViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val LEO_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val MIA_KEY = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        /** Sats per US dollar in these tests, so 4 990 sats is $4.99. */
+        private val SATS_PER_USD = BigDecimal(1_000)
+    }
+
+    private val context: Context = mock()
+    private val walletAllowances: PaykitWalletAllowances = mock()
+    private val pubkyRepo: PubkyRepo = mock()
+    private val targetsRepo: PaykitRequestTargetsRepo = mock()
+    private val currencyRepo: CurrencyRepo = mock()
+    private val settingsStore: SettingsStore = mock()
+    private val settings = MutableStateFlow(SettingsData())
+    private val clock = object : Clock {
+        override fun now() = Instant.parse("2027-01-15T08:00:00Z")
+    }
+
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(emptyList())
+    private val contacts = MutableStateFlow(listOf(profile(LEO_KEY, "Leo"), profile(MIA_KEY, "Mia")))
+
+    private val targets = MutableSharedFlow<PaykitPaymentRequestTargets>(replay = 1)
+    private val pause = MutableStateFlow<PaykitAllowancePause?>(null)
+    private val hasLedgerAlarm = MutableStateFlow(false)
+
+    private lateinit var sut: AllowancesViewModel
+
+    @Before
+    fun setUp() {
+        whenever(walletAllowances.entries).thenReturn(entries)
+        whenever(settingsStore.data).thenReturn(settings)
+        whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
+        whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(targetsRepo.targets).thenReturn(targets)
+        whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull())).thenAnswer {
+            val sats = it.getArgument<Long>(0)
+            ConvertedAmount(
+                value = BigDecimal(sats).divide(SATS_PER_USD),
+                formatted = "",
+                symbol = "$",
+                currency = USD,
+                flag = "",
+                sats = sats,
+            )
+        }
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer {
+            it.getArgument<BigDecimal>(0).multiply(SATS_PER_USD).toLong().toULong()
+        }
+        whenever(context.getString(any())).thenReturn("")
+        mapOf(
+            R.string.subscriptions__allowance_status_active to "Active",
+            R.string.subscriptions__allowance_status_conflicted to "Needs attention",
+            R.string.subscriptions__allowance_status_ended to "Ended",
+            R.string.subscriptions__allowance_status_waiting to "Waiting for an answer",
+            R.string.subscriptions__allowance_per_payment_short to "{amount} a payment",
+            R.string.subscriptions__allowance_paid_automatically to "{amount} paid automatically",
+            R.string.subscriptions__allowance_up_to to "Up to {amount}",
+            R.string.subscriptions__allowance_error_not_linked to "This contact is not connected yet.",
+            R.string.common__error to "Error",
+        ).forEach { (id, text) -> whenever(context.getString(id)).thenReturn(text) }
+        sut = AllowancesViewModel(
+            context = context,
+            walletAllowances = walletAllowances,
+            pubkyRepo = pubkyRepo,
+            targetsRepo = targetsRepo,
+            currencyRepo = currencyRepo,
+            settingsStore = settingsStore,
+            clock = clock,
+        )
+    }
+
+    @Test
+    fun `limits known only in sats round back to whole dollars`() = test {
+        entries.value = listOf(entry(perPaymentSats = 4_990uL, monthlySats = 49_900uL, limits = null))
+
+        val allowance = loadedState().allowances.single()
+
+        // The same short form the payer's row shows from its own whole-dollar limits.
+        assertEquals("Active · $5 a payment", allowance.subtitle)
+        assertEquals("Up to $5.00", allowance.perPaymentUpTo)
+        assertEquals("50.00", allowance.monthlyAmount)
+    }
+
+    @Test
+    fun `limits picked on this wallet show the chosen dollar stops`() = test {
+        val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+        entries.value = listOf(entry(perPaymentSats = 4_900uL, monthlySats = 49_000uL, limits = limits))
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Active · $5 a payment", allowance.subtitle)
+        assertEquals("50.00", allowance.monthlyAmount)
+    }
+
+    @Test
+    fun `an ended allowance shows what it paid automatically`() = test {
+        entries.value = listOf(entry(state = AllowanceStatus.ENDED).copy(paidSats = 2_000uL))
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Ended · $2.00 paid automatically", allowance.subtitle)
+        assertEquals("$2.00", allowance.paidSoFar)
+        assertTrue(allowance.isInactive)
+    }
+
+    @Test
+    fun `an allowance this wallet can't pay under needs attention and can be ended`() = test {
+        entries.value = listOf(entry().copy(canPayHere = false))
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Needs attention", allowance.subtitle)
+        assertEquals("Needs attention", allowance.explanation)
+        assertTrue(allowance.isInactive)
+        assertTrue(allowance.canEnd)
+    }
+
+    @Test
+    fun `an allowance whose total is unknown shows no amount`() = test {
+        entries.value = listOf(entry(state = AllowanceStatus.ENDED))
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Ended", allowance.subtitle)
+        assertEquals("$—", allowance.paidSoFar)
+    }
+
+    @Test
+    fun `the state stays unloaded until the allowances were read once`() = test {
+        entries.value = null
+        backgroundScope.launch { sut.uiState.collect {} }
+        runCurrent()
+        assertFalse(sut.uiState.value.isLoaded)
+
+        entries.value = emptyList()
+        runCurrent()
+
+        assertTrue(sut.uiState.value.isLoaded)
+    }
+
+    @Test
+    fun `contact picker lists only contacts that can receive payment requests`() = test {
+        // Shown before the check of the contacts is through.
+        assertTrue(loadedState().contacts.isEmpty())
+
+        targets.emit(
+            PaykitPaymentRequestTargets(
+                targets = listOf(PaykitPaymentRequestTarget(LEO_KEY)),
+                status = PaykitPaymentRequestTargetsStatus.Loaded,
+            )
+        )
+
+        assertEquals(listOf("Leo"), loadedState().contacts.map { it.name })
+    }
+
+    @Test
+    fun `a ledger alarm reads as paused with nothing to resume`() = test {
+        pause.value = PaykitAllowancePause.LEDGER_BEHIND
+        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, loadedState().automaticPaymentPause)
+
+        hasLedgerAlarm.value = true
+
+        assertEquals(PaykitAllowancePause.UNAVAILABLE, loadedState().automaticPaymentPause)
+    }
+
+    @Test
+    fun `a limit known only in sats below a dollar keeps its cents`() = test {
+        entries.value = listOf(entry(perPaymentSats = 500uL, monthlySats = 49_900uL, limits = null))
+
+        assertEquals("Active · $0.50 a payment", loadedState().allowances.single().subtitle)
+    }
+
+    @Test
+    fun `saving converts the chosen dollar stops to sats once`() = test {
+        val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
+        val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)
+        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success(Unit))
+        var saved = false
+
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+
+        verify(walletAllowances).propose(LEO_KEY, terms, limits)
+        assertTrue(saved)
+    }
+
+    @Test
+    fun `saving without a dollar rate proposes nothing`() = test {
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull()))
+            .thenReturn(Result.failure(AppError("Currency rate unavailable")))
+
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+
+        verify(walletAllowances, never()).propose(any(), any(), any())
+    }
+
+    @Test
+    fun `a failed save keeps the sheet open and frees the button`() = test {
+        whenever(walletAllowances.propose(any(), any(), any()))
+            .thenReturn(Result.failure(PaykitAllowanceError.ContactNotLinked))
+        var saved = false
+
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+
+        assertEquals(false, saved)
+        assertEquals(false, loadedState().isWorking)
+        assertEquals(1, loadedState().failures)
+    }
+
+    @Test
+    fun `an answer outlives its sheet and never closes the next one`() = test {
+        val answered = CompletableDeferred<Result<Unit>>()
+        val finished = CompletableDeferred<Unit>()
+        whenever(walletAllowances.reject(any())).doSuspendableAnswer {
+            answered.await().also { finished.complete(Unit) }
+        }
+        var closed = false
+        sut.decline("entry-1") { closed = true }
+
+        sut.viewModelScope.cancel()
+        answered.complete(Result.success(Unit))
+        runCurrent()
+
+        assertTrue(finished.isCompleted)
+        assertFalse(closed)
+    }
+
+    @Test
+    fun `saving asks for the pin first when payments require it`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
+        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(Unit))
+        var saved = false
+
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) { saved = true }
+
+        assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
+        verify(walletAllowances, never()).propose(any(), any(), any())
+
+        sut.onAuthorized()
+
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
+        assertTrue(saved)
+        assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `resuming automatic payments asks for the pin first when payments require it`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
+        whenever(walletAllowances.resumeAutomaticPayments(any())).thenReturn(Result.success(Unit))
+
+        val shown = listOf(mock<PaykitPausedAllowance>())
+        whenever(walletAllowances.paused).thenReturn(shown)
+
+        sut.resumeAutomaticPayments()
+
+        assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
+        verify(walletAllowances, never()).resumeAutomaticPayments(any())
+        // Read while the user confirms what they saw before.
+        whenever(walletAllowances.paused).thenReturn(listOf(mock<PaykitPausedAllowance>()))
+
+        sut.onAuthorized()
+
+        verify(walletAllowances).resumeAutomaticPayments(shown)
+        assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `a yes given after another identity signed in does nothing`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+        assertNotNull(loadedState().authorization)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("bob", generation = 2L))
+
+        sut.onAuthorized()
+
+        verify(walletAllowances, never()).propose(any(), any(), any())
+        assertNull(loadedState().authorization)
+        assertFalse(loadedState().isWorking)
+    }
+
+    @Test
+    fun `a cancelled check ends nothing`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        entries.value = listOf(entry())
+
+        sut.end("entry-1") {}
+        assertEquals(AllowanceAuthorization(useBiometrics = false), loadedState().authorization)
+        sut.onAuthorizationCancelled()
+
+        verify(walletAllowances, never()).end(any())
+        assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `the payee answers and the payer declines without a check`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        entries.value = listOf(entry(role = PaykitAllowance.Role.ALLOWEE))
+        whenever(walletAllowances.accept(any())).thenReturn(Result.success(Unit))
+        whenever(walletAllowances.reject(any())).thenReturn(Result.success(Unit))
+
+        sut.accept("entry-1") {}
+        sut.decline("entry-1") {}
+
+        verify(walletAllowances).accept("entry-1")
+        verify(walletAllowances).reject("entry-1")
+        assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `nothing is asked when payments need no pin`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = false)
+        entries.value = listOf(entry())
+        whenever(walletAllowances.end(any())).thenReturn(Result.success(Unit))
+
+        sut.end("entry-1") {}
+
+        verify(walletAllowances).end("entry-1")
+        assertNull(loadedState().authorization)
+    }
+
+    private fun TestScope.loadedState(): AllowancesUiState {
+        backgroundScope.launch { sut.uiState.collect {} }
+        runCurrent()
+        return sut.uiState.value.also { assertTrue(it.isLoaded) }
+    }
+
+    private fun entry(
+        state: AllowanceStatus = AllowanceStatus.ACCEPTED,
+        perPaymentSats: ULong = 5_000uL,
+        monthlySats: ULong = 50_000uL,
+        limits: PaykitAllowanceLimits? = null,
+        role: PaykitAllowance.Role = PaykitAllowance.Role.ALLOWER,
+    ) = PaykitAllowance(
+        id = "entry-1",
+        counterparty = LEO_KEY,
+        role = role,
+        lifecycle = state,
+        isProposedByMe = true,
+        perPaymentMaxSats = perPaymentSats,
+        monthlyLimitSats = monthlySats,
+        limits = limits,
+    )
+
+    private fun profile(publicKey: String, name: String) = PubkyProfile.forDisplay(
+        publicKey = publicKey,
+        name = name,
+        imageUrl = null,
+    )
+}

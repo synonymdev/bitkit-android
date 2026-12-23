@@ -15,6 +15,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -50,9 +52,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 /** The two states of 3.2 are what bitkit-core reads from its fixtures `uploaded.hex` and `current.hex`. */
@@ -120,8 +125,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     private val connectivityRepo = mock<ConnectivityRepo>()
     private val wallet = mock<PaykitWalletService>()
     private val requests = mock<PaykitWalletRequests>()
+    private var now = Instant.parse(NOW)
     private val clock = object : Clock {
-        override fun now() = Instant.parse(NOW)
+        override fun now() = this@PaykitLegacyImportTest.now
     }
     private val reader = Reader()
     private val list = ContactList()
@@ -300,6 +306,17 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts saved before one of the same ten fails are shown at once`() = test {
+        val other = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 7 })!!
+        reader.server = { state(CURRENT.contacts + contact(other, null)) }
+        list.beforeChange = { if (it == other) throw AppError("refused") }
+
+        assertFailsWith<AppError> { sut.run(list) }
+
+        assertEquals(listOf("reload", "add $SAVED ${names()}", "reload"), list.changes)
+    }
+
+    @Test
     fun `no contact is saved while a block can't be`() = test {
         reader.server = { CURRENT }
         list.beforeChange = { if (it == BLOCKED) throw AppError("refused") }
@@ -318,14 +335,17 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             export = false,
             usdt = """{"attempts":[{"identity":"$ACCOUNT","quoteId":"quote","contact":"$SAVED"}]}""",
         )
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
         // Signed out or wiped, and maybe signed in again: before the state is there, and once the blocks are in.
         listOf(0L, 2L).forEach { now ->
+            walletBackup.update { PaykitWalletBackup() }
             openToken.value = 1
             reader.server = {
                 openToken.value = now
                 state(emptyList())
             }
             assertFails { sut.run(list) }
+            assertTrue(walletBackup.load().isEmpty)
 
             openToken.value = 1
             reader.server = { CURRENT }
@@ -333,7 +353,9 @@ class PaykitLegacyImportTest : BaseUnitTest() {
             list.beforeChange = { if (it == BLOCKED) openToken.value = now }
             assertFails { sut.run(list) }
 
-            assertTrue(walletBackup.load().isEmpty)
+            // All that is kept is what the homeserver held, read while the wallet was still open.
+            val state = assertNotNull(walletBackup.load().legacyState(identity))
+            assertEquals(PaykitWalletBackup().withLegacyState(identity, state), walletBackup.load())
             assertEquals(emptyMap(), usdtContacts.backup())
             assertEquals(emptySet(), list.contacts)
         }
@@ -407,6 +429,186 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a homeserver state unreadable for a day is waited for no longer and the backup's copy counts`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        assertFalse(sut.run(list))
+
+        now += 23.hours
+        sut = createSut()
+        assertFalse(sut.run(list))
+        assertEquals(emptySet(), list.blocked)
+        assertFalse(sut.areBlocksIn())
+
+        now += 1.hours
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+        assertTrue(sut.areBlocksIn())
+        assertFalse(isDone(), "The next start tries again")
+
+        openToken.value = 2
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a wallet backup unreadable for a day is waited for no longer, whatever the homeserver says`() = test {
+        whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("damaged")))
+        reader.server = { unavailable() }
+        assertFailsWith<AppError> { sut.run(list) }
+        assertFalse(sut.areBlocksIn())
+
+        now += 1.days
+        assertTrue(sut.run(list))
+        assertTrue(sut.areBlocksIn())
+        assertEquals(emptySet(), list.contacts + list.blocked)
+        assertFalse(isDone())
+
+        openToken.value = 2
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(SAVED), list.contacts)
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
+        assertFalse(isDone(), "The backup's part is still missing")
+
+        openToken.value = 3
+        keep(export = false)
+        assertTrue(sut.run(list))
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `only a try that could have read something counts for the day of waiting`() = test {
+        reader.server = { unavailable() }
+        isOnline.value = ConnectivityState.DISCONNECTED
+        assertFalse(sut.run(list))
+        assertTrue(walletBackup.load().isEmpty)
+
+        now += 2.days
+        isOnline.value = ConnectivityState.CONNECTED
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        assertFalse(sut.areBlocksIn())
+
+        now += 2.days
+        isOnline.value = ConnectivityState.DISCONNECTED
+        assertFalse(sut.run(list))
+        assertFalse(sut.areBlocksIn(), "Offline nothing changes")
+    }
+
+    @Test
+    fun `once the homeserver was read the backup's older copy never counts again`() = test {
+        // Since that copy the user unblocked one person, deleted another, and paid for a subscription.
+        val read = state(
+            listOf(contact(SAVED, "Alex work"), contact(BLOCKED, "Back")),
+            REMOVED,
+            attempts = listOf(legacyAttempt("a1", SAVED, "r1", JUNE)),
+        )
+        val laterAnswers = listOf<() -> LegacyPaykitBackup?>(
+            { unavailable() },
+            { throw LegacyPaykitBackupException.InvalidBackup() },
+            { null },
+        )
+        val cases = listOf(REMOVED, BLOCKED).flatMap { stop -> laterAnswers.map { stop to it } }
+        keep(export = true)
+        reader.export = { UPLOADED }
+        cases.forEachIndexed { index, (stop, answer) ->
+            val name = "case $index"
+            startAnew()
+            reader.server = { unavailable() }
+            assertFalse(sut.run(list), name)
+
+            reader.server = { read }
+            list.beforeChange = { if (it == stop) throw AppError("cut short") }
+            assertFailsWith<AppError>(name) { sut.run(list) }
+
+            list.beforeChange = {}
+            reader.server = { answer() }
+            now += 2.days
+            sut = createSut()
+            assertTrue(sut.run(list), name)
+
+            assertPeers(setOf(SAVED, BLOCKED), setOf(REMOVED), name)
+            assertEquals(setOf("a1"), sut.payments(ACCOUNT).keys, name)
+            assertTrue(sut.areBlocksIn(), name)
+            assertFalse(isDone(), "The next start asks the homeserver again: $name")
+            val plans = assertNotNull(sut.endedPlans.value, name)
+            sut.tellEndedPlans(plans) {}
+
+            reader.server = { read }
+            sut = createSut()
+            assertTrue(sut.run(list), name)
+            assertTrue(isDone(), name)
+            assertNull(readState(), "Not needed any more: $name")
+        }
+    }
+
+    @Test
+    fun `what the user's other phone read on the homeserver counts here until this one read it`() = test {
+        // As both apps write it.
+        val payment = """{"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid"}"""
+        val read = """{"contacts":{"$SAVED":"Alex","$BLOCKED":""},"blocked":["$REMOVED"],""" +
+            """"payments":{"a1":$payment},"hadSubscription":true}"""
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val state = Json.encodeToString(read)
+        val otherPhones =
+            Json.decodeFromString<PaykitWalletBackup>("""{"legacyImport":{"$identity":{"state":$state}}}""")
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        walletBackup.update { it + otherPhones }
+
+        assertTrue(sut.run(list))
+
+        assertPeers(setOf(SAVED, BLOCKED), setOf(REMOVED))
+        assertEquals(setOf("a1"), sut.payments(ACCOUNT).keys)
+
+        startAnew()
+        reader.server = {
+            state(
+                listOf(contact(SAVED, "Alex"), contact(BLOCKED, null)),
+                REMOVED,
+                attempts = listOf(legacyAttempt("a1", SAVED, "r1", JUNE)),
+            )
+        }
+        list.beforeChange = { throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+        assertEquals(Json.parseToJsonElement(read), readState())
+
+        startAnew()
+        reader.server = { UPLOADED }
+        assertFailsWith<AppError> { sut.run(list) }
+        walletBackup.update { it + otherPhones }
+        list.beforeChange = {}
+        reader.server = { unavailable() }
+        sut = createSut()
+        assertTrue(sut.run(list))
+        assertPeers(setOf(SAVED, REMOVED), setOf(BLOCKED), "None of the other phone's")
+    }
+
+    private suspend fun startAnew() {
+        walletBackup.update { PaykitWalletBackup() }
+        list.contacts = emptySet()
+        list.blocked = emptySet()
+        now = Instant.parse(NOW)
+        sut = createSut()
+    }
+
+    private fun assertPeers(contacts: Set<String>, blocked: Set<String>, message: String? = null) =
+        assertEquals(contacts to blocked, list.peers().let { it.contacts to it.blocked }, message)
+
+    // What the wallet backup holds of the homeserver's state.
+    private fun readState(): JsonElement? {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        val imports = Json.encodeToJsonElement(walletBackup.load()).jsonObject["legacyImport"]?.jsonObject
+        val state = imports?.get(identity)?.jsonObject?.get("state")
+        return state?.let { Json.parseToJsonElement(it.jsonPrimitive.content) }
+    }
+
+    @Test
     fun `a contact added back on 3_2 after the backup's copy was made comes over`() = test {
         keep(export = true)
         reader.export = { UPLOADED }
@@ -463,6 +665,52 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(setOf(BLOCKED), list.blocked)
         assertEquals(setOf(SAVED), names().keys)
         assertTrue(isDone())
+    }
+
+    @Test
+    fun `another phone's copy doesn't make whom the user added here a contact of 3_2 again`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+        val copy = walletBackup.load()
+        sut.forget(ACCOUNT, setOf(REMOVED))
+        walletBackup.update { it + copy }
+        assertEquals(setOf(SAVED), names().keys)
+
+        sut = createSut()
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
+    }
+
+    @Test
+    fun `whom the user couldn't add after all is a contact of 3_2 again, with the name from there`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        reader.server = { unavailable() }
+        sut.run(list)
+
+        sut.forget(ACCOUNT, setOf(REMOVED))
+        assertEquals(setOf(SAVED), names().keys)
+        sut.remember(ACCOUNT, setOf(REMOVED))
+
+        assertEquals(mapOf(SAVED to "Alex", REMOVED to "Robin"), names())
+    }
+
+    @Test
+    fun `once the import is done only whom it took over is noted as added by the user`() = test {
+        reader.server = { CURRENT }
+        sut.run(list)
+        val done = walletBackup.load()
+
+        sut.forget(ACCOUNT, setOf(BLOCKED))
+        assertEquals(done, walletBackup.load())
+
+        sut.forget(ACCOUNT, setOf(SAVED))
+        assertEquals(emptyMap(), names())
     }
 
     @Test
@@ -562,7 +810,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(2, reader.fetches.size)
         assertEquals(emptyList(), list.changes)
         assertFalse(sut.areBlocksIn())
-        assertTrue(walletBackup.load().isEmpty)
+        assertEquals(emptyMap(), names())
 
         keep(export = false)
         assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
@@ -945,13 +1193,27 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `USDT payments that can't be decoded don't hold the import up`() = test {
-        keep(export = false, usdt = """{"attempts":[{"quoteId":1}]}""")
-        reader.server = { CURRENT }
+    fun `USDT payments that can't be decoded don't hold the import up, nor take the others with them`() = test {
+        val sent = """{"identity":"$ACCOUNT","quoteId":"quote","contact":"$SAVED"}"""
+        val received = """{"identity":"$ACCOUNT","transferId":"0xab:1","requestId":{"counterparty":"$REMOVED"}}"""
+        val cases = listOf(
+            """{"attempts":[{"quoteId":1},$sent],"receipts":[1,$received]}""" to
+                mapOf("quote" to SAVED, "0xab:1" to REMOVED),
+            """{"attempts":1,"receipts":[$received]}""" to mapOf("0xab:1" to REMOVED),
+            "[]" to emptyMap(),
+        )
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
+        cases.forEachIndexed { index, (usdt, expected) ->
+            walletBackup.update { PaykitWalletBackup() }
+            folder.root.resolve("usdt.json").delete()
+            keep(export = false, usdt = usdt)
+            reader.server = { CURRENT }
+            openToken.value = index + 1L
 
-        assertTrue(sut.run(list))
+            assertTrue(sut.run(list), usdt)
 
-        assertEquals(emptyMap(), usdtContacts.backup())
-        assertTrue(isDone())
+            assertEquals(expected, usdtContacts.backup()[identity].orEmpty(), usdt)
+            assertTrue(isDone(), usdt)
+        }
     }
 }

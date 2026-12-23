@@ -41,6 +41,18 @@ data class LegacyPaykitPayment(
     }
 }
 
+/** What Bitkit 3.2 kept for one identity, as the import takes it over. Both apps save it the same way. */
+@Serializable
+data class LegacyPaykitImportState(
+    /** The contacts' names, `""` for one without, by their public keys. */
+    val contacts: Map<String, String>,
+    val blocked: List<String>,
+    /** By their IDs. */
+    val payments: Map<String, LegacyPaykitPayment>,
+    /** Whether a subscription still ran when this was read. */
+    val hadSubscription: Boolean,
+)
+
 /**
  * The payments by their IDs: each attempt, each receipt written here, and each one a payee sent for a payment without
  * an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through.

@@ -18,6 +18,8 @@ import to.bitkit.data.sharedpubky.SharedPubkyContract.RING_PACKAGE
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,6 +28,10 @@ class SharedPubkyClient @Inject constructor(
     @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    companion object {
+        private const val TAG = "SharedPubkyClient"
+    }
+
     suspend fun listRingIdentities(): Result<ImmutableList<String>> = withContext(ioDispatcher) {
         runSuspendCatching {
             check(isRingProviderTrusted()) { "Ring provider unavailable" }
@@ -53,11 +59,15 @@ class SharedPubkyClient @Inject constructor(
 
     /** Opens the sign-in [link] in Pubky Ring, and in no other app: the link carries the sign-in's secret. */
     fun openRing(link: String): Result<Unit> = runCatching {
-        check(isRingProviderTrusted()) { "Ring provider unavailable" }
+        if (!isRingProviderTrusted()) throw RingUnavailableError()
         val intent = Intent(Intent.ACTION_VIEW, link.toUri())
             .setPackage(RING_PACKAGE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }.onFailure {
+            // The system's error quotes the link, so it goes nowhere.
+            Logger.warn("Failed to open Pubky Ring: '${it::class.simpleName}'", context = TAG)
+            throw AppError()
+        }
     }
 
     internal fun readCredential(pubky: String): String? {
@@ -83,3 +93,6 @@ class SharedPubkyClient @Inject constructor(
             packageManager.checkSignatures(context.packageName, RING_PACKAGE) == PackageManager.SIGNATURE_MATCH
     }
 }
+
+/** Pubky Ring isn't installed, or what is installed isn't Ring. */
+class RingUnavailableError : AppError("Ring provider unavailable")

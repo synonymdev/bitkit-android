@@ -2504,6 +2504,28 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment request's checks are told the rail the send leaves on`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            val authorize = it.getArgument<suspend () -> Boolean>(4)
+            repeat(2) { authorize() }
+            Result.success("hash")
+        }
+        val rails = mutableListOf<LightningRail>()
+
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
+        sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { rails.add(it) }
+        assertEquals(listOf(LightningRail.Ldk, LightningRail.Ldk), rails)
+
+        rails.clear()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        sut.payInvoiceRecheckedAtSubmission("invoice", 1_000uL, null) { rails.add(it) }
+        assertEquals(listOf(LightningRail.Spark, LightningRail.Spark), rails)
+    }
+
+    @Test
     fun `a payment request's node send stops at submission when its authorization lapses`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -3470,6 +3492,14 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertIs<PaymentPendingException>(overlapping?.exceptionOrNull(), "Spark sent an invoice it is sending")
         assertEquals(1, sends)
+    }
+
+    @Test
+    fun `spark's record of a send counts what the activity list has as paid`() = test {
+        val pending = SparkLightningSend.Found(SparkPaymentStatus.PENDING, null)
+        whenever(sparkRepo.lightningSend("h", checksActivity = true)).thenReturn(pending)
+
+        assertEquals(pending, sut.sparkLightningSend("h"))
     }
 
     @Test

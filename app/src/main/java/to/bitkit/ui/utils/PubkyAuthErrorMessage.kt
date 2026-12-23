@@ -1,13 +1,21 @@
 package to.bitkit.ui.utils
 
 import android.content.Context
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.WalletException
 import to.bitkit.R
+import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.AppLabelTakenError
+import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
+import to.bitkit.services.paykit.PaykitRingLinkError
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.usecases.ShopSheetClosedError
+import to.bitkit.usecases.isBeforeSending
 
 /** How Paykit names each part of an app's sign-in link that it refuses. */
 private const val APP_LINK_FIELD = "sign-in link"
@@ -38,25 +46,36 @@ fun Throwable.localizedPubkyAuthMessage(context: Context): String? {
 private fun WalletException.isInvalidAppLink() =
     this is WalletException.InvalidInput && field.startsWith(APP_LINK_FIELD)
 
-/** Whether Paykit refused an app's sign-in link for good, so that authorizing it again can't help. */
+/** Whether an app's sign-in link was refused for good, so that authorizing it again can't help. */
 fun Throwable.isRefusedAppLink() =
-    this is WalletException.ApprovalRefused || this is WalletException && isInvalidAppLink()
+    this is AppLabelTakenError || isBeforeSending() || this is WalletException.ApprovalRefused ||
+        this is PaykitRingShopTimedOutError || this is PaykitRingLinkError ||
+        this is WalletException && isInvalidAppLink()
 
 private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PubkyRingAuthTimeoutError -> R.string.profile__auth_error_timeout
     is PubkyAuthRequestError.InvalidUrl -> R.string.profile__auth_error_invalid_url
     PubkyAuthRequestError.InvalidPaymentDetails -> R.string.profile__auth_approval_usdt_unavailable
     PubkyAuthRequestError.RequesterChanged -> R.string.profile__auth_error_invalid_url
-    PubkyAuthRequestError.MissingBitkitClaim -> R.string.profile__auth_error_missing_claim
     PubkyAuthRequestError.DuplicateBitkitClaim -> R.string.profile__auth_error_duplicate_claim
     is PubkyAuthRequestError.UnsupportedBitkitClaim -> R.string.profile__auth_error_unsupported_claim
     PubkyAuthRequestError.InvalidBitkitClaimCapabilities -> R.string.profile__auth_error_invalid_capabilities
     is PubkyException.SignupCodeRejected -> R.string.profile__auth_error_signup_code_rejected
+    is AppLabelTakenError -> R.string.pubky_auth__service_label_taken
     is WalletException.NotSigner -> R.string.pubky_auth__service_other_signer
-    is PubkyException.Transport, is PaykitWalletClosedError -> R.string.pubky_auth__identity_unavailable_desc
-    is WalletException.ApprovalRefused -> R.string.profile__auth_approval_service_sign_in_again
     is WalletException if isInvalidAppLink() -> R.string.profile__auth_error_invalid_url
-    is WalletException -> R.string.pubky_auth__identity_unavailable_desc
+    is WalletException.ApprovalRefused,
+    is PaykitRingShopTimedOutError,
+    is PaykitRingLinkError,
+    -> R.string.profile__auth_approval_service_sign_in_again
+
+    is RingUnavailableError, is RingSignInError, is ShopSheetClosedError -> R.string.authorized_apps__try_again
+    is PubkyCompanionClaimException if isBeforeSending() -> R.string.profile__auth_approval_service_sign_in_again
+    is PubkyException.Transport,
+    is PubkyCompanionClaimException.RelayDeliveryFailure,
+    is PaykitWalletClosedError,
+    is WalletException,
+    -> R.string.pubky_auth__identity_unavailable_desc
 
     is WatchOnlyAccountError.AuthorizationAccountMissing -> R.string.watch_only_accounts__setup_not_finished
     is WatchOnlyAccountError.InvalidAccountName -> R.string.watch_only_accounts__error_invalid_name

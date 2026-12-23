@@ -1,0 +1,240 @@
+package to.bitkit.ui.screens.profile
+
+import android.content.Context
+import app.cash.turbine.test
+import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.models.PaykitAuthorizedApp
+import to.bitkit.repositories.PaykitAppsRepo
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AuthorizedAppsViewModelTest : BaseUnitTest() {
+    companion object {
+        private val OWN = app("01", PaykitAuthorizedApp.Status.THIS_DEVICE)
+        private val SHOP = app("07", PaykitAuthorizedApp.Status.CONNECTED)
+
+        private fun app(appId: String, status: PaykitAuthorizedApp.Status) = PaykitAuthorizedApp(
+            appId = appId,
+            clientId = "shop.example",
+            kind = PaykitAuthorizedApp.Kind.SERVICE,
+            expiresAtMs = null,
+            status = status,
+        )
+    }
+
+    private val context = mock<Context>()
+    private val listChanges = MutableSharedFlow<Unit>()
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { listChanges } doReturn listChanges }
+
+    @Test
+    fun `a failed load says so, is never an empty list, and can be retried`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+        val sut = createSut()
+        assertEquals(AuthorizedAppsLoadState.FAILED, sut.uiState.value.loadState)
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.success(listOf(OWN, SHOP)))
+        sut.load()
+        advanceUntilIdle()
+
+        assertEquals(AuthorizedAppsLoadState.LOADED, sut.uiState.value.loadState)
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+    }
+
+    @Test
+    fun `a pubky another device signs for is told apart from a failure`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, createSut().uiState.value.loadState)
+    }
+
+    @Test
+    fun `this phone's own app and a disconnected one can't be disconnected`() = test {
+        val sut = createSut(listOf(OWN, SHOP.copy(status = PaykitAuthorizedApp.Status.DISCONNECTED)))
+
+        for (app in sut.uiState.value.apps) {
+            assertFalse(sut.uiState.value.canDisconnect(app))
+            sut.showDetails(app)
+            sut.disconnect()
+        }
+        advanceUntilIdle()
+
+        verifyBlocking(paykitAppsRepo, never()) { disconnect(any()) }
+    }
+
+    @Test
+    fun `a finished disconnect removes the row and closes its details`() = test {
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.success(true))
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+        sut.askToDisconnect()
+        verifyBlocking(paykitAppsRepo, never()) { disconnect(any()) }
+
+        sut.disconnect()
+        advanceUntilIdle()
+
+        assertEquals(listOf(OWN), sut.uiState.value.apps)
+        assertNull(sut.uiState.value.selectedApp)
+        assertFalse(sut.uiState.value.isConfirmingDisconnect)
+    }
+
+    @Test
+    fun `an unfinished disconnect stays listed as disconnected`() = test {
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.success(false))
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+
+        sut.disconnect()
+        advanceUntilIdle()
+
+        val app = SHOP.copy(status = PaykitAuthorizedApp.Status.DISCONNECTED)
+        assertEquals(listOf(OWN, app), sut.uiState.value.apps)
+        assertEquals(app, sut.uiState.value.selectedApp)
+        assertTrue(sut.uiState.value.disconnectingAppIds.isEmpty())
+    }
+
+    @Test
+    fun `a failed disconnect is told and leaves the app connected`() = test {
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }
+            .thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+        whenever(context.getString(R.string.authorized_apps__disconnect_error_title)).thenReturn("failed")
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("again")
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+
+        ToastEventBus.events.test {
+            sut.disconnect()
+            advanceUntilIdle()
+            assertEquals("failed", awaitItem().title)
+        }
+
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+        assertTrue(sut.uiState.value.canDisconnect(SHOP))
+    }
+
+    @Test
+    fun `an app is disconnected once, and another one meanwhile`() = test {
+        val gate = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.disconnect(any()) }.doSuspendableAnswer {
+            gate.await()
+            Result.success(true)
+        }
+        val other = SHOP.copy(appId = "08")
+        val sut = createSut(listOf(OWN, SHOP, other))
+        sut.showDetails(SHOP)
+
+        repeat(2) { sut.disconnect() }
+        assertEquals(setOf(SHOP.appId), sut.uiState.value.disconnectingAppIds)
+        assertTrue(sut.uiState.value.canDisconnect(other))
+        sut.showDetails(other)
+        sut.disconnect()
+        assertEquals(setOf(SHOP.appId, other.appId), sut.uiState.value.disconnectingAppIds)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitAppsRepo, times(1)) { disconnect(SHOP.appId) }
+        verifyBlocking(paykitAppsRepo, times(1)) { disconnect(other.appId) }
+        assertEquals(listOf(OWN), sut.uiState.value.apps)
+        assertTrue(sut.uiState.value.disconnectingAppIds.isEmpty())
+    }
+
+    @Test
+    fun `a disconnect another device has to make closes the details and leaves no list`() = test {
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever(context.getString(R.string.authorized_apps__disconnect_error_title)).thenReturn("failed")
+        whenever(context.getString(R.string.authorized_apps__other_signer)).thenReturn("other device")
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+
+        ToastEventBus.events.test {
+            sut.disconnect()
+            assertEquals("other device", awaitItem().description)
+        }
+
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+        assertNull(sut.uiState.value.selectedApp)
+    }
+
+    @Test
+    fun `an open list shows what changed meanwhile, and stays when it can't be loaded again`() = test {
+        val sut = createSut(listOf(OWN))
+        val gate = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.loadApps() }.doSuspendableAnswer {
+            gate.await()
+            Result.success(listOf(OWN, SHOP))
+        }
+
+        listChanges.emit(Unit)
+        runCurrent()
+        assertEquals(AuthorizedAppsLoadState.LOADED, sut.uiState.value.loadState)
+        assertEquals(listOf(OWN), sut.uiState.value.apps)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+        listChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(AuthorizedAppsLoadState.LOADED, sut.uiState.value.loadState)
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+    }
+
+    @Test
+    fun `an app that leaves the list closes its details and asks nothing about the next one`() = test {
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+        sut.askToDisconnect()
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.success(listOf(OWN)))
+
+        listChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.uiState.value.selectedAppId)
+        assertFalse(sut.uiState.value.isConfirmingDisconnect)
+    }
+
+    @Test
+    fun `a list read before a disconnect ended doesn't bring its app back`() = test {
+        whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.success(true))
+        val sut = createSut(listOf(OWN, SHOP))
+        val gate = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.loadApps() }.doSuspendableAnswer {
+            gate.await()
+            Result.success(listOf(OWN, SHOP))
+        }
+        listChanges.emit(Unit)
+        runCurrent()
+        doReturn(Result.success(listOf(OWN))).whenever(paykitAppsRepo).loadApps()
+        sut.showDetails(SHOP)
+
+        sut.disconnect()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OWN), sut.uiState.value.apps)
+    }
+
+    private suspend fun createSut(apps: List<PaykitAuthorizedApp>? = null): AuthorizedAppsViewModel {
+        apps?.let { whenever(paykitAppsRepo.loadApps()).thenReturn(Result.success(it)) }
+        return AuthorizedAppsViewModel(context, paykitAppsRepo)
+    }
+}

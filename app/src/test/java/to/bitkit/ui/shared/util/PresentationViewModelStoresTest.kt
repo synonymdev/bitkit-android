@@ -12,9 +12,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SubscriptionRoute
+import to.bitkit.ui.createSubscriptionStoreKey
 import to.bitkit.ui.keepsPresentationStore
 import to.bitkit.ui.receiveStoreKey
 import to.bitkit.ui.sheets.WIDGETS_STORE_KEY_PREFIX
+import to.bitkit.ui.subscriptionStoreKey
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -75,10 +78,16 @@ class PresentationViewModelStoresTest {
     @Test
     fun `only the sheet showing a presentation keeps its store`() {
         val receive = Sheet.Receive()
+        val creation = Sheet.CreateSubscription()
+        val subscription = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
 
         assertTrue(keepsPresentationStore(receive, receiveStoreKey(receive)))
         assertFalse(keepsPresentationStore(Sheet.Receive(), receiveStoreKey(receive)))
         assertFalse(keepsPresentationStore(Sheet.Send(), receiveStoreKey(receive)))
+        assertTrue(keepsPresentationStore(creation, createSubscriptionStoreKey(creation)))
+        assertFalse(keepsPresentationStore(Sheet.CreateSubscription(), createSubscriptionStoreKey(creation)))
+        assertTrue(keepsPresentationStore(subscription, subscriptionStoreKey(subscription)))
+        assertFalse(keepsPresentationStore(creation, subscriptionStoreKey(subscription)))
         assertFalse(keepsPresentationStore(null, receiveStoreKey(receive)))
         assertTrue(keepsPresentationStore(Sheet.Widgets(), "${WIDGETS_STORE_KEY_PREFIX}sheet"))
         assertFalse(keepsPresentationStore(Sheet.Widgets(), receiveStoreKey(receive)))

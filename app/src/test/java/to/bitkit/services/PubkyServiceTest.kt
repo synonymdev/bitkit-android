@@ -2,6 +2,7 @@ package to.bitkit.services
 
 import com.synonym.bitkitcore.PubkyAuthDetails
 import com.synonym.bitkitcore.PubkyClientConfig
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
@@ -27,6 +28,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.isBeforeSending
 import to.bitkit.utils.AppError
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
@@ -34,6 +36,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -46,6 +49,8 @@ class PubkyServiceTest : BaseUnitTest() {
         /** The JVM class holding bitkit-core's top-level functions, which Kotlin cannot name. */
         private const val CORE_FUNCTIONS_CLASS = "com.synonym.bitkitcore.Bitkitcore_androidKt"
         private const val REVOKE = "pubkyRevokeGrantSession"
+        private const val REVOKE_FOR_PATH = "pubkyRevokeGrantsForPath"
+        private const val APP_PATH = "/pub/pubky-dispatch/v1/apps/3f2a.json"
         private const val LEGACY_ROOT = "pubky://5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy/pub/paykit/v0/"
         private const val OTHER_KEY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
         private const val DISPATCH_CAPABILITIES =
@@ -409,6 +414,73 @@ class PubkyServiceTest : BaseUnitTest() {
         withAuthDetails(relay = "https://relay.example/inbox/", clientId = "other.app") {
             assertFailsWith<PubkyAuthRequestError.RequesterChanged> {
                 sut.validatedApprovalClientId(AUTH_URL, "example.app")
+            }
+        }
+    }
+
+    @Test
+    fun `a message for a shop goes to its link as it was signed`() = test {
+        val message = byteArrayOf(2, 1, 0)
+        val sent = mutableListOf<List<Any?>>()
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                assertEquals("pubkyDeliverCompanionMessage", it.method.name)
+                sent += it.arguments.take(4)
+                Unit
+            }.use { sut.deliverCompanionMessage(AUTH_URL, "watch-only-account-v1", message) }
+        }
+
+        assertEquals(listOf(AUTH_URL, "x-bitkit-claim", "watch-only-account-v1", message), sent.single())
+    }
+
+    @Test
+    fun `a message that failed tells whether the shop may have it`() = test {
+        val message = byteArrayOf(2)
+        val failures = listOf(
+            PubkyCompanionClaimException.InvalidAuthUrl("no link") to true,
+            PubkyCompanionClaimException.InvalidClaim("too long") to true,
+            PubkyCompanionClaimException.EncryptionFailure("no secret") to true,
+            PubkyCompanionClaimException.RelayDeliveryFailure("no answer") to false,
+        )
+
+        for ((failure, isBeforeSending) in failures) {
+            val result = ServiceQueue.PUBKY.background {
+                mockCoreFunctions { throw failure }.use {
+                    runSuspendCatching { sut.deliverCompanionMessage(AUTH_URL, "watch-only-account-v1", message) }
+                }
+            }
+
+            assertSame(failure, result.exceptionOrNull())
+            assertEquals(isBeforeSending, failure.isBeforeSending(), failure::class.simpleName)
+        }
+    }
+
+    @Test
+    fun `the grants of a disconnected app end by the path of its record`() = test {
+        val ended = mutableListOf<List<Any?>>()
+
+        ServiceQueue.PUBKY.background {
+            mockCoreFunctions {
+                assertEquals(REVOKE_FOR_PATH, it.method.name.substringBefore('-'))
+                ended += it.arguments.take(2)
+                2u
+            }.use { sut.endAppGrants(path = APP_PATH, secretKeyHex = "secret") }
+        }
+
+        assertEquals(listOf("defaultPubkyClientConfig", "pubkyConfigureClient"), configured)
+        assertEquals(listOf<Any?>("secret", APP_PATH), ended.single())
+    }
+
+    @Test
+    fun `grants that couldn't be ended fail, so that they are ended later`() = test {
+        val failures = listOf(PubkyException.Transport("offline"), PubkyException.Identity("refused"))
+
+        for (failure in failures) {
+            ServiceQueue.PUBKY.background {
+                mockCoreFunctions { throw failure }.use {
+                    assertFailsWith<AppError> { sut.endAppGrants(path = APP_PATH, secretKeyHex = "secret") }
+                }
             }
         }
     }

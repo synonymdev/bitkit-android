@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.AddressType
@@ -20,6 +21,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_SERIALIZED_XPUB_LENGTH
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.models.WatchOnlyAccountShop
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
@@ -63,13 +65,20 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
+    // The account being shared with a shop for the first time, while the approval that goes with it hasn't ended yet.
+    @Volatile
+    private var runningSetupId: String? = null
+
     /**
-     * Prepares the claim for a Paykit server approval. With [reuseAccountId] the claim shares that active account
-     * of the current wallet again instead of reserving a new one; the user picks it when re-approving a server.
+     * Prepares the claim for the approval of [shop], which [shareWith] saves with the account. An unfinished setup for
+     * the link goes on first, or one whose account the shop may have. With [reuseAccountId] the claim shares that
+     * active account of the current wallet again instead of reserving a new one; the user picks it when re-approving a
+     * server.
      */
     suspend fun prepareUnsignedClaim(
         authUrl: String,
         name: String,
+        shop: WatchOnlyAccountShop,
         reuseAccountId: String? = null,
     ): PreparedWatchOnlyAccountClaim =
         withContext(bgDispatcher) {
@@ -77,28 +86,18 @@ class WatchOnlyAccountRepo @Inject constructor(
                 val walletIndex = lightningService.currentWalletIndex
                 val fingerprint = requestFingerprint(authUrl)
                 val current = store.load()
-                val incomplete = current.incompleteSetup(walletIndex, fingerprint)
+                val incomplete = current.incompleteSetup(walletIndex, fingerprint, shop)
                 if (reuseAccountId != null && incomplete == null) {
                     val reused = current.firstOrNull {
                         it.id == reuseAccountId &&
                             it.walletIndex == walletIndex &&
                             it.setupState == WatchOnlyAccountSetupState.Active
                     } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
-                    return@withLock PreparedWatchOnlyAccountClaim(
-                        account = reused,
-                        payload = WatchOnlyAccountClaimCodec.encode(reused, xpubSerializer::serialize),
-                    )
+                    return@withLock prepareClaim(current, reused)
                 }
                 val normalizedName = normalizeName(name)
-                incomplete?.let { existing ->
-                    val refreshed = existing.copy(name = normalizedName)
-                    if (refreshed != existing) {
-                        store.save(current.map { if (it.id == existing.id) refreshed else it })
-                    }
-                    return@withLock PreparedWatchOnlyAccountClaim(
-                        account = refreshed,
-                        payload = WatchOnlyAccountClaimCodec.encode(refreshed, xpubSerializer::serialize),
-                    )
+                incomplete?.let {
+                    return@withLock prepareClaim(current, it.copy(name = normalizedName))
                 }
 
                 val accountIndex = store.reserveAccountIndex(walletIndex, fingerprint)
@@ -115,21 +114,113 @@ class WatchOnlyAccountRepo @Inject constructor(
                     isTrackingEnabled = false,
                     setupState = WatchOnlyAccountSetupState.PendingDelivery,
                 )
-                store.save(current + account)
-                PreparedWatchOnlyAccountClaim(
-                    account = account,
-                    payload = WatchOnlyAccountClaimCodec.encode(account, xpubSerializer::serialize),
-                )
+                prepareClaim(current, account)
             }
         }
 
-    suspend fun markActive(id: String) = withContext(NonCancellable) {
+    /**
+     * Prepares the claim of an account that a shop may already have, whatever became of its setup. Fails when the
+     * account is no longer in this wallet, as no other can take its place.
+     */
+    suspend fun prepareClaimAgain(id: String): PreparedWatchOnlyAccountClaim = withContext(bgDispatcher) {
         lifecycleCoordinator.withLock {
-            if (store.load().none { it.id == id }) {
-                throw WatchOnlyAccountError.AuthorizationAccountMissing()
-            }
-            store.markActive(id)
+            val walletIndex = lightningService.currentWalletIndex
+            val current = store.load()
+            val account = current.firstOrNull { it.id == id && it.walletIndex == walletIndex }
+                ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            prepareClaim(current, account)
         }
+    }
+
+    private suspend fun prepareClaim(
+        current: List<WatchOnlyAccountRecord>,
+        account: WatchOnlyAccountRecord,
+    ): PreparedWatchOnlyAccountClaim {
+        val updated = if (current.none { it.id == account.id }) {
+            current + account
+        } else {
+            current.map { if (it.id == account.id) account else it }
+        }
+        if (updated != current) store.save(updated)
+        return PreparedWatchOnlyAccountClaim(
+            account = account,
+            payload = WatchOnlyAccountClaimCodec.encode(account, xpubSerializer::serialize),
+        )
+    }
+
+    /**
+     * Saves [shop] with the account [id], so that the shop's next link finds it, and then sends the account with
+     * [share]. No other account of the wallet keeps the shop. If [share] fails, the accounts get their earlier shops
+     * back. Only an account whose setup hasn't finished keeps the new one: its shop may have it, and goes on with it.
+     */
+    suspend fun shareWith(shop: WatchOnlyAccountShop, id: String, share: suspend () -> Unit) {
+        val earlier = lifecycleCoordinator.withLock {
+            val walletIndex = lightningService.currentWalletIndex
+            val changed = store.load()
+                .filter { it.walletIndex == walletIndex && (it.id == id || it.shop == shop) }
+            if (changed.none { it.id == id }) throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            saveShops(changed.associate { account -> account.id to shop.takeIf { account.id == id } })
+            changed
+        }
+        var isShared = false
+        try {
+            share()
+            isShared = true
+            store.markDelivered(id)
+        } finally {
+            if (!isShared) {
+                restoreShops(earlier.filter { it.id != id || it.setupState == WatchOnlyAccountSetupState.Active })
+            }
+        }
+    }
+
+    // Also when the sharing was canceled. The failure of the sharing is the one to tell.
+    private suspend fun restoreShops(accounts: List<WatchOnlyAccountRecord>) = withContext(NonCancellable) {
+        runSuspendCatching {
+            lifecycleCoordinator.withLock { saveShops(accounts.associate { it.id to it.shop }) }
+        }.onFailure { Logger.error("Failed to restore the shops of the accounts", it, context = TAG) }
+    }
+
+    private suspend fun saveShops(shops: Map<String, WatchOnlyAccountShop?>) = store.update { accounts ->
+        accounts.map { account ->
+            if (account.id !in shops) return@map account
+            val shop = shops[account.id]
+            account.copy(appId = shop?.appId, sellerPubky = shop?.sellerPubky)
+        }
+    }
+
+    /**
+     * Finishes the setup of the account that [shop] got from this wallet, once the shop has joined. An account whose
+     * message may not have arrived isn't the one it joined with. An earlier approval of the shop can end during a newer
+     * setup, so an account that is shared for the first time is left alone until [endSetup].
+     */
+    suspend fun finishSetup(shop: WatchOnlyAccountShop) = finishSetups(shop) { true }
+
+    /**
+     * As [finishSetup], once [shop] has joined by an earlier link than [waitingLinks], each a [requestFingerprint]. An
+     * account that was set up for one of them waits for its own approval.
+     */
+    suspend fun finishEarlierSetup(shop: WatchOnlyAccountShop, waitingLinks: Set<String>) =
+        finishSetups(shop) { it.requestFingerprint !in waitingLinks }
+
+    private suspend fun finishSetups(
+        shop: WatchOnlyAccountShop,
+        isShared: (WatchOnlyAccountRecord) -> Boolean,
+    ) = withContext(NonCancellable) {
+        lifecycleCoordinator.withLock {
+            val walletIndex = lightningService.currentWalletIndex
+            val current = store.data.first()
+            current.accounts
+                .filter { it.walletIndex == walletIndex && it.shop == shop && it.id != runningSetupId }
+                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing && isShared(it) }
+                .filter { it.id in current.deliveredAccountIds }
+                .forEach { store.markActive(it.id) }
+        }
+    }
+
+    /** The approval which the setup begun by [beginAuthorization] belongs to has ended, one way or another. */
+    fun endSetup() {
+        runningSetupId = null
     }
 
     suspend fun beginAuthorization(id: String) = withContext(NonCancellable) {
@@ -161,6 +252,8 @@ class WatchOnlyAccountRepo @Inject constructor(
             }.getOrElse {
                 throw WatchOnlyAccountAuthorizationStartError(preserveAuthorizingState, it)
             }
+            // An account that was shared before belongs to that approval as well, and nothing would finish it later.
+            runningSetupId = id.takeUnless { preserveAuthorizingState }
             preserveAuthorizingState
         }
     }
@@ -170,6 +263,7 @@ class WatchOnlyAccountRepo @Inject constructor(
         preserveAuthorizingState: Boolean = false,
     ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
+            if (runningSetupId == id) endSetup()
             val current = store.load()
             val account = current.firstOrNull {
                 it.id == id && it.setupState != WatchOnlyAccountSetupState.Active
@@ -336,15 +430,27 @@ class WatchOnlyAccountRepo @Inject constructor(
         }
     }
 
-    /** Whether this request already has an account whose setup has not finished; approving it resumes that account. */
-    suspend fun hasIncompleteSetup(authUrl: String): Boolean = withContext(bgDispatcher) {
-        store.load().incompleteSetup(lightningService.currentWalletIndex, requestFingerprint(authUrl)) != null
+    /**
+     * Whether this request already has an account whose setup has not finished, or its [shop] may have such an account;
+     * approving it resumes that account.
+     */
+    suspend fun hasIncompleteSetup(authUrl: String, shop: WatchOnlyAccountShop?): Boolean = withContext(bgDispatcher) {
+        store.load().incompleteSetup(lightningService.currentWalletIndex, requestFingerprint(authUrl), shop) != null
     }
 
-    private fun List<WatchOnlyAccountRecord>.incompleteSetup(walletIndex: Int, fingerprint: String) = firstOrNull {
-        it.walletIndex == walletIndex &&
-            it.requestFingerprint == fingerprint &&
-            it.setupState != WatchOnlyAccountSetupState.Active
+    private fun List<WatchOnlyAccountRecord>.incompleteSetup(
+        walletIndex: Int,
+        fingerprint: String,
+        shop: WatchOnlyAccountShop?,
+    ): WatchOnlyAccountRecord? {
+        val incomplete = filter { it.walletIndex == walletIndex && it.setupState != WatchOnlyAccountSetupState.Active }
+        // Two sellers can open the same link, and the account of one never goes to the other.
+        return incomplete.firstOrNull { it.requestFingerprint == fingerprint && (it.shop == null || it.shop == shop) }
+            ?: shop?.let {
+                incomplete.firstOrNull { account ->
+                    account.setupState == WatchOnlyAccountSetupState.Authorizing && account.shop == it
+                }
+            }
     }
 
     private fun normalizeName(name: String): String {
@@ -355,7 +461,8 @@ class WatchOnlyAccountRepo @Inject constructor(
         return normalized
     }
 
-    private fun requestFingerprint(authUrl: String): String {
+    /** Tells the link [authUrl] from others without its secret. An account keeps that of the link it was set up for. */
+    fun requestFingerprint(authUrl: String): String {
         val fingerprintSource = runCatching {
             val uri = URI(authUrl)
             val queryValues = uri.rawQuery.orEmpty()

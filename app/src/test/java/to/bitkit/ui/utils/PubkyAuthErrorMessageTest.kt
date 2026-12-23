@@ -1,6 +1,7 @@
 package to.bitkit.ui.utils
 
 import android.content.Context
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
@@ -9,9 +10,14 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.AppLabelTakenError
+import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
+import to.bitkit.services.paykit.PaykitRingLinkError
+import to.bitkit.services.paykit.PaykitRingShopTimedOutError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -41,7 +47,14 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             WalletException.InvalidInput("sign-in link relay") to R.string.profile__auth_error_invalid_url,
             WalletException.InvalidInput("identity secret") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.ApprovalRefused() to R.string.profile__auth_approval_service_sign_in_again,
+            PubkyCompanionClaimException.InvalidClaim("x") to R.string.profile__auth_approval_service_sign_in_again,
+            PubkyCompanionClaimException.RelayDeliveryFailure("x") to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.NotSigner() to R.string.pubky_auth__service_other_signer,
+            AppLabelTakenError() to R.string.pubky_auth__service_label_taken,
+            PaykitRingShopTimedOutError() to R.string.profile__auth_approval_service_sign_in_again,
+            PaykitRingLinkError() to R.string.profile__auth_approval_service_sign_in_again,
+            RingUnavailableError() to R.string.authorized_apps__try_again,
+            RingSignInError() to R.string.authorized_apps__try_again,
             WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.Recovery(stopped) to R.string.pubky_auth__identity_unavailable_desc,
         )

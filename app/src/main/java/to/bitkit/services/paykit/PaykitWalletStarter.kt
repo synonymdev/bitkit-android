@@ -82,7 +82,7 @@ class PaykitWalletStarter @Inject constructor(
     fun onForeground() {
         isOnScreen.update { true }
         foregrounds.tryEmit(Unit)
-        scope.launch { appsRepo.get().resumeApprovalsIfDue() }
+        scope.launch { appsRepo.get().resumeIfDue() }
     }
 
     /** No screen of the app is left. */
@@ -105,9 +105,9 @@ class PaykitWalletStarter @Inject constructor(
             .collectLatest { if (it) addressReservationRepo.get().reconcileReservedIndexesWithLdk() }
     }
 
-    // A sign-in that ended has its payment lists taken back, also when this closes the wallet before its teardown does,
-    // and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them, and may come with any of
-    // these, so what holds now decides.
+    // A sign-in that ended has its payment lists and public endpoints taken back, also when this closes the wallet
+    // before its teardown does, and so has a user who turns Paykit off or wipes the wallet. A node stop leaves them,
+    // and may come with any of these, so what holds now decides.
     private suspend fun isLeavingPaykit(): Boolean = pubkyRepo.get().signIn.value == null ||
         wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
 
@@ -179,6 +179,6 @@ class PaykitWalletStarter @Inject constructor(
     private suspend fun open(paykitWalletService: PaykitWalletService) {
         if (isOnScreen.value && launched.compareAndSet(false, true)) paykitWalletService.allowSignerRestore()
         paykitWalletService.start()
-        appsRepo.get().resumeApprovals()
+        appsRepo.get().resume()
     }
 }

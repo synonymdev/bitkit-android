@@ -154,6 +154,36 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a delete that leaves the store fails, and its key is gone all the same`() {
+        val cipher = FakeCipher()
+        // A directory that isn't empty can't be deleted.
+        val directory = object : File(tempFolder.newFolder().path) {
+            override fun listFiles(): Array<File>? = null
+        }
+        val sut = PaykitWalletStore(directory, cipher)
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
+
+        assertFailsWith<IllegalStateException> { sut.delete() }
+
+        assertTrue(sut.exists)
+        assertTrue(cipher.forgotten)
+    }
+
+    @Test
+    fun `files a delete left without the database still count`() {
+        val directory = tempFolder.newFolder()
+        val sut = newStore(directory)
+        sut.file("sends.json").writeText("left")
+        assertFalse(sut.exists)
+        assertTrue(sut.hasFiles)
+
+        sut.delete()
+
+        assertFalse(sut.hasFiles)
+    }
+
+    @Test
     fun `a file next to a deleted store is not written back`() {
         val directory = tempFolder.newFolder()
         val sut = PaykitWalletStore(directory, FakeCipher())

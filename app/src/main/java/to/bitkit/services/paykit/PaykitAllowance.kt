@@ -1,0 +1,235 @@
+package to.bitkit.services.paykit
+
+import androidx.compose.runtime.Immutable
+import com.synonym.paykit.AllowanceRole
+import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceTerms
+import com.synonym.paykit.AllowanceView
+import com.synonym.paykit.LimitPeriod
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import dagger.Lazy
+import kotlinx.serialization.Serializable
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitAllowanceLimits
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Instant
+
+/**
+ * An Allowance between this wallet's identity and one contact identity, built from Paykit's record of it.
+ * Eligibility always runs on real time.
+ */
+@Immutable
+data class PaykitAllowance(
+    /** Its record, as hex. */
+    val id: String,
+    val counterparty: String,
+    val role: Role,
+    val lifecycle: AllowanceStatus,
+    val isProposedByMe: Boolean,
+    /** Whether Paykit holds its acceptance, also while it still checks for a conflict. */
+    val isAccepted: Boolean = false,
+    val perPaymentMaxSats: ULong?,
+    val monthlyLimitSats: ULong?,
+    val activeFrom: Instant? = null,
+    val expiresAt: Instant? = null,
+    /** The limits picked for it when this wallet set it. */
+    val limits: PaykitAllowanceLimits? = null,
+    /** This wallet pays under it again only once the user says so. */
+    val isPaused: Boolean = false,
+    /** What the payer's wallet paid under it, null while Paykit can't vouch for an amount. */
+    val paidSats: ULong? = null,
+    /**
+     * Whether Paykit pays under it now. It doesn't before this wallet's consent is written, nor while it can't tell
+     * what was already paid.
+     */
+    val isReadyToPay: Boolean = false,
+    /**
+     * Whether this wallet can pay under it, now or later. It never can while another app of this identity pays under
+     * it, or once Paykit said that its payments don't go on here.
+     */
+    val canPayHere: Boolean = true,
+) {
+    enum class Role { ALLOWER, ALLOWEE }
+
+    enum class Status {
+        /** Sent by this wallet; the other side has not answered yet. */
+        AWAITING_ANSWER,
+
+        /** Received; this wallet must accept or decline. */
+        AWAITING_MY_ANSWER,
+        ACTIVE,
+        NOT_YET_ACTIVE,
+        EXPIRED,
+        DECLINED,
+        ENDED,
+
+        /** It pays nothing until the user ends it: both sides hold another one, or see [needsNewOne]. */
+        CONFLICTED,
+    }
+
+    /** The payer side: this wallet pays the counterparty's requests automatically. */
+    val isAllower: Boolean get() = role == Role.ALLOWER
+
+    /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
+    private val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
+
+    val canEnd: Boolean
+        get() = when (lifecycle) {
+            AllowanceStatus.ACCEPTED -> true
+            // The check may never settle, so what it holds up can still be ended.
+            AllowanceStatus.PROPOSED, AllowanceStatus.AWAITING_CONFLICT_CHECK -> isProposedByMe || isAccepted
+            else -> false
+        }
+
+    val isAnswerable: Boolean get() = lifecycle == AllowanceStatus.PROPOSED && !isProposedByMe
+
+    /** The counterparty offers to pay this wallet's requests, which costs it nothing: accepted without asking. */
+    val isOfferFromAllower: Boolean get() = isAnswerable && !isAllower
+
+    fun status(now: Instant): Status = when (lifecycle) {
+        AllowanceStatus.PROPOSED -> if (isProposedByMe) Status.AWAITING_ANSWER else Status.AWAITING_MY_ANSWER
+        AllowanceStatus.ACCEPTED -> when {
+            expiresAt != null && now >= expiresAt -> Status.EXPIRED
+            needsNewOne -> Status.CONFLICTED
+            activeFrom != null && now < activeFrom -> Status.NOT_YET_ACTIVE
+            else -> Status.ACTIVE
+        }
+
+        AllowanceStatus.REJECTED -> Status.DECLINED
+        AllowanceStatus.ENDED -> Status.ENDED
+        AllowanceStatus.CONFLICTED, AllowanceStatus.AWAITING_CONFLICT_CHECK, AllowanceStatus.OTHER -> Status.CONFLICTED
+    }
+
+    companion object {
+        private const val MONTH = "month"
+
+        /**
+         * Null for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other
+         * limits than Bitkit's own.
+         */
+        fun from(
+            view: AllowanceView,
+            limits: PaykitAllowanceLimits? = null,
+            isPaused: Boolean = false,
+            canPayHere: Boolean = true,
+        ): PaykitAllowance? {
+            val counterparty = PubkyPublicKeyFormat.fromBytes(view.counterparty) ?: return null
+            val role = when (view.role) {
+                AllowanceRole.ALLOWER -> Role.ALLOWER
+                AllowanceRole.ALLOWEE -> Role.ALLOWEE
+                else -> return null
+            }
+            val terms = view.terms ?: return null
+            if (terms.asset != PaykitBitcoin.ASSET) return null
+            val perPaymentMaxSats = terms.perPaymentAmount?.let { PaykitBitcoin.sats(it.maximum) }
+            val monthlyLimitSats = terms.periodLimits.firstOrNull { isMonthly(it.period) }
+                ?.amountLimit?.let(PaykitBitcoin::sats)
+            val hasBothLimits = perPaymentMaxSats != null && monthlyLimitSats != null
+            if (role == Role.ALLOWER && (!hasBothLimits || hasOtherLimits(terms))) return null
+            return PaykitAllowance(
+                id = view.record.toHex(),
+                counterparty = counterparty,
+                role = role,
+                lifecycle = view.status,
+                isProposedByMe = view.proposedHere,
+                isAccepted = view.acceptanceCreatedAtMs != null,
+                perPaymentMaxSats = perPaymentMaxSats,
+                monthlyLimitSats = monthlyLimitSats,
+                activeFrom = terms.activeFrom?.let(::instant),
+                expiresAt = terms.expiresAt?.let(::instant),
+                limits = limits,
+                isPaused = isPaused,
+                paidSats = view.totals?.paid?.let(PaykitBitcoin::sats),
+                isReadyToPay = view.consented && view.totals != null,
+                canPayHere = canPayHere,
+            )
+        }
+
+        /** Whether [terms] limit anything beside the most for each payment and for each calendar month. */
+        private fun hasOtherLimits(terms: AllowanceTerms): Boolean {
+            val minimum = terms.perPaymentAmount?.let { PaykitBitcoin.sats(it.minimum) }
+            val others = listOfNotNull(
+                terms.lifetimeAmountLimit,
+                terms.activeFrom,
+                terms.expiresAt,
+                terms.allowedPaymentEndpointIdentifiers,
+                terms.periodLimits.firstNotNullOfOrNull { it.paymentCountLimit },
+            )
+            return minimum != 0uL || terms.periodLimits.size != 1 || others.isNotEmpty()
+        }
+
+        private fun isMonthly(period: LimitPeriod): Boolean = period is LimitPeriod.Anchored &&
+            period.every == 1uL && period.unit == MONTH && period.anchor == PaykitWalletAllowances.MONTH_ANCHOR
+
+        private fun instant(value: String): Instant? = runCatching { Instant.parse(value) }.getOrNull()
+    }
+}
+
+/** What Bitkit keeps of the Allowances beside Paykit's own records. It never leaves this phone. */
+@Serializable
+data class PaykitAllowanceState(
+    /** The offers this wallet accepts by itself that the user wasn't told about yet. */
+    val unannouncedOffers: Set<String> = emptySet(),
+    /** The Allowances this wallet pays under. */
+    val paying: Set<String> = emptySet(),
+    /** The open requests no Allowance pays, or tries to pay again, although one is there, by key. */
+    val manualRequests: Set<String> = emptySet(),
+)
+
+/** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
+@Singleton
+class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFile<PaykitAllowanceState>) {
+    companion object {
+        private const val TAG = "PaykitAllowanceJournal"
+        const val ALLOWANCES_FILE = "allowances.json"
+    }
+
+    @Inject
+    constructor(store: PaykitWalletStore, walletService: Lazy<PaykitWalletService>) : this(
+        PaykitJsonFile(
+            store.file(ALLOWANCES_FILE),
+            PaykitAllowanceState.serializer(),
+            store = store,
+            canWrite = { walletService.get().nativeWallet != null },
+        ) { PaykitAllowanceState() },
+    )
+
+    private val lock = Any()
+
+    /** What is kept, or nothing when the file can't be read: for what is shown, never for what is paid. */
+    fun load(): PaykitAllowanceState = runCatching { read() }.getOrElse {
+        Logger.warn("Failed to read what is kept of the allowances", it, context = TAG)
+        PaykitAllowanceState()
+    }
+
+    /** What is kept. Throws when the file can't be read. */
+    fun read(): PaykitAllowanceState = synchronized(lock) { file.load() }
+
+    /** Writes only a change, and returns what is kept after it. */
+    fun update(change: (PaykitAllowanceState) -> PaykitAllowanceState): PaykitAllowanceState = synchronized(lock) {
+        val current = file.load()
+        change(current).also { if (it != current) file.save(it) }
+    }
+}
+
+sealed class PaykitAllowanceError(message: String) : AppError(message) {
+    data object ContactNotLinked : PaykitAllowanceError("The contact can't be sent an allowance yet")
+    data object Unavailable : PaykitAllowanceError("The allowance is not available")
+}
+
+/** What Paykit says of a call it refused or failed; null for any other error. */
+internal fun Throwable.walletFailure(): WalletFailure? = when (this) {
+    is WalletException.NeedsUser -> failure
+    is WalletException.RetryLater -> failure
+    is WalletException.OutcomeUnknown -> failure
+    is WalletException.NotSent -> failure
+    is WalletException.Permanent -> failure
+    is WalletException.Recovery -> failure
+    else -> null
+}

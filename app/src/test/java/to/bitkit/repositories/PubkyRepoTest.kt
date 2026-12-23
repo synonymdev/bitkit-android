@@ -4,7 +4,6 @@ import app.cash.turbine.test
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
-import com.synonym.bitkitcore.PubkyAuthCompanionClaim
 import com.synonym.bitkitcore.PubkyAuthDetails
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
@@ -96,7 +95,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PubkyAuthClaim
-import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyContactEdit
@@ -107,9 +105,13 @@ import to.bitkit.models.PubkyProfileDataLink
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
+import to.bitkit.models.UNKNOWN_EDIT_IDENTITY
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitPeers
+import to.bitkit.services.paykit.PaykitRingShopAnswer
+import to.bitkit.services.paykit.PaykitRingShopApproval
+import to.bitkit.services.paykit.PaykitRingShopEnding
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -158,7 +160,11 @@ class PubkyRepoTest : BaseUnitTest() {
 
     private val pubkyService = mock<PubkyService>()
     private val ringSignIn = mock<PaykitRingSignIn<NativeWallet>>()
-    private val paykitWalletService = mock<PaykitWalletService> { on { ringSignIn } doReturn ringSignIn }
+    private val ringShop = mock<PaykitRingShopApproval>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { ringSignIn } doReturn ringSignIn
+        on { ringShop } doReturn ringShop
+    }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val imageLoader = mock<ImageLoader>()
@@ -170,6 +176,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val settingsFlow = MutableStateFlow(SettingsData())
     private val profileSetupPending = MutableStateFlow(false)
+    private val deletedProfile = MutableStateFlow<String?>(null)
     private var adoptedSource: String? = null
     private val walletOpenToken = MutableStateFlow(0L)
     private var walletOpens = 0L
@@ -189,6 +196,12 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
+        deletedProfile.value = null
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
+        whenever { settingsStore.setDeletedPubkyProfile(anyOrNull()) }.thenAnswer {
+            deletedProfile.value = it.getArgument(0)
+            Unit
+        }
         whenever { settingsStore.setPubkyProfileSetupPending(any()) }.thenAnswer {
             profileSetupPending.value = it.getArgument(0)
             Unit
@@ -321,40 +334,31 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `approval never signs a grant sign-in that names another pubky`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
-        val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&spk=$other"
+        val authUrl = "pubkyauth://signin_grant?caps=/pub/bitkit.to/:rw&spk=$other"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
-        val results = listOf(
-            sut.approveAuth(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, "paykit.test"),
-            sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", byteArrayOf()),
-        )
+        val result = sut.approveAuth(authUrl, "/pub/bitkit.to/:rw", "paykit.test")
 
-        results.forEach {
-            assertEquals(PubkyAuthRequestError.SignerMismatch(other), it.exceptionOrNull())
-        }
+        assertEquals(PubkyAuthRequestError.SignerMismatch(other), result.exceptionOrNull())
         verifyBlocking(pubkyService, never()) { approveAuth(any(), any(), any(), any()) }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
     fun `approval never signs a grant sign-in with a repeated or malformed expected signer`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
         listOf("spk=$signer&spk=$signer", "spk=pubky$signer", "spk=").forEach { query ->
-            val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&$query"
+            val authUrl = "pubkyauth://signin_grant?caps=/pub/bitkit.to/:rw&$query"
 
             listOf(
-                sut.approveAuth(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, "paykit.test"),
-                sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", byteArrayOf()),
+                sut.checkExpectedSigner(authUrl),
+                sut.approveAuth(authUrl, "/pub/bitkit.to/:rw", "paykit.test"),
             ).forEach { assertIs<PubkyAuthRequestError.InvalidUrl>(it.exceptionOrNull(), query) }
         }
         verifyBlocking(pubkyService, never()) { approveAuth(any(), any(), any(), any()) }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -1417,6 +1421,34 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile saved after this wallet deleted one shares its endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        deletedProfile.value = VALID_SELF_KEY
+        clearInvocations(paykitWalletService)
+
+        assertTrue(saveNewProfile().isSuccess)
+
+        assertNull(deletedProfile.value)
+        verify(paykitWalletService).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile created after a deletion clears its record and shares its endpoints again`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        deletedProfile.value = VALID_SELF_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        assertTrue(sut.createIdentity("Again", "", emptyList(), emptyList(), null).isSuccess)
+
+        assertNull(deletedProfile.value)
+        verify(paykitWalletService).resumePublicEndpoints()
+        httpClient.close()
+    }
+
+    @Test
     fun `createIdentity does not restore against a profile from an earlier lookup after a failed one`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
@@ -1465,6 +1497,198 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verifyBlocking(pubkyService) { deleteBitkitProfileCopy(any()) }
         assertEquals(PubkyContactError.SignInChanged, error)
+    }
+
+    @Test
+    fun `deleteProfile withdraws the public endpoints before it deletes the profile`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        sut.deleteProfile()
+
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).withdrawPublicEndpoints()
+        order.verify(pubkyService).deletePubkyProfile("revision-Test", VALID_SELF_KEY)
+    }
+
+    @Test
+    fun `a profile deletion is under way until its sign-out ended`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val seen = mutableListOf<Boolean>()
+        whenever(paykitWalletService.withdrawPublicEndpoints()).doSuspendableAnswer {
+            seen += sut.isDeletingProfile()
+        }
+        whenever(paykitWalletService.signOut()).doSuspendableAnswer { seen += sut.isDeletingProfile() }
+        assertFalse(sut.isDeletingProfile())
+
+        assertTrue(sut.deleteProfile().isSuccess)
+
+        assertEquals(listOf(true, true), seen)
+        assertFalse(sut.isDeletingProfile())
+    }
+
+    @Test
+    fun `a profile deletion that fails after the withdrawal publishes the endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val offline = TestAppError("offline")
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer { throw offline }
+
+        assertTrue(sut.deleteProfile().isFailure)
+
+        verify(paykitWalletService).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion that fails once the profile is gone never publishes its endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        settingsFlow.value = settingsFlow.value.copy(sharesPublicPaykitEndpoints = true)
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+
+        assertTrue(sut.deleteProfile().isFailure)
+
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+        assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
+        // Recorded, so nothing turns sharing back on, and the screen isn't sent to profile setup mid-deletion.
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        assertFalse(profileSetupPending.value)
+    }
+
+    @Test
+    fun `a profile deletion that outlived its sign-in records nothing for the next identity`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        settingsFlow.value = settingsFlow.value.copy(sharesPublicPaykitEndpoints = true)
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.doSuspendableAnswer {
+            sut.signOut()
+            Unit
+        }
+
+        sut.deleteProfile()
+
+        assertNull(deletedProfile.value)
+    }
+
+    @Test
+    fun `a retried profile deletion after the profile went never publishes its endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.deleteProfile().isFailure)
+
+        assertTrue(sut.deleteProfile().isFailure)
+
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion cancelled after the withdrawal publishes the endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.doSuspendableAnswer {
+            awaitCancellation()
+        }
+
+        val deletion = launch { sut.deleteProfile() }
+        advanceUntilIdle()
+        deletion.cancelAndJoin()
+
+        verify(paykitWalletService).withdrawPublicEndpoints()
+        verify(paykitWalletService).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile deletion cancelled while it publishes the endpoints again ends cancelled`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.thenAnswer {
+            throw AppError("delete failed")
+        }
+        var resumes = 0
+        whenever(paykitWalletService.resumePublicEndpoints()).thenAnswer {
+            if (resumes++ == 0) throw CancellationException("cancelled")
+        }
+
+        assertFailsWith<CancellationException> { sut.deleteProfile() }
+
+        verify(paykitWalletService, times(2)).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a live profile loaded after this wallet deleted one shares its endpoints again`() = test {
+        authenticateForTesting()
+        val pk = checkNotNull(sut.publicKey.value)
+        deletedProfile.value = pk
+        whenever(pubkyService.fetchPubkyProfileWithRevision(pk))
+            .thenReturn(createSnapshot(pk, createPubkyProfile(name = "Again")))
+        clearInvocations(paykitWalletService)
+
+        sut.loadProfile()
+
+        assertNull(deletedProfile.value)
+        verify(paykitWalletService).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile load that began before a deletion never shares the deleted profile's endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val fetching = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
+            // Only the load's read waits; the deletion's own reads go through.
+            if (fetching.complete(Unit)) release.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Stale"))
+        }
+        // The profile goes but the deletion fails after it, so the identity stays signed in with its record.
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        val load = launch { sut.loadProfile() }
+        fetching.await()
+
+        assertTrue(sut.deleteProfile().isFailure)
+        clearInvocations(paykitWalletService)
+        release.complete(Unit)
+        load.join()
+
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a profile save that began during a deletion never shares the deleted profile's endpoints again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        val deleting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.doSuspendableAnswer {
+            deleting.complete(Unit)
+            release.await()
+            Unit
+        }
+        whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        val deletion = async { sut.deleteProfile() }
+        deleting.await()
+
+        val save = async { saveNewProfile() }
+        advanceUntilIdle()
+        release.complete(Unit)
+        assertTrue(deletion.await().isFailure)
+        save.await()
+
+        assertEquals(VALID_SELF_KEY, deletedProfile.value)
+        verify(paykitWalletService, never()).resumePublicEndpoints()
+    }
+
+    @Test
+    fun `a sign-out clears this wallet's deletion record`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        deletedProfile.value = VALID_SELF_KEY
+
+        sut.signOut()
+
+        assertNull(deletedProfile.value)
+    }
+
+    @Test
+    fun `a session backup restore clears this wallet's deletion record`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        deletedProfile.value = VALID_SELF_KEY
+
+        sut.restoreSessionBackupState(null).getOrThrow()
+
+        assertNull(deletedProfile.value)
     }
 
     @Test
@@ -1803,6 +2027,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `signOut leaves public endpoint sharing for the next identity to choose`() = test {
+        authenticateForTesting()
+        settingsFlow.value = settingsFlow.value.copy(
+            sharesPublicPaykitEndpoints = true,
+            hasConfirmedPublicPaykitEndpoints = true,
+        )
+
+        sut.signOut().getOrThrow()
+
+        assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
+        assertFalse(settingsFlow.value.hasConfirmedPublicPaykitEndpoints)
+    }
+
+    @Test
     fun `signOut ends on this phone within seconds whatever the network does`() = test {
         val cases = listOf<Triple<String, suspend () -> Unit, suspend () -> Unit>>(
             Triple("homeserver refuses", { throw TestAppError("offline") }, {}),
@@ -2071,6 +2309,20 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(sut.wakeIdentity().getOrThrow())
         assertTrue(sut.signWakeRegistration("pk:$bareKey", "message").isFailure)
         verify(sharedPubkyClient, never()).ringCredential(any())
+    }
+
+    @Test
+    fun `a key left beside a Ring identity signs no wake registration`() = test {
+        val bareKey = VALID_SELF_KEY.removePrefix("pubky")
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(bareKey)
+        whenever(pubkyService.signWakeRegistration("local_secret", "message")).thenReturn("local_signature")
+        whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(true)
+
+        assertNull(sut.wakeIdentity().getOrThrow())
+        assertTrue(sut.signWakeRegistration("pk:$bareKey", "message").isFailure)
+        verify(pubkyService, never()).signWakeRegistration(any(), any())
     }
 
     @Test
@@ -2386,6 +2638,7 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(pubkyService).clearSessionAccess()
         // One left open would sign the identity in again once Ring has it back.
         order.verify(ringSignIn).cancel()
+        verifyBlocking(ringShop) { cancel() }
     }
 
     @Test
@@ -2504,6 +2757,32 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.restoreSessionIfNeeded()
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
+    fun `a paykit v0_1 removal that failed at launch runs again for the signed-in identity`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        var isOnline = false
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+            if (!isOnline) error("offline")
+        }
+        sut = createSut()
+        sut.initialize()
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+        isOnline = true
+
+        assertFalse(sut.removeLegacyPaymentEndpointsFor(VALID_CONTACT_KEY_A))
+        assertTrue(sut.removeLegacyPaymentEndpointsFor(VALID_SELF_KEY))
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(VALID_CONTACT_KEY_A) }
         assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
     }
 
@@ -3218,6 +3497,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val identity = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         whenever { paykitWalletService.deleteContact(any()) }.thenAnswer { throw TestAppError("Wallet busy") }
+        whenever { paykitWalletService.contacts() }.thenReturn(listOf(VALID_CONTACT_KEY_B))
         val errors = mutableListOf<Throwable?>()
         backgroundScope.launch(testDispatcher) {
             sut.signIn.filterNotNull().collect { errors += sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull() }
@@ -3277,7 +3557,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.adoptRingIdentity(identity) { throw TestAppError("Profile handoff failed") }
 
         assertTrue(result.isFailure)
-        // The wallet first: it takes the contacts' payment lists back with that session.
+        // The wallet first: with that session it takes back the payment lists and what the identity shares.
         val order = inOrder(paykitWalletService, pubkyService)
         order.verify(paykitWalletService).signOut()
         order.verify(pubkyService).signOut()
@@ -3358,8 +3638,32 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertNull(adoptedSource)
-        // One left open would sign the identity in again later.
+        // One left open would sign the identity in again later, or share an account of it.
         verifyBlocking(ringSignIn) { cancel() }
+        verifyBlocking(ringShop) { cancel() }
+    }
+
+    @Test
+    fun `a return from Ring reaches the sign-in and the shop's request, whichever it is for`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=1"
+        val answer = PaykitRingShopAnswer("pubkyauth://signin_grant", PaykitRingShopEnding.APPROVED)
+        whenever(ringShop.onReturn(link)).thenReturn(answer)
+
+        sut.ringReturns.test {
+            assertEquals(answer, sut.onRingReturn(link))
+            awaitItem()
+        }
+
+        verify(ringSignIn).onReturn(link)
+    }
+
+    @Test
+    fun `a keychain that can't be read leaves nothing to go on with after Ring`() = test {
+        whenever(ringShop.onReturn(any())).doSuspendableAnswer { error("keychain") }
+        whenever(ringShop.resume()).doSuspendableAnswer { error("keychain") }
+
+        assertNull(sut.onRingReturn("bitkit://paykit-ring/success?nonce=1"))
+        assertNull(sut.resumeRingShop())
     }
 
     @Test
@@ -4420,7 +4724,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `whom the user adds is no contact of 3_2 any more once the wallet keeps them`() = test {
+    fun `whom the user adds is no contact of 3_2 any more before the wallet keeps them`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val added = PubkyProfile.placeholder(VALID_CONTACT_KEY_A)
 
@@ -4431,10 +4735,12 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val calls = inOrder(paykitLegacyImport, paykitWalletService)
         listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
-            calls.verify(paykitWalletService).keepContacts(listOf(it))
+            // The other way round, a sign-out in between would leave them as one.
             calls.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(it))
+            calls.verify(paykitWalletService).keepContacts(listOf(it))
         }
         verify(paykitLegacyImport, times(2)).forget(any(), any())
+        verify(paykitLegacyImport, never()).remember(any(), any())
     }
 
     @Test
@@ -4445,13 +4751,17 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
 
         assertTrue(sut.addContact(failed.publicKey, existingProfile = failed).isFailure)
-        verify(paykitLegacyImport, never()).forget(any(), any())
+        verify(paykitLegacyImport).remember(VALID_SELF_KEY, setOf(failed.publicKey))
 
         // An import that fails on the way saved the first of them.
         whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(setOf(saved.publicKey), emptySet()))
         assertTrue(sut.importContacts(listOf(saved, failed)).isFailure)
-        verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(saved.publicKey))
-        verify(paykitLegacyImport, times(1)).forget(any(), any())
+        verify(paykitLegacyImport, times(2)).remember(VALID_SELF_KEY, setOf(failed.publicKey))
+
+        // Whether the wallet has them can't be told, so what the user chose counts.
+        whenever { paykitWalletService.peers() }.thenAnswer { throw TestAppError("offline") }
+        assertTrue(sut.addContact(failed.publicKey, existingProfile = failed).isFailure)
+        verify(paykitLegacyImport, times(2)).remember(any(), any())
     }
 
     @Test
@@ -4509,6 +4819,33 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService).deleteContact(VALID_CONTACT_KEY_A)
         assertTrue(sut.contacts.value.isEmpty())
         assertEquals(emptyMap(), store.data.contactEdits)
+    }
+
+    @Test
+    fun `a contact is known as deleted before the wallet removes it, and no longer once that fails`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        var noted = emptySet<String>()
+        whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A)).thenAnswer {
+            noted = deleted()
+            throw TestAppError("Wallet busy")
+        }
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), noted)
+        assertEquals(emptySet(), deleted())
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+
+        // One gone from the wallet all the same stays deleted, and so does one another device deleted before.
+        stubContacts()
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+        stubContacts(VALID_CONTACT_KEY_A)
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
     }
 
     @Test
@@ -4713,6 +5050,46 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only a Ring identity's wallet is pending, until it first opened`() = test {
+        val pending = mutableListOf<Boolean>()
+        backgroundScope.launch { sut.isRingWalletPending().collect { pending.add(it) } }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        advanceUntilIdle()
+        assertEquals(listOf(false), pending)
+
+        stubAdoptedRingSource()
+        walletOpenToken.value = 1L
+        advanceUntilIdle()
+        assertEquals(listOf(false), pending)
+
+        walletOpenToken.value = 0L
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), pending)
+
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        walletOpenToken.value = 2L
+        walletOpenToken.value = 0L
+        advanceUntilIdle()
+        assertEquals(listOf(false, true, false), pending)
+    }
+
+    @Test
+    fun `a return from Ring during a wallet wipe changes nothing`() = test {
+        val link = "bitkit://paykit-ring/success?nonce=nonce"
+        val finishWipe = CompletableDeferred<Unit>()
+        val wipe = async { sut.withWalletWipeAdmission { finishWipe.await() } }
+        runCurrent()
+
+        sut.onRingReturn(link)
+        verify(ringSignIn, never()).onReturn(any())
+
+        finishWipe.complete(Unit)
+        wipe.await()
+        sut.onRingReturn(link)
+        verify(ringSignIn).onReturn(link)
+    }
+
+    @Test
     fun `a Ring identity whose app cannot be read keeps no contacts itself, so none are lost or left behind`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubAdoptedRingSource()
@@ -4830,6 +5207,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an active subscription refuses a profile deletion before anything of the profile goes`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.requireNoActiveSubscription())
+            .thenAnswer { throw PubkyContactError.ActiveSubscription }
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertEquals(PubkyContactError.ActiveSubscription, result.exceptionOrNull())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        // Asked once: a fresh session ends no subscription.
+        verify(paykitWalletService, times(1)).requireNoActiveSubscription()
+        verify(paykitWalletService, never()).withdrawPublicEndpoints()
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
     fun `a profile deletion waits for a wallet still opening and deletes its contacts`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
@@ -4889,6 +5285,29 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
+    fun `a profile deletion knows as deleted whom the wallet has, also before the list is loaded`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var contacts = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        whenever(paykitWalletService.contacts()).thenAnswer { contacts }
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        // The second one can't be deleted at first.
+        var isOnline = false
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            contacts = if (isOnline) emptyList() else listOf(VALID_CONTACT_KEY_B)
+            if (!isOnline) throw TestAppError("offline")
+        }
+        assertTrue(sut.contacts.value.isEmpty())
+
+        assertTrue(sut.deleteProfile().isFailure)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+
+        isOnline = true
+        assertTrue(sut.deleteProfile().isSuccess)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
     }
 
     @Test
@@ -5993,6 +6412,27 @@ class PubkyRepoTest : BaseUnitTest() {
             mapOf(VALID_SELF_KEY to theirs.toSet()),
             sut.snapshotDeletedContacts().getOrThrow(),
         )
+    }
+
+    @Test
+    fun `an edit of no known identity stays when only the wallet's own identity deleted its contact`() = test {
+        val store = stubRingStore()
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
+        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val stored = metadataBackup(
+            overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice")),
+            deleted = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A)),
+        )
+
+        sut.mergeStoredContacts(stored).getOrThrow()
+        assertEquals(contactEdit(UNKNOWN_EDIT_IDENTITY, VALID_CONTACT_KEY_A, "Alice"), store().contactEdits)
+
+        // Another identity can be the one that made the edit.
+        stubRingStore()
+        val deleted = mapOf(VALID_CONTACT_KEY_B to setOf(VALID_CONTACT_KEY_A))
+        sut.mergeStoredContacts(stored.copy(pubkyDeletedContacts = deleted)).getOrThrow()
+        assertNull(sut.snapshotContactEdits().getOrThrow())
     }
 
     @Test
@@ -7579,6 +8019,9 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.approveSignupAuth(ringSignupRequest()).isFailure)
 
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).signOut()
+        order.verify(pubkyService).clearSessionAccess()
         verify(keychain).delete(Keychain.Key.PAYKIT_SESSION.name)
         verify(keychain).delete(Keychain.Key.PUBKY_SECRET_KEY.name)
         assertNull(sut.publicKey.value)
@@ -7660,64 +8103,13 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a shop's link that asks for receiving details is refused`() = test {
+    fun `a shop's link keeps the receiving details it asks for`() = test {
         val authUrl = "$SHOP_LINK&x-pubky-dispatch-request=a&x-bitkit-claim=watch-only-account-v1"
         stubSignInDetails(authUrl)
         whenever { pubkyService.readAppRequest(authUrl) }.thenReturn(shopRequest())
 
-        val refused = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true)
-        assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(refused.exceptionOrNull())
-    }
-
-    @Test
-    fun `approveAuthWithCompanionClaim forwards exact claim identifiers and capability`() = test {
-        val clientId = "paykit.test"
-        val secretKey = "local_secret"
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
-
-        val selections = listOf(
-            PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-            PubkyAuthClaim.BITCOIN_AND_USDT,
-        )
-        for (claimType in selections) {
-            val payload = if (claimType.includesWatchOnlyAccount) ByteArray(84).apply { this[0] = 1 } else byteArrayOf()
-            val authUrl = "pubkyauth://signin?x-bitkit-claim=${claimType.wireValue}"
-            val result = sut.approveAuthWithCompanionClaim(authUrl, clientId, payload)
-
-            assertTrue(result.isSuccess)
-            verifyBlocking(pubkyService) {
-                approveAuthWithCompanionClaim(
-                    authUrl = authUrl,
-                    expectedCapabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES,
-                    approvedClientId = clientId,
-                    secretKeyHex = secretKey,
-                    claim = PubkyAuthCompanionClaim(
-                        queryParameter = PubkyAuthClaim.QUERY_PARAMETER,
-                        claimType = claimType.wireValue,
-                        unsignedPayload = payload,
-                    ),
-                )
-            }
-        }
-    }
-
-    @Test
-    fun `approveAuthWithCompanionClaim rejects the removed Paykit access claim alone or combined`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
-
-        val claims = listOf(
-            "paykit-access-v1",
-            "paykit-access-v1.watch-only-account-v1",
-            "watch-only-account-v1.paykit-access-v1",
-            "usdt-address-v1.paykit-access-v1",
-        )
-        for (claim in claims) {
-            val authUrl = "pubkyauth://signin?caps=/pub/paykit/:rw&x-bitkit-claim=$claim"
-            val result = sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", ByteArray(84))
-
-            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull(), claim)
-        }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
+        val request = sut.parseAuthUrl(authUrl, arePaymentsAvailable = true).getOrThrow()
+        assertEquals(PubkyAuthClaim.WatchOnlyAccount, request.bitkitClaim)
     }
 
     @Test

@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -52,7 +53,10 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
+import to.bitkit.ext.contact
 import to.bitkit.ext.create
+import to.bitkit.ext.rawId
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwFundingTransaction
@@ -90,6 +94,7 @@ class HwWalletRepoTest : BaseUnitTest() {
     private val trezorRepo = mock<TrezorRepo>()
     private val jadeRepo = mock<JadeRepo>()
     private val activityRepo = mock<ActivityRepo>()
+    private val activityTagsChanged = MutableStateFlow(0L)
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val hwWalletStore = mock<HwWalletStore>()
     private val settingsStore = mock<SettingsStore>()
@@ -165,6 +170,7 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
         whenever { activityRepo.getTagMetadataForWallet(any()) }.thenReturn(Result.success(emptyList()))
         whenever { activityRepo.getHardwareContacts() }.thenReturn(Result.success(emptyMap()))
+        whenever(activityRepo.activityTagsChanged).thenReturn(activityTagsChanged)
         whenever { activityRepo.replaceHardwareContacts(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { hwWalletStore.setPendingName(any(), anyOrNull()) }.thenReturn(Unit)
@@ -463,6 +469,35 @@ class HwWalletRepoTest : BaseUnitTest() {
             activities = event.activities,
             transactionDetails = event.transactionDetails,
         )
+    }
+
+    @Test
+    fun `a contact set or removed on a payment shows in the wallet's list at once`() = test {
+        val event = transactionsChanged(
+            total = 100uL,
+            activities = listOf(watcherActivity(amount = 60uL), watcherActivity(amount = 40uL, txid = "t2")),
+        )
+        val sut = createRepo()
+        fun contacts() = sut.wallets.value.single().activities.associate { it.rawId() to it.contact() }
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+        assertEquals(mapOf("t1" to null, "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts())
+            .thenReturn(Result.success(mapOf(scopedActivityId(HARDWARE_WALLET_ID, "t1") to "alice")))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        // The same snapshot again shows what was kept of it.
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.failure(AppError("Core is busy")))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to "alice", "t2" to null), contacts())
+
+        whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(emptyMap()))
+        activityTagsChanged.update { it + 1 }
+        assertEquals(mapOf("t1" to null, "t2" to null), contacts())
     }
 
     @Test

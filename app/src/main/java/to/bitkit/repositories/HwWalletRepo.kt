@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -1346,6 +1347,7 @@ class HwWalletRepo @Inject constructor(
 
     init {
         observeWatcherEvents()
+        observePaymentContacts()
         syncWatchers()
     }
 
@@ -1424,6 +1426,26 @@ class HwWalletRepo @Inject constructor(
                 } ?: return@collect
                 markObservedRetainedSend(outcome.walletId, outcome.observedTxIds)
                 outcome.receivedTxs.forEach { _receivedTxs.emit(it) }
+            }
+        }
+    }
+
+    /** Shows a contact set, removed or taken over on a payment at once: its watcher tells nothing of it. */
+    private fun observePaymentContacts() {
+        scope.launch {
+            activityRepo.activityTagsChanged.drop(1).collect {
+                watcherMutex.withLock {
+                    if (_watcherData.value.isEmpty()) return@withLock
+                    val contacts = activityRepo.getHardwareContacts().getOrElse { return@withLock }
+                    _watcherData.update { data ->
+                        data.mapValues { (_, watcher) ->
+                            watcher.copy(activities = watcher.activities.withContacts(contacts))
+                        }
+                    }
+                    lastPersistedHwSnapshots.replaceAll { _, snapshot ->
+                        snapshot.copy(activities = snapshot.activities.withContacts(contacts))
+                    }
+                }
             }
         }
     }
@@ -1773,6 +1795,10 @@ private data class PersistedHwSnapshot(
     val source: HwSnapshot,
     val activities: ImmutableList<Activity>,
 )
+
+private fun List<Activity>.withContacts(contacts: Map<String, String>): ImmutableList<Activity> = map {
+    if (it is Activity.Onchain) Activity.Onchain(it.v1.copy(contact = contacts[it.scopedId()])) else it
+}.toImmutableList()
 
 private fun PersistedHwSnapshot.hasRetainedPendingSend(): Boolean {
     val sourceIds = source.activities.map { it.scopedId() }.toSet()

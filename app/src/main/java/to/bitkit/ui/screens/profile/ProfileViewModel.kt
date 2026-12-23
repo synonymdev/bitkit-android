@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -29,6 +30,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
@@ -42,6 +44,7 @@ import kotlin.time.Duration.Companion.seconds
 class ProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val paykitAppsRepo: PaykitAppsRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "ProfileViewModel"
@@ -52,6 +55,8 @@ class ProfileViewModel @Inject constructor(
     private val _isSigningOut = MutableStateFlow(false)
     private val _showAddTagSheet = MutableStateFlow(false)
     private val _copiedPublicKey = MutableStateFlow<String?>(null)
+    private val _showsAuthorizedApps = MutableStateFlow(false)
+    private val resumes = MutableStateFlow(0)
     private val tagUpdateMutex = Mutex()
 
     // The identity shown when the sign-out dialog or the tag sheet opened: they act only on it, and close once it
@@ -74,8 +79,9 @@ class ProfileViewModel @Inject constructor(
         _isSigningOut,
         _showAddTagSheet,
         _copiedPublicKey,
-    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey ->
-        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey)
+        _showsAuthorizedApps,
+    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps ->
+        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, showsAuthorizedApps)
     }
 
     init {
@@ -84,6 +90,12 @@ class ProfileViewModel @Inject constructor(
             pubkyRepo.signIn.collect { current ->
                 if (current != signOutSignIn) _showSignOutDialog.update { false }
                 if (current != tagSheetSignIn) _showAddTagSheet.update { false }
+            }
+        }
+        viewModelScope.launch {
+            combine(pubkyRepo.signIn, resumes) { current, _ -> current }.collectLatest { current ->
+                val canListApps = current != null && paykitAppsRepo.canListApps()
+                _showsAuthorizedApps.update { canListApps }
             }
         }
     }
@@ -110,6 +122,9 @@ class ProfileViewModel @Inject constructor(
 
     private val _effects = MutableSharedFlow<ProfileEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
+
+    /** The user is back on the profile. Pubky Ring may have shared or removed the pubky's key meanwhile. */
+    fun onResume() = resumes.update { it + 1 }
 
     fun loadProfile() = launchProfileLoad {
         if (pubkyRepo.publicKey.value == null) {
@@ -239,6 +254,7 @@ class ProfileViewModel @Inject constructor(
         isSigningOut = controls.isSigningOut,
         showAddTagSheet = controls.showAddTagSheet,
         copiedPublicKey = controls.copiedPublicKey,
+        showsAuthorizedApps = controls.showsAuthorizedApps,
     )
 
     private fun updateTags(
@@ -295,6 +311,7 @@ data class ProfileUiState(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
+    val showsAuthorizedApps: Boolean = false,
 )
 
 private data class ProfileControls(
@@ -302,6 +319,7 @@ private data class ProfileControls(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
+    val showsAuthorizedApps: Boolean = false,
 )
 
 sealed interface ProfileEffect {
