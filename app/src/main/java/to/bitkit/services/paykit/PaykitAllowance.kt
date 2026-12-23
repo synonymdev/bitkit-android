@@ -31,6 +31,8 @@ data class PaykitAllowance(
     val role: Role,
     val lifecycle: AllowanceStatus,
     val isProposedByMe: Boolean,
+    /** Whether Paykit holds its acceptance, also while it still checks for a conflict. */
+    val isAccepted: Boolean = false,
     val perPaymentMaxSats: ULong?,
     val monthlyLimitSats: ULong?,
     val activeFrom: Instant? = null,
@@ -69,7 +71,8 @@ data class PaykitAllowance(
     val canEnd: Boolean
         get() = when (lifecycle) {
             AllowanceStatus.ACCEPTED -> true
-            AllowanceStatus.PROPOSED -> isProposedByMe
+            // The check may never settle, so what it holds up can still be ended.
+            AllowanceStatus.PROPOSED, AllowanceStatus.AWAITING_CONFLICT_CHECK -> isProposedByMe || isAccepted
             else -> false
         }
 
@@ -122,6 +125,7 @@ data class PaykitAllowance(
                 role = role,
                 lifecycle = view.status,
                 isProposedByMe = view.proposedHere,
+                isAccepted = view.acceptanceCreatedAtMs != null,
                 perPaymentMaxSats = perPaymentMaxSats,
                 monthlyLimitSats = monthlyLimitSats,
                 activeFrom = terms.activeFrom?.let(::instant),

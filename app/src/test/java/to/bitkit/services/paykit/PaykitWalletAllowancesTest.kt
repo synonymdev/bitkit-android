@@ -458,6 +458,21 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `an allowance that waits for its conflict check can still be ended`() = runTest {
+        val accepted = allowance(AllowanceStatus.AWAITING_CONFLICT_CHECK).copy(acceptanceCreatedAtMs = 1uL)
+        whenever(wallet.allowances()).thenReturn(listOf(accepted))
+        sut.refresh()
+
+        assertTrue(sut.end(RECORD.toHex()).isSuccess)
+        verify(wallet).endAllowance(RECORD)
+
+        // One asked of this wallet that it never accepted is declined, not ended.
+        whenever(wallet.allowances()).thenReturn(listOf(accepted.copy(acceptanceCreatedAtMs = null)))
+        sut.refresh()
+        assertEquals(PaykitAllowanceError.Unavailable, sut.end(RECORD.toHex()).exceptionOrNull())
+    }
+
+    @Test
     fun `subscribed covers every running status, and held ones only with a period record`() {
         val period = mock<PeriodView>()
         listOf(
