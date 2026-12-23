@@ -464,10 +464,11 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        if (due.isNotEmpty()) {
-            addressReservationRepo.get().areFunded(due).forEach { (address, isFunded) ->
-                balanceChecks[address] = BalanceCheck(isFunded, nowMs)
-            }
+        for (address in due) {
+            val isFunded = addressReservationRepo.get().isFunded(address)
+            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would asking on.
+            if (isFunded != true && !lightningRepo.get().lightningState.value.isSyncHealthy) break
+            isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
         }
         return lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" }
     }

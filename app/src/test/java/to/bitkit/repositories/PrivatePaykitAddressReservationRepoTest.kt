@@ -1147,10 +1147,10 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getAddressBalance("bcrt1q2")).thenReturn(Result.failure(IOException("no node")))
         val addresses = List(3) { "bcrt1q$it" }
 
-        assertEquals(mapOf("bcrt1q0" to false, "bcrt1q1" to true), sut.areFunded(addresses))
+        assertEquals(listOf(false, true, null), addresses.map { sut.isFunded(it) })
 
         lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        assertEquals(emptyMap(), sut.areFunded(addresses))
+        assertEquals(listOf(null, null, null), addresses.map { sut.isFunded(it) })
     }
 
     @Test

@@ -161,10 +161,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(addressReservationRepo.areUsed(any())).thenAnswer {
             (it.getArgument<Collection<String>>(0) - unreadable).associateWith(usedAddresses::contains)
         }
-        whenever(addressReservationRepo.areFunded(any())).thenAnswer {
-            val asked = it.getArgument<Collection<String>>(0)
+        whenever(addressReservationRepo.isFunded(any())).thenAnswer {
+            val asked = it.getArgument<String>(0)
             askedAddresses += asked
-            if (canAskServer) asked.associateWith(fundedAddresses::contains) else emptyMap()
+            if (canAskServer) asked in fundedAddresses else null
         }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
@@ -890,6 +890,36 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    // The node says "no money" when the server doesn't answer, and its last sync then failed too.
+    @Test
+    fun `an address asked about while the server doesn't answer is asked about again at the next open`() = test {
+        val job = open()
+        seen()
+        lightningState.value = synced.copy(lastSyncError = AppError("offline"))
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
+        close(job)
+        lightningState.value = synced
+        fundedAddresses += "bcrt1qaddress1"
+
+        open()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `a server that doesn't answer about one address isn't asked about the others`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        lightningState.value = synced.copy(lastSyncError = AppError("offline"))
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf("bcrt1qaddress1"), askedAddresses)
     }
 
     @Test

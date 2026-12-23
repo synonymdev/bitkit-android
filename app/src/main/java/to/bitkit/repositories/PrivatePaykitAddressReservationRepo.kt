@@ -568,12 +568,12 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     /**
-     * Whether each of [addresses] holds money now, as the server tells, without those it can't be asked about. That
-     * takes a request per address, so it's not for every sync, but it finds a payment whose event the app lost, which
-     * [areUsed] doesn't. The node also says no when the server doesn't answer.
+     * Whether [address] holds money now, as the server tells, or null when it can't be asked. That takes a request, so
+     * it's not for every sync, but it finds a payment whose event the app lost, which [areUsed] doesn't. The node also
+     * says no when the server doesn't answer.
      */
-    suspend fun areFunded(addresses: Collection<String>): Map<String, Boolean> = withContext(ioDispatcher) {
-        addresses.mapNotNull { address -> addressBalance(address)?.let { address to (it > 0u) } }.toMap()
+    suspend fun isFunded(address: String): Boolean? = withContext(ioDispatcher) {
+        addressBalance(address)?.let { it > 0u }
     }
 
     /** Those of [addresses] of a type the node no longer watches, which would miss a payment to them. */
