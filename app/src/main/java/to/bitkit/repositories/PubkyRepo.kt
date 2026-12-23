@@ -1682,15 +1682,18 @@ class PubkyRepo @Inject constructor(
         whileSignedIn(signIn) { deleteWalletContacts(signIn) }
         // A sign-out or switch on the way ends the deletion: the contacts now are the next identity's.
         requireCurrent(signIn)
-        val deleted = _contacts.value.map { it.publicKey }
+        val listed = _contacts.value.map { it.publicKey }
+        val key = ringKey(signIn.publicKey)
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
+            // Also those not on the list yet, or the stored backup would bring them back.
+            val unlisted = data.ringContacts[key].orEmpty().map { it.publicKey } + data.contactEdits[key].orEmpty().keys
             data.copy(
-                contactEdits = data.withEdits(ringKey(signIn.publicKey), emptyMap()),
+                contactEdits = data.withEdits(key, emptyMap()),
                 contactNames = emptyMap(),
-                ringContacts = data.ringContacts - ringKey(signIn.publicKey),
-                deletedContacts = data.withDeleted(signIn, deleted),
+                ringContacts = data.ringContacts - key,
+                deletedContacts = data.withDeleted(signIn, listed + unlisted),
             )
         }
         notifyBackupStateChanged()
@@ -2159,8 +2162,8 @@ class PubkyRepo @Inject constructor(
      * Moves the contacts Bitkit kept for the signed-in identity, while it was a Ring identity the wallet could not
      * enroll, onto the open wallet's allow list, then drops them from the store in one write checked against the
      * sign-in. One the user blocked stays blocked. A failure keeps them for the next load of the contacts, which skips
-     * those already moved. A kept name becomes the contact's edit only where the contact has neither an edit nor a
-     * profile; where the lookup of the profile fails, it shows until one is found.
+     * those already moved. A kept name becomes the contact's edit only where the contact has neither an edit, one of no
+     * known identity included, nor a profile; where the lookup of the profile fails, it shows until one is found.
      */
     private suspend fun moveRingContactsToWallet() = ringContactsMoveMutex.withLock {
         val signIn = currentSignIn() ?: return@withLock
@@ -2182,10 +2185,12 @@ class PubkyRepo @Inject constructor(
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
+                        // An edit of no known identity is claimed as the contact loads, unless it has one by then.
+                        val unedited = names - data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty().keys
                         data.copy(
                             ownerPublicKey = signIn.publicKey,
                             ringContacts = data.withRingContacts(key, left),
-                            contactEdits = data.withEdits(key, names + data.contactEdits[key].orEmpty()),
+                            contactEdits = data.withEdits(key, unedited + data.contactEdits[key].orEmpty()),
                             contactNames = data.contactNames +
                                 unresolved.filterKeys { data.contactNames[it].isNullOrBlank() },
                         )

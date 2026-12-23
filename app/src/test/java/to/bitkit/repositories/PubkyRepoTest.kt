@@ -4466,6 +4466,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleted contacts of a profile don't come back from another device's copy`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        val edits = contactEdit(VALID_SELF_KEY, VALID_CONTACT_KEY_B, "Bob")
+        // Taken over from another device while neither is on the list shown.
+        val stored = metadataBackup(
+            ringContacts = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"))),
+            edits = edits,
+        )
+        sut.mergeStoredContacts(stored).getOrThrow()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertTrue(sut.contacts.value.isEmpty())
+
+        assertTrue(sut.deleteProfile().isSuccess)
+        sut.mergeStoredContacts(stored).getOrThrow()
+
+        assertNull(sut.snapshotRingContacts().getOrThrow())
+        assertNull(sut.snapshotContactEdits().getOrThrow())
+        val deleted = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        assertEquals(deleted, sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
     fun `a profile deletion waits for a wallet still opening and deletes its contacts`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(true)
@@ -5368,6 +5390,24 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService, times(1)).importContacts(any())
         // Keeping a contact as the user's own choice lifts a block; the move must not.
         verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
+    fun `a kept name leaves an edit of no known identity to the contact it is for`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        val overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Al", bio = "Edited"))
+        sut.restoreContactEdits(metadataBackup(overrides = overrides)).getOrThrow()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(store().ringContacts.isEmpty())
+        val edit = PubkyContactEdit(overrides.getValue(VALID_CONTACT_KEY_A))
+        assertEquals(mapOf(VALID_SELF_KEY to mapOf(VALID_CONTACT_KEY_A to edit)), store().contactEdits)
+        assertEquals(listOf("Al"), sut.contacts.value.map { it.name })
     }
 
     @Test

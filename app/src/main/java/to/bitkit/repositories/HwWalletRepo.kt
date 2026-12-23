@@ -1177,14 +1177,20 @@ class HwWalletRepo @Inject constructor(
                     }
                 // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
                 // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
-                // stay in backups and come back on the next wired pairing. Deleted before the wallet's own data, so
-                // a failure stops the removal with the wallet and its pairing untouched, ready to retry.
+                // stay in backups and come back on the next wired pairing. The same goes for its native segwit id when
+                // it was paired under another. Deleted before the wallet's own data, so a failure stops the removal
+                // with the wallet and its pairing untouched, ready to retry.
                 val olderJadeIds = if (keepBackupData) {
                     emptyList()
                 } else {
                     olderJadeWalletIds(targets, walletId, knownDevices)
                 }
-                olderJadeIds.forEach { activityRepo.deleteForWallet(it).getOrThrow() }
+                olderJadeIds.forEach {
+                    activityRepo.replaceHardwareContacts(it, emptyMap()).getOrThrow()
+                    activityRepo.deleteForWallet(it).getOrThrow()
+                }
+                // Written before the payments go, so an app that ends in between loses none.
+                activityRepo.replaceHardwareContacts(walletId, keptContacts).getOrThrow()
                 activityRepo.deleteForWallet(walletId).getOrThrow()
                 // The wallet's activities are gone: a restarted watcher's same snapshot is stored again.
                 lastPersistedHwSnapshots -= walletId
@@ -1196,7 +1202,6 @@ class HwWalletRepo @Inject constructor(
                     // so a failure here loses the tags rather than failing the removal.
                     preActivityMetadataRepo.upsertPreActivityMetadata(keptTagMetadata)
                 }
-                if (keptContacts.isNotEmpty()) activityRepo.keepHardwareContacts(keptContacts)
                 trackedWalletIds -= walletId
                 // The name is stored in the same write that forgets the entries carrying it, so the
                 // store never publishes a device list still holding this wallet. A separate write would,
@@ -1250,8 +1255,8 @@ class HwWalletRepo @Inject constructor(
     }
 
     /**
-     * The all-accounts ids of the Jade wallet [walletId] that no paired wallet holds: where an older version kept
-     * its data.
+     * The other ids of the Jade wallet [walletId] that no paired wallet holds: the all-accounts ones, where an older
+     * version kept its data, and the native segwit one, for a wallet paired before that was its id.
      */
     private fun olderJadeWalletIds(
         targets: List<KnownDevice>,
