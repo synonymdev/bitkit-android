@@ -65,6 +65,10 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
+    // The account being shared with a shop for the first time, while the approval that goes with it hasn't ended yet.
+    @Volatile
+    private var runningSetupId: String? = null
+
     /**
      * Prepares the claim for the approval of [shop], which [shareWith] saves with the account. An unfinished setup for
      * the link goes on first, or one whose account the shop may have. With [reuseAccountId] the claim shares that
@@ -187,18 +191,36 @@ class WatchOnlyAccountRepo @Inject constructor(
 
     /**
      * Finishes the setup of the account that [shop] got from this wallet, once the shop has joined. An account whose
-     * message may not have arrived isn't the one it joined with, as when an earlier link's approval ends.
+     * message may not have arrived isn't the one it joined with. An earlier approval of the shop can end during a newer
+     * setup, so an account that is shared for the first time is left alone until [endSetup].
      */
-    suspend fun finishSetup(shop: WatchOnlyAccountShop) = withContext(NonCancellable) {
+    suspend fun finishSetup(shop: WatchOnlyAccountShop) = finishSetups(shop) { true }
+
+    /**
+     * As [finishSetup], once [shop] has joined by an earlier link than [newerLink], a [requestFingerprint]. An account
+     * that was set up for the newer one waits for its approval.
+     */
+    suspend fun finishEarlierSetup(shop: WatchOnlyAccountShop, newerLink: String?) =
+        finishSetups(shop) { it.requestFingerprint != newerLink }
+
+    private suspend fun finishSetups(
+        shop: WatchOnlyAccountShop,
+        isShared: (WatchOnlyAccountRecord) -> Boolean,
+    ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
             val walletIndex = lightningService.currentWalletIndex
             val current = store.data.first()
             current.accounts
-                .filter { it.walletIndex == walletIndex && it.shop == shop }
-                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing }
+                .filter { it.walletIndex == walletIndex && it.shop == shop && it.id != runningSetupId }
+                .filter { it.setupState == WatchOnlyAccountSetupState.Authorizing && isShared(it) }
                 .filter { it.id in current.deliveredAccountIds }
                 .forEach { store.markActive(it.id) }
         }
+    }
+
+    /** The approval which the setup begun by [beginAuthorization] belongs to has ended, one way or another. */
+    fun endSetup() {
+        runningSetupId = null
     }
 
     suspend fun beginAuthorization(id: String) = withContext(NonCancellable) {
@@ -230,6 +252,8 @@ class WatchOnlyAccountRepo @Inject constructor(
             }.getOrElse {
                 throw WatchOnlyAccountAuthorizationStartError(preserveAuthorizingState, it)
             }
+            // An account that was shared before belongs to that approval as well, and nothing would finish it later.
+            runningSetupId = id.takeUnless { preserveAuthorizingState }
             preserveAuthorizingState
         }
     }
@@ -239,6 +263,7 @@ class WatchOnlyAccountRepo @Inject constructor(
         preserveAuthorizingState: Boolean = false,
     ) = withContext(NonCancellable) {
         lifecycleCoordinator.withLock {
+            if (runningSetupId == id) endSetup()
             val current = store.load()
             val account = current.firstOrNull {
                 it.id == id && it.setupState != WatchOnlyAccountSetupState.Active
@@ -436,7 +461,8 @@ class WatchOnlyAccountRepo @Inject constructor(
         return normalized
     }
 
-    private fun requestFingerprint(authUrl: String): String {
+    /** Tells the link [authUrl] from others without its secret. An account keeps that of the link it was set up for. */
+    fun requestFingerprint(authUrl: String): String {
         val fingerprintSource = runCatching {
             val uri = URI(authUrl)
             val queryValues = uri.rawQuery.orEmpty()

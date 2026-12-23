@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -55,6 +56,7 @@ class ProfileViewModel @Inject constructor(
     private val _showAddTagSheet = MutableStateFlow(false)
     private val _copiedPublicKey = MutableStateFlow<String?>(null)
     private val _showsAuthorizedApps = MutableStateFlow(false)
+    private val resumes = MutableStateFlow(0)
     private val tagUpdateMutex = Mutex()
 
     // The identity shown when the sign-out dialog or the tag sheet opened: they act only on it, and close once it
@@ -88,6 +90,10 @@ class ProfileViewModel @Inject constructor(
             pubkyRepo.signIn.collect { current ->
                 if (current != signOutSignIn) _showSignOutDialog.update { false }
                 if (current != tagSheetSignIn) _showAddTagSheet.update { false }
+            }
+        }
+        viewModelScope.launch {
+            combine(pubkyRepo.signIn, resumes) { current, _ -> current }.collectLatest { current ->
                 val canListApps = current != null && paykitAppsRepo.canListApps()
                 _showsAuthorizedApps.update { canListApps }
             }
@@ -116,6 +122,9 @@ class ProfileViewModel @Inject constructor(
 
     private val _effects = MutableSharedFlow<ProfileEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
+
+    /** The user is back on the profile. Pubky Ring may have shared or removed the pubky's key meanwhile. */
+    fun onResume() = resumes.update { it + 1 }
 
     fun loadProfile() = launchProfileLoad {
         if (pubkyRepo.publicKey.value == null) {

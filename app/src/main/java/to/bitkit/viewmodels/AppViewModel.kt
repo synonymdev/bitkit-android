@@ -843,7 +843,7 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            paykitAppsRepo.resumedOutcomes.collect { it.showToast(context) }
+            paykitAppsRepo.untoldOutcomes.collect { it.showToast(context) }
         }
         viewModelScope.launch { pubkyRepo.resumeRingShop()?.let { showRingShopAnswer(it) } }
         viewModelScope.launch {
@@ -8096,16 +8096,15 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Tells how a shop's request ended in Pubky Ring. Its sheet goes on by itself once Ring approved it, and opens as
-     * for any sign-in link when it isn't open: after the unlock, and with the wallet and the pubky ready.
+     * Tells how a shop's request ended in Pubky Ring. Its sheet goes on by itself once Ring approved the shop, or
+     * Bitkit itself after a restart, and opens as for any sign-in link when it isn't open: after the unlock, and with
+     * the wallet and the pubky ready. The sheet of a link that is used up closes.
      */
     private suspend fun showRingShopAnswer(answer: PaykitRingShopAnswer) {
+        val sheet = Sheet.PubkyAuth(answer.link)
         val message = when (answer.ending) {
-            PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED -> {
-                val sheet = Sheet.PubkyAuth(answer.link)
-                val isShown = _currentSheet.value == sheet ||
-                    (sheetTransitionJob?.isActive == true && transitionSheet == sheet)
-                if (!isShown) {
+            PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED, PaykitRingShopEnding.SIGNED_IN -> {
+                if (!isShownOrPending(sheet)) {
                     launchScan(
                         source = ScanSource.DEEPLINK,
                         data = answer.link,
@@ -8126,7 +8125,11 @@ class AppViewModel @Inject constructor(
             title = context.getString(R.string.profile__auth_error_title),
             description = context.getString(message),
         )
+        if (answer.ending != PaykitRingShopEnding.FAILED && isShownOrPending(sheet)) hideSheet()
     }
+
+    private fun isShownOrPending(sheet: Sheet) = _currentSheet.value == sheet ||
+        (sheetTransitionJob?.isActive == true && transitionSheet == sheet)
 
     private fun showPubkyAuthSheet(authUrl: String, walletGeneration: Long?) {
         if (!isScanCurrent(walletGeneration)) return

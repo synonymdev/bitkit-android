@@ -304,7 +304,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
-    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { resumedOutcomes } doReturn emptyFlow() }
+    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { untoldOutcomes } doReturn emptyFlow() }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
@@ -1248,7 +1248,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a shop ring approved opens its sheet, which is left alone when it is open`() = test {
         stubShopSeller()
         val shopLink = "pubkyauth://signin_grant?secret=a"
-        for (ending in listOf(PaykitRingShopEnding.APPROVED, PaykitRingShopEnding.UNCONFIRMED)) {
+        val ready = PaykitRingShopEnding.entries.filter { PaykitRingShopAnswer(shopLink, it).isReady }
+        assertEquals(3, ready.size)
+        for (ending in ready) {
             sut.hideSheet()
             whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer(shopLink, ending))
 
@@ -1284,6 +1286,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.currentSheet.value)
             val toasts = if (message == null) never() else times(1)
             verify(toastManager, toasts).enqueue(check { assertEquals(message, it.description) })
+        }
+    }
+
+    @Test
+    fun `the open sheet of a shop's link that is used up closes, and any other sheet stays`() = test {
+        stubShopSeller()
+        val sheet = Sheet.PubkyAuth("pubkyauth://signin_grant?secret=a")
+        val shownAfter = mapOf(
+            PaykitRingShopEnding.CANCELLED to sheet,
+            PaykitRingShopEnding.FAILED to sheet,
+            PaykitRingShopEnding.REFUSED to null,
+            PaykitRingShopEnding.TIMED_OUT to null,
+        )
+        for ((ending, shown) in shownAfter) {
+            sut.showSheet(sheet)
+            advanceUntilIdle()
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer("pubkyauth://other", ending))
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            assertEquals(sheet, sut.currentSheet.value)
+
+            whenever(pubkyRepo.onRingReturn(any())).thenReturn(PaykitRingShopAnswer(sheet.authUrl, ending))
+            sut.handleDeeplinkIntent(ringReturnIntent())
+            advanceUntilIdle()
+            assertEquals(shown, sut.currentSheet.value)
         }
     }
 

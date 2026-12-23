@@ -57,7 +57,7 @@ class PubkyAuthApprovalRetryTest : BaseUnitTest() {
                 mock { on { signInEnds } doReturn emptyFlow() },
                 mock {
                     on { isAskingRing } doReturn MutableStateFlow(false)
-                    on { linksApprovedByRing } doReturn MutableSharedFlow()
+                    on { linksReadyAfterRing } doReturn MutableSharedFlow()
                 },
             )
 

@@ -91,7 +91,13 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
     private val wallet = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
-    private val ringShop = PaykitRingShopApproval(memoryKeychain(), Json, ringPubky = { null })
+    private val ringShop = PaykitRingShopApproval(
+        memoryKeychain(),
+        Json,
+        ringPubky = { null },
+        isBitkitApproved = { false },
+        isSigningIn = { false },
+    )
     private val walletService = mock<PaykitWalletService> {
         on { ringShop } doReturn ringShop
         on { signingWallet() } doAnswer { wallet }
@@ -113,8 +119,8 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         whenever { xpubDeriver.derive(any()) }.thenReturn("xpub")
         whenever(xpubSerializer.serialize(any())).thenReturn(ByteArray(78))
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(ByteArray(64), ByteArray(5)))
-        whenever { paykitAppsRepo.open(any(), any(), any(), anyOrNull()) }.thenReturn(Result.success(wallet))
-        whenever { paykitAppsRepo.approve(any(), any(), any()) }
+        whenever { paykitAppsRepo.open(any(), any(), anyOrNull()) }.thenReturn(Result.success(wallet))
+        whenever { paykitAppsRepo.approve(any(), any(), any(), any()) }
             .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
     }
 
@@ -213,7 +219,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         stored = before
         assertIs<ShopAnswerGoneError>(connect(ShopChoice("paykit server", isAsked = false)).exceptionOrNull())
         val next = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
-        whenever { paykitAppsRepo.open(any(), any(), any(), anyOrNull()) }.thenReturn(Result.success(next))
+        whenever { paykitAppsRepo.open(any(), any(), anyOrNull()) }.thenReturn(Result.success(next))
         assertIs<ShopAnswerGoneError>(connect(ShopChoice("paykit server", isAsked = false)).exceptionOrNull())
 
         assertEquals(before, stored)
@@ -225,7 +231,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertTrue(connect(ShopChoice("paykit server")).isFailure)
         val first = stored.accounts.single()
         val next = PaykitSigningWallet(mock(), OTHER_SELLER, 0) {}.also { it.app = app }
-        whenever { paykitAppsRepo.open(any(), any(), any(), anyOrNull()) }.thenReturn(Result.success(next))
+        whenever { paykitAppsRepo.open(any(), any(), anyOrNull()) }.thenReturn(Result.success(next))
         assertFalse(accountRepo.hasIncompleteSetup(LINK, ACCOUNT_SHOP.copy(sellerPubky = OTHER_SELLER)))
 
         connect(ShopChoice("paykit server"))
@@ -259,7 +265,8 @@ class ConnectShopAccountsTest : BaseUnitTest() {
             shop = SHOP,
         ),
         choice,
-    ) { error("Waited for an unlock without Ring") }
+        NoSheet,
+    )
 
     private fun account(id: String, accountIndex: Int, shop: WatchOnlyAccountShop) = WatchOnlyAccountRecord(
         id = id,

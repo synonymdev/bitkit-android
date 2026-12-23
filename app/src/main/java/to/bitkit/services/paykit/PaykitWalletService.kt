@@ -1166,7 +1166,15 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** Has Pubky Ring approve a shop for a pubky it manages. */
-    val ringShop: PaykitRingShopApproval by lazy { PaykitRingShopApproval(keychain, json, ::ringPubky) }
+    val ringShop: PaykitRingShopApproval by lazy {
+        PaykitRingShopApproval(
+            keychain = keychain,
+            json = json,
+            ringPubky = ::ringPubky,
+            isBitkitApproved = ::isApprovedByRing,
+            isSigningIn = { ringSignIn.isOpenFor(it) },
+        )
+    }
 
     /** The payment method of the wallet opened next, which lets that one pay until a stop. */
     @VisibleForTesting

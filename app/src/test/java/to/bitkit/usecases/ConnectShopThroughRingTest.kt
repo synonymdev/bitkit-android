@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
@@ -65,6 +66,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -87,6 +89,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     private val saved = mutableMapOf<String, String>()
+    private val keychain = memoryKeychain(saved)
     private val openToken = MutableStateFlow(1L)
     private val paykitAppsRepo = mock<PaykitAppsRepo>()
     private val pubkyService = mock<PubkyService>()
@@ -94,8 +97,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val wallet = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
     private val walletService = mock<PaykitWalletService> {
         on { ringPubky() } doReturn SELLER
-        on { signingWallet() } doReturn wallet
         on { openToken } doReturn openToken
+        on { signingWallet() } doReturn wallet
     }
     private val accountRepo = mock<WatchOnlyAccountRepo> {
         on { currentWalletAccounts } doReturn MutableStateFlow(listOf(account()))
@@ -104,6 +107,14 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val usdtPreferences = mock<UsdtPreferencesRepo> { on { enabled } doReturn MutableStateFlow(true) }
     private val ringSignInRepo = mock<RingSignInRepo>()
     private val isUnlocked = MutableStateFlow(true)
+    private var isSheetOpen = true
+    private val sheet = object : ShopSheet {
+        override val isOpen get() = isSheetOpen
+
+        override suspend fun awaitUnlock() {
+            isUnlocked.first { it }
+        }
+    }
     private val opened = mutableListOf<String>()
     private var openRing = Result.success(Unit)
     private val sharedPubkyClient = mock<SharedPubkyClient> {
@@ -112,12 +123,13 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             openRing
         }
     }
+    private var isBitkitApproved = false
     private val sent = mutableListOf<ByteArray>()
     private var sut = createSut()
 
     @Before
     fun setUp() {
-        whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER) }
+        whenever { paykitAppsRepo.open(LINK, SHOP, SELLER) }
             .thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { ringSignInRepo.openPaykitWallet() }.thenReturn(Result.success(true))
         whenever { app.signStatement(any(), any()) }.thenReturn(SignedStatement(SIGNATURE, CERTIFICATE))
@@ -150,9 +162,10 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             }
             verifyBlocking(accountRepo) { beginAuthorization("account") }
             verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
+            verify(accountRepo).endSetup()
             verifyBlocking(paykitAppsRepo) { finishSetup(SHOP.appId, SELLER) }
         }
-        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any()) }
+        verifyBlocking(paykitAppsRepo, never()) { approve(any(), any(), any(), any()) }
         assertTrue(saved.isEmpty())
     }
 
@@ -161,7 +174,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         connect().getOrThrow()
 
         inOrder(paykitAppsRepo, ringSignInRepo, sharedPubkyClient) {
-            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, CLIENT_ID, SELLER) }
+            verifyBlocking(paykitAppsRepo) { open(LINK, SHOP, SELLER) }
             verifyBlocking(ringSignInRepo) { openPaykitWallet() }
             verify(sharedPubkyClient).openRing(any())
         }
@@ -196,6 +209,20 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring isn't asked to approve bitkit for a shop whose sheet was closed`() = test {
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).doSuspendableAnswer {
+            isSheetOpen = false
+            Result.failure(WalletException.NotSigner())
+        }
+
+        assertIs<ShopSheetClosedError>(connect().exceptionOrNull())
+
+        verifyBlocking(ringSignInRepo, never()) { openPaykitWallet() }
+        assertTrue(opened.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun `a cancel in ring shares nothing, and the next try asks ring anew`() = test {
         connect().getOrThrow()
 
@@ -208,15 +235,15 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an error or a refusal in ring shares nothing, and the next try asks ring for the same`() = test {
+    fun `an error in ring shares nothing, and the next try asks ring for the same`() = test {
         connect().getOrThrow()
 
-        for (code in listOf("AUTH_FAILED", "dispatch-pending/retry", "dispatch-refused/label-taken")) {
+        for (code in listOf("AUTH_FAILED", "dispatch-pending/retry")) {
             returned(opened.first().errorBack(code))
             assertNull(connect().getOrThrow())
         }
 
-        assertEquals(4, opened.size)
+        assertEquals(3, opened.size)
         assertEquals(1, opened.distinct().size)
         verifyNoInteractions(accountRepo, pubkyService)
     }
@@ -229,6 +256,19 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
         assertTrue(saved.isEmpty())
         verifyNoInteractions(accountRepo, pubkyService)
+    }
+
+    @Test
+    fun `a setup ends once the account was sent, also when the finished request can't be deleted`() = test {
+        connect().getOrThrow()
+        returned(opened.single().wayBack("x-success"))
+        whenever { keychain.delete(any()) }.doSuspendableAnswer { error("keychain") }
+
+        assertTrue(connect().isFailure)
+
+        verifyBlocking(pubkyService) { deliverCompanionMessage(any(), any(), any()) }
+        verify(accountRepo).endSetup()
+        verifyBlocking(paykitAppsRepo, never()) { finishSetup(any(), any()) }
     }
 
     @Test
@@ -269,7 +309,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         returned(opened.single().wayBack("x-success"))
         sut = createSut()
 
-        assertEquals(true, sut.sharesUsdtAfterRing(LINK).getOrThrow())
+        assertEquals(USDT_ADDRESS, sut.readyAfterRing(LINK).getOrThrow()?.usdtAddress)
         assertEquals(AppApprovalOutcome.COMPLETED, connect(ShopChoice("other"), withUsdt = true).getOrThrow())
         verifyBlocking(accountRepo) { prepareUnsignedClaim(any(), any(), any(), anyOrNull()) }
         verifyBlocking(accountRepo) {
@@ -280,11 +320,51 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `after a restart ring gets the shop's link once it approved bitkit, with what the seller chose`() = test {
+        restartWhileSigningIn(ShopChoice(ACCOUNT_NAME, accountId = "account", usdtAddress = USDT_ADDRESS))
+        openToken.value = 0L
+        isBitkitApproved = true
+
+        val connecting = async { connect(ShopChoice("other"), withUsdt = true) }
+        runCurrent()
+        verify(walletService).startIfInUse()
+        assertTrue(sut.isAskingRing.value)
+        assertTrue(opened.isEmpty())
+        openToken.value = 2L
+
+        assertNull(connecting.await().getOrThrow())
+        assertFalse(sut.isAskingRing.value)
+        assertTrue(opened.single().startsWith("$LINK&spk=$SELLER&"))
+        verifyNoInteractions(accountRepo, pubkyService)
+        returned(opened.single().wayBack("x-success"))
+        assertEquals(AppApprovalOutcome.COMPLETED, connect(ShopChoice("other"), withUsdt = true).getOrThrow())
+        verifyBlocking(accountRepo) {
+            prepareUnsignedClaim(LINK, ACCOUNT_NAME, WatchOnlyAccountShop(SHOP.appId, SELLER), "account")
+        }
+        assertContentEquals(ACCOUNT_MESSAGE + USDT_ADDRESS.removePrefix("0x").fromHex() + SIGNATURE, sent.single())
+        verifyBlocking(paykitAppsRepo, times(1)) { open(any(), any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `after a restart ring gets no link of a shop whose time ended before the wallet opened`() = test {
+        restartWhileSigningIn(ShopChoice(ACCOUNT_NAME))
+        openToken.value = 0L
+        isBitkitApproved = true
+        val connecting = async { connect(withUsdt = true) }
+
+        advanceTimeBy(5.minutes)
+
+        assertIs<PaykitRingShopTimedOutError>(connecting.await().exceptionOrNull())
+        assertTrue(opened.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun `without USDT only the account is sent`() = test {
         connect(withUsdt = true)
         returned(opened.single().wayBack("x-success"))
 
-        assertEquals(false, sut.sharesUsdtAfterRing(LINK).getOrThrow())
+        assertNull(assertNotNull(sut.readyAfterRing(LINK).getOrThrow()).usdtAddress)
         connect(ShopChoice(ACCOUNT_NAME, usdtAddress = USDT_ADDRESS), withUsdt = true).getOrThrow()
 
         assertContentEquals(ACCOUNT_MESSAGE, sent.single())
@@ -293,7 +373,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a link after which ring wouldn't return to bitkit is refused before ring opens at all`() = test {
         for (link in listOf("$LINK&x-success=https%3A%2F%2Fshop.test", "$LINK#shop")) {
-            whenever(paykitAppsRepo.open(link, SHOP, CLIENT_ID, SELLER))
+            whenever(paykitAppsRepo.open(link, SHOP, SELLER))
                 .thenReturn(Result.failure(WalletException.NotSigner()))
 
             val request = request(PubkyAuthClaim.WatchOnlyAccount, link)
@@ -361,8 +441,9 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
 
     @Test
     fun `a pubky bitkit signs for never opens ring`() = test {
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.success(wallet))
-        whenever(paykitAppsRepo.approve(LINK, SHOP, wallet)).thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).thenReturn(Result.success(wallet))
+        whenever(paykitAppsRepo.approve(LINK, SHOP, CLIENT_ID, wallet))
+            .thenReturn(Result.success(AppApprovalOutcome.COMPLETED))
 
         assertEquals(AppApprovalOutcome.COMPLETED, connect().getOrThrow())
 
@@ -405,7 +486,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `a request for another pubky is refused before ring opens`() = test {
         val mismatch = PubkyAuthRequestError.SignerMismatch("other")
-        whenever(paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER)).thenReturn(Result.failure(mismatch))
+        whenever(paykitAppsRepo.open(LINK, SHOP, SELLER)).thenReturn(Result.failure(mismatch))
 
         assertEquals(mismatch, connect().exceptionOrNull())
 
@@ -467,7 +548,18 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     )
 
     private suspend fun connect(request: PubkyAuthRequest, choice: ShopChoice) =
-        sut(request, choice.copy(seller = SELLER)) { isUnlocked.first { it } }
+        sut(request, choice.copy(seller = SELLER), sheet)
+
+    // Android ends Bitkit while Ring still has to approve it, so nothing of the call cleans up.
+    private suspend fun TestScope.restartWhileSigningIn(choice: ShopChoice) {
+        whenever(ringSignInRepo.openPaykitWallet()).doSuspendableAnswer { awaitCancellation() }
+        val connecting = launch { connect(choice, withUsdt = true) }
+        runCurrent()
+        val kept = saved.toMap()
+        connecting.cancelAndJoin()
+        saved += kept
+        sut = createSut()
+    }
 
     private suspend fun returned(link: String) = walletService.ringShop.onReturn(link)
 
@@ -476,7 +568,14 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
         }
-        val ringShop = PaykitRingShopApproval(memoryKeychain(saved), Json, { SELLER }, clock)
+        val ringShop = PaykitRingShopApproval(
+            keychain = keychain,
+            json = Json,
+            ringPubky = { SELLER },
+            isBitkitApproved = { isBitkitApproved },
+            isSigningIn = { !isBitkitApproved },
+            clock = clock,
+        )
         whenever(walletService.ringShop).thenReturn(ringShop)
         return ConnectShopUseCase(
             paykitAppsRepo,

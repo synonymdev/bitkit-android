@@ -20,6 +20,7 @@ import org.lightningdevkit.ldknode.OnchainPayment
 import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -371,6 +372,86 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
 
         verify(stored.store).markActive("joined")
         verify(stored.store, times(1)).markActive(any())
+    }
+
+    @Test
+    fun `an earlier approval that ends late finishes neither a setup that runs nor another wallet's`() = test {
+        val pending = WatchOnlyAccountSetupState.PendingDelivery
+        val stored = StoredAccounts(
+            sharedAccount("running", accountIndex = 1, shop = SHOP).copy(setupState = pending),
+            sharedAccount("other wallet", accountIndex = 1, shop = SHOP)
+                .copy(walletIndex = 1, setupState = WatchOnlyAccountSetupState.Authorizing),
+        )
+        stored.delivered = setOf("running", "other wallet")
+        val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
+        val lightningService = mock<LightningService> { on { this.node } doReturn node }
+        val sut = repository(stored.store, lightningService)
+
+        sut.beginAuthorization("running")
+        sut.finishSetup(SHOP)
+        verify(stored.store, never()).markActive(any())
+
+        // Its own approval ended: at once or, when that was cut short, by a later resume.
+        sut.endSetup()
+        sut.finishSetup(SHOP)
+        verify(stored.store).markActive("running")
+        verify(stored.store, times(1)).markActive(any())
+    }
+
+    @Test
+    fun `an earlier approval that ends late finishes the account its shop got while that is shared again`() = test {
+        val authorizing = WatchOnlyAccountSetupState.Authorizing
+        val stored = StoredAccounts(
+            sharedAccount("shared again", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
+        )
+        stored.delivered = setOf("shared again")
+        val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
+        val lightningService = mock<LightningService> { on { this.node } doReturn node }
+        val sut = repository(stored.store, lightningService)
+
+        sut.beginAuthorization("shared again")
+        sut.finishSetup(SHOP)
+
+        verify(stored.store).markActive("shared again")
+    }
+
+    @Test
+    fun `an earlier approval leaves the account that was set up for a newer link alone`() = test {
+        val authorizing = WatchOnlyAccountSetupState.Authorizing
+        val stored = StoredAccounts()
+        val sut = repository(stored.store, mock<LightningService>())
+        val newerLink = sut.requestFingerprint("pubkyauth://signin_grant?x-pubky-dispatch-request=b")
+        stored.accounts = listOf(
+            sharedAccount("earlier", accountIndex = 1, shop = SHOP).copy(setupState = authorizing),
+            sharedAccount("newer", accountIndex = 2, shop = SHOP)
+                .copy(setupState = authorizing, requestFingerprint = newerLink),
+        )
+        stored.delivered = setOf("earlier", "newer")
+
+        sut.finishEarlierSetup(SHOP, newerLink)
+        verify(stored.store).markActive("earlier")
+        verify(stored.store, times(1)).markActive(any())
+
+        sut.finishSetup(SHOP)
+        verify(stored.store).markActive("newer")
+    }
+
+    @Test
+    fun `a setup that was given up is finished by a later approval`() = test {
+        val stored = StoredAccounts(
+            sharedAccount("kept", accountIndex = 1, shop = SHOP)
+                .copy(setupState = WatchOnlyAccountSetupState.Authorizing),
+        )
+        stored.delivered = setOf("kept")
+        val node = mock<Node> { on { onchainPayment() } doReturn mock<OnchainPayment>() }
+        val lightningService = mock<LightningService> { on { this.node } doReturn node }
+        val sut = repository(stored.store, lightningService)
+
+        sut.beginAuthorization("kept")
+        sut.cancelAuthorization("kept", preserveAuthorizingState = true)
+        sut.finishSetup(SHOP)
+
+        verify(stored.store).markActive("kept")
     }
 
     @Test

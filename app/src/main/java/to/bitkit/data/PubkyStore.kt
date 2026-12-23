@@ -71,8 +71,11 @@ data class PubkyStoreData(
      * until the user adds them again.
      */
     val deletedContacts: Map<String, Set<String>> = emptyMap(),
-    /** What each app the user approved on this phone calls itself, by its App ID. */
-    val appNames: Map<String, String> = emptyMap(),
+    /**
+     * What each app the user approved on this phone calls itself, by its App ID and keyed by the identity's canonical
+     * pubky: one app can be connected to several identities, each through a link of its own.
+     */
+    val authorizedAppNames: Map<String, Map<String, String>> = emptyMap(),
     /**
      * App IDs of the disconnected apps with nothing left to end, keyed by the identity's canonical pubky: one app can
      * be disconnected from one identity and connected to another. Paykit lists a removed app for good, so without this
@@ -88,7 +91,7 @@ data class PubkyStoreData(
         ringContacts = ringContacts,
         deletedContacts = deletedContacts,
         legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved,
-        appNames = appNames,
+        authorizedAppNames = authorizedAppNames,
         disconnectedApps = disconnectedApps,
     )
 
