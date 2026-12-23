@@ -263,7 +263,7 @@ class PaykitAppsRepo @Inject constructor(
             val wallet = walletService.signingWallet()
             val apps = withSigner(wallet) { it.apps() }
             val ownAppId = walletService.appId()
-            val names = pubkyStore.data.first().appNames
+            val names = pubkyStore.data.first().authorizedAppNames[wallet.identity()].orEmpty()
             val finished = finishedDisconnects(wallet)
             val nowMs = clock.nowMs()
             apps.filterNot { it.isRevoked() && it.appId.toHex() in finished }
@@ -463,7 +463,13 @@ class PaykitAppsRepo @Inject constructor(
     // wallet, as saveDisconnected does.
     private suspend fun saveName(wallet: PaykitSigningWallet, appId: String, clientId: String) {
         runSuspendCatching {
-            wallet.run { pubkyStore.update { it.copy(appNames = it.appNames + (appId to clientId)) } }
+            wallet.run {
+                val identity = wallet.identity()
+                pubkyStore.update {
+                    val names = it.authorizedAppNames[identity].orEmpty() + (appId to clientId)
+                    it.copy(authorizedAppNames = it.authorizedAppNames + (identity to names))
+                }
+            }
         }.onFailure { Logger.warn("Failed to save an app's name", it, context = TAG) }
     }
 

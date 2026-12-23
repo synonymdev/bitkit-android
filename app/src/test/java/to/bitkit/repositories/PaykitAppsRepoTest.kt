@@ -54,6 +54,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -711,7 +712,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `an app's name is kept only when its link is approved`() = test {
-        stored.value = PubkyStoreData(appNames = mapOf(SHOP.appId to "earlier.example"))
+        stored.value = PubkyStoreData(authorizedAppNames = names("earlier.example"))
         val before = stored.value
         sut.open(LINK, SHOP, SELLER).getOrThrow()
         assertEquals(before, stored.value)
@@ -721,7 +722,21 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         approve().getOrThrow()
 
-        assertEquals(mapOf(SHOP.appId to CLIENT_ID), stored.value.appNames)
+        assertEquals(names(CLIENT_ID), stored.value.authorizedAppNames)
+    }
+
+    @Test
+    fun `an app connected to two identities has the name of each one's link`() = test {
+        signer.listed = listOf(app(SHOP.appId))
+        approve().getOrThrow()
+
+        signInAgain("pubky$OTHER")
+        assertNull(sut.loadApps().getOrThrow().single().clientId)
+        sut.approve(LINK, SHOP, "other.example", walletService.signingWallet()).getOrThrow()
+        assertEquals("other.example", sut.loadApps().getOrThrow().single().clientId)
+
+        signInAgain()
+        assertEquals(CLIENT_ID, sut.loadApps().getOrThrow().single().clientId)
     }
 
     @Test
@@ -737,7 +752,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         assertIs<AppLabelTakenError>(sut.open(LINK, SHOP, SELLER).exceptionOrNull())
 
-        assertTrue(stored.value.appNames.isEmpty())
+        assertTrue(stored.value.authorizedAppNames.isEmpty())
         verifyBlocking(pubkyService, never()) { republishIdentityIfNeeded() }
     }
 
@@ -756,7 +771,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     @Test
     fun `the list has this phone's app first, each app's name and standing, and no finished disconnect`() = test {
-        stored.value = PubkyStoreData(appNames = mapOf("07" to CLIENT_ID), disconnectedApps = finished("0c"))
+        stored.value = PubkyStoreData(authorizedAppNames = names(CLIENT_ID), disconnectedApps = finished("0c"))
         val past = start.toEpochMilliseconds().toULong()
         signer.listed = listOf(
             app("07", scopes = SHOP_SCOPES),
@@ -951,6 +966,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     private suspend fun approve() = sut.approve(LINK, SHOP, CLIENT_ID, walletService.signingWallet())
+
+    private fun names(name: String) = mapOf("pubky$SELLER" to mapOf(SHOP.appId to name))
 
     private fun finished(vararg appIds: String) = mapOf("pubky$SELLER" to appIds.toSet())
 
