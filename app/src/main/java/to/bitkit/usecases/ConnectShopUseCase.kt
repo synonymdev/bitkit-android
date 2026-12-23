@@ -248,7 +248,7 @@ class ConnectShopUseCase @Inject constructor(
                 seller = checkNotNull(PubkyPublicKeyFormat.toBytes(seller)) { "Unreadable pubky" },
                 account = prepared.payload,
                 usdtAddress = sharedAddress,
-                sign = walletService::signStatement,
+                sign = { label, fields -> walletService.signStatement(seller, label, fields) },
             ),
         )
     }

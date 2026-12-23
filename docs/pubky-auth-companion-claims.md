@@ -19,7 +19,7 @@ With the approval of a shop, Bitkit can share what the shop needs to receive pay
 
 ## Message
 
-Bitkit signs what it shares with its own app key, so it can do so whichever app holds the identity's key. The message is:
+Bitkit signs what it shares with its own app key, so it can do so whichever app holds the identity's key. Only the open Paykit wallet of the pubky the service joins signs it. The message is:
 
 | Size | Value |
 | ---: | --- |

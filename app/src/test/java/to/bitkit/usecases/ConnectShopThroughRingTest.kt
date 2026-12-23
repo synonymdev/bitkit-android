@@ -21,6 +21,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -114,7 +115,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         whenever { paykitAppsRepo.open(LINK, SHOP, CLIENT_ID, SELLER) }
             .thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { ringSignInRepo.openPaykitWallet() }.thenReturn(Result.success(true))
-        whenever { walletService.signStatement(any(), any()) }.doSuspendableAnswer {
+        whenever { walletService.signStatement(eq(SELLER), any(), any()) }.doSuspendableAnswer {
             SignedStatement(SIGNATURE, CERTIFICATE)
         }
         whenever { usdtRepo.paymentEndpoint() }
@@ -250,7 +251,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         assertEquals(1, opened.size)
         assertEquals(2, sent.size)
         assertContentEquals(sent[0], sent[1])
-        verifyBlocking(walletService, times(1)) { signStatement(any(), any()) }
+        verifyBlocking(walletService, times(1)) { signStatement(any(), any(), any()) }
     }
 
     @Test
