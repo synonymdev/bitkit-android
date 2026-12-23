@@ -728,6 +728,28 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `a request Paykit couldn't open when the allowance went on after a pause stays the user's once it can`() =
+        runTest {
+            nowMs = 60 * MINUTE
+            startPaying()
+            entries.value = listOf(allowance(isPaused = true))
+            sut.afterReceive()
+
+            nowMs = 120 * MINUTE
+            leftOut = 1uL
+            entries.value = listOf(allowance())
+            sut.afterReceive()
+            leftOut = 0uL
+            val paused = receive(1, createdAtMs = 90 * MINUTE)
+            sut.afterReceive()
+            val later = receive(2, createdAtMs = 130 * MINUTE)
+            sut.afterReceive()
+
+            assertLeftToUser(paused)
+            assertEquals(listOf(later), paid.map { it.first })
+        }
+
+    @Test
     fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
         runTest {
             nowMs = 60 * MINUTE
