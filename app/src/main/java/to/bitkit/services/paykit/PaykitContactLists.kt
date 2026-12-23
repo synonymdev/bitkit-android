@@ -338,8 +338,9 @@ class PaykitContactLists internal constructor(
         var result = publish(open, contact, list)
         if (list != kept && result.exceptionOrNull()?.let { isEndpointReused(it) } == true) {
             // Paykit holds the list since an earlier try, and takes it only unchanged.
-            change { it.copy(lists = it.lists + (contact to kept)) }
-            list = kept
+            val held = kept.copy(isHeld = true)
+            change { it.copy(lists = it.lists + (contact to held)) }
+            list = held
             result = publish(open, contact, list)
         }
         result
@@ -367,7 +368,7 @@ class PaykitContactLists internal constructor(
         contact: String,
         list: PaykitContactList,
     ): PaykitContactList {
-        val expiresAtMs = list.invoice?.expiresAtMs ?: return list
+        val expiresAtMs = list.invoice?.expiresAtMs?.takeUnless { list.isHeld } ?: return list
         val ageMs = clock.nowMs() + INVOICE_EXPIRY.inWholeMilliseconds - expiresAtMs
         if (ageMs <= UNSENT_INVOICE_MAX_AGE.inWholeMilliseconds) return list
         val invoice = runSuspendCatching { newInvoice(open) }
@@ -637,6 +638,8 @@ data class PaykitContactList(
     val madeAtMs: Long,
     /** Whether the wallet backup knows whose its address is. */
     val isBackedUp: Boolean = false,
+    /** Whether Paykit kept it at a try that failed, so its invoice can't change any more. */
+    val isHeld: Boolean = false,
     /** Whether Paykit took it, and so brings it to the contact. */
     val isSent: Boolean = false,
 )

@@ -128,6 +128,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val givenElsewhere = mutableSetOf<String>()
     private var now = NOW
     private val refusals = ArrayDeque<String>()
+
+    /** A list Paykit kept although it can't send it: it refuses another with the same address or invoice. */
+    private var held: List<PrivateListEndpoint>? = null
     private val withdrawalRefusals = ArrayDeque<String>()
     private var addresses = 0
     private var invoices = 0
@@ -241,8 +244,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         whenever(wallet.publishListTo(any(), any())).thenAnswer {
             refusals.removeFirstOrNull()?.let(::refuse)
+            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
+            if (endpoints == held) refuse("transport")
+            if (endpoints.any { endpoint -> endpoint in held.orEmpty() }) refuse("endpoint_reused")
             steps += "send"
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
         }
         whenever(wallet.withdrawListFrom(any())).thenAnswer {
             steps += "withdraw"
@@ -678,6 +684,44 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(listOf(ALICE to list(1)), seen())
         assertEquals(1, addresses)
     }
+
+    // The contact can get it from Paykit at any time. An invoice more at each try would push its own out of the record.
+    @Test
+    fun `a payment to a list paykit holds still names the contact however often it was tried`() = test {
+        held = list(1)
+        open()
+
+        repeat(101) {
+            now += 1.hours + 1.seconds
+            read()
+        }
+
+        assertEquals(ALICE, sut.contactsByPaymentHash()["hash1"])
+        assertEquals(2, invoices)
+        held = null
+        now += 1.hours
+        read()
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `a list whose fresh invoice paykit refuses only after a restart is replaced and still names the contact`() =
+        test {
+            refusals += listOf("transport", "transport")
+            close(open())
+            now += 1.hours + 1.seconds
+            // The app ends before Paykit answers.
+            close(open(createSut()))
+            held = list(1)
+
+            val lists = createSut()
+            open(lists)
+            now += 1.minutes
+            read(lists)
+
+            assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(2))), seen())
+            assertEquals(List(3) { ALICE }, listOf("hash1", "hash2", "hash3").map(lists.contactsByPaymentHash()::get))
+        }
 
     @Test
     fun `a list that waited goes out as it is when no invoice can be made`() = test {
