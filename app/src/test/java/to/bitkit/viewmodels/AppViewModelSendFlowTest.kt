@@ -13887,6 +13887,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first payment opens in place of the sheet that accepted its subscription`() = test {
+        val request = incomingRequest()
+        stubDestinations { refuse("waiting_for_list") }
+        val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
+        sut.showSheet(accepted)
+        runCurrent()
+
+        sut.openFirstPayment(request, from = accepted)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `the first payment leaves a sheet that came up meanwhile, or a closed one closed`() = test {
+        val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
+        // Another review of the same subscription is a sheet of its own.
+        for (other in listOf(Sheet.PaymentRequests, Sheet.Subscription(accepted.route), null)) {
+            sut.showSheet(accepted)
+            advanceUntilIdle()
+            if (other == null) sut.hideSheet() else sut.showSheet(other)
+            advanceUntilIdle()
+
+            sut.openFirstPayment(incomingRequest(), from = accepted)
+            advanceUntilIdle()
+
+            assertEquals(other, sut.currentSheet.value)
+        }
+    }
+
+    @Test
     fun `a request is marked shown once its sheet is on screen`() = test {
         val request = incomingRequest()
         stubDestinations { refuse("waiting_for_list") }

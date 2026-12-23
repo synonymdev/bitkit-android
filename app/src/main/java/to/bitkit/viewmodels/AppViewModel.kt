@@ -2658,6 +2658,14 @@ class AppViewModel @Inject constructor(
     fun openPaymentRequest(request: PaykitIncomingRequest, tags: ImmutableList<String> = persistentListOf()) =
         openPaymentRequest(request, tags, known = null)
 
+    /**
+     * Opens the first payment of a subscription accepted in the sheet [from], in that sheet's place. Once that sheet
+     * closed, or another took its place, the payment waits in the list.
+     */
+    fun openFirstPayment(due: PaykitIncomingRequest, from: Sheet.Subscription) {
+        if (currentSheet.value === from) openPaymentRequest(due)
+    }
+
     /** Opens [request] with the ways [known] already, or once Paykit has them. */
     @VisibleForTesting
     internal fun openPaymentRequest(
