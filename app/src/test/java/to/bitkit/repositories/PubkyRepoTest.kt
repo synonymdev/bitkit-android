@@ -5411,6 +5411,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a moved ring contact keeps its name when the lookup of its profile gets no answer`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A))
+            .doSuspendableAnswer { awaitCancellation() }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).thenAnswer {
+            throw TestAppError("offline")
+        }
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(store().ringContacts.isEmpty())
+        assertTrue(store().contactEdits.isEmpty())
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `contacts the wallet failed to take stay kept and move with a later contact load`() = test {
         val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
