@@ -29,7 +29,9 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -50,6 +52,11 @@ class ProfileViewModel @Inject constructor(
     private val _showAddTagSheet = MutableStateFlow(false)
     private val _copiedPublicKey = MutableStateFlow<String?>(null)
     private val tagUpdateMutex = Mutex()
+
+    // The identity shown when the sign-out dialog or the tag sheet opened: they act only on it, and close once it
+    // changes.
+    private var signOutSignIn: PubkySignIn? = null
+    private var tagSheetSignIn: PubkySignIn? = null
     private var hideCopiedPopupJob: Job? = null
     private var profileLoadJob: Job? = null
     private val _isRefreshing = MutableStateFlow(true)
@@ -72,6 +79,12 @@ class ProfileViewModel @Inject constructor(
 
     init {
         if (pubkyRepo.isLoadingProfile.value) loadProfileAfterInFlightLoad() else loadProfile()
+        viewModelScope.launch {
+            pubkyRepo.signIn.collect { current ->
+                if (current != signOutSignIn) _showSignOutDialog.update { false }
+                if (current != tagSheetSignIn) _showAddTagSheet.update { false }
+            }
+        }
     }
 
     val uiState: StateFlow<ProfileUiState> = combine(
@@ -128,6 +141,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun showSignOutConfirmation() {
+        signOutSignIn = pubkyRepo.currentSignIn()
         _showSignOutDialog.update { true }
     }
 
@@ -136,6 +150,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun showAddTagSheet() {
+        tagSheetSignIn = pubkyRepo.currentSignIn()
         _showAddTagSheet.update { true }
     }
 
@@ -145,13 +160,14 @@ class ProfileViewModel @Inject constructor(
 
     fun addTag(tag: String) {
         updateTags(
+            signIn = tagSheetSignIn,
             transform = { (it + tag).distinct() },
             onSuccess = { _showAddTagSheet.update { false } },
         )
     }
 
     fun removeTag(tag: String) {
-        updateTags(transform = { tags -> tags.filterNot { it == tag } })
+        updateTags(signIn = pubkyRepo.currentSignIn(), transform = { tags -> tags.filterNot { it == tag } })
     }
 
     fun signOut() {
@@ -160,14 +176,22 @@ class ProfileViewModel @Inject constructor(
             _isSigningOut.update { true }
             _showSignOutDialog.update { false }
             try {
+                val signIn = signOutSignIn
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
-                        if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            pubkyRepo.signOut().getOrThrow()
+                        when {
+                            // Only the identity the dialog showed signs out: one ended since fails with SignInChanged.
+                            signIn != null -> pubkyRepo.signOut(signIn).getOrThrow()
+                            // Shown while not restored yet, so the saved identity is the one to forget.
+                            !pubkyRepo.forgetUnrestoredIdentity().getOrThrow() ->
+                                pubkyRepo.signOut(null, whileSignedOut = true).getOrThrow()
                         }
                     }
                 }
-                if (result.isSuccess) {
+                if (result.exceptionOrNull() == PubkyContactError.SignInChanged) {
+                    // The identity changed since the dialog opened: the one it showed is no longer this screen's.
+                    Logger.info("Dropped a sign-out after the Pubky sign-in changed", context = TAG)
+                } else if (result.isSuccess) {
                     _effects.emit(ProfileEffect.SignedOut)
                 } else {
                     ToastEventBus.send(
@@ -217,12 +241,15 @@ class ProfileViewModel @Inject constructor(
     )
 
     private fun updateTags(
+        signIn: PubkySignIn?,
         transform: (List<String>) -> List<String>,
         onSuccess: () -> Unit = {},
     ) {
         viewModelScope.launch {
             tagUpdateMutex.withLock {
                 val editBase = pubkyRepo.profileEditBase()
+                // Another identity's profile, or none signed in: the change was for the identity shown before.
+                if (signIn == null || editBase.signIn != signIn) return@withLock
                 val profile = editBase.profile ?: return@withLock
                 val tags = transform(profile.tags)
                 if (tags == profile.tags) {
@@ -240,6 +267,10 @@ class ProfileViewModel @Inject constructor(
                 ).onSuccess {
                     onSuccess()
                 }.onFailure {
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped updating profile tags after the Pubky sign-in ended", context = TAG)
+                        return@onFailure
+                    }
                     Logger.error("Failed to update profile tags", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,

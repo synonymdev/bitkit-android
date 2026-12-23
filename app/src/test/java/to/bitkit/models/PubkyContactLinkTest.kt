@@ -27,6 +27,21 @@ class PubkyContactLinkTest {
     }
 
     @Test
+    fun `takes the key from a contact link and passes anything else on as given`() {
+        assertEquals(key, PubkyContactLink.publicKeyOrInput("bitkit://contact?pubky=$nonCanonicalKey"))
+        assertEquals(nonCanonicalKey, PubkyContactLink.publicKeyOrInput(nonCanonicalKey))
+        assertEquals("bitkit://contact?pubky=", PubkyContactLink.publicKeyOrInput("bitkit://contact?pubky="))
+    }
+
+    @Test
+    fun `a key field bounds only key input and keeps a link typed past a key's length`() {
+        val partial = "bitkit://contact?pubky=${nonCanonicalKey.dropLast(1)}"
+        assertEquals(partial, PubkyContactLink.boundedKeyOrLink(partial))
+        assertEquals(key, PubkyContactLink.boundedKeyOrLink(" bitkit://contact?pubky=$nonCanonicalKey "))
+        assertEquals(nonCanonicalKey, PubkyContactLink.boundedKeyOrLink(" ${nonCanonicalKey.uppercase()}extra"))
+    }
+
+    @Test
     fun `rejects malformed links and non-key payloads`() {
         listOf(
             "https://contact?pubky=$key",

@@ -53,6 +53,7 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalSerializer
 import to.bitkit.data.ProfileRemovalState
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletResetRecovery
@@ -119,6 +120,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val pubkyStore = mock<PubkyStore>()
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
     private val paykitWalletService = mock<PaykitWalletService>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
@@ -192,6 +194,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         hwWalletRepo = hwWalletRepo,
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
+        pubkyStore = pubkyStore,
         privatePaykitAddressReservationRepo = reservations,
         paykitWalletService = paykitWalletService,
         firebaseMessaging = firebaseMessaging,
@@ -402,7 +405,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertEquals(failure.message, assertIs<WipeIncomplete>(result.exceptionOrNull()).cause?.message)
         verify(keychain).wipe(retainedKeys)
-        verify(paykitWalletService).wipe()
         verify(privatePaykitAddressReservationRepo).clear()
         assertNotNull(profileRemovalStore.pendingAttempt())
         assertFalse(onWipeCalled)
@@ -464,6 +466,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo,
             lightningRepo,
             pubkyRepo,
+            pubkyStore,
             privatePaykitAddressReservationRepo,
             paykitWalletService,
             migrationService,
@@ -489,8 +492,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe(retainedKeys)
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
-        inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(pubkyRepo).wipeLocalState()
+        inOrder.verify(pubkyStore).clear()
+        inOrder.verify(paykitWalletService).wipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
         inOrder.verify(settingsStore).reset()

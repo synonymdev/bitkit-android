@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,8 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import to.bitkit.R
 import to.bitkit.ext.scopedId
+import to.bitkit.models.PubkyProfile
+import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Caption13Up
@@ -58,6 +61,7 @@ fun ActivityListGrouped(
     onAllActivityButtonClick: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(top = 20.dp),
     activityTestTagPrefix: String = "Activity",
+    showContactAvatar: Boolean = true,
     hardwareIds: ImmutableSet<String> = persistentSetOf(),
     titleProvider: @Composable (Activity) -> String? = { null },
     usdtItems: ImmutableList<UsdtTransfer> = persistentListOf(),
@@ -65,6 +69,7 @@ fun ActivityListGrouped(
     val app = appViewModel
     val settings = settingsViewModel
     val hideBalance by settings?.hideBalance?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
+    val contacts by rememberActivityContacts()
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -115,12 +120,14 @@ fun ActivityListGrouped(
                                         placementSpec = tween(durationMillis = 300)
                                     )
                             ) {
-                                ActivityItemRow(
+                                ActivityContactRow(
                                     item,
                                     onActivityItemClick,
                                     "$activityTestTagPrefix-$index",
                                     titleProvider(item),
                                     hardwareIds,
+                                    showContactAvatar,
+                                    contacts,
                                 )
                                 if (index < groupedItems.lastIndex) {
                                     VerticalSpacer(16.dp)
@@ -161,20 +168,29 @@ fun ActivityListGrouped(
     }
 }
 
+/** The contacts activity rows name, collected once per list rather than per row. */
 @Composable
-private fun ActivityItemRow(
+fun rememberActivityContacts(): State<ImmutableList<PubkyProfile>> =
+    activityListViewModel?.contacts?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(persistentListOf()) }
+
+@Suppress("LongParameterList")
+@Composable
+private fun ActivityContactRow(
     item: Activity,
     onClick: (Activity) -> Unit,
     testTag: String,
     title: String?,
     hardwareIds: ImmutableSet<String>,
+    showContactAvatar: Boolean,
+    contacts: ImmutableList<PubkyProfile>,
 ) {
     ActivityRow(
         item = item,
         onClick = onClick,
         testTag = testTag,
-        title = title,
+        title = title ?: contactActivityTitle(item, contacts),
         isHardware = item.scopedId() in hardwareIds,
+        contact = if (showContactAvatar) contactForActivity(item, contacts) else null
     )
 }
 
@@ -193,6 +209,7 @@ fun LazyListScope.activityListGroupedItems(
     showFooter: Boolean = false,
     onAllActivityButtonClick: () -> Unit = {},
     hardwareIds: ImmutableSet<String> = persistentSetOf(),
+    contacts: ImmutableList<PubkyProfile> = persistentListOf(),
     footerContent: (@Composable () -> Unit)? = null,
 ) {
     if (!items.isNullOrEmpty()) {
@@ -228,11 +245,14 @@ fun LazyListScope.activityListGroupedItems(
                                 placementSpec = tween(durationMillis = 300),
                             )
                     ) {
-                        ActivityRow(
+                        ActivityContactRow(
                             item = item,
                             onClick = onActivityItemClick,
                             testTag = "Activity-$index",
-                            isHardware = item.scopedId() in hardwareIds,
+                            title = null,
+                            hardwareIds = hardwareIds,
+                            showContactAvatar = true,
+                            contacts = contacts,
                         )
                         if (index < groupedItems.lastIndex) {
                             VerticalSpacer(16.dp)

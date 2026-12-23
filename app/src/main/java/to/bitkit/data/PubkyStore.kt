@@ -28,15 +28,26 @@ class PubkyStore @Inject constructor(
         store.updateData(transform)
     }
 
-    /** Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted. */
+    /**
+     * Clears the session's data but keeps the migration history, so a profile deleted on pubky.app stays deleted, the
+     * Ring identities' contacts, so signing in again with one shows them, and which contacts the user deleted, so no
+     * import brings them back.
+     */
     suspend fun reset() {
         store.updateData {
             PubkyStoreData(
                 pubkyAppProfileOwners = it.pubkyAppProfileOwners,
                 pubkyAppAvatarPending = it.pubkyAppAvatarPending,
+                ringContacts = it.ringContacts,
+                deletedContacts = it.deletedContacts,
                 legacyPaykitEndpointsRemoved = it.legacyPaykitEndpointsRemoved,
             )
         }
+    }
+
+    /** Empties the whole store, for the wallet wipe only. */
+    suspend fun clear() {
+        store.updateData { PubkyStoreData() }
     }
 }
 
@@ -48,17 +59,36 @@ data class PubkyStoreData(
     val cachedName: String? = null,
     val cachedImageUri: String? = null,
     val contactProfileOverrides: Map<String, PubkyProfileData> = emptyMap(),
+    /** The contacts last read from the Paykit wallet with the last name seen, shown until it is read again. */
+    val contactNames: Map<String, String> = emptyMap(),
     /** Identities Bitkit has seen a pubky.app profile for, so a profile deleted there is not moved back from Bitkit. */
     val pubkyAppProfileOwners: Set<String> = emptySet(),
     /** Identities whose Bitkit avatar is still to be moved to pubky.app, retried on each profile load. */
     val pubkyAppAvatarPending: Set<String> = emptySet(),
     /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
     val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
+    /**
+     * Contacts of Pubky Ring identities, kept by Bitkit until the identity enrolls in Paykit. Keyed by the identity's
+     * canonical pubky.
+     */
+    val ringContacts: Map<String, List<RingContact>> = emptyMap(),
+    /**
+     * Contacts the user deleted on this device, keyed by the identity's canonical pubky. The Shop import skips them
+     * until the user adds them again.
+     */
+    val deletedContacts: Map<String, Set<String>> = emptyMap(),
 ) {
     fun cachedProfile(): PubkyCachedProfile? = cachedProfileOwner?.let {
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
 }
+
+/** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */
+@Serializable
+data class RingContact(
+    val publicKey: String,
+    val name: String,
+)
 
 data class PubkyCachedProfile(
     val publicKey: String,

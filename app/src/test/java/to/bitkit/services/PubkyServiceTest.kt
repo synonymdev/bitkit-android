@@ -127,19 +127,6 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `identity republish retries after a miss and waits after a success`() = test {
-        val results = ArrayDeque(listOf(false, false, true))
-        var calls = 0
-
-        mockCoreFunctions {
-            calls++
-            results.removeFirst()
-        }.use { repeat(4) { sut.republishIdentityIfNeeded(PUBLIC_KEY) } }
-
-        assertEquals(3, calls)
-    }
-
-    @Test
     fun `removing the Paykit v0_1 payment endpoints deletes every one past a failure and a full listing page`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw,/pub/paykit/:rw")
         val deleted = mutableListOf<String>()

@@ -15,11 +15,13 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.rawId
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.ActivityState
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.screens.wallets.activity.components.ActivityTab
 import kotlin.test.assertEquals
@@ -29,6 +31,8 @@ class ActivityListViewModelTest : BaseUnitTest() {
 
     private val activityRepo = mock<ActivityRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
+    private val pubkyRepo = mock<PubkyRepo>()
+    private val settingsStore = mock<SettingsStore>()
 
     private val dbActivity = onchainActivity(id = "db1", txType = PaymentType.SENT, timestamp = 200uL)
     private val hwActivity = onchainActivity(
@@ -60,12 +64,16 @@ class ActivityListViewModelTest : BaseUnitTest() {
             )
         }.thenReturn(Result.success(listOf(dbActivity)))
         whenever(hwWalletRepo.activities).thenReturn(hardwareActivities)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(false))
     }
 
     private fun createViewModel() = ActivityListViewModel(
         bgDispatcher = testDispatcher,
         activityRepo = activityRepo,
         hwWalletRepo = hwWalletRepo,
+        pubkyRepo = pubkyRepo,
+        settingsStore = settingsStore,
     )
 
     @Test

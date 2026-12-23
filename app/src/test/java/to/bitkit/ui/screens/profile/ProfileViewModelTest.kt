@@ -5,9 +5,11 @@ import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -16,20 +18,28 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+private const val SHOWN_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+private val SIGN_IN = PubkySignIn(publicKey = "pubkyalice", generation = 0)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModelTest : BaseUnitTest() {
@@ -298,6 +308,72 @@ class ProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sign out signs out only the identity shown when its dialog opened`() = test {
+        val shown = PubkySignIn(publicKey = SHOWN_KEY, generation = 0)
+        val signIn = MutableStateFlow<PubkySignIn?>(shown)
+        val sut = createSut(createProfile(), publicKey = SHOWN_KEY, signIn = signIn)
+        advanceUntilIdle()
+        whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.success(Unit))
+
+        sut.effects.test {
+            sut.showSignOutConfirmation()
+            sut.signOut()
+            advanceUntilIdle()
+            assertEquals(ProfileEffect.SignedOut, awaitItem())
+
+            sut.showSignOutConfirmation()
+            val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+            signIn.value = other
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.showSignOutDialog)
+            whenever(pubkyRepo.signOut(anyOrNull(), any())).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+            sut.signOut()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        verifyBlocking(pubkyRepo, times(2)) { signOut(shown, false) }
+        verifyBlocking(pubkyRepo, never()) { forgetUnrestoredIdentity() }
+        verifyBlocking(pubkyRepo, times(2)) { signOut(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a tag added from a sheet opened for another identity is never saved`() = test {
+        val signIn = MutableStateFlow<PubkySignIn?>(SIGN_IN)
+        val sut = createSut(createProfile(tags = listOf("Founder")), signIn = signIn)
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+        val other = PubkySignIn(publicKey = "pubkyother", generation = 1)
+        signIn.value = other
+        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(createProfile(), "revision", signIn = other))
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.showAddTagSheet)
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a tag update a sign-out stops ends quietly`() = test {
+        val sut = createSut(createProfile(tags = listOf("Founder", "Bitcoin")))
+        // After createSut, whose own stub saves.
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.removeTag("Founder")
+        advanceUntilIdle()
+
+        assertTrue(toasts.isEmpty())
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+        collectJob.cancel()
+    }
+
+    @Test
     fun `removeTag saves the profile without the selected tag`() = test {
         val sut = createSut(createProfile(tags = listOf("Founder", "Bitcoin")))
         advanceUntilIdle()
@@ -390,13 +466,18 @@ class ProfileViewModelTest : BaseUnitTest() {
         isLoadingFlow: MutableStateFlow<Boolean> = MutableStateFlow(isLoading),
         isRestoringFlow: MutableStateFlow<Boolean> = MutableStateFlow(false),
         cachedProfile: PubkyCachedProfile? = null,
+        signIn: MutableStateFlow<PubkySignIn?> = MutableStateFlow(SIGN_IN),
         onLoadProfile: () -> Unit = {},
         onRestore: suspend () -> Boolean = { false },
     ): ProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(profileFlow)
-        whenever(pubkyRepo.profileEditBase()).thenAnswer { ProfileEditBase(profileFlow.value, "revision") }
+        whenever(pubkyRepo.profileEditBase()).thenAnswer {
+            ProfileEditBase(profileFlow.value, "revision", signIn = signIn.value)
+        }
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn.value }
         whenever(pubkyRepo.readOnlyProfile).thenReturn(readOnlyProfileFlow)
         whenever(pubkyRepo.publicKey).thenReturn(publicKeyFlow)
         whenever(pubkyRepo.isLoadingProfile).thenReturn(isLoadingFlow)

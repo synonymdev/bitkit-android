@@ -1744,6 +1744,7 @@ class BackupRepo @Inject constructor(
         val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
+        pubkyRepo.addDeletedContacts(payload.pubkyDeletedContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
@@ -1846,6 +1847,8 @@ class BackupRepo @Inject constructor(
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides()
             .getOrElse { throw BackupIdentityUnavailable(it) }
+        val pubkyRingContacts = pubkyRepo.snapshotRingContacts().getOrElse { throw BackupIdentityUnavailable(it) }
+        val pubkyDeletedContacts = pubkyRepo.snapshotDeletedContacts().getOrElse { throw BackupIdentityUnavailable(it) }
 
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
@@ -1853,6 +1856,8 @@ class BackupRepo @Inject constructor(
             cache = cacheData.withoutDeviceOnlyFields(),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
+            pubkyRingContacts = pubkyRingContacts,
+            pubkyDeletedContacts = pubkyDeletedContacts,
             hwWalletNames = hwWalletNames,
             hwWalletRenames = hwWalletRenames,
             sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
@@ -2268,6 +2273,16 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky contact profile overrides", it, context = TAG)
             }
             .isSuccess
+        val ringContactsRestored = pubkyRepo.restoreRingContacts(parsed.pubkyRingContacts)
+            .onFailure {
+                Logger.warn("Failed to restore pubky ring contacts", it, context = TAG)
+            }
+            .isSuccess
+        val deletedContactsRestored = pubkyRepo.addDeletedContacts(parsed.pubkyDeletedContacts)
+            .onFailure {
+                Logger.warn("Failed to restore deleted pubky contacts", it, context = TAG)
+            }
+            .isSuccess
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
@@ -2280,7 +2295,9 @@ class BackupRepo @Inject constructor(
         val marksRestored = runSuspendCatching {
             hwWalletStore.restoreDroppedJadeWalletIds(parsed.droppedJadeWalletIds.orEmpty())
         }.onFailure { Logger.warn("Failed to restore dropped Jade wallets", it, context = TAG) }.isSuccess
-        val complete = persisted && sessionRestored && overridesRestored && marksRestored
+        val complete =
+            persisted && sessionRestored && overridesRestored && ringContactsRestored && deletedContactsRestored &&
+                marksRestored
         Logger.debug("Restored ${parsed.tagMetadata.size} pre-activity metadata", TAG)
         Logger.debug("Restored ${parsed.hwWalletNames.orEmpty().size} hardware wallet names", TAG)
 

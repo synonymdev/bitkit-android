@@ -86,6 +86,7 @@ import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PrivatePaykitReservationData
 import to.bitkit.data.PrivatePaykitReservationStore
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
@@ -264,6 +265,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
         whenever { hwWalletStore.backupRenames() }.thenReturn(emptyMap())
         whenever { hwWalletStore.applyRenames(any()) }.thenReturn(Unit)
+        whenever { pubkyRepo.addDeletedContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
@@ -549,6 +551,7 @@ class BackupRepoTest : BaseUnitTest() {
         hwWalletRepo = mock(),
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
+        pubkyStore = mock(),
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         paykitWalletService = paykitWalletService,
         firebaseMessaging = mock(),
@@ -3968,6 +3971,8 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(listOf(hardwareTagMetadata)))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)
@@ -3977,6 +3982,32 @@ class BackupRepoTest : BaseUnitTest() {
         }
         val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
         assertEquals(listOf(preActivityMetadata(), hardwareTagMetadata), payload.tagMetadata)
+    }
+
+    @Test
+    fun `metadata backup carries the ring identities' contacts`() = test {
+        stubMetadataBackupReads()
+        val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        whenever(pubkyRepo.snapshotRingContacts()).thenReturn(Result.success(ringContacts))
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(ringContacts, payload.pubkyRingContacts)
+    }
+
+    @Test
+    fun `a restore hands the backed-up ring contacts to the repository`() = test {
+        val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        stubMetadataRestore(envelope = metadataEnvelope(pubkyRingContacts = ringContacts))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(pubkyRepo) { restoreRingContacts(ringContacts) }
     }
 
     @Test
@@ -4003,6 +4034,45 @@ class BackupRepoTest : BaseUnitTest() {
             verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
         }
         assertEquals(emptySet(), heldTagRows())
+    }
+
+    @Test
+    fun `metadata backup carries the contacts the user deleted`() = test {
+        stubMetadataBackupReads()
+        val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
+        whenever(pubkyRepo.snapshotDeletedContacts()).thenReturn(Result.success(deleted))
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(deleted, payload.pubkyDeletedContacts)
+    }
+
+    @Test
+    fun `a restore and a merge of another device's copy hand on the contacts deleted there`() = test {
+        val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
+        stubMetadataRestore(envelope = metadataEnvelope(pubkyDeletedContacts = deleted))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        verifyBlocking(pubkyRepo) { addDeletedContacts(deleted) }
+        clearInvocations(pubkyRepo)
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                val stored = metadataEnvelope(pubkyDeletedContacts = deleted).toByteArray()
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> MergedCopy(item.version) }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        verifyBlocking(pubkyRepo) { addDeletedContacts(deleted) }
     }
 
     @Test
@@ -5470,6 +5540,8 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
 
     private fun stubActivityRestore(
@@ -5496,12 +5568,15 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreSessionBackupState(anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.restoreContactProfileOverrides(anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { pubkyRepo.restoreRingContacts(anyOrNull()) }.thenReturn(Result.success(Unit))
         // Read back by the rewrite through getMetadataBackupPayload().
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }
             .thenReturn(Result.success(restorableMetadata))
         whenever { activityRepo.getHardwareTagsAsPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { pubkyRepo.snapshotSessionBackupState() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.snapshotContactProfileOverrides() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotRingContacts() }.thenReturn(Result.success(null))
+        whenever { pubkyRepo.snapshotDeletedContacts() }.thenReturn(Result.success(null))
     }
 
     private fun iosFixture(name: String) =
@@ -5542,6 +5617,8 @@ class BackupRepoTest : BaseUnitTest() {
         metadata: List<PreActivityMetadata> = emptyList(),
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
+        pubkyRingContacts: Map<String, List<RingContact>>? = null,
+        pubkyDeletedContacts: Map<String, Set<String>>? = null,
         droppedJadeWalletIds: List<String>? = null,
         hwWalletRenames: Map<String, HwWalletRename>? = null,
     ) = json.encodeToString(
@@ -5549,6 +5626,8 @@ class BackupRepoTest : BaseUnitTest() {
             createdAt = 123,
             tagMetadata = metadata,
             cache = cache,
+            pubkyRingContacts = pubkyRingContacts,
+            pubkyDeletedContacts = pubkyDeletedContacts,
             hwWalletNames = hwWalletNames,
             hwWalletRenames = hwWalletRenames,
             droppedJadeWalletIds = droppedJadeWalletIds,
@@ -5804,6 +5883,8 @@ class BackupRepoTest : BaseUnitTest() {
 
     private companion object {
         const val HARDWARE_WALLET_ID = "trezor:abc123"
+        const val RING_IDENTITY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        const val RING_CONTACT = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
 
         /** Past the 10 minute restore gate, counted from the 1 000 ms the clock starts at. */
         const val RESTORE_GATE_EXPIRED_AT = 700_000L

@@ -40,6 +40,7 @@ import to.bitkit.ext.uiDateStyleFor
 import to.bitkit.ext.walletId
 import to.bitkit.models.FeeRate.Companion.getFeeShortDescription
 import to.bitkit.models.PrimaryDisplay
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.ui.LocalCurrencies
@@ -68,6 +69,7 @@ fun ActivityRow(
     testTag: String,
     title: String? = null,
     isHardware: Boolean = false,
+    contact: PubkyProfile? = null,
 ) {
     val blocktankInfo by blocktankViewModel?.info?.collectAsStateWithLifecycle() ?: remember {
         mutableStateOf(null)
@@ -93,6 +95,9 @@ fun ActivityRow(
     val resolvedTitle = title.takeIf {
         shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
     }
+    val resolvedContact = contact.takeIf {
+        shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
+    }
 
     LaunchedEffect(item) {
         isCpfpChild = if (item is Activity.Onchain && activityListViewModel != null) {
@@ -108,6 +113,7 @@ fun ActivityRow(
             size = 40.dp,
             isCpfpChild = isCpfpChild,
             isHardware = isHardware,
+            contact = resolvedContact,
         )
         HorizontalSpacer(16.dp)
         Column(

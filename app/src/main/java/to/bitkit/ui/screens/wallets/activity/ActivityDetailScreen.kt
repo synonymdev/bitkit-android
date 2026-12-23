@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -52,6 +54,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import to.bitkit.R
 import to.bitkit.ext.UiDateStyle
+import to.bitkit.ext.contact
 import to.bitkit.ext.create
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.isSent
@@ -59,7 +62,10 @@ import to.bitkit.ext.isTransfer
 import to.bitkit.ext.rawId
 import to.bitkit.ext.timestamp
 import to.bitkit.ext.totalValue
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.FeeRate.Companion.getFeeShortDescription
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.ui.Routes
@@ -72,6 +78,7 @@ import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.MoneyCaptionM
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.TagButton
 import to.bitkit.ui.components.Title
 import to.bitkit.ui.components.ZigzagDivider
@@ -86,6 +93,7 @@ import to.bitkit.ui.shared.animations.BalanceAnimations
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.sheets.BoostTransactionSheet
+import to.bitkit.ui.theme.AppShapes
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.copyToClipboard
@@ -100,6 +108,7 @@ fun ActivityDetailScreen(
     detailViewModel: ActivityDetailViewModel = hiltViewModel(),
     route: Routes.ActivityDetail,
     onExploreClick: (String) -> Unit,
+    onAssignContactClick: (String) -> Unit,
     onBackClick: () -> Unit,
     onCloseClick: () -> Unit,
     onChannelClick: ((String) -> Unit)? = null,
@@ -173,9 +182,13 @@ fun ActivityDetailScreen(
                 val app = appViewModel ?: return@Box
                 val settings = settingsViewModel ?: return@Box
                 val hideBalance by settings.hideBalance.collectAsStateWithLifecycle()
+                val isPaykitUiEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
+                // Contacts open with Paykit payments.
+                val isPaykitEnabled = isPaykitUiEnabled && PaykitFeatureFlags.arePaymentsAvailable
                 val copyToastTitle = stringResource(R.string.common__copied)
 
                 val tags by detailViewModel.tags.collectAsStateWithLifecycle()
+                val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
                 val boostSheetVisible by detailViewModel.boostSheetVisible.collectAsStateWithLifecycle()
                 val pendingBoost = remember(item, detailViewModel) {
                     (item as? Activity.Onchain)?.let(detailViewModel::observePendingBoost)
@@ -218,6 +231,7 @@ fun ActivityDetailScreen(
                 }
 
                 val resources = LocalResources.current
+                val assignedContact = if (isPaykitEnabled) assignedContactProfile(item, contacts) else null
                 val blocktankInfo by blocktankViewModel?.info?.collectAsStateWithLifecycle() ?: remember {
                     mutableStateOf(null)
                 }
@@ -238,9 +252,12 @@ fun ActivityDetailScreen(
                     )
                     ActivityDetailContent(
                         item = item,
+                        assignedContact = assignedContact,
                         tags = tags,
                         onRemoveTag = { detailViewModel.removeTag(it) },
                         onAddTagClick = { showAddTagSheet = true },
+                        onAssignClick = { onAssignContactClick(item.rawId()) },
+                        onDetachClick = { detailViewModel.detachContact() },
                         onClickBoost = detailViewModel::onClickBoost,
                         hasPendingBoost = hasPendingBoost,
                         onExploreClick = onExploreClick,
@@ -250,6 +267,8 @@ fun ActivityDetailScreen(
                         isHardware = uiState.isHardwareActivity,
                         isSparkWithdrawal = isSparkWithdrawal,
                         crossChain = crossChain,
+                        showContactActions = isPaykitEnabled &&
+                            (!uiState.isHardwareActivity || assignedContact != null),
                         boostTxDoesExist = boostTxDoesExist,
                         onCopy = { text ->
                             app.toast(
@@ -329,9 +348,12 @@ fun ActivityDetailScreen(
 @Suppress("CyclomaticComplexMethod")
 private fun ActivityDetailContent(
     item: Activity,
+    assignedContact: PubkyProfile?,
     tags: ImmutableList<String>,
     onRemoveTag: (String) -> Unit,
     onAddTagClick: () -> Unit,
+    onAssignClick: () -> Unit,
+    onDetachClick: () -> Unit,
     onClickBoost: () -> Unit,
     onExploreClick: (String) -> Unit,
     onChannelClick: ((String) -> Unit)?,
@@ -340,6 +362,7 @@ private fun ActivityDetailContent(
     isHardware: Boolean = false,
     isSparkWithdrawal: Boolean = false,
     crossChain: CrossChainTransferRecord? = null,
+    showContactActions: Boolean = true,
     boostTxDoesExist: ImmutableMap<String, Boolean> = persistentMapOf(),
     onCopy: (String) -> Unit,
     hideBalance: Boolean = false,
@@ -559,9 +582,11 @@ private fun ActivityDetailContent(
 
         crossChain?.let { CrossChainTransferDetails(it, hideBalance) }
 
-        if (tags.isNotEmpty()) {
-            TagsCell(tags = tags, onRemoveTag = onRemoveTag, modifier = Modifier.fillMaxWidth())
-        }
+        ContactTagsSection(
+            contact = assignedContact,
+            tags = tags,
+            onRemoveTag = onRemoveTag,
+        )
 
         // Note section for Lightning payments with message
         if (item is Activity.Lightning && item.v1.message.isNotEmpty()) {
@@ -612,6 +637,35 @@ private fun ActivityDetailContent(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (showContactActions) {
+                    PrimaryButton(
+                        text = stringResource(
+                            if (assignedContact != null) {
+                                R.string.wallet__activity_detach
+                            } else {
+                                R.string.wallet__activity_assign
+                            }
+                        ),
+                        size = ButtonSize.Small,
+                        onClick = if (assignedContact != null) onDetachClick else onAssignClick,
+                        enabled = !isSelfSend,
+                        icon = {
+                            Icon(
+                                painter = painterResource(
+                                    if (assignedContact != null) {
+                                        R.drawable.ic_user_minus
+                                    } else {
+                                        R.drawable.ic_user_plus
+                                    }
+                                ),
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 PrimaryButton(
                     text = stringResource(R.string.wallet__activity_tag),
                     size = ButtonSize.Small,
@@ -716,6 +770,71 @@ private fun ActivityDetailContent(
             }
         }
     }
+}
+
+@Composable
+private fun ContactTagsSection(
+    contact: PubkyProfile?,
+    tags: ImmutableList<String>,
+    onRemoveTag: (String) -> Unit,
+) {
+    if (contact == null && tags.isEmpty()) return
+
+    if (contact != null && tags.isNotEmpty()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ContactCell(contact = contact, modifier = Modifier.weight(1f))
+            TagsCell(tags = tags, onRemoveTag = onRemoveTag, modifier = Modifier.weight(1f))
+        }
+    } else if (contact != null) {
+        ContactCell(contact = contact, modifier = Modifier.fillMaxWidth())
+    } else {
+        TagsCell(tags = tags, onRemoveTag = onRemoveTag, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun ContactCell(
+    contact: PubkyProfile,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Caption13Up(
+            text = stringResource(R.string.wallet__activity_contact),
+            color = Colors.White64,
+            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .padding(bottom = 16.dp)
+                .clip(AppShapes.small)
+                .background(Colors.Gray6)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .testTag("ActivityAssignedContact")
+        ) {
+            PubkyContactAvatar(profile = contact, size = 24.dp)
+            BodySSB(
+                text = contact.name,
+                color = Colors.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun assignedContactProfile(
+    item: Activity,
+    contacts: List<PubkyProfile>,
+): PubkyProfile? {
+    val contactKey = item.contact() ?: return null
+    return contacts.firstOrNull {
+        PubkyPublicKeyFormat.matches(it.publicKey, contactKey)
+    } ?: PubkyProfile.placeholder(PubkyPublicKeyFormat.normalized(contactKey) ?: contactKey)
 }
 
 @Composable
@@ -874,9 +993,12 @@ private fun PreviewLightningSent() {
                     message = "Thanks for paying at the bar. Here's my share.",
                 )
             ),
+            assignedContact = null,
             tags = persistentListOf("Lunch", "Drinks"),
             onRemoveTag = {},
             onAddTagClick = {},
+            onAssignClick = {},
+            onDetachClick = {},
             onExploreClick = {},
             onChannelClick = null,
             onCopy = {},
@@ -904,9 +1026,12 @@ private fun PreviewOnchain() {
                     confirmTimestamp = (System.currentTimeMillis() / 1000).toULong(),
                 )
             ),
+            assignedContact = null,
             tags = persistentListOf(),
             onRemoveTag = {},
             onAddTagClick = {},
+            onAssignClick = {},
+            onDetachClick = {},
             onExploreClick = {},
             onChannelClick = null,
             onCopy = {},
@@ -935,9 +1060,12 @@ private fun PreviewSheetSmallScreen() {
                         message = "Thanks for paying at the bar. Here's my share.",
                     )
                 ),
+                assignedContact = null,
                 tags = persistentListOf("Lunch", "Drinks"),
                 onRemoveTag = {},
                 onAddTagClick = {},
+                onAssignClick = {},
+                onDetachClick = {},
                 onExploreClick = {},
                 onChannelClick = null,
                 onCopy = {},

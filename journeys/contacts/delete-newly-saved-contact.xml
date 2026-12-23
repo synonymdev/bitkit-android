@@ -1,0 +1,13 @@
+<journey name="delete newly saved contact">
+  <description>
+    Requires an authenticated disposable identity, a valid contact not already saved and a build with
+    PaykitFeatureFlags.arePaymentsAvailable set to true. No payment is sent.
+  </description>
+  <actions>
+    <action>Open Contacts and add the contact by its Pubky key</action>
+    <action>On the saved contact screen, tap Delete (testTag "ContactDelete") and confirm with "Yes, Delete"</action>
+    <action>Verify Contacts appears and the deleted contact is absent, with no empty contact screen</action>
+    <action>Navigate Back and verify the deleted contact screen is not restored</action>
+    <action>Add the same contact again and verify its saved details appear</action>
+  </actions>
+</journey>
