@@ -1,6 +1,10 @@
 package to.bitkit.repositories
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -11,8 +15,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -41,6 +48,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -298,6 +306,55 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(emptyMap(), names())
         assertFalse(sut.areBlocksIn())
         assertFalse(isDone())
+    }
+
+    @Test
+    fun `an import whose wallet closed meanwhile saves nothing more, whatever wallet is open now`() = test {
+        keep(
+            export = false,
+            usdt = """{"attempts":[{"identity":"$ACCOUNT","quoteId":"quote","contact":"$SAVED"}]}""",
+        )
+        // Signed out or wiped, and maybe signed in again: before the state is there, and once the blocks are in.
+        listOf(0L, 2L).forEach { now ->
+            openToken.value = 1
+            reader.server = {
+                openToken.value = now
+                state(emptyList())
+            }
+            assertFails { sut.run(list) }
+
+            openToken.value = 1
+            reader.server = { CURRENT }
+            list.blocked = emptySet()
+            list.beforeChange = { if (it == BLOCKED) openToken.value = now }
+            assertFails { sut.run(list) }
+
+            assertTrue(walletBackup.load().isEmpty)
+            assertEquals(emptyMap(), usdtContacts.backup())
+            assertEquals(emptySet(), list.contacts)
+        }
+    }
+
+    @Test
+    fun `a wipe waits for what an import is saving`() = test {
+        reader.server = { CURRENT }
+        val (started, finish) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
+        whenever { keychain.upsertString(any(), any()) }.doSuspendableAnswer {
+            started.complete(Unit)
+            finish.await()
+        }
+        val import = async { runCatching { sut.run(list) } }
+        started.await()
+
+        openToken.value = 0
+        val wipe = launch { sut.resetForWipe() }
+        runCurrent()
+        assertFalse(wipe.isCompleted)
+
+        finish.complete(Unit)
+        wipe.join()
+        assertTrue(import.await().isFailure)
+        verifyBlocking(keychain) { upsertString(any(), any()) }
     }
 
     @Test

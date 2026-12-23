@@ -117,6 +117,7 @@ class PaykitLegacyImport @Inject constructor(
     val endedPlans: StateFlow<EndedPlans?> = _endedPlans.asStateFlow()
 
     private val mutex = Mutex()
+    private val saving = Mutex()
 
     // The wallet's open token once the blocks were in, and once no other try was needed.
     @Volatile
@@ -135,6 +136,20 @@ class PaykitLegacyImport @Inject constructor(
     }.onFailure {
         Logger.warn("Failed to read the names from 3.2: '${describe(it)}'", context = TAG)
     }.getOrDefault(emptyMap())
+
+    /**
+     * Once the wallet is closed for a wipe, waits for what an import is saving and forgets the rest. An import still
+     * under way saves nothing after that, so the wiped wallet leaves nothing for the next one.
+     */
+    suspend fun resetForWipe() = saving.withLock {
+        addedHere.update { emptySet() }
+    }
+
+    // Runs [save] unless the wallet [open] closed: the user signed out, or the app is being wiped.
+    private suspend fun whileOpen(open: Long, save: suspend () -> Unit) = saving.withLock {
+        check(wallet.openToken.value == open) { "Paykit wallet closed during the import from 3.2" }
+        save()
+    }
 
     /**
      * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
@@ -195,15 +210,17 @@ class PaykitLegacyImport @Inject constructor(
             val source = read(contacts, kept)
             val isTakenOver =
                 source.isEmpty || takeOver(source, contacts, identity, open, isSaving = saved != null)
-            kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
             val isAllIn = isTakenOver && source.isComplete && kept.isSuccess
             val hadPlans = source.hadSubscription(Instant.ofEpochMilli(clock.nowMs())) ||
                 hasAcceptedSubscription(kept.getOrNull(), contacts.publicKey) ||
                 hadAllowance(kept.getOrNull(), contacts.publicKey)
-            if (hadPlans && saved?.isLegacyNoticeShown(identity) == false) {
-                _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
-            } else if (isAllIn && saved != null) {
-                walletBackup.update { it.withLegacyImportDone(identity) }
+            whileOpen(open) {
+                kept.onSuccess { restoreUsdtContacts(it, contacts.publicKey) }
+                if (hadPlans && saved?.isLegacyNoticeShown(identity) == false) {
+                    _endedPlans.value = EndedPlans(contacts.publicKey, isAllIn)
+                } else if (isAllIn && saved != null) {
+                    walletBackup.update { it.withLegacyImportDone(identity) }
+                }
             }
             if (!source.isOutdated) blockedOpen = open
             if (source.isOutdated || kept.isFailure) return@withLock false
@@ -266,7 +283,8 @@ class PaykitLegacyImport @Inject constructor(
         val deleted = if (source.contacts.isEmpty()) emptySet() else contacts.deleted()
         val before = wallet.peers()
         val wanted = source.contacts - (before.contacts - takenOver()) - deleted
-        if (isSaving) {
+        whileOpen(open) {
+            if (!isSaving) return@whileOpen
             val rows = source.payments.mapValues { json.encodeToJsonElement(it.value) }
             walletBackup.update {
                 it.withLegacyNames(identity, wanted - addedHere(contacts.publicKey), blocked = before.blocked)

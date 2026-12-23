@@ -59,6 +59,7 @@ import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.RingContact
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.backup.ensureSetupForUpload
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
@@ -2129,6 +2130,8 @@ class PubkyRepo @Inject constructor(
 
     /** Adds the contacts another device on the same wallet deleted, as its stored metadata backup has them now. */
     private suspend fun readStoredDeletedContacts(signIn: PubkySignIn) {
+        // Without its setup the client would wait for one, and the import with it.
+        vssBackupClient.ensureSetupForUpload()
         val stored = vssBackupClient.getObject(BackupCategory.METADATA.name).getOrThrow() ?: return
         val deleted = json.decodeFromString<StoredDeletedContacts>(stored.value.decodeToString()).pubkyDeletedContacts
         updateStoreWhile(signIn) { it.withDeletedContacts(deleted.orEmpty()) }

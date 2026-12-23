@@ -576,6 +576,7 @@ class BackupRepoTest : BaseUnitTest() {
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
         paymentRequestPresenter = Provider { mock() },
+        paykitLegacyImport = Provider { mock() },
     )
 
     @Test
@@ -7064,6 +7065,20 @@ class BackupRepoTest : BaseUnitTest() {
         sut.triggerBackup(BackupCategory.WALLET)
 
         verifyBlocking(paykitLegacyBackupStore, never()) { save(any()) }
+    }
+
+    @Test
+    fun `keeping the Paykit v0 1 fields never waits for a backup client that isn't set up`() = test {
+        stubWalletBackup()
+        whenever(paykitLegacyBackupStore.load()).thenReturn(null)
+        whenever { vssBackupClient.setup(any()) }.thenReturn(Result.failure(AppError("offline")))
+
+        assertTrue(sut.keepPaykitLegacyBackup().isFailure)
+
+        verifyBlocking(vssBackupClient, never()) { getObject(any()) }
+
+        whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
+        assertEquals(PaykitLegacyBackup(), sut.keepPaykitLegacyBackup().getOrThrow(), "What is kept needs no client")
     }
 
     @Test
