@@ -259,6 +259,43 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the signer of a restored app comes back by its saved id, without an approval`() = test {
+        saveSignerId()
+
+        assertTrue(sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { true })
+
+        assertEquals(listOf(SAVED_SIGNER_ID.toHex()), steps.signerRestores)
+        assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(0, steps.approvals)
+        assertNull(stateStore.state)
+    }
+
+    @Test
+    fun `a signer restore of a restored app that failed keeps the saved id for a later start`() = test {
+        saveSignerId()
+        var isGivenBack = false
+        steps.restoreError = WalletException.NotSent(mock<WalletFailure>())
+
+        assertFailsWith<WalletException.NotSent> {
+            sut.restoreSigner(IDENTITY, IDENTITY_SECRET, giveBackSignerRestore = { isGivenBack = true }) { true }
+        }
+
+        assertTrue(isGivenBack)
+        assertContentEquals(SAVED_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertFailsWith<PaykitSignerRestoreUsed> { sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { false } }
+        assertEquals(1, steps.restoreAttempts)
+    }
+
+    @Test
+    fun `without a saved signer id a restored app takes no signer over`() = test {
+        walletBackup.update { it.withSignerId(OTHER_IDENTITY_BYTES, SAVED_SIGNER_ID) }
+
+        assertFalse(sut.restoreSigner(IDENTITY, IDENTITY_SECRET) { error("asked for a restore") })
+
+        assertEquals(0, steps.restoreAttempts)
+    }
+
+    @Test
     fun `a wallet whose enrollment can't be saved is closed, not left open`() = test {
         stateStore.failInstalled = true
 

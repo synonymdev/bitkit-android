@@ -121,6 +121,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -179,6 +180,7 @@ class BackupRepo @Inject constructor(
     private val paykitLegacyBackupStore: PaykitLegacyBackupStore,
     private val paykitWalletBackupStore: PaykitWalletBackupStore,
     private val paykitBackedUpRecords: PaykitBackedUpRecords,
+    private val paykitWalletService: Provider<PaykitWalletService>,
     private val lightningRepo: Provider<LightningRepo>,
     private val sparkRepo: SparkRepo,
     private val vssStoreIdProvider: VssStoreIdProvider,
@@ -2188,6 +2190,7 @@ class BackupRepo @Inject constructor(
 
         if (result.isSuccess) {
             rewriteMigratedBackups(categoriesNeedingRewrite)
+            openPaykitAfterRestore()
         }
 
         return@withContext result
@@ -2208,9 +2211,13 @@ class BackupRepo @Inject constructor(
                 connectionSession.replay()
                 prepareUsdtRecoveryRestore()
                 restoreUsdtRecovery(retainWallet = false)
+                openPaykitAfterRestore()
             }
         }
     }
+
+    // The Paykit wallet waits for the wallet backup, so an open that came before its end has to be made again.
+    private fun openPaykitAfterRestore() = paykitWalletService.get().startIfNodeRunning()
 
     private suspend fun prepareUsdtRecoveryRestore() {
         val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name

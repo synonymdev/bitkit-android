@@ -17,6 +17,9 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
+import com.synonym.paykit.ReconciliationCause
+import com.synonym.paykit.ReconciliationFinish
+import com.synonym.paykit.ReconciliationNeeds
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.StorageException
@@ -25,6 +28,7 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import com.synonym.paykit.WalletReconciliation
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1247,6 +1251,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(requests).handleOutcomes(listOf(outcome), wallet)
     }
 
+    @Test
+    fun `a wallet finishes its reconciliation after each read until paykit says it is done`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        val needs = ReconciliationNeeds(ReconciliationCause.RESTORE_QUESTION, reconciliation(), true, false)
+        val answers = ArrayDeque<() -> ReconciliationFinish>(
+            listOf(
+                { ReconciliationFinish.Later },
+                { throw WalletException.RetryLater(mock<WalletFailure>()) },
+                { ReconciliationFinish.NeedsUser(needs) },
+                { ReconciliationFinish.Done(reconciliation()) },
+            ),
+        )
+        whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
+
+        repeat(6) { sut.readFeedOnce(wallet) }
+
+        verifyBlocking(wallet, times(6)) { receive() }
+        verifyBlocking(wallet, times(4)) { finishReconciliation() }
+    }
+
+    @Test
+    fun `a wallet opened again finishes its reconciliation again, before its payments resume`() = test {
+        val wallets = List(2) { mock<NativeWallet>() }
+        for (wallet in wallets) {
+            stubReads(wallet) { report() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+
+            sut.readFeedOnce(wallet)
+
+            inOrder(wallet) {
+                verifyBlocking(wallet) { receive() }
+                verifyBlocking(wallet) { finishReconciliation() }
+                verifyBlocking(wallet) { resumePayments() }
+            }
+        }
+    }
+
+    private fun reconciliation() =
+        WalletReconciliation(resolved = emptyList(), doubtful = emptyList(), payerSkipped = false)
+
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
 
@@ -1266,6 +1312,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.READY)
+        whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(null))
     }
 
     // Stubs land before the feed starts calling the wallet on another thread.
@@ -1388,6 +1435,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         receipts = Lazy { receipts },
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         backedUpRecords = Lazy { backedUpRecords },
+        storeBackupStore = mock(),
         settingsStore = settingsStore,
         sharedPubkyClient = sharedPubkyClient,
         ioDispatcher = ioDispatcher,

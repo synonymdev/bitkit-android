@@ -215,6 +215,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val paykitLegacyBackupStore = mock<PaykitLegacyBackupStore>()
     private val paykitWalletBackupStore = PaykitWalletBackupStore(memoryKeychain(), json)
     private val paykitUsdtContacts = mock<PaykitUsdtContacts>()
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val sparkRepo = mock<SparkRepo>()
     private val exitStateGeneration = MutableStateFlow(0L)
     private val vssStoreIdProvider = mock<to.bitkit.data.backup.VssStoreIdProvider>()
@@ -1265,6 +1266,17 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
+    }
+
+    @Test
+    fun `the paykit wallet that waited for a restore opens at its end, not after one that is incomplete`() = test {
+        whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn("malformed")
+        assertTrue(sut.performFullRestoreFromLatestBackup().isFailure)
+        verify(paykitWalletService, never()).startIfNodeRunning()
+
+        whenever(keychain.loadString(WalletConnectionRecovery.KEY, 0)).thenReturn(null)
+        assertTrue(sut.performFullRestoreFromLatestBackup().isSuccess)
+        verify(paykitWalletService).startIfNodeRunning()
     }
 
     @Test
@@ -5864,6 +5876,7 @@ class BackupRepoTest : BaseUnitTest() {
             keychain = memoryKeychain(),
             json = json,
         ),
+        paykitWalletService = Provider { paykitWalletService },
         lightningRepo = Provider { lightningRepo },
         sparkRepo = sparkRepo,
         vssStoreIdProvider = vssStoreIdProvider,
