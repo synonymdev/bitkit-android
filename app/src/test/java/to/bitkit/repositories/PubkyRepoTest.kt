@@ -2550,6 +2550,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         val result = sut.adoptRingIdentity(ringPubky)
+        sut.completeRingAdoption()
 
         assertTrue(result.isSuccess)
         assertTrue(sut.isAuthenticated.value)
@@ -2621,7 +2622,9 @@ class PubkyRepoTest : BaseUnitTest() {
         release.complete(Unit)
         adoption.await()
 
-        // The adoption survives its failed profile load, so the removal runs once it ends.
+        // The adoption survives its failed profile load, but Ring may still take it back.
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+        sut.completeRingAdoption()
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
     }
 
@@ -8163,6 +8166,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         sut.adoptRingIdentity(identity).getOrThrow()
+        sut.completeRingAdoption()
         sut.restoreSessionIfNeeded()
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }

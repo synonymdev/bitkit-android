@@ -1036,7 +1036,8 @@ class PubkyRepo @Inject constructor(
      * Adopts the Ring identity [pubky]. [knownProfile] is read once sign-in completes, and a profile it returns that
      * matches the signed-in key is used instead of resolving the profile again; it must return only a profile that was
      * found, never the result of a failed or empty lookup. Like iOS, it needs no identity in the app: one that is
-     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out.
+     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out; one that stays
+     * needs [completeRingAdoption].
      */
     suspend fun adoptRingIdentity(
         pubky: String,
@@ -1045,14 +1046,19 @@ class PubkyRepo @Inject constructor(
         identityChange {
             // One lock from the checks through the profile load, so nothing else runs between them, and a failure
             // clears what the adoption left before anything else reads it.
-            val (hasProfile, signIn) = withInitializedLock { adoptLocked(pubky, knownProfile) }
-            // A later restore finds the identity signed in and loads nothing, so the removal runs once adopted.
-            removeLegacyPaymentEndpointsIfPending(signIn)
-            hasProfile
+            withInitializedLock { adoptLocked(pubky, knownProfile) }
         }
     }
 
-    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Pair<Boolean, PubkySignIn> {
+    /** For an adoption Ring can't take back any more, see [abandonRingIdentity]: removes its Paykit v0.1 endpoints. */
+    suspend fun completeRingAdoption(): Result<Unit> = withContext(ioDispatcher) {
+        identityChange {
+            val signIn = currentSignIn() ?: return@identityChange
+            removeLegacyPaymentEndpointsIfPending(signIn)
+        }
+    }
+
+    private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
         ensureServiceInitialized()
         check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
         val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
@@ -1104,7 +1110,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
                 .onFailure { Logger.warn("Failed to save pending profile setup", it, context = TAG) }
             completed = true
-            return hasProfile to signIn
+            return hasProfile
         } finally {
             try {
                 if (!completed) abandonAdoption()

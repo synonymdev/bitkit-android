@@ -75,7 +75,10 @@ class RingSignInRepo @Inject constructor(
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
                     val isLeftToRing = leaveToRing() ?: return@runSuspendCatching null
-                    if (!isLeftToRing) return@runSuspendCatching hasProfile
+                    if (!isLeftToRing) {
+                        pubkyRepo.completeRingAdoption()
+                        return@runSuspendCatching hasProfile
+                    }
                 }
                 openRing(pubky).getOrThrow()
                 _isWaitingForRing.update { true }
@@ -151,6 +154,7 @@ class RingSignInRepo @Inject constructor(
     private suspend fun adoptApproved(pubky: String, knownProfile: () -> PubkyProfile?): Boolean? {
         if (!paykitWalletService.ringSignIn.isApprovedFor(pubky)) return null
         val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
+        pubkyRepo.completeRingAdoption()
         paykitWalletService.launchStart()
         return hasProfile
     }

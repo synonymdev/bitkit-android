@@ -77,6 +77,10 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         verify(sharedPubkyClient, never()).openRing(any())
         verify(pubkyRepo, never()).abandonRingIdentity(any())
+        inOrder(pubkyRepo, paykitWalletService) {
+            verify(paykitWalletService).start()
+            verify(pubkyRepo).completeRingAdoption()
+        }
         assertFalse(sut.isWaitingForRing.value)
     }
 
@@ -107,12 +111,15 @@ class RingSignInRepoTest : BaseUnitTest() {
             verify(sharedPubkyClient).openRing(LINK)
         }
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
+        // The adoption Ring took back leaves the identity's Paykit v0.1 endpoints to its other devices.
+        verify(pubkyRepo, never()).completeRingAdoption()
         assertTrue(sut.isWaitingForRing.value)
 
         approval.complete(PaykitRingSignInResult.Approved("session"))
 
         assertEquals(true, result.await().getOrThrow())
         verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
+        verify(pubkyRepo).completeRingAdoption()
         verify(paykitWalletService).launchStart()
         assertFalse(sut.isWaitingForRing.value)
     }
