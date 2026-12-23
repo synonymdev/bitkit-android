@@ -752,21 +752,23 @@ fun SubscriptionSheet(
     onClose: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
     onLockChange: (Boolean) -> Unit,
+    requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     var isAccepting by remember(initialRoute) { mutableStateOf(false) }
+    // The payment's sheet takes this one's place, and closing this one would stop it from opening.
+    var isOpeningPayment by remember(initialRoute) { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
-    val requestNotifications = rememberSubscriptionNotificationsRequest()
 
     LaunchedEffect(isAccepting) { onLockChange(isAccepting) }
     LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
-        if (uiState.hasLoaded && !isAccepting && proposalIsUnavailable) onClose()
+        if (uiState.hasLoaded && !isAccepting && !isOpeningPayment && proposalIsUnavailable) onClose()
     }
 
     Box(
@@ -796,7 +798,12 @@ fun SubscriptionSheet(
                     isAccepting = true
                     val result = viewModel.subscribe(subscription)
                     result.onSuccess { due ->
-                        if (due != null) onPay(due) else route = SubscriptionRoute.Success(subscription.id)
+                        if (due != null) {
+                            isOpeningPayment = true
+                            onPay(due)
+                        } else {
+                            route = SubscriptionRoute.Success(subscription.id)
+                        }
                     }
                     isAccepting = false
                     result.isSuccess
