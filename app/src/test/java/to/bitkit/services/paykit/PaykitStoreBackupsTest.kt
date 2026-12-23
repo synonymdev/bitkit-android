@@ -137,6 +137,30 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the backup of an app that ended goes after an upload under way, and no later one brings it back`() = test {
+        val order = mutableListOf<String>()
+        val uploading = CompletableDeferred<Unit>()
+        whenever { remote.save(any(), any()) }.doSuspendableAnswer {
+            uploading.await()
+            order += "saved"
+        }
+        whenever { remote.remove(IDENTITY, APP_ID) }.doSuspendableAnswer { order += "removed" }
+        sut.onRead(wallet(), report(4uL))
+        val upload = launch { sut.upload() }
+        runCurrent()
+
+        val removal = launch { sut.remove(IDENTITY, APP_ID) }
+        runCurrent()
+        assertEquals(emptyList(), order)
+        uploading.complete(Unit)
+        upload.join()
+        removal.join()
+        sut.upload()
+
+        assertEquals(listOf("saved", "removed"), order)
+    }
+
+    @Test
     fun `an upload names the app, its identity and where its last whole read ended`() = test {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL, generation = 3uL))

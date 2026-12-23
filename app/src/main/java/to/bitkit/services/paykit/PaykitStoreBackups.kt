@@ -95,6 +95,13 @@ class PaykitStoreBackups @Inject constructor(
         scope.async(currentCoroutineContext().minusKey(Job)) { uploadMutex.withLock { uploadStore() } }.await()
     }
 
+    /** The app [appId] of [identity] ended for good: its backup goes, and no upload brings it back. */
+    suspend fun remove(identity: ByteArray, appId: ByteArray) = uploadMutex.withLock {
+        lastRead = null
+        asked = null
+        remote.remove(identity, appId)
+    }
+
     private suspend fun uploadStore() {
         val read = lastRead ?: return
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
