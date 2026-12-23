@@ -7,6 +7,9 @@ import to.bitkit.utils.Logger
 /** The bitcoin payment of a sent request: where it arrived, and when all of its amount had. */
 data class PaykitOrderPayment(val rail: PaykitMethodAttempt.Rail, val paidAtMs: Long)
 
+/** What a search brought: the [payments] not known before, by order id, and the ids of the orders [searched] fully. */
+data class PaykitPaymentSearch(val payments: Map<String, PaykitOrderPayment>, val searched: Set<String>)
+
 /**
  * Finds the bitcoin payments of sent requests by the address and invoice only their payer was given, so a payment
  * counts with the payer's proof or without one, as from another wallet or an exchange.
@@ -26,7 +29,10 @@ class PaykitOrderPayments(
     private var searched: Pair<Long, Set<PaykitSentRequest>>? = null
 
     /** The payments of [orders] that weren't known yet, by order id. */
-    suspend fun find(orders: List<PaykitSentRequest>): Map<String, PaykitOrderPayment> {
+    suspend fun find(orders: List<PaykitSentRequest>): Map<String, PaykitOrderPayment> = search(orders).payments
+
+    /** As [find], and tells which of [orders] were looked for now without a rail that couldn't answer. */
+    suspend fun search(orders: List<PaykitSentRequest>): PaykitPaymentSearch {
         val version = paymentsVersion()
         val known = searched?.takeIf { it.first == version }?.second.orEmpty()
         val results = orders.filter { it.paidWith == null && !it.isPaidInUsdt && it !in known }
@@ -37,7 +43,10 @@ class PaykitOrderPayments(
         } else {
             Logger.warn("Failed to look for payments of '${errors.size}' sent requests", errors.first(), context = TAG)
         }
-        return results.mapNotNull { (id, result) -> result.getOrNull()?.let { id to it } }.toMap()
+        return PaykitPaymentSearch(
+            payments = results.mapNotNull { (id, result) -> result.getOrNull()?.let { id to it } }.toMap(),
+            searched = results.filter { (_, result) -> result.isSuccess }.mapTo(mutableSetOf()) { (id, _) -> id },
+        )
     }
 
     private suspend fun payment(order: PaykitSentRequest): PaykitOrderPayment? {

@@ -46,9 +46,12 @@ class PaykitLocksReadersTest {
     private val lookedFor = mutableListOf<PaykitSentRequest>()
     private val imported = mutableListOf<String>()
     private var importFailure: Throwable? = null
+    private var onLookUp: suspend () -> Unit = {}
     private var canImport = true
     private var isRestorePending = false
     private var nowMs = 2_000L
+    private var syncedAtMs: Long? = null
+    private val unanswered = mutableSetOf<String>()
     private val sut = createSut()
 
     @Before
@@ -61,12 +64,13 @@ class PaykitLocksReadersTest {
     private fun orderPayments(): PaykitOrderPayments {
         val told = mutableSetOf<String>()
         val payments = mock<PaykitOrderPayments>()
-        whenever { payments.find(any()) }.thenAnswer { call ->
+        whenever { payments.search(any()) }.thenAnswer { call ->
             val orders = call.getArgument<List<PaykitSentRequest>>(0)
             lookedFor += orders
-            orders.filter { it.id in paidAtMs && told.add(it.id) }.associate {
+            val found = orders.filter { it.id in paidAtMs && told.add(it.id) }.associate {
                 it.id to PaykitOrderPayment(PaykitMethodAttempt.Rail.ONCHAIN, paidAtMs.getValue(it.id))
             }
+            PaykitPaymentSearch(found, orders.map { it.id }.toSet() - unanswered)
         }
         return payments
     }
@@ -74,13 +78,15 @@ class PaykitLocksReadersTest {
     private fun createSut() = PaykitLocksReaders(
         orderPayments = ::orderPayments,
         backup = backup,
-        importReader = { seller, reader ->
+        importReader = { seller, reader, isHandled ->
             assertEquals(publicKey(SELLER), seller)
-            imported += reader
+            onLookUp()
+            if (!isHandled()) imported += reader
             importFailure?.let { throw it }
             canImport
         },
         isRestorePending = { isRestorePending },
+        syncedAtMs = { syncedAtMs },
         clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(nowMs)
         },
@@ -264,6 +270,44 @@ class PaykitLocksReadersTest {
         assertEquals(emptyList(), lookedFor)
         assertEquals(emptyList(), imported)
         assertEquals(emptySet(), handled())
+    }
+
+    @Test
+    fun `an unpaid request is searched for until the node synced well after its deadline`() = runTest {
+        val purchases = listOf(purchase(), purchase(OTHER, hash = 2))
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.run(wallet) }
+        fun searchedFor(): List<String> {
+            lookedFor.clear()
+            sut.check(purchases, wallet)
+            return lookedFor.map { it.id }
+        }
+        val both = listOf("01", "02")
+        val overAtMs = DEADLINE_MS + PaykitLocksReaders.LATE_BLOCKS.inWholeMilliseconds
+        nowMs = overAtMs * 2
+
+        assertEquals(both, searchedFor())
+        syncedAtMs = overAtMs
+        assertEquals(both, searchedFor(), "A block mined in time can still come in")
+
+        syncedAtMs = overAtMs + 1
+        unanswered += "02"
+        assertEquals(both, searchedFor())
+        assertEquals(listOf("02"), searchedFor(), "Its search didn't go through")
+        pay(2, at = DEADLINE_MS)
+        assertEquals(listOf("02"), searchedFor())
+
+        assertEquals(listOf(publicKey(OTHER)), imported)
+    }
+
+    @Test
+    fun `a reader another phone handled during the look-up isn't saved again`() = runTest {
+        pay()
+        onLookUp = { backup.update { it.withLocksReader(SELLER, READER) } }
+
+        check(purchase())
+
+        assertEquals(emptyList(), imported)
+        assertEquals(setOf(READER.toHex()), handled())
     }
 
     private fun purchase(payer: ByteArray = READER, hash: Byte = 1) = PayeeRequest(

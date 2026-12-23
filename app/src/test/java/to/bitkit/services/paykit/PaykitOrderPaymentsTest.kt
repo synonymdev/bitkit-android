@@ -78,6 +78,21 @@ class PaykitOrderPaymentsTest {
     }
 
     @Test
+    fun `a search tells which requests it looked for in full`() = runTest {
+        val unanswered = order.copy(id = "savings", invoice = null)
+        whenever(rails.receivedOnchain(any(), any())).doSuspendableAnswer {
+            if (it.getArgument<String>(0) == script) throw PaykitRailUnavailable()
+            null
+        }
+        val answered = order.copy(id = "lightning", address = null)
+
+        assertEquals(setOf("lightning"), sut.search(listOf(unanswered, answered)).searched)
+        whenever(rails.receivedOnchain(any(), any())).thenReturn(null)
+        assertEquals(setOf("savings", "lightning"), sut.search(listOf(unanswered, answered)).searched)
+        assertEquals(emptySet(), sut.search(listOf(unanswered, answered)).searched)
+    }
+
+    @Test
     fun `a request its proof paid is searched for once more, unless usdt paid it`() = runTest {
         val paid = order.copy(status = PaykitSentRequest.Status.PAID)
         assertEquals(emptyMap(), sut.find(listOf(order)))
