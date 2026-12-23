@@ -8976,6 +8976,50 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a type the node doesn't take now stops no other type and is tried again`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        val watched = mutableListOf(AddressType.P2WPKH)
+        val asked = mutableListOf<AddressType>()
+        whenever(lightningService.listMonitoredAddressTypes()).thenAnswer { watched.toList() }
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer {
+            val type = it.getArgument<AddressType>(0)
+            asked += type
+            if (type == AddressType.P2TR && asked.count { a -> a == type } == 1) throw AppError("node busy")
+            watched += type
+            Unit
+        }
+
+        assertTrue(sut.watchMonitoredTypes().isSuccess)
+
+        assertEquals(listOf(AddressType.P2TR, AddressType.P2PKH, AddressType.P2TR), asked)
+    }
+
+    @Test
+    fun `a type the node never takes is told as a failure and stays in the settings for its next start`() = test {
+        startNodeForTesting()
+        val settings = stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(any())).thenAnswer { throw AppError("node refused") }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `a wipe that begins between two types keeps the node from taking the next`() = test {
+        startNodeForTesting()
+        stubSettings(SettingsData(addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")))
+        whenever(lightningService.listMonitoredAddressTypes()).thenReturn(listOf(AddressType.P2WPKH))
+        whenever(lightningService.addAddressTypeToMonitor(AddressType.P2TR)).thenAnswer { sut.setWiping(true) }
+
+        assertTrue(sut.watchMonitoredTypes().isFailure)
+
+        verifyBlocking(lightningService, never()) { addAddressTypeToMonitor(AddressType.P2PKH) }
+    }
+
+    @Test
     fun `a change of one watched type keeps those that came meanwhile, whether it succeeds or fails`() = test {
         startNodeForTesting()
         for (isFailing in listOf(false, true)) {

@@ -1671,14 +1671,28 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Has the running node watch the types the settings gained since its start, as from a merged backup. */
-    suspend fun watchMonitoredTypes(): Result<Unit> = executeWhenNodeRunning("watchMonitoredTypes") {
-        runSuspendCatching {
-            val settings = settingsStore.data.first()
-            val watched = lightningService.listMonitoredAddressTypes() +
-                listOfNotNull(settings.selectedAddressType.toAddressType())
-            settings.addressTypesToMonitor.mapNotNull { it.toAddressType() }.minus(watched.toSet())
-                .forEach { setMonitoring(it, enabled = true).getOrThrow() }
+    /**
+     * Has the running node watch the types the settings gained since its start, as from a merged backup. One it doesn't
+     * take now, as during another change, stops no other and is tried again a few times. The next node start takes
+     * those left over from the settings.
+     */
+    suspend fun watchMonitoredTypes(): Result<Unit> {
+        val wipesBefore = wipeCount.get()
+        return executeWhenNodeRunning("watchMonitoredTypes") {
+            runSuspendCatching {
+                val settings = settingsStore.data.first()
+                var missing = settings.addressTypesToMonitor.mapNotNull { it.toAddressType() } -
+                    listOfNotNull(settings.selectedAddressType.toAddressType()).toSet()
+                repeat(WATCH_TYPES_ATTEMPTS) { attempt ->
+                    if (attempt > 0) delay(WATCH_TYPES_RETRY_DELAY)
+                    missing = (missing - lightningService.listMonitoredAddressTypes().toSet()).filter {
+                        check(!isWiping && wipeCount.get() == wipesBefore) { "Wallet wiped" }
+                        setMonitoring(it, enabled = true).isFailure
+                    }
+                    if (missing.isEmpty()) return@runSuspendCatching
+                }
+                throw AppError("Failed to watch address types '$missing'")
+            }
         }
     }
 
@@ -4242,6 +4256,10 @@ class LightningRepo @Inject constructor(
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
+
+        /** How often the node is asked to watch an address type it doesn't take, as during another change of them. */
+        private const val WATCH_TYPES_ATTEMPTS = 3
+        private val WATCH_TYPES_RETRY_DELAY = 5.seconds
 
         /** Max time to wait for a starting node before its id is treated as unavailable. */
         private val NODE_ID_WAIT_TIMEOUT = 15.seconds
