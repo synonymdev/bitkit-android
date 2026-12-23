@@ -204,6 +204,7 @@ class PubkyRepoTest : BaseUnitTest() {
             adoptedSource = null
             Unit
         }
+        whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(Result.success(null))
         whenever(paykitLegacyImport.areBlocksIn()).thenReturn(true)
         sut = createSut()
@@ -4008,6 +4009,19 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).importContacts(listOf(VALID_CONTACT_KEY_B))
         val both = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
         assertEquals(both, sut.snapshotDeletedContacts().getOrThrow())
+    }
+
+    @Test
+    fun `an import never waits for a backup client that isn't set up to learn who was deleted elsewhere`() = test {
+        val store = stubGatedPubkyStore()
+        whenever(pubkyStore.data).thenReturn(flow { emit(store.data) })
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubShopPurchases(VALID_CONTACT_KEY_B)
+        whenever { vssBackupClient.setup(any()) }.thenReturn(Result.failure(AppError("offline")))
+
+        assertTrue(sut.importShopContacts().isFailure)
+
+        verifyBlocking(vssBackupClient, never()) { getObject(any()) }
     }
 
     @Test

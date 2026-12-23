@@ -7067,6 +7067,20 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `keeping the Paykit v0 1 fields never waits for a backup client that isn't set up`() = test {
+        stubWalletBackup()
+        whenever(paykitLegacyBackupStore.load()).thenReturn(null)
+        whenever { vssBackupClient.setup(any()) }.thenReturn(Result.failure(AppError("offline")))
+
+        assertTrue(sut.keepPaykitLegacyBackup().isFailure)
+
+        verifyBlocking(vssBackupClient, never()) { getObject(any()) }
+
+        whenever(paykitLegacyBackupStore.load()).thenReturn(PaykitLegacyBackup())
+        assertEquals(PaykitLegacyBackup(), sut.keepPaykitLegacyBackup().getOrThrow(), "What is kept needs no client")
+    }
+
+    @Test
     fun `the Paykit v0 1 fields are kept once without an upload, and not while a wipe runs`() = test {
         val state = PaykitPaymentStateBackup(usdt = JsonPrimitive("usdt-kept"))
         stubWalletBackup(paykitPaymentState = state)
