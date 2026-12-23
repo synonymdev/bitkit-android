@@ -905,7 +905,7 @@ class ActivityRepoTest : BaseUnitTest() {
             .thenThrow(RuntimeException("Core write failed"))
         val result = sut.setContact("new-contact", "detached-tx", syncLdkPayments = false)
         assertTrue(result.isFailure)
-        verify(cacheStore, never()).setActivityContactDetached(any(), any(), eq(false))
+        verify(cacheStore, never()).setActivityContact(any(), any(), anyOrNull())
     }
 
     @Test
@@ -930,7 +930,7 @@ class ActivityRepoTest : BaseUnitTest() {
         )
             .thenAnswer { listOf(original, replacement) }
         var failCleanup = true
-        whenever(cacheStore.setActivityContactDetached("original", WalletScope.default, false)).doSuspendableAnswer {
+        whenever(cacheStore.setActivityContact("original", WalletScope.default, contact)).doSuspendableAnswer {
             if (failCleanup) {
                 failCleanup = false
                 error("detachment marker write failed")
@@ -940,7 +940,7 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isFailure)
         assertEquals(contact, original.v1.contact)
         assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isSuccess)
-        verify(cacheStore, times(2)).setActivityContactDetached("original", WalletScope.default, false)
+        verify(cacheStore, times(2)).setActivityContact("original", WalletScope.default, contact)
         verify(
             coreService.activity
         ).update(eq("replacement"), argThat { this is Activity.Onchain && v1.contact == contact })
@@ -1022,8 +1022,7 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(paykitPaymentContacts = mapOf("txid" to PAYEE))))
         whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
             .thenReturn(HwSnapshotResult(activities, removedActivities = false))
-        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
-        whenever(coreService.activity.getOnchainActivityByTxId("txid", HARDWARE_WALLET_ID)).thenReturn(sent)
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(sent))
 
         sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow()
 
@@ -1076,15 +1075,60 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept contact Core couldn't store fails the merge, to be tried again, but not the snapshot`() = test {
+        val row = baseOnchainActivity.copy(id = "row", txId = "row", walletId = HARDWARE_WALLET_ID)
+        val activities = listOf(Activity.Onchain(row))
+        val contacts = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "row") to PAYEE)
+        stubActivities(activities)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = contacts)))
+        whenever(coreService.activity.replaceHwSnapshot(any(), any(), any(), any()))
+            .thenReturn(HwSnapshotResult(activities, removedActivities = false))
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(activities.single())
+        whenever(coreService.activity.update(eq("row"), any())).thenThrow(RuntimeException("Core write failed"))
+
+        assertTrue(sut.keepHardwareContacts(contacts).isFailure)
+        assertEquals<List<Activity>>(
+            activities,
+            sut.persistHwSnapshot(HARDWARE_WALLET_ID, activities, emptyList()).getOrThrow(),
+        )
+    }
+
+    @Test
+    fun `a payment with a contact of its own keeps that one over another device's`() = test {
+        val own = scopedActivityId(HARDWARE_WALLET_ID, "own")
+        val waiting = scopedActivityId(HARDWARE_WALLET_ID, "waiting")
+        val row = baseOnchainActivity.copy(id = "own", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
+        stubActivities(listOf(Activity.Onchain(row)))
+
+        sut.keepHardwareContacts(mapOf(own to "theirs", waiting to "theirs")).getOrThrow()
+
+        verify(cacheStore).keepHwActivityContacts(mapOf(own to PAYEE, waiting to "theirs"))
+    }
+
+    @Test
+    fun `contacts moved to a jade's new id are set on its payments and backed up`() = test {
+        val row = baseOnchainActivity.copy(id = "row", txId = "row", walletId = HARDWARE_WALLET_ID)
+        val own = row.copy(id = "own", txId = "own", contact = "own")
+        val shown = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "own") to "own")
+        val other = row.copy(walletId = "jade:other", contact = "other")
+        stubActivities(listOf(row, own, other).map { Activity.Onchain(it) })
+        whenever(cacheStore.moveHwActivityContacts("jade:older", HARDWARE_WALLET_ID, shown)).thenReturn(true)
+        val moved = mapOf(scopedActivityId(HARDWARE_WALLET_ID, "row") to PAYEE)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(hwActivityContacts = moved)))
+        whenever(coreService.activity.getActivity("row", HARDWARE_WALLET_ID)).thenReturn(Activity.Onchain(row))
+        val before = sut.activityTagsChanged.value
+
+        sut.moveHardwareContacts("jade:older", HARDWARE_WALLET_ID).getOrThrow()
+
+        verify(coreService.activity).update(eq("row"), argThat { this is Activity.Onchain && v1.contact == PAYEE })
+        assertTrue(sut.activityTagsChanged.value != before)
+    }
+
+    @Test
     fun `the hardware contacts to back up are the payments' own and those still waiting for theirs`() = test {
         val row = baseOnchainActivity.copy(id = "row", walletId = HARDWARE_WALLET_ID, contact = PAYEE)
         val own = baseOnchainActivity.copy(id = "own", walletId = WalletScope.default, contact = PAYEE)
-        whenever(
-            coreService.activity.get(
-                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-            )
-        ).thenReturn(listOf(row, row.copy(id = "plain", contact = null), own).map { Activity.Onchain(it) })
+        stubActivities(listOf(row, row.copy(id = "plain", contact = null), own).map { Activity.Onchain(it) })
         val waiting = scopedActivityId(HARDWARE_WALLET_ID, "waiting")
         val shown = scopedActivityId(HARDWARE_WALLET_ID, "row")
         whenever(cacheStore.data).thenReturn(

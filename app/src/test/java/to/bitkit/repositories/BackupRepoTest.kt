@@ -4231,6 +4231,27 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact deleted while a metadata backup reads is in it with no deletion yet`() = test {
+        stubMetadataBackupReads()
+        val contacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
+        var isDeleted = false
+        whenever { pubkyRepo.snapshotDeletedContacts() }.doSuspendableAnswer {
+            Result.success(mapOf(RING_IDENTITY to setOf(RING_CONTACT)).takeIf { isDeleted })
+        }
+        whenever { pubkyRepo.snapshotRingContacts() }.doSuspendableAnswer {
+            Result.success(contacts.takeUnless { isDeleted }).also { isDeleted = true }
+        }
+        val written = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA).getOrThrow()
+
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), written.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(written.firstValue.decodeToString())
+        assertEquals(contacts, payload.pubkyRingContacts)
+        assertNull(payload.pubkyDeletedContacts)
+    }
+
+    @Test
     fun `a restore and a merge of another device's copy hand on the contacts deleted there`() = test {
         val deleted = mapOf(RING_IDENTITY to setOf(RING_CONTACT))
         stubMetadataRestore(envelope = metadataEnvelope(pubkyDeletedContacts = deleted))
