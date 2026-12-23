@@ -167,6 +167,16 @@ class PaykitLivePaymentRails @Inject constructor(
                 ?: both.firstOrNull { it.status == PaykitRailPayment.Status.PENDING }
                 ?: both.firstOrNull { rail == null || it.rail == rail }
         }
+
+        /** Whether the node refused a send before anything went out: it is stopped, or can't start this payment. */
+        private fun isRefusedByNode(error: Throwable): Boolean = when (error.asNodeException()) {
+            is NodeException.NotRunning,
+            is NodeException.InvalidInvoice,
+            is NodeException.InvalidAmount,
+            is NodeException.PaymentSendingFailed,
+            -> true
+            else -> false
+        }
     }
 
     private val scope = appScope(bgDispatcher, TAG)
@@ -451,6 +461,10 @@ class PaykitLivePaymentRails @Inject constructor(
             throw PaykitRailNotSent(reason, if (error == null) ALREADY_PAID else PaykitPaymentFailure.of(error))
         }
         error ?: return
+        if (isRefusedByNode(error)) {
+            Logger.warn("Refused Paykit Lightning send in the node", error, context = TAG)
+            throw PaykitRailNotSent(reason, PaykitPaymentFailure.of(error))
+        }
         if (error.asNodeException() is NodeException.DuplicatePayment) {
             Logger.warn("Refused Paykit Lightning send of an invoice sent before", error, context = TAG)
             val isPaid = runSuspendCatching { lightningPayment(paymentHash, sentOver) }.getOrNull()?.status ==

@@ -1302,6 +1302,15 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
     }
 
+    @Test
+    fun `a payment that fails in the same second as an earlier try of its invoice ends unpaid`() = runTest {
+        rails.nodeRecordMs = 5_000L
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5_000L)
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+        assertEquals(1, rails.lightningSends)
+    }
+
     // Pays until [rail] is about to send, where the app dies: then only the journal's file is left.
     private suspend fun CoroutineScope.dieSending(rail: LightningRail, nodeRecordMs: Long? = null) {
         file.delete()

@@ -674,6 +674,8 @@ class PaykitWalletPaymentMethod(
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
             throw it as? MethodException ?: MethodException.Unknown("lightning send unanswered")
         }
+        // The node replaced its record of an earlier try, so a failure is this send's now, also in the same second.
+        saveAfterSend(attempt.attemptId) { it.copy(earlierNodeRecordMs = null) }
         val deadline = TimeSource.Monotonic.markNow() + lightningWait
         while (deadline.hasNotPassedNow()) {
             val since = running.events()
