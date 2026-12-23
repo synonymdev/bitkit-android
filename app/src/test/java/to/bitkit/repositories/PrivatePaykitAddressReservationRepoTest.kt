@@ -1213,15 +1213,18 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val given = listOf(PaykitGivenAddress("nativeSegwit", 1))
         reservationData.value = PrivatePaykitReservationData(contactAssignmentHistory = mapOf(CONTACT_KEY to given))
         whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        var restoredVersion = 0L
         whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
             sut.clear()
             sut.restoreBackup(null, givenAddresses = mapOf(OTHER_CONTACT_KEY to given)).getOrThrow()
+            restoredVersion = sut.backupStateVersion.value
             Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1))
         }
 
         assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
 
         assertEquals(mapOf(OTHER_CONTACT_KEY to given), sut.givenAddressesSnapshot())
+        assertEquals(restoredVersion, sut.backupStateVersion.value, "Nothing to back up")
     }
 
     @Test

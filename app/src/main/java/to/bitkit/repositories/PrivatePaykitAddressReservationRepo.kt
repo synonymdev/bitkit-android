@@ -473,14 +473,20 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         val resolved = missing.mapNotNull { given ->
             derivedAddress(given.addressType, given.receiveIndex).getOrNull()?.let { given.assignmentKey() to it }
         }.toMap()
-        if (resolved.isEmpty() || locked { wipes } != wipesBefore) return
-        persistAllocation(wipesBefore) { current ->
-            current.copy(
-                contactAssignmentHistory = current.contactAssignmentHistory.mapValues { (_, given) ->
-                    given.map { it.copy(address = it.address ?: resolved[it.assignmentKey()]) }
-                },
+        if (resolved.isEmpty()) return
+        val isFilledIn = locked { current ->
+            // The next wallet's addresses are its own.
+            if (wipes != wipesBefore) return@locked false
+            persist(
+                current.copy(
+                    contactAssignmentHistory = current.contactAssignmentHistory.mapValues { (_, given) ->
+                        given.map { it.copy(address = it.address ?: resolved[it.assignmentKey()]) }
+                    },
+                ),
             )
+            true
         }
+        if (isFilledIn) notifyBackupStateChanged()
     }
 
     /** The address types with an address someone else holds, who can still pay it. */
