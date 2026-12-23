@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -97,9 +98,13 @@ class PaykitAppsRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val resumeRequests = Channel<Unit>(Channel.CONFLATED)
 
-    // Held for a whole approval, a whole resume of the approvals and the whole disconnect of an app, so that each
-    // records what it found before the next one starts. Any other use of the signer holds it for its call.
+    // Held for a whole approval and a whole resume of the approvals, so that each records what it found before the next
+    // one starts. Any other use of the signer holds it for its call.
     private val signerTurn = Mutex()
+
+    // Held for the whole disconnect of an app, by its sign-in and App ID, so that the user's own and a resume's don't
+    // end the same access at once.
+    private val disconnectTurns = ConcurrentHashMap<Pair<Long, String>, Mutex>()
 
     private val _approvals = MutableStateFlow(Approvals(signInId = 0L))
 
@@ -284,7 +289,7 @@ class PaykitAppsRepo @Inject constructor(
         withContext(ioDispatcher + NonCancellable) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            signerTurn.withLock { endAccess(wallet, appId) }
+            disconnectTurn(wallet, appId).withLock { endAccess(wallet, appId) }
                 .also { if (!it) resumeAtNextReturn(wallet.signInId) }
         }
     }.onFailure { logFailure("disconnect app", it) }
@@ -406,21 +411,24 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     // The user's own disconnect may have finished it while this waited for its turn.
-    private suspend fun finishDisconnect(wallet: PaykitSigningWallet, appId: String): Boolean = signerTurn.withLock {
-        appId in finishedDisconnects(wallet) || endAccess(wallet, appId)
-    }
+    private suspend fun finishDisconnect(wallet: PaykitSigningWallet, appId: String): Boolean =
+        disconnectTurn(wallet, appId).withLock { appId in finishedDisconnects(wallet) || endAccess(wallet, appId) }
+
+    private fun disconnectTurn(wallet: PaykitSigningWallet, appId: String) =
+        disconnectTurns.getOrPut(wallet.signInId to appId) { Mutex() }
 
     private suspend fun finishedDisconnects(wallet: PaykitSigningWallet): Set<String> =
         pubkyStore.data.first().disconnectedApps[wallet.identity()].orEmpty()
 
     private fun PaykitSigningWallet.identity() = PubkyPublicKeyFormat.canonicalized(publicKey) ?: publicKey
 
-    // Only while signerTurn is held. Each step can be repeated, so a disconnect that was cut short starts over. None is
-    // made once the wallet closed.
+    // Only in its turn. Each step can be repeated, so a disconnect that was cut short starts over. None is made once
+    // the wallet closed.
     private suspend fun endAccess(wallet: PaykitSigningWallet, appId: String): Boolean {
         val revoked = revoke(wallet, appId)
         return runSuspendCatching {
-            callSigner(wallet) { it.endGrants(revoked.appRecordPath) }
+            // Not a use of Paykit's signer but of the homeserver, which can take minutes. So nothing waits for it.
+            walletService.withSigner(wallet) { it.endGrants(revoked.appRecordPath) }
             // Only Paykit's answer to the revocation tells that the removal is published, its list shows it earlier.
             val isRemoved = revoked.standing is AppStandingView.Removed
             if (isRemoved) saveDisconnected(wallet, appId)
@@ -438,7 +446,7 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     private suspend fun revoke(wallet: PaykitSigningWallet, appId: String): RevokedApp = runSuspendCatching {
-        callSigner(wallet) { it.revokeApp(appId.fromHex()) }
+        withSigner(wallet) { it.revokeApp(appId.fromHex()) }
     }.getOrElse { error ->
         // Paykit can keep the revocation and still fail. Unless it is this device's to make, nothing is kept.
         val isOurs = error !is WalletException.NotSigner && error !is WalletException.SignerRestoreRequired
@@ -449,7 +457,7 @@ class PaykitAppsRepo @Inject constructor(
     }
 
     private suspend fun findRevoked(wallet: PaykitSigningWallet, appId: String): AppSummaryView? =
-        runSuspendCatching { callSigner(wallet) { it.apps() } }
+        runSuspendCatching { withSigner(wallet) { it.apps() } }
             .getOrNull()
             ?.find { it.appId.toHex() == appId && it.isRevoked() }
 
