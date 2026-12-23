@@ -55,6 +55,9 @@ class PaykitLegacyImport @Inject constructor(
         /** The identity, as `pubky` and z32. */
         val publicKey: String
 
+        /** Fails once the identity signed out. */
+        fun requireCurrent()
+
         /** Null when Pubky Ring holds the key and doesn't share it. */
         suspend fun secretKey(): String?
 
@@ -144,6 +147,8 @@ class PaykitLegacyImport @Inject constructor(
     suspend fun run(contacts: ContactList): Boolean = mutex.withLock {
         val open = wallet.openToken.value
         if (open == 0L) return@withLock false
+        // The wallet open now can be the next identity's already, for which this import doesn't count.
+        contacts.requireCurrent()
         if (open == finishedOpen) return@withLock true
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(contacts.publicKey)) { "Invalid Pubky public key" }
         val saved = savedParts()

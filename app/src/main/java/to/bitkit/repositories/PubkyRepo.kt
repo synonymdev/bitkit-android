@@ -2146,6 +2146,8 @@ class PubkyRepo @Inject constructor(
     private inner class LegacyContactList(private val signIn: PubkySignIn) : PaykitLegacyImport.ContactList {
         override val publicKey = ringKey(signIn.publicKey)
 
+        override fun requireCurrent(): Unit = this@PubkyRepo.requireCurrent(signIn)
+
         override suspend fun secretKey(): String? = managedSecretKeyFor(publicKey).also { requireCurrent(signIn) }
 
         override suspend fun deleted(): Set<String> {

@@ -4078,6 +4078,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.signOut().isSuccess)
 
+        assertFailsWith<PubkyContactError.SignInChanged> { contacts.requireCurrent() }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.secretKey() }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B)) { emptySet() } }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }

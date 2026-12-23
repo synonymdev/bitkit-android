@@ -109,13 +109,16 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var deleted = setOf<String>()
         var secretKey: String? = SECRET_KEY
         var beforeChange: suspend (String) -> Unit = {}
+        var onDeletedRead: () -> Unit = {}
+        var isCurrent = true
 
         /** Everything done to the list, in order, with the names saved by then. */
         val changes = mutableListOf<String>()
 
         override val publicKey = ACCOUNT
         override suspend fun secretKey() = secretKey
-        override suspend fun deleted() = deleted
+        override fun requireCurrent() = check(isCurrent) { "Signed out" }
+        override suspend fun deleted() = deleted.also { onDeletedRead() }
 
         override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
             peers().missingBlocks(publicKeys, takenOver()).forEach {
@@ -428,6 +431,23 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         openToken.value = 2
         assertTrue(sut.run(list))
         assertEquals(setOf(SAVED), names().keys)
+    }
+
+    @Test
+    fun `an import of an identity that signed out doesn't count for the wallet of the next one`() = test {
+        sut.run(list)
+        assertTrue(isDone())
+        openToken.value = 2
+        list.isCurrent = false
+
+        assertFails { sut.run(list) }
+
+        assertFalse(sut.areBlocksIn(), "Whom the next identity deleted on 3.2 isn't known")
+        list.isCurrent = true
+        walletBackup.update { PaykitWalletBackup() }
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+        assertEquals(setOf(REMOVED, BLOCKED), list.blocked)
     }
 
     @Test
