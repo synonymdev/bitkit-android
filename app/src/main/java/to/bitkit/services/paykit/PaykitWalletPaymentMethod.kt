@@ -39,6 +39,9 @@ import kotlin.time.TimeSource
 
 /** The wallet's rails as the Paykit payment method uses them. The non-suspend reads answer from local state only. */
 interface PaykitPaymentRails {
+    /** Whether the node runs. While it doesn't, no payment is made and none is judged. */
+    fun isNodeRunning(): Boolean
+
     /** What each rail can send now, read from a cache with no network. */
     fun spendableSats(): PaykitSpendable
 
@@ -360,6 +363,7 @@ class PaykitWalletPaymentMethod(
     companion object {
         private const val TAG = "PaykitPaymentMethod"
         private const val UNREVIEWED = "needs the user"
+        private const val NODE_OFF = "the node is off"
         private const val SIGNED_FOR_ANOTHER = "signed transaction pays something else"
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
@@ -422,6 +426,7 @@ class PaykitWalletPaymentMethod(
     override fun selectEndpoints(candidates: List<EndpointCandidate>, amount: Amount?): SelectedEndpoints {
         val supported = candidates.filter { isPayable(it, amount) }
         if (rails.preview() != null) return SelectedEndpoints(previewed(supported, amount), emptyList())
+        if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
         val plan = rails.stagedPlan()?.takeIf { isSelecting(it, amount) }
             ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
@@ -544,6 +549,10 @@ class PaykitWalletPaymentMethod(
         scope.async(start = CoroutineStart.UNDISPATCHED) { payToTheEnd(payment) }.await()
 
     private suspend fun payToTheEnd(payment: MethodPayment): MethodOutcome {
+        // Nothing new is paid, nor journaled, while the node is off. An attempt begun before may have gone out.
+        if (!rails.isNodeRunning()) {
+            throw if (isBegun(payment)) MethodException.Unknown(NODE_OFF) else MethodException.NotSubmitted(NODE_OFF)
+        }
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
         val msats = PaykitBitcoin.msats(payment.amount) ?: throw MethodException.NotSubmitted("unsupported endpoint")
@@ -586,12 +595,14 @@ class PaykitWalletPaymentMethod(
     // the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
     private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
         rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }?.let { return it }
-        val isBegun = runCatching { journal.attempt(payment.attemptId) != null }.getOrElse {
-            throw MethodException.Unknown("journal unavailable")
-        }
-        if (!isBegun) throw MethodException.NotSubmitted(UNREVIEWED)
+        if (!isBegun(payment)) throw MethodException.NotSubmitted(UNREVIEWED)
         return null
     }
+
+    private fun isBegun(payment: MethodPayment): Boolean =
+        runCatching { journal.attempt(payment.attemptId) != null }.getOrElse {
+            throw MethodException.Unknown("journal unavailable")
+        }
 
     // The last word before money leaves.
     private fun ensurePayable(request: PaykitReviewedRequest?) {
@@ -771,7 +782,12 @@ class PaykitWalletPaymentMethod(
         return MethodOutcome.Pending
     }
 
-    override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) { lookUp(attemptId) }
+    // Unknown while the node is off, also for an attempt the journal lacks: null or Failed would let Paykit pay it
+    // again.
+    override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) {
+        if (!rails.isNodeRunning()) throw MethodException.Unknown(NODE_OFF)
+        lookUp(attemptId)
+    }
 
     private suspend fun lookUp(attemptId: String): MethodOutcome? {
         val since = running.events()
@@ -873,7 +889,8 @@ class PaykitWalletPaymentMethod(
     }
 
     private fun endUnpaid(lookup: Lookup, reason: String, failure: PaykitPaymentFailure? = null): MethodOutcome {
-        if (isPayMoving(lookup)) return MethodOutcome.Pending
+        // Nor once the node stopped while the rail was asked, as then nothing is judged.
+        if (!rails.isNodeRunning() || isPayMoving(lookup)) return MethodOutcome.Pending
         // Ended only once the journal holds it, so an unsaved end never reads as failed, and only from submitting in
         // the same update, so an attempt that ended meanwhile keeps how it ended.
         val saved = saveAfterSend(lookup.attempt.attemptId) {

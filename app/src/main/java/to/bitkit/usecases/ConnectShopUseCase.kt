@@ -168,7 +168,7 @@ class ConnectShopUseCase @Inject constructor(
         val ringShop = walletService.ringShop
         request.bitkitClaim?.let {
             // The node may have stopped while Ring was in front, and the wallet with it.
-            walletService.startIfNodeRunning()
+            walletService.startIfInUse()
             withTimeoutOrNull(ringShop.timeLeft(approved)) {
                 walletService.openToken.first { open -> open != 0L }
                 awaitUnlock()

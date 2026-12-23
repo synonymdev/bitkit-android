@@ -37,7 +37,6 @@ import kotlin.time.Duration.Companion.seconds
 @Singleton
 class RingSignInRepo @Inject constructor(
     private val pubkyRepo: PubkyRepo,
-    private val lightningRepo: LightningRepo,
     private val paykitWalletService: PaykitWalletService,
     private val sharedPubkyClient: SharedPubkyClient,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -101,19 +100,26 @@ class RingSignInRepo @Inject constructor(
     suspend fun openPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
             if (paykitWalletService.nativeWallet == null) {
-                if (!requestWallet { it.join() }) return@runSuspendCatching false
+                val isApproved = requestWallet {
+                    // Ring's answer can arrive while Ring is still in front, and until Bitkit is no wallet opens.
+                    paykitWalletService.awaitInUse()
+                    paykitWalletService.launchStart().join()
+                }
+                if (!isApproved) return@runSuspendCatching false
                 if (paykitWalletService.nativeWallet == null) throw PaykitWalletClosedError()
             }
             true
         }
     }
 
-    private suspend fun requestWallet(onStart: suspend (Job) -> Unit = {}): Boolean {
+    private suspend fun requestWallet(
+        open: suspend () -> Unit = { paykitWalletService.launchStart() },
+    ): Boolean {
         val pubky = paykitWalletService.ringPubky() ?: return true
         return signInMutex.withLock {
             resuming?.cancelAndJoin()
             if (!paykitWalletService.ringSignIn.isOpenFor(pubky) && !isManagedByRing()) return@withLock true
-            askRing(pubky).also { if (it) onStart(paykitWalletService.launchStart()) }
+            askRing(pubky).also { if (it) open() }
         }
     }
 
@@ -168,8 +174,7 @@ class RingSignInRepo @Inject constructor(
 
     // Opens the wallet to find out. No answer in time, or a wallet that can't open now, counts as no: it opens later.
     private suspend fun isManagedByRing(): Boolean =
-        lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
-            withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
+        withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
 
     private suspend fun askRing(pubky: String): Boolean {
         openRing(pubky).getOrThrow()

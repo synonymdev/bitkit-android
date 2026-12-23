@@ -312,6 +312,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val wipeState = MutableStateFlow<WipeState>(WipeState.Idle)
 
     private val balanceState = MutableStateFlow(BalanceState())
+    private val lightningState = MutableStateFlow(LightningState())
     private val connectivityState = MutableStateFlow(ConnectivityState.CONNECTED)
     private val pubkyContactsLoadVersion = MutableStateFlow(0L)
     private val hwReceivedTxs = MutableSharedFlow<HwWalletReceivedTx>()
@@ -695,7 +696,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getSystemService(Context.CLIPBOARD_SERVICE)).thenReturn(clipboardManager)
         whenever(connectivityRepo.isOnline).thenReturn(connectivityState)
         whenever(healthRepo.healthState).thenReturn(MutableStateFlow(mock()))
-        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
         whenever(lightningRepo.isSparkReady).thenReturn(isSparkReady)
         whenever(lightningRepo.sparkWithdrawalSettlements).thenReturn(sparkWithdrawalSettlements)
@@ -13876,6 +13877,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1byitself"
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         sut.setIsAuthenticated(true)
 
         sut.openPaymentRequest(incomingRequest(), persistentListOf(), listOf(lightningDestination(bolt11)))
@@ -13887,6 +13889,164 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(2_000uL, sut.sendUiState.value.amount)
         verifyBlocking(paykitRequests, never()) { destinations(any(), anyOrNull()) }
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request opened before the node runs waits for it, then is weighed against its channels`() = test {
+        val bolt11 = "lnbcrt1earlyrequest"
+        val nodeStarted = stubStartingNode(bolt11)
+
+        val request = incomingRequest()
+        openRequest(request, lightningDestination(bolt11), onchainDestination(2_000u))
+        // Its review is on screen meanwhile, with the swipe loading.
+        val waiting = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(request, waiting.request)
+        assertTrue(waiting.isPreparing)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(SendRoute.Confirm, sheet.route)
+        assertFalse(sheet.isPreparing)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request opened after the node failed to start waits until it runs, then is weighed`() = test {
+        val bolt11 = "lnbcrt1failednode"
+        val state = stubFailedNode(bolt11)
+
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, "Nothing tells yet what can pay it")
+        verify(toastManager, never()).enqueue(any())
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(SendRoute.Confirm, sheet.route)
+        assertFalse(sheet.isPreparing)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a dollar request that USDT covers opens on USDT though the node failed to start`() = test {
+        val bolt11 = "lnbcrt1failednodeusdt"
+        stubFailedNode(bolt11)
+        usdtEnabled.value = true
+        usdtState.value = UsdtWalletState(balance = 2_500_000uL)
+
+        val dollars = incomingRequest(Amount("usd", "2.50"))
+        openRequest(dollars, lightningDestination(bolt11), usdtDestination(2_500_000u))
+
+        assertEquals(SendRoute.UsdtReview, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+    }
+
+    @Test
+    fun `closing a request that waits for a failed node ends the wait`() = test {
+        val bolt11 = "lnbcrt1closedfailed"
+        val state = stubFailedNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        sut.hideSheet()
+        state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        assertNull(sut.sendUiState.value.paykitRoute)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `closing a request that waits for the node ends the wait`() = test {
+        val bolt11 = "lnbcrt1closedrequest"
+        val nodeStarted = stubStartingNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertFalse(sut.isSendWaitingForNode.value)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        assertNull(sut.sendUiState.value.paykitRoute)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a contact picked before the node runs opens the amount once the node's channels are known`() = test {
+        val bolt11 = "lnbcrt1earlycontact"
+        val nodeStarted = stubStartingNode(bolt11)
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11), onchainDestination(1u)) })
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+        assertEquals(testPublicKey, sut.openingContact.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
+    fun `leaving the screen a contact was picked on ends its wait for the node`() = test {
+        val bolt11 = "lnbcrt1leftcontact"
+        val nodeStarted = stubStartingNode(bolt11)
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11)) })
+        sut.setIsAuthenticated(true)
+        sut.openContactPayment(testPublicKey)
+        advanceTimeBy(2.seconds)
+        verify(toastManager).enqueue(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+
+        sut.cancelContactPaymentOpening()
+        advanceUntilIdle()
+        assertNull(sut.openingContact.value)
+        assertFalse(sut.isSendWaitingForNode.value)
+        verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertNull(sut.currentSheet.value)
+    }
+
+    // A node still starting, without its channels, until what is returned completes.
+    private suspend fun stubStartingNode(bolt11: String): CompletableDeferred<Unit> {
+        val nodeStarted = CompletableDeferred<Unit>()
+        val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+            nodeStarted.await()
+            state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        }
+        return nodeStarted
+    }
+
+    // A node whose start failed, with no other start coming, so nothing tells what the wallet can send.
+    private suspend fun stubFailedNode(bolt11: String): MutableStateFlow<LightningState> {
+        val failed = LightningState(nodeLifecycleState = NodeLifecycleState.ErrorStarting(AppError("unreachable")))
+        val state = MutableStateFlow(failed)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        return state
     }
 
     @Test
@@ -15788,7 +15948,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return plans.lastValue
     }
 
+    // What pays a request is told only once the node runs, which a test that needs it off stubs itself.
     private fun stubDestinations(destinations: () -> List<PaykitDestination>) {
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         whenever { paykitRequests.destinations(any(), anyOrNull()) }.thenAnswer { destinations() }
     }
 
