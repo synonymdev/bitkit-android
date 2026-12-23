@@ -34,6 +34,7 @@ import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowanceLimits
@@ -45,6 +46,7 @@ import to.bitkit.utils.AppError
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -327,6 +329,21 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         verify(walletAllowances).resumeAutomaticPayments(shown)
         assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `a yes given after another identity signed in does nothing`() = test {
+        settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("alice", generation = 1L))
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) {}
+        assertNotNull(loadedState().authorization)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("bob", generation = 2L))
+
+        sut.onAuthorized()
+
+        verify(walletAllowances, never()).propose(any(), any())
+        assertNull(loadedState().authorization)
+        assertFalse(loadedState().isWorking)
     }
 
     @Test
