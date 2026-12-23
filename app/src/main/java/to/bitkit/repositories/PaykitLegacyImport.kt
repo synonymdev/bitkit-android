@@ -328,8 +328,8 @@ class PaykitLegacyImport @Inject constructor(
         if (!source.isOutdated) blockedOpen = open
         contacts.reload()
         (wanted.keys - before.contacts - before.blocked).chunked(BATCH_SIZE).forEach {
-            contacts.add(it)
-            contacts.reload()
+            // Those saved before a failure show too.
+            runSuspendCatching { contacts.add(it) }.also { contacts.reload() }.getOrThrow()
         }
 
         val after = wallet.peers()

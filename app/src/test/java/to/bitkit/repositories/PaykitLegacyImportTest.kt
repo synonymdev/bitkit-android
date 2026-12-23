@@ -305,6 +305,17 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts saved before one of the same ten fails are shown at once`() = test {
+        val other = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 7 })!!
+        reader.server = { state(CURRENT.contacts + contact(other, null)) }
+        list.beforeChange = { if (it == other) throw AppError("refused") }
+
+        assertFailsWith<AppError> { sut.run(list) }
+
+        assertEquals(listOf("reload", "add $SAVED ${names()}", "reload"), list.changes)
+    }
+
+    @Test
     fun `no contact is saved while a block can't be`() = test {
         reader.server = { CURRENT }
         list.beforeChange = { if (it == BLOCKED) throw AppError("refused") }
