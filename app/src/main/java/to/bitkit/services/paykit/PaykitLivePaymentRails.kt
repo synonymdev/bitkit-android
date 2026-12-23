@@ -52,6 +52,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.OnchainSendOutcome
 import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PreActivityMetadataRepo
@@ -556,6 +557,7 @@ class PaykitLivePaymentRails @Inject constructor(
         // Saved before the wallet is asked to send, and given the prepared transaction's txid before it goes out, so a
         // restart finds the send; only a refusal marks it never sent.
         spending.beginSavingsSend(attemptId, address, sats)
+        var isPrepared = false
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,
@@ -568,7 +570,10 @@ class PaykitLivePaymentRails @Inject constructor(
             // A prepared fee above the reviewed one sends nothing.
             approvedMiningFeeSats = maxFeeSats,
             recheckBeforeSubmission = { beforeSubmit() },
-            onPrepared = { txid -> spending.notePrepared(attemptId, txid) },
+            onPrepared = { txid ->
+                isPrepared = true
+                spending.notePrepared(attemptId, txid)
+            },
             onBroadcast = { txid ->
                 broadcast = txid
                 spending.noteSavingsBroadcast(attemptId, txid)
@@ -581,7 +586,8 @@ class PaykitLivePaymentRails @Inject constructor(
                 it.txid?.let { txid -> spending.saveSavingsInDoubt(attemptId, address, sats, txid) }
                 throw PaykitRailInDoubt()
             }
-            if (it is OnchainSendBlockedError || broadcast == null) {
+            // Without a transaction nothing can be out. With one, only an error that says so shows it never left.
+            if (!isPrepared || it is OnchainSendNotDispatchedError || it is OnchainSendBlockedError) {
                 spending.noteNotSent(attemptId)
                 Logger.warn("Refused Paykit on-chain send before broadcast", it, context = TAG)
                 throw PaykitRailNotSent("on-chain send not sent", PaykitPaymentFailure.of(it))

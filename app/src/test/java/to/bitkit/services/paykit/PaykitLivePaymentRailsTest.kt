@@ -97,6 +97,7 @@ import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -1365,6 +1366,28 @@ class PaykitLivePaymentRailsTest {
 
         assertEquals(PaykitPaymentFailure.REQUEST_EXPIRED, error.failure)
         assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send that fails in an unknown way once its transaction was made stays pending`() = runTest {
+        for (isPrepared in listOf(false, true)) {
+            val repo = mock<LightningRepo>()
+            stubPreparedSend(repo) {
+                if (isPrepared) it.getArgument<suspend (String) -> Unit>(ON_PREPARED)(TXID)
+                Result.failure(AppError("unknown"))
+            }
+            whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+            whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+            val sut = rails(repo, store = sendsStore())
+
+            val error = assertFails {
+                sut.sendOnchain(ADDRESS, 1_000uL, 1u, false, null, ATTEMPT, "") {}
+            }
+
+            val expected = if (isPrepared) PaykitRailOnchainStatus.Pending else PaykitRailOnchainStatus.NeverSent
+            assertEquals(!isPrepared, error is PaykitRailNotSent, "$error")
+            assertEquals(expected, sut.onchainSend(ATTEMPT))
+        }
     }
 
     @Test
