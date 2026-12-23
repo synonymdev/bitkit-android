@@ -414,4 +414,9 @@ class PaykitAutomaticPayments internal constructor(
     fun onPaid(counterparty: String, sats: ULong) {
         _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
     }
+
+    /** Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. */
+    fun reset() {
+        while (_events.tryReceive().isSuccess) Unit
+    }
 }

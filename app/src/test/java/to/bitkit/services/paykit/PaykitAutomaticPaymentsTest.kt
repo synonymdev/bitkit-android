@@ -235,6 +235,16 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what the user didn't hear before a sign-out is never told`() = runTest {
+        sut.onPaid(PAYEE, 1_000uL)
+        sut.onPaid(PAYEE, 2_000uL)
+
+        sut.reset()
+
+        assertEquals(emptyList(), events())
+    }
+
+    @Test
     fun `over the monthly limit a request stays manual for good and tells the user once`() = runTest {
         val events = events()
         startPaying()

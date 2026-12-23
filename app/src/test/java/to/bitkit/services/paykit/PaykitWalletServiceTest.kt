@@ -184,6 +184,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(reminders, times(2)).removeAll()
         verify(allowances, times(2)).reset()
+        verify(automaticPayments, times(2)).reset()
     }
 
     @Test
@@ -192,6 +193,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(reminders).removeAll()
         verify(allowances, never()).reset()
+        verify(automaticPayments, never()).reset()
     }
 
     @Test
