@@ -1182,11 +1182,13 @@ class BackupRepo @Inject constructor(
     /**
      * Uploads the wallet backup before an address just recorded as a contact's goes out to them, so a restore still
      * knows whose it is. Waits a short time: while the backup server can't be reached the address goes out all the
-     * same, and the backup stays due.
+     * same, and the backup stays due. Returns whether a backup with the address was uploaded in that time.
      */
-    suspend fun backUpWalletBeforeSending() {
-        val upload = scope.launch { triggerBackup(BackupCategory.WALLET) }
+    suspend fun backUpWalletBeforeSending(): Boolean {
+        var isUploaded = false
+        val upload = scope.launch { isUploaded = triggerBackup(BackupCategory.WALLET).isSuccess }
         withTimeoutOrNull(BACKUP_BEFORE_SENDING_WAIT) { upload.join() }
+        return isUploaded
     }
 
     suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> =

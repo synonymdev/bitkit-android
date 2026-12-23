@@ -131,9 +131,6 @@ class PaykitContactLists internal constructor(
 
         /** What could take Lightning when an invoice showed payers no way to it, so none is made until it changes. */
         var routesWithoutHints: Any? = null
-
-        /** Whether whom each address was given to is in the backup, or was given the time to get there. */
-        var isBackedUp = false
     }
 
     // Counts what the feed and the contacts ask for since the open wallet read its feed whole, null before.
@@ -266,10 +263,19 @@ class PaykitContactLists internal constructor(
         val unsent = contacts.filter { contact ->
             record().lists[contact]?.isSent == false && sendPauses[contact]?.let { it.endsAtMs <= nowMs } != false
         }
-        if (unsent.isEmpty()) return
-        if (!open.isBackedUp) backupRepo.get().backUpWalletBeforeSending()
-        open.isBackedUp = true
+        backUp(unsent)
         unsent.forEach { contact -> mutex.withLock { sendList(open, contact) } }
+    }
+
+    // A list goes out once the backup knows whose its address is, or without it while the server can't be reached.
+    private suspend fun backUp(contacts: List<String>) {
+        val lists = record().lists.filter { (contact, list) -> contact in contacts && !list.isBackedUp }
+        if (lists.isEmpty()) return
+        val isBackedUp = backupRepo.get().backUpWalletBeforeSending()
+        change { record ->
+            val kept = lists.filter { (contact, list) -> record.lists[contact] == list }
+            record.copy(lists = record.lists + kept.mapValues { (_, list) -> list.copy(isBackedUp = isBackedUp) })
+        }
     }
 
     private suspend fun sendList(open: OpenWallet, contact: String) {
@@ -413,7 +419,6 @@ class PaykitContactLists internal constructor(
                 paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
             )
         }
-        open.isBackedUp = false
         Logger.info("Made a contact's new payment list for reason '$reason'", context = TAG)
         true
     }
@@ -506,6 +511,8 @@ data class PaykitContactList(
     val invoice: PaykitListInvoice? = null,
     val usdtAddress: String? = null,
     val madeAtMs: Long,
+    /** Whether the wallet backup knows whose its address is. */
+    val isBackedUp: Boolean = false,
     /** Whether Paykit took it, and so brings it to the contact. */
     val isSent: Boolean = false,
 )

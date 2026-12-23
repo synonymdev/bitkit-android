@@ -6540,7 +6540,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `an address is backed up before it goes out`() = test {
         stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred(Unit)) {}
 
-        sut.backUpWalletBeforeSending()
+        assertTrue(sut.backUpWalletBeforeSending())
 
         assertEquals(0, currentTime)
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), any()) }
@@ -6559,7 +6559,7 @@ class BackupRepoTest : BaseUnitTest() {
             val repo = createSut()
             val started = currentTime
 
-            repo.backUpWalletBeforeSending()
+            assertFalse(repo.backUpWalletBeforeSending())
 
             assertTrue(currentTime - started <= 3_000)
             assertTrue(statuses.value.getValue(BackupCategory.WALLET).isRequired)

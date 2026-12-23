@@ -107,6 +107,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isInvoiceFailing = false
     private var isUsdtEnabled = false
     private var isRestoring = false
+    private var isBackupUploaded = true
+    private var isBackupStuck = false
     private var now = NOW
     private val refusals = ArrayDeque<String>()
     private var addresses = 0
@@ -151,7 +153,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         whenever(backupRepo.isWiping).thenReturn(isWiping)
         whenever(backupRepo.isRestoreInProgress()).thenAnswer { isRestoring }
-        whenever(backupRepo.backUpWalletBeforeSending()).thenAnswer { steps += "backup" }
+        whenever(backupRepo.backUpWalletBeforeSending()).doSuspendableAnswer {
+            steps += "backup"
+            if (isBackupStuck) awaitCancellation()
+            isBackupUploaded
+        }
         whenever(requests.usdtEndpoint()).thenReturn(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT))
         whenever(requests.refusalCode(any())).thenAnswer {
             (it.getArgument<Throwable>(0) as? WalletException.NotSent)?.failure?.code()
@@ -472,6 +478,43 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         read()
 
         assertEquals(listOf(ALICE to listOf(onchain(1))), seen())
+    }
+
+    @Test
+    fun `a list no finished backup holds is backed up again before the next try`() = test {
+        isBackupUploaded = false
+        refusals += listOf("transport", "transport", "transport")
+        val first = open()
+        assertEquals(listOf("invoice", "address", "backup"), steps)
+        steps.clear()
+
+        now += 1.minutes
+        isBackupUploaded = true
+        read()
+        assertEquals(listOf("backup"), steps)
+        steps.clear()
+
+        now += 2.minutes
+        read()
+        close(first)
+        open(createSut())
+
+        assertEquals(listOf("send"), steps)
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `a list saved before a crash cut its backup short is backed up before it goes out`() = test {
+        isBackupStuck = true
+        close(open())
+        assertEquals(emptyList(), seen())
+        steps.clear()
+        isBackupStuck = false
+
+        open(createSut())
+
+        assertEquals(listOf("backup", "send"), steps)
+        assertEquals(listOf(ALICE to list(1)), seen())
     }
 
     @Test
