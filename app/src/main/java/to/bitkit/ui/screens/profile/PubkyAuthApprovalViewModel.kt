@@ -109,9 +109,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     // Whether the app's lock is open. A trip to Ring can close it, and the sheet stays behind it.
     private var isUnlocked: Flow<Boolean> = MutableStateFlow(false)
 
+    // Counts [dropShops], so that a shop's link which was still being read isn't shown afterwards.
+    private var signInsEnded = 0
+
     // A shop joins the pubky its sheet shows. Once that signed out, neither the sheet nor how its approval ends is for
     // whoever is here next.
     private suspend fun dropShops() {
+        signInsEnded++
         pendingApproval?.cancel()
         pendingSheet = null
         inFlightAuthorization.get()?.takeIf { it.uiState?.isShop == true }?.let {
@@ -136,6 +140,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return
         }
         if (showPendingApproval(authUrl) || !resetForLoad(authUrl)) return
+        val signInsEndedBefore = signInsEnded
         viewModelScope.launch {
             val request = pubkyRepo.parseAuthUrl(authUrl).getOrElse {
                 if (_uiState.value.authUrl != authUrl) return@launch
@@ -192,6 +197,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 return@launch
             }
             if (_uiState.value.authUrl != authUrl) return@launch
+            if (request.shop != null && signInsEnded != signInsEndedBefore) {
+                dismiss(authUrl)
+                return@launch
+            }
             _uiState.update {
                 it.copy(
                     state = if (request.bitkitClaim != null) {

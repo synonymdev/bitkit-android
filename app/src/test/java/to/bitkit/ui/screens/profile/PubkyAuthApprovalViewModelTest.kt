@@ -1308,6 +1308,26 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shop's link still being read as its pubky signs out is not shown`() = test {
+        val gate = CompletableDeferred<Boolean>()
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(any(), anyOrNull()))
+            .doSuspendableAnswer { gate.await() }
+        val sut = createSut()
+
+        sut.effects.test {
+            loadShop(sut)
+            signInEnds.emit(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+            gate.complete(false)
+            advanceUntilIdle()
+
+            assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+        }
+        assertEquals(PubkyAuthApprovalUiState(authUrl = SHOP_LINK), sut.uiState.value)
+    }
+
+    @Test
     fun `an approval that outlasts its sign-in shows and tells nothing in the next one`() = test {
         val ends = listOf(
             Result.success(AppApprovalOutcome.COMPLETED),
