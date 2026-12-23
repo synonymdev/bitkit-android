@@ -731,7 +731,7 @@ class PaykitWalletService @Inject constructor(
         PaykitRingSignIn(
             scope = scope,
             steps = { PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(paymentMethod(), it)) },
-            relay = PaykitSdkRingRelay(),
+            relay = PaykitSdkRingRelay(pubkyService::initialize),
             signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
             enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
             clientId = PubkyService.clientId,
