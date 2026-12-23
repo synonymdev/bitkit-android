@@ -1795,8 +1795,13 @@ class BackupRepoTest : BaseUnitTest() {
         verify(cacheStore, never()).updateBackupStatus(eq(BackupCategory.SPARK_EXIT), any())
     }
 
-    private fun walletCopy(transfers: List<TransferEntity>) = json.encodeToString(
-        WalletBackupV1(createdAt = 1, transfers = transfers, paykitPaymentState = PaykitPaymentStateBackup())
+    private fun walletCopy(transfers: List<TransferEntity>, ceilings: Map<String, Int>? = null) = json.encodeToString(
+        WalletBackupV1(
+            createdAt = 1,
+            transfers = transfers,
+            privatePaykitHighestReservedReceiveIndexByAddressType = ceilings,
+            paykitPaymentState = PaykitPaymentStateBackup(),
+        )
     ).toByteArray()
 
     /** Stores [stored] as another device's WALLET copy, which uploads merge first, as the client's loop does. */
@@ -4257,7 +4262,7 @@ class BackupRepoTest : BaseUnitTest() {
             .thenReturn(Result.success(true))
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         val exit = TransferEntity(id = "exit", type = TransferType.SPARK_EXIT, amountSats = 2000, createdAt = 1)
-        val stored = walletCopy(transfers = listOf(exit))
+        val stored = walletCopy(transfers = listOf(exit), ceilings = mapOf("nativeSegwit" to 9))
         whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
             Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
         )
@@ -4310,7 +4315,7 @@ class BackupRepoTest : BaseUnitTest() {
         }
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
         val read = CompletableDeferred<Unit>()
-        val stored = walletCopy(transfers = emptyList())
+        val stored = walletCopy(transfers = emptyList(), ceilings = mapOf("nativeSegwit" to 9))
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
             read.await()
             Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
@@ -4443,7 +4448,7 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.mergeStored(eq(BackupCategory.ACTIVITY.name), any(), any()) }
             .thenReturn(Result.failure(AppError("read failed")))
         val read = CompletableDeferred<Unit>()
-        val stored = walletCopy(transfers = emptyList())
+        val stored = walletCopy(transfers = emptyList(), ceilings = mapOf("nativeSegwit" to 9))
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
             read.await()
             Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
@@ -6340,6 +6345,32 @@ class BackupRepoTest : BaseUnitTest() {
             reservationData.value.restoredReservedReceiveIndexCeilingsByAddressType,
         )
         verifyBlocking(lightningRepo) { watchMonitoredTypes() }
+    }
+
+    @Test
+    fun `wallet merge doesn't take this device's own reservations for the other device's`() = test {
+        val alice = "pubky" + "y".repeat(52)
+        val reservationData = MutableStateFlow(
+            PrivatePaykitReservationData(reservedReceiveIndexesByAddressType = mapOf("legacy" to setOf(4)))
+        )
+        val reservations = reservationRepo(reservationData)
+        settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            settingsData.update(it.getArgument<(SettingsData) -> SettingsData>(0))
+        }
+        val address = reservations.newContactAddress(alice).getOrThrow()
+        // The rules keep the higher index of the two devices for each type.
+        val field = "privatePaykitHighestReservedReceiveIndexByAddressType"
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenReturn("""{"$field": {"nativeSegwit": 12, "legacy": 4}}""".toByteArray())
+        storeWalletCopy("""{"$field": {"nativeSegwit": 9}}""".toByteArray())
+
+        createSut(reservationRepo = reservations).triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        assertEquals(mapOf("nativeSegwit" to 9), reservations.restoredCeilings())
+        assertEquals(emptySet(), reservations.addressesTakenElsewhere(listOf(address)))
+        assertEquals(listOf("nativeSegwit"), settingsData.value.addressTypesToMonitor)
     }
 
     @Test

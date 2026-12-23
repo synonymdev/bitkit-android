@@ -1330,7 +1330,8 @@ class BackupRepo @Inject constructor(
         }.forEach { db.transferDao().markSettled(it.id, it.settledAt ?: clock.now().epochSeconds) }
         mergeStoredReservations(
             local = local,
-            ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
+            // The merged ones hold this device's own reservations too, which would pass for the other device's.
+            ceilings = stored.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
             addresses = merged.read<Set<String>>("publicPaykitLegacyAddresses").orEmpty(),
             given = stored.readGivenAddresses(),
         )
