@@ -649,6 +649,19 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a grant that can't be used is revoked without waiting for the homeserver`() = test {
+        relay.beforeRevoke = { delay(1.minutes) }
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve(OTHER_IDENTITY)
+
+        assertEquals(PaykitRingSignInResult.Refused, sut.await())
+        assertTrue(relay.revoked.isEmpty())
+
+        delay(2.minutes)
+        assertEquals(listOf("session-1"), relay.revoked)
+    }
+
+    @Test
     fun `an answer that arrives after a wipe is not saved`() = test {
         sut.begin(IDENTITY, ORIGIN)
         val waiting = async { sut.await() }
@@ -830,6 +843,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         var grant: PubkyGrantSession? = null
         var requests = 0
             private set
+        var beforeRevoke: suspend () -> Unit = {}
         private var sessions = 0
 
         fun approve(identity: String = IDENTITY) {
@@ -890,6 +904,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         }
 
         override suspend fun revoke(sessionSecret: String, clientId: String) {
+            beforeRevoke()
             revoked += sessionSecret
         }
 

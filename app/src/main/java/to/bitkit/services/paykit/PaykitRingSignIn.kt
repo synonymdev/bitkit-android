@@ -345,7 +345,8 @@ class PaykitRingSignIn<W>(
             PaykitRingSignInResult.Refused
         }
         if (result !is PaykitRingSignInResult.Approved) {
-            revoke(session.sessionSecret)
+            // Asks a server, so nobody waits for it.
+            scope.launch { revoke(session.sessionSecret) }
             end(state.nonce, result)
         }
         return result
