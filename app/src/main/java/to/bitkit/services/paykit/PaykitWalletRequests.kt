@@ -1292,6 +1292,8 @@ class PaykitWalletRequests internal constructor(
     fun onReset() {
         isSynced = false
         lastRead = null
+        verifiedPayments.clear()
+        usdtTransfers.clear()
         incomingExpiry.schedule(emptyList(), nowMs = 0)
         sentExpiry.schedule(emptyList(), nowMs = 0)
         synchronized(ordersLock) { receivedContacts = null }

@@ -2013,6 +2013,22 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `what a check found for one wallet is not kept for the next`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenReturn("receipt")
+        sut.onUsdtReceived("a1", PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L))
+        sut.onPaymentVerified("a1", listOf("0xab:1"))
+
+        sut.onReset()
+        sut.followOrders(wallet)
+
+        assertNull(orders.load().single().receiptMsgId)
+        assertEquals(emptyMap(), receipts.statuses.first())
+    }
+
+    @Test
     fun `usdt that isn't credited says only that it came too early, too late or was too little`() {
         val day = 24 * 60 * 60 * 1_000L
         val request = PaykitSentRequest(
