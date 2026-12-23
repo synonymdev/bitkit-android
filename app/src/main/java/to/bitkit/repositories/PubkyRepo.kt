@@ -2951,14 +2951,11 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** The edits as an older version reads them back: the signed-in identity's and those of none known. */
-    suspend fun snapshotContactProfileOverrides(): Result<Map<String, PubkyProfileData>?> = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val data = pubkyStore.data.first()
-            val own = currentSignIn()?.let { data.editsOf(it.publicKey) }.orEmpty()
-            (data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty() + own).mapValues { it.value.profile }
-                .takeUnless { it.isEmpty() }
-        }
+    /** [edits] as an older version reads them back: the signed-in identity's and those of none known. */
+    fun contactProfileOverrides(edits: PubkyContactEdits?): Map<String, PubkyProfileData>? {
+        val own = currentSignIn()?.let { edits?.get(ringKey(it.publicKey)) }.orEmpty()
+        return (edits?.get(UNKNOWN_EDIT_IDENTITY).orEmpty() + own).mapValues { it.value.profile }
+            .takeUnless { it.isEmpty() }
     }
 
     suspend fun snapshotContactEdits(): Result<PubkyContactEdits?> = runSuspendCatching {
