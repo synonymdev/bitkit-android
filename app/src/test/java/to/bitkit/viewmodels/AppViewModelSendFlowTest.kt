@@ -14269,6 +14269,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request in sats that takes only USDT is reviewed for the USDT its rate gives`() = test {
+        usdtState.value = UsdtWalletState(balance = 1_500_000u)
+        openRequest(incomingRequest(PaykitBitcoin.amount(1_500u)), usdtDestination(1_500_000u))
+
+        assertEquals(SendRoute.UsdtReview, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.paykitUsesUsdt)
+        assertEquals("1.50", sut.sendUiState.value.paykitAmount)
+    }
+
+    @Test
     fun `fixed USDT request without enough USDT opens amount`() = test {
         openRequest(incomingRequest(PaykitUsdtProfile.amount(5_000_000u)), usdtDestination(5_000_000u))
 

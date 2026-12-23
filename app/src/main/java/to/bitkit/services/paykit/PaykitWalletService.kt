@@ -2,7 +2,6 @@ package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AccountEvent
-import com.synonym.paykit.AllowList
 import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.HomeserverException
@@ -161,8 +160,14 @@ class PaykitWalletService @Inject constructor(
             is AccountEvent.ClockSkew -> "clock_skew" to false
             is AccountEvent.PeerEquivocation -> "peer_equivocation" to false
             is AccountEvent.DenyListChangeRefused -> "deny_list_change_refused" to false
-            is AccountEvent.ListsUnverified -> "lists_unverified" to false
-            is AccountEvent.ListsDiffer -> "lists_differ" to false
+            is AccountEvent.ListsUnverified ->
+                "lists_unverified kept=${event.kept} replies=${event.replies} contributed=${event.contributed} " +
+                    "left_out=${event.leftOut}" to true
+
+            is AccountEvent.ListsDiffer ->
+                "lists_differ added=${event.added} unverified_kept_peers=${event.unverifiedKeptPeers} " +
+                    "withdrawn_codes=${event.withdrawnCodes}" to true
+
             is AccountEvent.Other -> "other" to false
         }
 
@@ -521,7 +526,7 @@ class PaykitWalletService @Inject constructor(
     /** The identities this one keeps as contacts on its Dispatch allow list. */
     suspend fun contacts(): List<String> = withContext(ioDispatcher) {
         whileOpen {
-            val list = allowList(openWallet())
+            val list = openWallet().allowList()
             list.peers
                 .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
                 .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
@@ -535,13 +540,13 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            var denied = allowList(wallet).deny
+            var denied = wallet.allowList().deny
             distinctPeers(publicKeys).forEach { peer ->
                 requireStillOpen(wallet)
                 if (denied.any { it.contentEquals(peer) }) {
                     wallet.unblock(peer)
                     denied = denied.filterNot { it.contentEquals(peer) }
-                    requests.get().onDenyListRead(wallet, denied)
+                    requests.get().notifyChanged()
                 }
                 wallet.keepPeer(peer)
             }
@@ -552,7 +557,7 @@ class PaykitWalletService @Inject constructor(
     suspend fun importContacts(publicKeys: List<String>): List<String> = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val list = allowList(wallet)
+            val list = wallet.allowList()
             val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
             distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
                 requireStillOpen(wallet)
@@ -580,22 +585,19 @@ class PaykitWalletService @Inject constructor(
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            allowList(wallet).peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
+            wallet.allowList().peers.filter { it.kept }.forEach { removePeer(wallet, it.pubky) }
         }
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
     private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) {
         requireStillOpen(wallet)
-        val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
+        val allowed = wallet.allowList().peers.firstOrNull { it.pubky.contentEquals(peer) }
         if (allowed?.reply != null) wallet.removeReply(peer)
         requireStillOpen(wallet)
         // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
         if (allowed?.kept == true) wallet.removeKeptPeer(peer)
     }
-
-    private suspend fun allowList(wallet: NativeWallet): AllowList =
-        wallet.allowList().also { requests.get().onDenyListRead(wallet, it.deny) }
 
     // A stop or sign-out on the way ends a contact change: what is left belongs to no one, or to the next identity.
     private fun requireStillOpen(wallet: NativeWallet) {
@@ -744,11 +746,11 @@ class PaykitWalletService @Inject constructor(
         journal = requests.get().journal,
         scope = scope,
         isUsdtEnabled = requests.get().isUsdtEnabled,
-        onUsdtReceived = { attemptId, received ->
+        onUsdtReceived = { attemptId, payer, received ->
             requests.get().onUsdtReceived(attemptId, received)
-                ?.let { payer -> usdtContacts.get().set(received.transfer, payer) }
+            PubkyPublicKeyFormat.fromBytes(payer)?.let { usdtContacts.get().set(received.transfer, it) }
         },
-        onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
+        onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
     )
 
     // An app Ring approved writes with the session Ring granted it, any other with the identity's own.

@@ -16,17 +16,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import kotlin.time.Duration.Companion.hours
+
+/** The most code points that show of what a payee wrote, as many as a note has. */
+private const val PAYEE_LINE_LENGTH = 256
 
 /** A one-time request a contact sent this identity, as Paykit holds it. */
 data class PaykitIncomingRequest(
     val id: RequestId,
     val payee: String,
     val amount: Amount,
-    /** The payee's note, carried as the request's payment reference. */
+    /** What the payee wrote it is for, empty when it says nothing. */
     val note: String,
     /** When the payee made it, by its own clock. */
     val createdAtMs: Long,
@@ -91,7 +97,7 @@ data class PaykitIncomingRequest(
             id = request.id,
             payee = payee,
             amount = request.amount,
-            note = PaykitPaymentReference.note(request.paymentReference),
+            note = request.note,
             createdAtMs = request.createdAtMs.toLong(),
             expiresAtMs = request.payableUntilMs,
             status = status(request.status, isReceipted = request.receipt != null),
@@ -150,10 +156,32 @@ data class PaykitIncomingRequest(
 val OneTimeRequest.payableUntilMs: Long?
     get() = listOfNotNull(proposalExpiresAtMs, paymentDeadlineMs).minOrNull()?.toLong()
 
+/** What the payee wrote the request is for, empty when it says nothing. */
+val OneTimeRequest.note: String get() = payeeNote(metadataJson, label, paymentReference)
+
+/**
+ * The note of a request: the one in its metadata, or else the one a contact's Bitkit carries as the payment reference.
+ * The reference of a shop, which sells under a [label], is an ID that says nothing to the user, so it never shows.
+ */
+fun payeeNote(metadataJson: ByteArray?, label: String?, paymentReference: String): String {
+    val metadata = runCatching { metadataJson?.let { Json.parseToJsonElement(it.decodeToString()) } }.getOrNull()
+    val note = (metadata as? JsonObject)?.get("note") as? JsonPrimitive
+    return note?.takeIf { it.isString }?.content?.payeeLine()
+        ?: if (label != null) "" else PaykitPaymentReference.note(paymentReference)
+}
+
+/** What a payee wrote, on one line without control characters; null when it says nothing. */
+private fun String.payeeLine(): String? {
+    val end = offsetByCodePoints(0, minOf(codePointCount(0, length), PAYEE_LINE_LENGTH))
+    return take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
+}
+
 /** What the payment method answers while Paykit only shows where a payment would go. */
 data class PaykitPreview(
     /** False until the user entered the amount: then no endpoint is left out for the amount it takes. */
     val judgesAmount: Boolean = true,
+    /** Whether it is of a request that agreed rates, by which Paykit works out what another asset's endpoint gets. */
+    val hasRates: Boolean = false,
 )
 
 /** What paying a request came to. */
@@ -176,15 +204,7 @@ data class PaykitPayment(val result: PaykitPayResult, val attempt: PaykitMethodA
 
 /** Why the other side ended a request, in its own words. */
 object PaykitStopReason {
-    /** The most code points of it that are kept, as many as a note has. */
-    private const val MAX_LENGTH = 256
-
-    /** [text] on one line without control characters; null when it says nothing. */
-    fun of(text: String?): String? {
-        text ?: return null
-        val end = text.offsetByCodePoints(0, minOf(text.codePointCount(0, text.length), MAX_LENGTH))
-        return text.take(end).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().ifEmpty { null }
-    }
+    fun of(text: String?): String? = text?.payeeLine()
 }
 
 /** Where one read of the feed ended. */
@@ -242,7 +262,10 @@ data class PaykitSentRequest(
     val usdtUnits: ULong? = null,
     /** The payer's attempt that the payment proof names, null while there is no proof. */
     val attemptId: String? = null,
-    /** The USDT transfer that the payment proof names, also one that doesn't pay the request. */
+    /**
+     * The USDT transfer that Paykit credited to the request with [receiptMsgId]; until then the one its payment proof
+     * names, also one that doesn't pay it.
+     */
     val usdtReceived: PaykitUsdtReceived? = null,
     /** What the payer said when it rejected or canceled the request: its own words, as any text. */
     val stopReason: String? = null,
@@ -289,19 +312,25 @@ data class PaykitSentRequest(
 
     fun isPastDeadline(paidAtMs: Long): Boolean = paymentDeadlineMs?.let { paidAtMs > it } == true
 
-    /** Whether its proof, and no bitcoin, paid it. */
-    val isPaidInUsdt: Boolean get() = status == Status.PAID && paidWith == null && usdtReceived != null
+    /** Whether Paykit credited [usdtReceived] to it: it is paid, its receipt is kept, and no bitcoin paid it. */
+    val isPaidInUsdt: Boolean
+        get() = status == Status.PAID && receiptMsgId != null && paidWith == null && usdtReceived != null
 
-    /** What [usdtReceived] is to this request, null when none arrived. */
+    /**
+     * What [usdtReceived] is to this request, null when none arrived. One that Paykit didn't credit may have paid
+     * another request, so until this one is paid it only tells why it can't pay it, or null when nothing speaks
+     * against it.
+     */
     val usdtResult: UsdtResult?
         get() {
             val received = usdtReceived ?: return null
+            if (status == Status.PAID) return UsdtResult.VERIFIED.takeIf { isPaidInUsdt }
             val tolerance = PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs.toLong()
             return when {
                 received.receivedAtMs < createdAtMs - tolerance -> UsdtResult.BEFORE_REQUEST
                 usdtUnits != null && received.units < usdtUnits -> UsdtResult.UNDERPAID
                 isPastDeadline(received.receivedAtMs) -> UsdtResult.AFTER_EXPIRY
-                else -> UsdtResult.VERIFIED
+                else -> null
             }
         }
 }

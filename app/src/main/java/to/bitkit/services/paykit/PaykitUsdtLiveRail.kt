@@ -18,13 +18,16 @@ class PaykitUsdtLiveRail @Inject constructor(
     private val usdtRepo: UsdtRepo,
 ) : PaykitUsdtRail {
     companion object {
-        /** What the payer signs and the payee checks: the attempt ties it to one payment, the address to one payee. */
-        fun binding(payee: String, attemptId: String) = UsdtPaymentProofBinding(
-            payer = PaykitUsdtProfile.BINDING_PAYER,
-            payee = payee.lowercase(),
-            paymentAppId = PaykitUsdtProfile.BINDING_APP_ID,
-            paymentRequestId = attemptId,
-            paymentReference = PaykitUsdtProfile.BINDING_REFERENCE,
+        /**
+         * What the payer signs and the payee checks: who paid whom, by their Pubky IDs. The request or attempt is left
+         * out, as the message that carries the proof names it, signed by the payer too.
+         */
+        fun binding(payer: String, payee: String) = UsdtPaymentProofBinding(
+            payer = payer,
+            payee = payee,
+            paymentAppId = PaykitUsdtProfile.BINDING_VERSION,
+            paymentRequestId = PaykitUsdtProfile.BINDING_VERSION,
+            paymentReference = PaykitUsdtProfile.BINDING_VERSION,
             paymentEndpointIdentifier = PaykitUsdtProfile.IDENTIFIER,
             periodStartsAt = "",
             periodEndsAt = "",
@@ -80,16 +83,16 @@ class PaykitUsdtLiveRail @Inject constructor(
         PaykitUsdtTransfer(status, transfer.timestamp.toLong())
     }
 
-    override suspend fun proof(transferId: String, payee: String, attemptId: String) = usdtRepo.operation {
-        paymentProof(transferId, binding(payee, attemptId))
+    override suspend fun proof(transferId: String, payer: String, payee: String) = usdtRepo.operation {
+        paymentProof(transferId, binding(payer, payee))
     }.getOrThrow()?.let {
-        PaykitUsdtProfile.Proof(it.chainId, it.transactionHash.lowercase(), it.receiptLogIndex, it.signature)
+        PaykitUsdtProfile.Proof(it.chainId, it.transactionHash, it.receiptLogIndex, it.signature)
     }
 
-    override suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof) =
+    override suspend fun verify(payer: String, payee: String, proof: PaykitUsdtProfile.Proof) =
         usdtRepo.operation {
             val core = UsdtPaymentProof(proof.chainId, proof.transactionHash, proof.receiptLogIndex, proof.signature)
-            wallet().verifyPaymentProof(binding(payee, attemptId), core)
+            wallet().verifyPaymentProof(binding(payer, payee), core)
         }.getOrElse {
             if (it is UsdtException.InvalidPaymentProof) null else throw it
         }?.let { PaykitUsdtVerified(it.transferId, it.recipient, it.amount, it.timestamp.toLong()) }
