@@ -5351,6 +5351,24 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept name leaves an edit of no known identity to the contact it is for`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        val overrides = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Al", bio = "Edited"))
+        sut.restoreContactEdits(metadataBackup(overrides = overrides)).getOrThrow()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+
+        openWallet()
+        advanceUntilIdle()
+
+        assertTrue(store().ringContacts.isEmpty())
+        val edit = PubkyContactEdit(overrides.getValue(VALID_CONTACT_KEY_A))
+        assertEquals(mapOf(VALID_SELF_KEY to mapOf(VALID_CONTACT_KEY_A to edit)), store().contactEdits)
+        assertEquals(listOf("Al"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `a contact load while kept contacts move onto the wallet waits for them`() = test {
         stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         authenticateForTesting(publicKey = VALID_SELF_KEY)

@@ -2149,8 +2149,8 @@ class PubkyRepo @Inject constructor(
      * Moves the contacts Bitkit kept for the signed-in identity, while it was a Ring identity the wallet could not
      * enroll, onto the open wallet's allow list, then drops them from the store in one write checked against the
      * sign-in. One the user blocked stays blocked. A failure keeps them for the next load of the contacts, which skips
-     * those already moved. A kept name becomes the contact's edit only where the contact has neither an edit nor a
-     * profile.
+     * those already moved. A kept name becomes the contact's edit only where the contact has neither an edit, one of no
+     * known identity included, nor a profile.
      */
     private suspend fun moveRingContactsToWallet() = ringContactsMoveMutex.withLock {
         val signIn = currentSignIn() ?: return@withLock
@@ -2170,10 +2170,12 @@ class PubkyRepo @Inject constructor(
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
+                        // An edit of no known identity is claimed as the contact loads, unless it has one by then.
+                        val unedited = names - data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty().keys
                         data.copy(
                             ownerPublicKey = signIn.publicKey,
                             ringContacts = data.withRingContacts(key, left),
-                            contactEdits = data.withEdits(key, names + data.contactEdits[key].orEmpty()),
+                            contactEdits = data.withEdits(key, unedited + data.contactEdits[key].orEmpty()),
                         )
                     }
                     requireCurrent(signIn)
