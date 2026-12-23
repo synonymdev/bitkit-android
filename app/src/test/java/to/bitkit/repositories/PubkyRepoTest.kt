@@ -1544,6 +1544,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion is under way until its sign-out ended`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val seen = mutableListOf<Boolean>()
+        whenever(paykitWalletService.withdrawPublicEndpoints()).doSuspendableAnswer {
+            seen += sut.isDeletingProfile()
+        }
+        whenever(paykitWalletService.leave()).doSuspendableAnswer { seen += sut.isDeletingProfile() }
+        assertFalse(sut.isDeletingProfile())
+
+        assertTrue(sut.deleteProfile().isSuccess)
+
+        assertEquals(listOf(true, true), seen)
+        assertFalse(sut.isDeletingProfile())
+    }
+
+    @Test
     fun `a profile deletion that fails after the withdrawal publishes the endpoints again`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val offline = TestAppError("offline")
