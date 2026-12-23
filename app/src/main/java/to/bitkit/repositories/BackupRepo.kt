@@ -61,6 +61,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ContactPhotos
 import to.bitkit.data.HwWalletRename
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PaykitGivenAddress
@@ -193,6 +194,7 @@ class BackupRepo @Inject constructor(
     private val lightningService: LightningService,
     private val clock: Clock,
     private val db: AppDb,
+    private val contactPhotos: ContactPhotos,
     private val connectionRecovery: WalletConnectionRecovery,
     private val vssClients: VssClientCoordinator,
     private val walletRepo: Provider<WalletRepo>,
@@ -1074,6 +1076,8 @@ class BackupRepo @Inject constructor(
                 val payload = getMetadataBackupPayload()
                 vssBackupClient.ensureSetupForUpload()
                 putMetadataBackup(expectedGeneration, payload)
+                // One that fails leaves this category required, so the retry brings the photos with it.
+                contactPhotos.backUp()
                 true
             }
             else -> runSuspendCatching {
@@ -1855,6 +1859,7 @@ class BackupRepo @Inject constructor(
         // Another device's removal of a Jade must hold here too, and survive this device's next upload.
         hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         pubkyRepo.mergeStoredContacts(payload).getOrThrow()
+        contactPhotos.checkAgain()
         val cache = payload.cache
         activityRepo.keepHardwareContacts(cache.hwActivityContacts, cache.detachedActivityContacts).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.

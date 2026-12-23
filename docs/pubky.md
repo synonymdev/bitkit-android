@@ -203,7 +203,8 @@ Composable for loading and displaying images from `pubky://` URIs, backed by Coi
 
 - `PubkyImage` is a stateless composable wrapping Coil's `AsyncImage`
 - `PubkyImageFetcher` is a Coil `Fetcher` that handles `pubky://` URIs via Paykit's bounded file fetch
-- `ImageModule` provides a singleton `ImageLoader` with `PubkyImageFetcher.Factory`, memory cache, and disk cache
+- `ContactPhotoFetcher` is a Coil `Fetcher` that handles the `contact-photo:` references of `ContactPhotos`; see [Contact photos](#contact-photos)
+- `ImageModule` provides a singleton `ImageLoader` with both fetchers' factories, memory cache, and disk cache
 
 ### Caching Strategy (Coil)
 
@@ -241,6 +242,16 @@ Failed fetches are remembered by URI in `PubkyImageFailureCache`, owned by the f
 
 The bound is enforced while successful response bodies are read, before the bytes cross the FFI boundary. HTTP error
 bodies can still be buffered by the Pubky client before Paykit regains control.
+
+### Contact Photos
+
+A photo the user picks for a contact is private, unlike an avatar. Only the iPhone app offers to pick one so far; this app shows, keeps and backs up those of a shared wallet.
+
+- `ContactPhotos` keeps each photo as a file in `filesDir/contact-photos` and as an encrypted entry of its own in the wallet backup, never on a homeserver
+- The contact's edit holds only the reference `contact-photo:<SHA-256 of the JPEG>`, which names both the file and the entry, so photos don't make the metadata backup bigger
+- Each metadata backup, once stored, uploads the photos the backup lacks and deletes those no edit uses, here and there. A failure leaves the metadata backup required, so its retry brings the photos too
+- After a restore, a photo is loaded from its entry when it is first shown. One that is missing, over 256 KiB or doesn't match its hash shows the error state and is asked for again after 60 seconds
+- `PubkyImageFetcher`'s disk cache gets no copy. Sign-out removes the photos from the memory cache, and the wallet wipe deletes the files
 
 ### Display States
 
