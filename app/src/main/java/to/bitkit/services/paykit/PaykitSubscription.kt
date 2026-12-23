@@ -134,10 +134,8 @@ data class PaykitSubscription(
 
     val endsAt: Instant? get() = recurrence.endsAt?.toInstant()
 
-    /** Whether only USDT pays it. */
-    val takesOnlyUsdt: Boolean
-        get() = amount.asset == PaykitAsset.USDT ||
-            acceptedEndpointIdentifiers == listOf(MethodId.UsdtArbitrum.rawValue)
+    /** Whether the payee takes only USDT for it. */
+    val takesOnlyUsdt: Boolean get() = acceptedEndpointIdentifiers == listOf(MethodId.UsdtArbitrum.rawValue)
 
     val isRecurrenceSupported: Boolean get() = recurrence.unit !in UNSUPPORTED_UNITS
 
