@@ -287,6 +287,11 @@ class PaykitWalletRequests internal constructor(
         withPaymentRails(withDismissals(requests), wallet)
     }
 
+    /** The keys of all requests the wallet has, those [incomingRequests] leaves out for a blocked payee included. */
+    suspend fun listedKeys(): Set<String> = withContext(ioDispatcher) {
+        openWallet().requests().mapTo(mutableSetOf()) { PaykitIncomingRequest.key(it.id) }
+    }
+
     private fun withDismissals(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
         if (requests.none { it.status == PaykitIncomingRequest.Status.CANCELLED }) return requests
         val keys = runCatching { synchronized(dismissedLock) { dismissed.load() } }.getOrElse {

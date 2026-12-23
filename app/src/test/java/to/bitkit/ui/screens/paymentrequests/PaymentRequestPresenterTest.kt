@@ -80,6 +80,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             whenever(requests.changes).thenReturn(MutableSharedFlow())
             var incoming = listOf(payable(), payable(2))
             whenever(requests.incomingRequests()).thenAnswer { incoming }
+            whenever(requests.listedKeys()).thenAnswer { incoming.map { it.key }.toSet() }
             val shown = mutableListOf<PaykitIncomingRequest>()
             val before = presenter()
             before.markShown(payable(2))
@@ -107,6 +108,26 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             presenter().presentNext({ true }) { request, _ -> shown += request }
             assertEquals(4, shown.size)
         }
+
+    @Test
+    fun `a shown request of a payee blocked for a while doesn't open again once they are unblocked`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        var incoming = listOf(payable())
+        whenever(requests.incomingRequests()).thenAnswer { incoming }
+        whenever(requests.listedKeys()).thenReturn(setOf(payable().key))
+        val shown = mutableListOf<PaykitIncomingRequest>()
+        presenter().markShown(payable())
+
+        incoming = emptyList()
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        // Nor when what the wallet lists can't be read.
+        whenever(requests.listedKeys()).thenAnswer { throw PaykitWalletClosedError() }
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+        incoming = listOf(payable())
+        presenter().presentNext({ true }) { request, _ -> shown += request }
+
+        assertEquals(emptyList(), shown)
+    }
 
     @Test
     fun `a request Paykit can't pay now stays in the list and the next one opens with its ways`() = test {

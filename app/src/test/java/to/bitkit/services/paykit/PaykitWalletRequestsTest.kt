@@ -831,6 +831,7 @@ class PaykitWalletRequestsTest {
         )
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
+        assertEquals(setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet(), sut.listedKeys())
     }
 
     @Test

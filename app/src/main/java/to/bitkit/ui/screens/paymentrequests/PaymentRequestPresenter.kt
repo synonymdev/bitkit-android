@@ -114,10 +114,8 @@ class PaymentRequestPresenter internal constructor(
             // Until the feed was read, the store may still hold requests paid or withdrawn since.
             if (!isSynced) return
             val shownBefore = loadShown(identity, started) ?: return
-            val listed = incoming.mapTo(mutableSetOf()) { it.key }
-            val stillListed = shownBefore intersect listed
-            if (stillListed != shownBefore) saveShown(identity, started, stillListed)
-            for (request in unshown(incoming, stillListed)) {
+            forgetUnlisted(shownBefore, incoming, identity, started)
+            for (request in unshown(incoming, shownBefore)) {
                 if (!canPresent()) return
                 val destinations = runSuspendCatching { requests.destinations(request.id) }.getOrElse {
                     Logger.info("Kept a payment request Paykit can't pay now listed: '${it.message}'", context = TAG)
@@ -128,6 +126,21 @@ class PaymentRequestPresenter internal constructor(
                 return
             }
         }
+    }
+
+    // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
+    private suspend fun forgetUnlisted(
+        shown: Set<String>,
+        incoming: List<PaykitIncomingRequest>,
+        identity: String,
+        started: Int,
+    ) {
+        if (incoming.mapTo(mutableSetOf()) { it.key }.containsAll(shown)) return
+        val listed = runSuspendCatching { requests.listedKeys() }.getOrElse {
+            Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
+            return
+        }
+        if (!listed.containsAll(shown)) saveShown(identity, started, shown intersect listed)
     }
 
     /**
