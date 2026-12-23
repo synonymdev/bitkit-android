@@ -94,6 +94,9 @@ class PaykitContactLists internal constructor(
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
 
+        /** Paykit kept the withdrawal, and can't tell whether the contact got it. */
+        private const val WITHDRAWN_BEFORE = "list_delivery_unknown"
+
         // The one reason that doesn't replace a list unless the new one has an invoice.
         private const val LIGHTNING_READY = "lightning_ready"
     }
@@ -232,9 +235,9 @@ class PaykitContactLists internal constructor(
      */
     suspend fun withdrawAll(wallet: NativeWallet) {
         try {
-            record().lists.keys.forEach { mutex.withLock { withdraw(wallet, it) } }
+            record().run { lists.keys + withdrawing }.forEach { mutex.withLock { withdraw(wallet, it) } }
         } finally {
-            change { it.copy(lists = emptyMap()) }
+            change { it.copy(lists = emptyMap(), withdrawing = emptySet()) }
         }
     }
 
@@ -266,11 +269,12 @@ class PaykitContactLists internal constructor(
         val replaced = due.keys - left
         val held = left.filter { due[it] != LIGHTNING_READY }.toSet() + (paid.unchecked - replaced)
         send(open, contacts - held)
+        repeatWithdrawals(open, contacts)
     }
 
     // An app of the identity installed since, as after Pubky Ring removed the one before, has sent nobody a list.
     private fun forgetListsOfAnotherApp(appId: String) = change {
-        if (it.appId == appId) it else it.copy(appId = appId, lists = emptyMap())
+        if (it.appId == appId) it else it.copy(appId = appId, lists = emptyMap(), withdrawing = emptySet())
     }
 
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
@@ -482,6 +486,7 @@ class PaykitContactLists internal constructor(
             it.copy(
                 lists = it.lists + (contact to list),
                 paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
+                withdrawing = it.withdrawing - contact,
             )
         }
         Logger.info("Made a contact's new payment list for reason '$reason'", context = TAG)
@@ -520,14 +525,27 @@ class PaykitContactLists internal constructor(
     private fun routes(): Any =
         sparkRepo.get().state.value.isReady to lightningRepo.get().getChannels()?.map { it.channelId to it.isUsable }
 
-    // Forgotten first, so a contact whose removal is cut short gets a new list. A withdrawal Paykit couldn't deliver
-    // yet is its own to finish, so a failure stops no removal.
+    // A removed contact could pay the list they hold until it expires.
+    private suspend fun repeatWithdrawals(open: OpenWallet, contacts: List<String>) {
+        (record().withdrawing - contacts.toSet()).filterNot { isPaused(it) }.forEach { contact ->
+            mutex.withLock { if (contact in record().withdrawing) withdraw(open.native, contact) }
+        }
+    }
+
+    // Forgotten first, so a contact whose removal is cut short gets a new list. A failure stops no removal: the passes
+    // that follow try again, until Paykit kept the withdrawal and delivers it by itself.
     private suspend fun withdraw(wallet: NativeWallet, contact: String) {
-        forget(contact)
+        change { it.copy(lists = it.lists - contact, withdrawing = it.withdrawing + contact) }
         runSuspendCatching { wallet.withdrawListFrom(peer(contact)) }.onFailure {
             if (it is WalletException.Closed) throw it
             warn("Failed to withdraw a contact's payment list", it)
+            if (requests.get().refusalCode(it) != WITHDRAWN_BEFORE) {
+                pauseSending(contact)
+                return
+            }
         }
+        sendPauses.remove(contact)
+        change { it.copy(withdrawing = it.withdrawing - contact) }
     }
 
     private fun forget(contact: String) = change { it.copy(lists = it.lists - contact) }
@@ -567,6 +585,8 @@ data class PaykitContactListsRecord(
     val lists: Map<String, PaykitContactList> = emptyMap(),
     /** The payment hashes of the invoices each contact got, the latest last, kept after their list is gone. */
     val paymentHashes: Map<String, List<String>> = emptyMap(),
+    /** Those whose list Paykit still has to withdraw. */
+    val withdrawing: Set<String> = emptySet(),
 )
 
 /** The one payment list a contact holds, made only for them. */

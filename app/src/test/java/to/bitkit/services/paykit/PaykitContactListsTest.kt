@@ -128,6 +128,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val givenElsewhere = mutableSetOf<String>()
     private var now = NOW
     private val refusals = ArrayDeque<String>()
+    private val withdrawalRefusals = ArrayDeque<String>()
     private var addresses = 0
     private var invoices = 0
 
@@ -243,7 +244,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             steps += "send"
             sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
         }
-        whenever(wallet.withdrawListFrom(any())).thenAnswer { steps += "withdraw" }
+        whenever(wallet.withdrawListFrom(any())).thenAnswer {
+            steps += "withdraw"
+            withdrawalRefusals.removeFirstOrNull()?.let(::refuse)
+            Unit
+        }
         whenever(wallet.listsWaitingForEndpoints()).thenAnswer {
             waiting.map { (contact, reason) ->
                 ListWaitingForEndpoints(checkNotNull(PubkyPublicKeyFormat.toBytes(contact)), reason)
@@ -1028,6 +1033,51 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         // The next wallet still knows the list, so the contact gets no other.
         open(wallet = next)
         assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a withdrawal that fails at a removal is repeated until paykit kept it`() = test {
+        val wallet = wallet()
+        val following = open(wallet = wallet)
+        steps.clear()
+        withdrawalRefusals += listOf("transport", "transport", "transport", "list_delivery_unknown")
+
+        sut.removing(wallet, ALICE) { peers.clear() }
+        repeat(3) { read() }
+        assertEquals(List(2) { "withdraw" }, steps, "At once, then after a pause")
+        now += 1.minutes
+        read()
+        assertEquals(List(3) { "withdraw" }, steps)
+
+        // Also once the app starts again.
+        close(following)
+        val restarted = createSut()
+        open(restarted, wallet)
+        repeat(3) {
+            now += 1.hours
+            read(restarted)
+        }
+        assertEquals(List(4) { "withdraw" }, steps)
+    }
+
+    @Test
+    fun `a contact added again after a failed withdrawal gets a list, and nothing is withdrawn any more`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+
+        peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        sut.contactsSaved()
+        repeat(3) {
+            now += 1.hours
+            read()
+        }
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+        assertFalse("withdraw" in steps)
     }
 
     @Test
