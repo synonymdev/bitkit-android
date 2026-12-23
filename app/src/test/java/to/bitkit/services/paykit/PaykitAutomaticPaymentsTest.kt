@@ -19,6 +19,7 @@ import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +46,8 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.fromHex
@@ -55,6 +58,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -745,6 +749,116 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `the feed goes on while a payment is under way, and what it brings is paid after it`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val ends = CompletableDeferred<Unit>()
+        pay = { ends.await().run { paidResult(it) } }
+        val first = receive(1)
+
+        readOn()
+        entries.value = entries.value.orEmpty() + allowance().copy(id = "0404", counterparty = OTHER_PAYEE)
+        readOn()
+        val second = receive(2)
+        val ofOther = receive(3, payee = OTHER_PAYEE_BYTES)
+        readOn()
+        assertEquals(listOf(first), paid.map { it.first })
+
+        ends.complete(Unit)
+        assertEquals(listOf(first, second, ofOther), paid.map { it.first })
+    }
+
+    @Test
+    fun `what became the user's during a payment isn't paid after it`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val ends = CompletableDeferred<Unit>()
+        pay = { ends.await().run { paidResult(it) } }
+        val first = receive(1)
+        val second = receive(2)
+        readOn()
+
+        entries.value = listOf(allowance(isPaused = true))
+        readOn()
+        entries.value = listOf(allowance())
+        readOn()
+        ends.complete(Unit)
+
+        assertEquals(listOf(first), paid.map { it.first })
+        assertLeftToUser(second)
+    }
+
+    @Test
+    fun `a wallet that closes during a payment starts no other`() = runTest {
+        startPaying()
+        val following = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val ends = CompletableDeferred<Unit>()
+        pay = { ends.await().run { paidResult(it) } }
+        val first = receive(1)
+        receive(2)
+        readOn()
+
+        following.cancel()
+        ends.complete(Unit)
+        following.join()
+        readOn()
+
+        assertEquals(listOf(first), paid.map { it.first })
+    }
+
+    @Test
+    fun `what payments leave to send goes out once after them, and nothing is sent when none began`() = runTest {
+        startPaying()
+        val other = receive(1, payee = OTHER_PAYEE_BYTES)
+        sut.pay()
+        verify(nativeWallet, never()).flush()
+
+        val covered = listOf(receive(2), receive(3))
+        var paidAtFlush = emptyList<String>()
+        whenever(nativeWallet.flush()).doSuspendableAnswer { paidAtFlush = paid.map { it.first } }
+        repeat(2) { sut.pay() }
+
+        assertEquals(covered, paidAtFlush)
+        verify(nativeWallet).flush()
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(other))
+    }
+
+    @Test
+    fun `messages that can't be sent after a payment hold up no later one`() = runTest {
+        startPaying()
+        whenever(nativeWallet.flush()).doSuspendableAnswer { throw WalletException.RetryLater(failure("transport")) }
+        val first = receive(1)
+        sut.pay()
+        val second = receive(2)
+        sut.pay()
+
+        assertEquals(listOf(first, second), paid.map { it.first })
+    }
+
+    @Test
+    fun `a request is shown to pay by hand when the feed stays stopped, and paid once it is read on`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val request = receive(1)
+
+        read(stopped = true)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+        var changes = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { changes++ } }
+        nowMs += 1.minutes.inWholeMilliseconds
+        advanceTimeBy(61.seconds)
+        assertEquals(1, changes)
+        assertAwaited(request)
+        read(stopped = true)
+        assertAwaited(request)
+        assertEquals(emptyList(), paid)
+
+        read()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `only the allowance's contact, bitcoin and requests Paykit lets pay automatically are covered`() = runTest {
         startPaying()
         receive(1, payee = OTHER_PAYEE_BYTES)
@@ -789,6 +903,27 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
 
         assertEquals(emptyList(), paid)
+    }
+
+    private suspend fun read(stopped: Boolean = false) {
+        val report = mock<WalletReceiveReport> {
+            on { events } doReturn emptyList()
+            on { this.stopped } doReturn stopped
+        }
+        requests.onRead(nativeWallet, report)
+        sut.onReceived(isAtEnd = !stopped)
+    }
+
+    /** A read of the feed, which must not wait for a payment. */
+    private fun TestScope.readOn() {
+        val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.onReceived(isAtEnd = true) }
+        assertTrue(reading.isCompleted, "The feed waits")
+    }
+
+    /** A read of the feed and the payments that follow it. */
+    private suspend fun PaykitAutomaticPayments.afterReceive() {
+        onReceived(isAtEnd = true)
+        pay()
     }
 
     /** The allowance paid before, so what arrives from now on is covered. */
