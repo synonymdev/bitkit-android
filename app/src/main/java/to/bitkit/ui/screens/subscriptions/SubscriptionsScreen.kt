@@ -866,7 +866,7 @@ internal fun SubscriptionReview(
         }
         PaykitAmountDisplay(subscription.amount)
         VerticalSpacer(24.dp)
-        // Paykit doesn't tell the payer yet which ways to pay the payee chose.
+        // Empty when the payee takes every way to pay, so there are none to name.
         if (subscription.acceptedEndpointIdentifiers.isNotEmpty()) {
             SubscriptionPaymentMethods(
                 title = stringResource(R.string.subscriptions__payment_methods),
