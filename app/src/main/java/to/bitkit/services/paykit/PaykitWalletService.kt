@@ -149,11 +149,20 @@ class PaykitWalletService @Inject constructor(
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
             var through: ByteArray? = null
-            for (event in events) {
-                if (!isHandled(event.data)) break
+            for ((index, event) in events.withIndex()) {
+                if (!isHandled(event.data) && !isEnded(event.data, events.drop(index + 1))) break
                 through = event.id
             }
             return through
+        }
+
+        // An alarm of the Dispatch that ended is nothing the user has to see any more.
+        private fun isEnded(data: WalletEventData, later: List<WalletEvent>): Boolean {
+            val alarm = ((data as? WalletEventData.Account)?.event as? AccountEvent.Alarm)?.value ?: return false
+            return later.any { event ->
+                val ended = (event.data as? WalletEventData.Account)?.event as? AccountEvent.AlarmEnded
+                ended?.alarm == alarm
+            }
         }
 
         /**
@@ -213,7 +222,7 @@ class PaykitWalletService @Inject constructor(
             is AccountEvent.CertificateRefused -> "certificate_refused" to false
             is AccountEvent.RecordPublishFailed -> "record_publish_failed" to true
             is AccountEvent.RecordEditsHeld -> "record_edits_held" to false
-            is AccountEvent.RecordBaseUnread -> "record_base_unread" to false
+            is AccountEvent.RecordBaseUnread -> "record_base_unread" to true
             is AccountEvent.OwnRecordConflict -> "own_record_conflict" to false
             is AccountEvent.Removed -> "removed" to false
             is AccountEvent.Left -> "left" to false

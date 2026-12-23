@@ -320,6 +320,22 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an edit refused until the signer renews the app stays owed until after a later receive`() = test {
+        whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
+            .thenAnswer { throw WalletException.RetryLater(failure("record_renewal_refused")) }
+            .thenAnswer {
+                held = it.getArgument(0)
+                PublicationState.Published
+            }
+
+        repeat(2) { sut.syncIfOwed(wallet) }
+
+        assertTrue(held.isNotEmpty())
+        verify(wallet, times(2)).setPublicEndpoints(any(), anyOrNull())
+        verify(wallet, never()).receive()
+    }
+
+    @Test
     fun `an edit refused while a record read is owed stays owed until after a later receive`() = test {
         whenever { wallet.setPublicEndpoints(any(), anyOrNull()) }
             .thenAnswer { throw WalletException.RetryLater(failure("record_read_owed")) }

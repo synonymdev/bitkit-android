@@ -7,6 +7,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
 import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
@@ -26,6 +27,7 @@ import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
+import com.synonym.paykit.RecordBaseCause
 import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
@@ -213,10 +215,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an alarm that ended holds nothing back, one that stands does`() {
+        val rollback = DispatchAlarm.Rollback("epoch")
+        fun event(id: Byte, data: AccountEvent) =
+            WalletEvent(byteArrayOf(id), emptyList(), WalletEventData.Account(data))
+        val alarm = event(1, AccountEvent.Alarm(rollback))
+        val other = event(2, AccountEvent.AlarmEnded(DispatchAlarm.Rollback("sequence"), 2uL))
+        val ended = event(3, AccountEvent.AlarmEnded(DispatchAlarm.Rollback("epoch"), 2uL))
+
+        assertNull(PaykitWalletService.lastHandledId(listOf(alarm)))
+        assertNull(PaykitWalletService.lastHandledId(listOf(alarm, other)))
+        assertContentEquals(byteArrayOf(3), PaykitWalletService.lastHandledId(listOf(alarm, other, ended)))
+        // One that came after the end stands again.
+        val again = event(4, AccountEvent.Alarm(rollback))
+        assertContentEquals(byteArrayOf(3), PaykitWalletService.lastHandledId(listOf(alarm, ended, again)))
+    }
+
+    @Test
     fun `events for the log only hold no later ones back`() {
         val events = listOf(
             AccountEvent.ListsUnverified(2uL, 1uL, contributed = false, ListsLeftOut.NOTHING),
             AccountEvent.ListsDiffer(3uL, 2uL, 1uL),
+            AccountEvent.RecordBaseUnread(mock<RecordBaseCause>()),
         )
         for (event in events) {
             val logged = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event))
