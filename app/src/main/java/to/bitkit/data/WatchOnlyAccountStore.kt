@@ -158,9 +158,10 @@ internal fun WatchOnlyAccountData.reserveAccountIndex(
     requestFingerprint: String,
 ): WatchOnlyAccountIndexReservation {
     val requestKey = "$walletIndex:$requestFingerprint"
-    pendingAccountIndexByRequest[requestKey]?.let {
-        return WatchOnlyAccountIndexReservation(data = this, accountIndex = it)
-    }
+    // An index an account has already is that of another seller who opened the same link.
+    pendingAccountIndexByRequest[requestKey]
+        ?.takeIf { index -> accounts.none { it.walletIndex == walletIndex && it.accountIndex == index } }
+        ?.let { return WatchOnlyAccountIndexReservation(data = this, accountIndex = it) }
 
     val walletKey = walletIndex.toString()
     val highestPersistedIndex = accounts
@@ -279,14 +280,14 @@ private fun List<WatchOnlyAccountRecord>.sanitizedAccounts(
 ): List<WatchOnlyAccountRecord> {
     val ids = mutableSetOf<String>()
     val managementKeys = mutableSetOf<String>()
-    val incompleteRequestKeys = mutableSetOf<String>()
+    val incompleteRequestKeys = mutableSetOf<Pair<String, String?>>()
 
     return mapNotNull { input ->
         if (!input.isUsableAccount(serializeXpub)) return@mapNotNull null
         val account = input.normalizedTrackingState()
         val incompleteRequestKey = account
             .takeIf { it.setupState != WatchOnlyAccountSetupState.Active }
-            ?.allocationRequestKey()
+            ?.let { it.allocationRequestKey() to it.sellerPubky }
         if (account.id in ids || account.managementKey() in managementKeys) return@mapNotNull null
         if (incompleteRequestKey != null && incompleteRequestKey in incompleteRequestKeys) return@mapNotNull null
         ids += account.id

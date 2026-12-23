@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -47,6 +48,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     companion object {
         private const val LINK = "pubkyauth://signin_grant?x-pubky-dispatch-request=a"
         private const val SELLER = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
+        private const val OTHER_SELLER = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private val SHOP = PubkyAuthShop(appId = "07".repeat(16), label = "shop-1", requestHash = "0a".repeat(32))
         private val ACCOUNT_SHOP = WatchOnlyAccountShop(SHOP.appId, SELLER)
         private val OTHER_SHOP = ACCOUNT_SHOP.copy(appId = "08".repeat(16))
@@ -172,6 +174,23 @@ class ConnectShopAccountsTest : BaseUnitTest() {
         assertIs<ShopAnswerGoneError>(connect(ShopChoice("paykit server", isAsked = false)).exceptionOrNull())
 
         assertEquals(before, stored)
+    }
+
+    @Test
+    fun `one seller's unfinished account never goes to another seller of the same link`() = test {
+        failDelivery()
+        assertTrue(connect(ShopChoice("paykit server")).isFailure)
+        val first = stored.accounts.single()
+        val next = PaykitSigningWallet(mock(), OTHER_SELLER, 0) {}.also { it.app = app }
+        whenever { paykitAppsRepo.open(LINK, null) }.thenReturn(Result.success(next))
+        assertFalse(accountRepo.hasIncompleteSetup(LINK, ACCOUNT_SHOP.copy(sellerPubky = OTHER_SELLER)))
+
+        connect(ShopChoice("paykit server"))
+
+        assertEquals(first, stored.accounts.first())
+        assertEquals(listOf(SELLER, OTHER_SELLER), stored.accounts.map { it.sellerPubky })
+        assertEquals(listOf(1, 2), stored.accounts.map { it.accountIndex })
+        assertTrue(accountRepo.hasIncompleteSetup(LINK, ACCOUNT_SHOP))
     }
 
     private fun failDelivery() = whenever { pubkyService.deliverCompanionMessage(any(), any(), any()) }

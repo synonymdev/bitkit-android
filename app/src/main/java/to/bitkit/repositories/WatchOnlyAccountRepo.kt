@@ -410,7 +410,8 @@ class WatchOnlyAccountRepo @Inject constructor(
         shop: WatchOnlyAccountShop?,
     ): WatchOnlyAccountRecord? {
         val incomplete = filter { it.walletIndex == walletIndex && it.setupState != WatchOnlyAccountSetupState.Active }
-        return incomplete.firstOrNull { it.requestFingerprint == fingerprint }
+        // Two sellers can open the same link, and the account of one never goes to the other.
+        return incomplete.firstOrNull { it.requestFingerprint == fingerprint && (it.shop == null || it.shop == shop) }
             ?: shop?.let {
                 incomplete.firstOrNull { account ->
                     account.setupState == WatchOnlyAccountSetupState.Authorizing && account.shop == it
