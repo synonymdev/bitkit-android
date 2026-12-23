@@ -873,6 +873,25 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a notice stays due while it can't be read whether it was shown`() = test {
+        keep(export = false, allowances = allowances(ids = listOf("1")))
+        reader.server = { CURRENT }
+        sut.run(list)
+        val key = Keychain.Key.PAYKIT_WALLET_BACKUP.name
+        val saved = keychain.loadString(key)
+        whenever(keychain.loadString(key)).thenThrow(IllegalStateException("locked")).thenReturn(saved)
+        val plans = sut.endedPlans.value!!
+
+        assertFails { sut.tellEndedPlans(plans) { error("The wallet's other phone may have shown it") } }
+        assertEquals(plans, sut.endedPlans.value)
+
+        var shown = 0
+        sut.tellEndedPlans(plans) { shown++ }
+        assertEquals(1, shown)
+        assertNull(sut.endedPlans.value)
+    }
+
+    @Test
     fun `a notice due is dropped when another phone showed it, and by a wipe`() = test {
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
         keep(export = false, allowances = allowances(ids = listOf("1")))

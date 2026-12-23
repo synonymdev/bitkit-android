@@ -194,10 +194,13 @@ class PaykitLegacyImport @Inject constructor(
 
     /** Calls [show] for [plans] unless it was before, and saves that with whether the import is done. */
     suspend fun tellEndedPlans(plans: EndedPlans, show: () -> Unit) = saving.withLock {
-        if (!_endedPlans.compareAndSet(plans, null)) return@withLock
+        if (_endedPlans.value !== plans) return@withLock
         val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(plans.publicKey)) { "Invalid Pubky public key" }
-        // The wallet's other phone may have shown it since, which its backup says.
-        if (savedParts()?.isLegacyNoticeShown(identity) != true) show()
+        // The wallet's other phone may have shown it since, which its backup says. While that can't be read it
+        // stays due.
+        val isShown = savedParts()?.isLegacyNoticeShown(identity) == true
+        _endedPlans.value = null
+        if (!isShown) show()
         withContext(NonCancellable) {
             walletBackup.update {
                 val told = it.withLegacyNoticeShown(identity)
