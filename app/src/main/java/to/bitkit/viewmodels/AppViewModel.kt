@@ -476,6 +476,9 @@ class AppViewModel @Inject constructor(
     /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
     private var swipedOnchainFee: Pair<Long, OnchainFeeUi>? = null
 
+    /** The way a contact was to be paid at the last swipe, with its [sendSession]: the only one the payer approved. */
+    private var swipedContactWay: Pair<Long, PaykitReviewedWay>? = null
+
     /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
 
@@ -511,6 +514,10 @@ class AppViewModel @Inject constructor(
             }
 
             SendEvent.AmountReset -> amountResets++
+
+            // Read at the swipe itself, whose event waits for a balance that is still being switched.
+            SendEvent.SwipeToPay ->
+                swipedContactWay = activeContactPayment?.let { sendSession to it.reviewedWay(_sendUiState.value) }
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -3119,12 +3126,18 @@ class AppViewModel @Inject constructor(
     /** After another balance was picked: shows how it pays, and its own review when the asset changed. */
     private suspend fun onContactPaymentSourceChanged(previous: SendUiState) {
         val payment = activeContactPayment ?: return
-        if (isContactPaymentReviewed && previewContactPayment(payment, sendSession) == null) {
-            _sendUiState.update { it.copy(isAmountInputValid = false) }
-        } else {
-            routeSpendingPayment()
+        val session = sendSession
+        // The swipe waits until the review shows where the new balance pays a contact, and for what fee.
+        _sendUiState.update { it.copy(isContactRouteLoading = true) }
+        val isShown = !isContactPaymentReviewed || previewContactPayment(payment, session) != null
+        if (isShown) routeSpendingPayment()
+        // Another payment that took Send over meanwhile keeps its own screens.
+        if (session != sendSession) return
+        _sendUiState.update {
+            it.copy(isContactRouteLoading = false, isAmountInputValid = isShown && it.isAmountInputValid)
         }
         estimateLightningRoutingFeesIfNeeded()
+        if (session != sendSession) return
         val current = _sendUiState.value
         if (!isContactPaymentReviewed || current.paykitUsesUsdt == previous.paykitUsesUsdt) return
         if (!current.isAmountInputValid) {
@@ -3143,6 +3156,7 @@ class AppViewModel @Inject constructor(
         val isRequest = payment.request != null
         val previewed = previewReviewedPayment(payment, session) ?: return
         val state = _sendUiState.value.copy(onchainFeeUi = reviewedFee)
+        if (!goesAsSwiped(previewed, state)) return
         val destination = previewed.destination(state)
         if (destination == null) {
             toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest)
@@ -3151,7 +3165,7 @@ class AppViewModel @Inject constructor(
         val plan = if (state.payMethod == SendMethod.ONCHAIN) {
             // An earlier payment still open may hold the coins this one needs, so it is named before any are picked.
             if (showEarlierOnchainSend(session)) return
-            savingsPlan(state) ?: return
+            savingsPlan(state, session) ?: return
         } else {
             state.paykitPlan()
         }
@@ -3195,6 +3209,15 @@ class AppViewModel @Inject constructor(
         if (_sendUiState.value.hardwareWalletId == null) setSendEffect(SendEffect.ReviewAgain)
     }
 
+    private fun goesAsSwiped(payment: ContactPaymentContext, state: SendUiState): Boolean {
+        val (session, way) = swipedContactWay ?: return true
+        if (session != sendSession || way == payment.reviewedWay(state)) return true
+        // Its warnings and PIN were for the way shown then, so what came in since is approved with another swipe.
+        _sendUiState.update { it.copy(confirmedWarnings = persistentListOf()) }
+        setSendEffect(SendEffect.ReviewAgain)
+        return false
+    }
+
     private suspend fun payContact(
         payment: ContactPaymentContext,
         plan: PaykitPaymentPlan,
@@ -3227,10 +3250,11 @@ class AppViewModel @Inject constructor(
      * How a reviewed payment from Savings is made: at the fee the user approved, from the coins it is for. A fee that
      * rose above it is shown for a new swipe instead, null then.
      */
-    private suspend fun savingsPlan(state: SendUiState): PaykitPaymentPlan? {
+    private suspend fun savingsPlan(state: SendUiState, session: Long): PaykitPaymentPlan? {
         val approvedSats = state.onchainFeeUi.sats?.toULong()
         val rate = lightningRepo.getFeeRateForSpeed(state.speed, state.feeRates).getOrNull()?.toUInt()
         val quote = rate?.let { savingsQuote(state, approvedSats, it) }
+        if (session != sendSession) return null
         if (quote == null) {
             toast(
                 type = Toast.ToastType.ERROR,
@@ -3350,6 +3374,7 @@ class AppViewModel @Inject constructor(
 
             else -> Unit
         }
+        if (session != sendSession) return
         if (attempt?.viaSpending == true && attempt.failure in SPENDING_CHANGES &&
             reviewSpendingAgain(attempt.failure, session)
         ) {
@@ -3438,8 +3463,10 @@ class AppViewModel @Inject constructor(
         return when ((result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }) {
             PaykitOutcomeRank.PAID -> HwRequestPayment.Sent(txId, isPending = false)
             PaykitOutcomeRank.FAILED -> {
-                isContactPaymentUnderWay = false
-                setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
+                if (session == sendSession) {
+                    isContactPaymentUnderWay = false
+                    setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
+                }
                 HwRequestPayment.Changed
             }
 
@@ -8117,6 +8144,7 @@ private data class DeferredScan(
 /** Whether the amount and fee on Confirm are final, so a swipe can approve them. */
 internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !isFundingSourceLoading &&
+    !isContactRouteLoading &&
     isHardwareReviewReady &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
 
@@ -8136,6 +8164,8 @@ data class SendUiState(
     val canSwitchFundingSource: Boolean = false,
     val fundingOptions: ImmutableList<SendFundingOption> = persistentListOf(),
     val isFundingSourceLoading: Boolean = false,
+    /** Where a contact is paid from the balance just picked is still being looked up. */
+    val isContactRouteLoading: Boolean = false,
     val payMethod: SendMethod = SendMethod.ONCHAIN,
     val selectedTags: ImmutableList<String> = persistentListOf(),
     val decodedInvoice: LightningInvoice? = null,
