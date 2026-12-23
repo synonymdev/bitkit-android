@@ -1274,6 +1274,37 @@ class PaykitWalletPaymentMethodTest {
         assertNull(sut.settlementId(onchain, usdt.json))
     }
 
+    /** The identifiers and proofs of Paykit's fixtures, and a proof of each kind for the other's endpoint. */
+    @Test
+    fun `a bitcoin proof names a settlement only for an endpoint of its form`() {
+        val p2tr = "512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        val scripts = listOf(
+            Triple("btc-bitcoin-p2wpkh", SCRIPT, true),
+            Triple("btc-bitcoin-p2tr", p2tr, true),
+            Triple("btc-bitcoin-p2sh", "a914bcfeb728b584253d5f3f70bcb780e9ef218a68f487", true),
+            Triple("btc-bitcoin-p2pkh", "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac", true),
+            Triple("btc-testnet-p2wpkh", SCRIPT, true),
+            Triple("btc-bitcoin-p2pkh", SCRIPT, false),
+            Triple("btc-bitcoin-p2wpkh", "0020" + "ab".repeat(32), false),
+            Triple("btc-lightning-bolt11", SCRIPT, false),
+            Triple("btc-liquid-p2wpkh", SCRIPT, false),
+        )
+        for ((endpoint, script, isNamed) in scripts) {
+            val id = sut.settlementId(endpoint, PaykitBitcoin.Proof.Onchain(script).json)
+            assertEquals("01$script".takeIf { isNamed }, id?.toHex(), "$endpoint $script")
+        }
+        val preimages = mapOf(
+            "btc-lightning-bolt11" to true,
+            "btc-lightning-lnurl" to true,
+            "btc-lightning-bolt12" to false,
+            "btc-bitcoin-p2wpkh" to false,
+        )
+        for ((endpoint, isNamed) in preimages) {
+            val id = sut.settlementId(endpoint, PaykitBitcoin.Proof.Lightning(PREIMAGE).json)
+            assertEquals(HASH.takeIf { isNamed }, id?.toHex(), endpoint)
+        }
+    }
+
     @Test
     fun `the coins, tags and send of everything the user chose are sent and kept in the attempt`() = runTest {
         val coins = listOf(OutPoint(HASH, 1u))

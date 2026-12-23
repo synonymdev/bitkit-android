@@ -118,6 +118,12 @@ object PaykitBitcoin {
             private const val ONCHAIN_SETTLEMENT_PREFIX: Byte = 0x01
             private val PREIMAGE = Regex("^[0-9A-Fa-f]{64}$")
             private val SCRIPT = Regex("^(?:[0-9a-f]{2})+$")
+            private val SCRIPT_FORMS = mapOf(
+                "p2wpkh" to Regex("^0014[0-9a-f]{40}$"),
+                "p2tr" to Regex("^5120[0-9a-f]{64}$"),
+                "p2sh" to Regex("^a914[0-9a-f]{40}87$"),
+                "p2pkh" to Regex("^76a914[0-9a-f]{40}88ac$"),
+            )
 
             fun parse(json: ByteArray): Proof? = runCatching {
                 val fields = Json.parseToJsonElement(json.decodeToString()).jsonObject
@@ -139,12 +145,20 @@ object PaykitBitcoin {
         val json: ByteArray
         val settlementId: ByteArray
 
+        /**
+         * Whether the proof is of the form [identifier] names: a preimage, or the script of an address of that kind on
+         * any network. One for another endpoint names no settlement.
+         */
+        fun isForEndpoint(identifier: String): Boolean
+
         /** A payment of the invoice whose hash [preimage] opens, which is the settlement's ID. */
         data class Lightning(val preimage: String) : Proof {
             override val json: ByteArray
                 get() = encode("data" to preimage.lowercase(), "type" to LIGHTNING_TYPE)
             override val settlementId: ByteArray
                 get() = MessageDigest.getInstance("SHA-256").digest(preimage.lowercase().fromHex())
+
+            override fun isForEndpoint(identifier: String) = isLightning(identifier)
         }
 
         /**
@@ -156,6 +170,9 @@ object PaykitBitcoin {
                 get() = encode("script" to script, "txid" to txid?.lowercase(), "type" to ONCHAIN_TYPE)
             override val settlementId: ByteArray
                 get() = byteArrayOf(ONCHAIN_SETTLEMENT_PREFIX) + script.fromHex()
+
+            override fun isForEndpoint(identifier: String) = Network.entries.any { isOnchain(identifier, it) } &&
+                SCRIPT_FORMS[identifier.substringAfterLast('-')]?.matches(script) == true
         }
     }
 }

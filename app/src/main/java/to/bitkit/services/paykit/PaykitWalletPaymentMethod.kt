@@ -983,7 +983,7 @@ class PaykitWalletPaymentMethod(
         if (endpoint == PaykitUsdtProfile.IDENTIFIER) {
             PaykitUsdtProfile.Proof.parse(proofJson)?.settlementId
         } else {
-            PaykitBitcoin.Proof.parse(proofJson)?.settlementId
+            PaykitBitcoin.Proof.parse(proofJson)?.takeIf { it.isForEndpoint(endpoint) }?.settlementId
         }
 
     // endregion
