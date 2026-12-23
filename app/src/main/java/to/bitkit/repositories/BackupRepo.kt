@@ -1839,6 +1839,9 @@ class BackupRepo @Inject constructor(
             val exclusions = privatePaykitAddressReservationRepo.get().quarantinedPublicAddressesSnapshot()
             if (exclusions.isNotEmpty()) throw MetadataBackupDeferred()
         }
+        // First, so a contact deleted during the reads below is never written with its deletion: another device takes
+        // that for one added back.
+        val pubkyDeletedContacts = pubkyRepo.snapshotDeletedContacts().getOrElse { throw BackupIdentityUnavailable(it) }
         // These reads must not fall back to an empty list: this envelope is the only copy of the tags, so
         // uploading a partial payload would replace the stored ones. Failing here marks the backup failed
         // and leaves the previous upload intact until the retry succeeds.
@@ -1859,7 +1862,6 @@ class BackupRepo @Inject constructor(
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyContactEdits = pubkyRepo.snapshotContactEdits().getOrElse { throw BackupIdentityUnavailable(it) }
         val pubkyRingContacts = pubkyRepo.snapshotRingContacts().getOrElse { throw BackupIdentityUnavailable(it) }
-        val pubkyDeletedContacts = pubkyRepo.snapshotDeletedContacts().getOrElse { throw BackupIdentityUnavailable(it) }
 
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
