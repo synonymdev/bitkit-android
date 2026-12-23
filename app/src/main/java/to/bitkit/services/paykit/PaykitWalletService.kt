@@ -100,8 +100,8 @@ class PaykitWalletService @Inject constructor(
         private val FIRST_LOOKUP_PAUSE = 5.seconds
         private val LONGEST_LOOKUP_PAUSE = 10.minutes
 
-        /** How long the end of a sign-in waits for the contacts' payment lists to be withdrawn. */
-        private val SIGN_OUT_WITHDRAW_TIMEOUT = 3.seconds
+        /** How long the end of a sign-in and a wipe wait for the contacts' payment lists to be withdrawn. */
+        private val WITHDRAW_LISTS_TIMEOUT = 3.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -625,7 +625,7 @@ class PaykitWalletService @Inject constructor(
 
     /** Withdraws the payment lists of all contacts before a wipe, while the wallet is still open. */
     suspend fun withdrawContactLists() = withContext(ioDispatcher) {
-        nativeWallet?.let { contactLists.get().withdrawAll(it) }
+        nativeWallet?.let { withdrawLists(it) }
     }
 
     /**
@@ -670,7 +670,11 @@ class PaykitWalletService @Inject constructor(
         val wallet = nativeWallet ?: return
         // Ends a pass under way first, which could send another list.
         feedJob?.cancel()
-        runSuspendCatching { withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) { contactLists.get().withdrawAll(wallet) } }
+        withdrawLists(wallet)
+    }
+
+    private suspend fun withdrawLists(wallet: NativeWallet) {
+        runSuspendCatching { withTimeoutOrNull(WITHDRAW_LISTS_TIMEOUT) { contactLists.get().withdrawAll(wallet) } }
             .onSuccess { if (it == null) Logger.warn("Gave up withdrawing the contacts' payment lists", context = TAG) }
             .onFailure {
                 Logger.warn("Failed to withdraw the contacts' payment lists: '${describe(it)}'", context = TAG)

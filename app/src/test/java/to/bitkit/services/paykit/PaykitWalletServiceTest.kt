@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -380,6 +381,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
         verify(contactLists).withdrawAll(wallet)
         verify(wallet).shutdown()
+    }
+
+    @Test
+    fun `a wipe waits only shortly for the payment lists to be withdrawn`() = test {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { awaitCancellation() }
+
+        service.runWallet(wallet)
+        val start = testScheduler.currentTime
+        try {
+            withTimeoutOrNull(1.minutes) { service.withdrawContactLists() }
+            assertEquals(3.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+        } finally {
+            service.shutdown()
+        }
     }
 
     @Test
