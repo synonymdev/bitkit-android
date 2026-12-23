@@ -26,10 +26,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Opens the Paykit wallet while the node runs and the identity's session is active, and shuts it down when the node
- * stops. Each node start also reveals the addresses contacts hold, as does a change of the watched address types. It
- * follows the node for the whole process, so a stop with no Activity left still closes the wallet. Its
- * dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
+ * Opens the Paykit wallet while the node runs and the identity's session is active, and closes it when either ends.
+ * Each node start also reveals the addresses contacts hold, as does a change of the watched address types. It follows
+ * the node for the whole process, so a stop with no Activity left still closes the wallet. Its dependencies resolve on
+ * its own IO scope, so starting it from `App.onCreate` builds no wallet graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -92,7 +92,15 @@ class PaykitWalletStarter @Inject constructor(
             .distinctUntilChanged()
             .collectLatest { signIn ->
                 if (signIn == null) {
-                    if (wasReady) paykitWalletService.shutdown()
+                    if (wasReady) {
+                        // A sign-in that ended has its payment lists taken back, also when this closes the wallet
+                        // before its teardown does. A node stop leaves them, and may come with the sign-in's end.
+                        if (pubkyRepo.get().signIn.value == null) {
+                            paykitWalletService.close()
+                        } else {
+                            paykitWalletService.shutdown()
+                        }
+                    }
                     wasReady = false
                     return@collectLatest
                 }
