@@ -53,6 +53,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -97,6 +99,16 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
+import to.bitkit.services.paykit.PaykitHoldPayer
+import to.bitkit.services.paykit.PaykitJsonFile
+import to.bitkit.services.paykit.PaykitPaymentFailure
+import to.bitkit.services.paykit.PaykitRailInDoubt
+import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRailOnchainSend
+import to.bitkit.services.paykit.PaykitRailOnchainSends
+import to.bitkit.services.paykit.PaykitRailOnchainStatus
+import to.bitkit.services.paykit.PaykitSpendingOnchain
+import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
@@ -2486,6 +2498,42 @@ class SparkRepoTest : BaseUnitTest() {
         val result = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
 
         assertIs<SparkError.SendRefused>(result.exceptionOrNull())
+    }
+
+    @Test
+    fun `a paykit withdrawal spark calls short once its send began stays open, and no swap pays it again`() = test {
+        val spark = journaledSpark()
+        // Spark selects leaves again after an operator error, so the balance can be short as its transfer went out.
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        val swaps = mock<PubkySwapsRouteRepo> { on { isEnabled } doReturn true }
+        val records = MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())
+        val sends = PaykitRailOnchainSends(
+            PaykitJsonFile(File(tempFolder.root, "onchain-sends.json"), records) { emptyMap() },
+        )
+        val spending = PaykitSpendingOnchain(spark, swaps, mock<PaykitHoldPayer>(), sends, clock)
+        suspend fun send(attemptId: String, swapProvider: String?) = spending.send(
+            address = "bcrt1qcontact",
+            sats = 20_000uL,
+            maxFeeSats = 500uL,
+            attemptId = attemptId,
+            note = "",
+            contact = "pubkycontact",
+            swapProvider = swapProvider,
+            beforeSubmit = {},
+            onTxid = {},
+        )
+
+        assertFailsWith<PaykitRailInDoubt> { send("attempt", swapProvider = null) }
+
+        assertEquals(PaykitRailOnchainStatus.Pending, spending.status("attempt"))
+        assertEquals(
+            PaykitSpendingQuote.WithdrawalSettling,
+            spending.quote("bcrt1qcontact", 20_000uL, "pubkycontact"),
+        )
+        val swap = assertFailsWith<PaykitRailNotSent> { send("retry", swapProvider = "provider") }
+        assertEquals(PaykitPaymentFailure.WITHDRAWAL_SETTLING, swap.failure)
+        verify(swaps, never()).route(any(), any(), any(), any(), anyOrNull())
+        verify(swaps, never()).commit(any())
     }
 
     @Test
