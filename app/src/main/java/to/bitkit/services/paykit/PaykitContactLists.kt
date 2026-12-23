@@ -88,6 +88,9 @@ class PaykitContactLists internal constructor(
          */
         private val UNDELIVERED_PAUSE = 1.days
 
+        /** How long an address the server showed no money on isn't asked about again. */
+        private val BALANCE_MAX_AGE = 1.days
+
         /** Paykit takes a list with these endpoints no more and stored nothing, so the contact gets a new one. */
         private const val ENDPOINT_REUSED = "endpoint_reused"
 
@@ -130,6 +133,12 @@ class PaykitContactLists internal constructor(
 
         /** The activities as of the last look for payments to the lists; null while one it found waits for a list. */
         var checkedActivities: Long? = null
+
+        /** The addresses the server showed money on. */
+        val funded = mutableSetOf<String>()
+
+        /** When the server last showed no money on an address. */
+        val unfundedAtMs = mutableMapOf<String, Long>()
 
         /** What could take Lightning when an invoice showed payers no way to it, so none is made until it changes. */
         var routesWithoutHints: Any? = null
@@ -324,7 +333,7 @@ class PaykitContactLists internal constructor(
     ): Map<String, String> {
         val lists = record().lists.filterKeys { it in contacts }
         val waiting = waitingContacts(open.native, lists)
-        val paid = if (hasNewActivities) paidLists(lists) else emptyMap()
+        val paid = if (hasNewActivities) paidLists(open, lists) else emptyMap()
         val unwatched = addressReservationRepo.get().unwatchedAddresses(lists.values.map { it.address })
         val usdt = usdtAddress()
         val canAddLightning = lightningRepo.get().canReceive() && open.routesWithoutHints != routes()
@@ -362,15 +371,32 @@ class PaykitContactLists internal constructor(
     }
 
     // Which part of their list was paid, by contact.
-    private suspend fun paidLists(lists: Map<String, PaykitContactList>): Map<String, String> {
-        val used = addressReservationRepo.get().usedAddresses(lists.values.map { it.address })
+    private suspend fun paidLists(open: OpenWallet, lists: Map<String, PaykitContactList>): Map<String, String> {
+        val addresses = lists.values.map { it.address }
+        val used = addressReservationRepo.get().usedAddresses(addresses)
+        val funded = fundedAddresses(open, addresses - used)
         return lists.mapNotNull { (contact, list) ->
             when {
-                list.address in used -> contact to "address_paid"
+                list.address in used || list.address in funded -> contact to "address_paid"
                 list.invoice?.let { isPaid(it) } == true -> contact to "invoice_paid"
                 else -> null
             }
         }.toMap()
+    }
+
+    // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
+    // server does, with a request per address, so each is asked about once the wallet opens and then once a day.
+    private suspend fun fundedAddresses(open: OpenWallet, addresses: List<String>): Set<String> {
+        val nowMs = clock.nowMs()
+        val due = (addresses - open.funded).filter { address ->
+            open.unfundedAtMs[address]?.let { nowMs - it in 0 until BALANCE_MAX_AGE.inWholeMilliseconds } != true
+        }
+        if (due.isNotEmpty()) {
+            addressReservationRepo.get().areFunded(due).forEach { (address, isFunded) ->
+                if (isFunded) open.funded += address else open.unfundedAtMs[address] = nowMs
+            }
+        }
+        return open.funded
     }
 
     private suspend fun isPaid(invoice: PaykitListInvoice): Boolean {

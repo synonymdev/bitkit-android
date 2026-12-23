@@ -102,6 +102,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private val denied = mutableListOf<ByteArray>()
     private val waiting = mutableMapOf<String, ListWaitReason>()
     private val usedAddresses = mutableSetOf<String>()
+
+    /** Those the server says hold money, and each it was asked about. */
+    private val fundedAddresses = mutableSetOf<String>()
+    private val askedAddresses = mutableListOf<String>()
+    private var canAskServer = true
     private val unwatchedAddresses = mutableSetOf<String>()
     private val paidInvoices = mutableSetOf<String>()
     private var canReceive = true
@@ -148,6 +153,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         whenever(addressReservationRepo.usedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(usedAddresses::contains).toSet() }
+        whenever(addressReservationRepo.areFunded(any())).thenAnswer {
+            val asked = it.getArgument<Collection<String>>(0)
+            askedAddresses += asked
+            if (canAskServer) asked.associateWith(fundedAddresses::contains) else emptyMap()
+        }
         whenever(addressReservationRepo.unwatchedAddresses(any()))
             .thenAnswer { it.getArgument<Collection<String>>(0).filter(unwatchedAddresses::contains).toSet() }
         whenever(addressReservationRepo.startSending(any(), any(), any())).thenAnswer {
@@ -643,6 +653,108 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         open(createSut())
 
         assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `a payment the activities miss is found at the next open`() = test {
+        close(open())
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+
+        open()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `the server is asked about an unpaid address once a day, not at every sync`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        open()
+        seen()
+        repeat(5) {
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+        }
+        assertEquals(listOf("bcrt1qaddress1", "bcrt1qaddress2"), askedAddresses)
+
+        now += 1.days
+        fundedAddresses += "bcrt1qaddress2"
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf(BOB to list(3)), seen())
+        assertEquals(List(2) { listOf("bcrt1qaddress1", "bcrt1qaddress2") }.flatten(), askedAddresses)
+
+        askedAddresses.clear()
+        now -= 1.days
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertTrue("bcrt1qaddress1" in askedAddresses, "A clock set back doesn't put the next request off")
+    }
+
+    @Test
+    fun `an address the server couldn't be asked about is asked about at the next sync`() = test {
+        open()
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+        canAskServer = false
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        assertEquals(emptyList(), seen())
+        canAskServer = true
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `a payment the server showed once counts also after it was spent`() = test {
+        open()
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+        isInvoiceFailing = true
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+        fundedAddresses.clear()
+        isInvoiceFailing = false
+
+        read()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `an address only the server knows as paid stays due until its list is replaced`() = test {
+        open()
+        seen()
+        fundedAddresses += "bcrt1qaddress1"
+        isInvoiceFailing = true
+        repeat(3) {
+            activitiesChanged.update { it + 1 }
+            runCurrent()
+        }
+        isInvoiceFailing = false
+
+        read()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `an address the activities show as paid isn't asked about`() = test {
+        open()
+        seen()
+        askedAddresses.clear()
+        usedAddresses += "bcrt1qaddress1"
+        now += 1.days
+
+        activitiesChanged.update { it + 1 }
+        runCurrent()
+
+        assertEquals(listOf(ALICE to list(2)), seen())
+        assertEquals(emptyList(), askedAddresses)
     }
 
     @Test

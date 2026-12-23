@@ -774,6 +774,27 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             assertTrue(sut.isUnavailableForReusableReceive(unsent))
         }
 
+    @Test
+    fun `a merge cancelled right after its write still keeps an address from going out`() = test {
+        givesAddressesFrom12()
+        val unsent = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        var isLost = true
+        whenever(reservationStore.update(any())).doSuspendableAnswer {
+            val transform = it.getArgument<(PrivatePaykitReservationData) -> PrivatePaykitReservationData>(0)
+            reservationData.value = transform(reservationData.value)
+            if (isLost) throw CancellationException("Committed write lost its acknowledgement")
+        }
+
+        assertFailsWith<CancellationException> {
+            sut.mergeBackup(mapOf("nativeSegwit" to 12), setOf("bcrt1qpublic"), emptyMap())
+        }
+        isLost = false
+
+        assertFalse(sut.startSending(CONTACT_KEY, unsent, isBackedUp = false))
+        assertEquals(mapOf("nativeSegwit" to 12), sut.restoredCeilings())
+        assertEquals(setOf("bcrt1qpublic"), sut.quarantinedPublicAddressesSnapshot())
+    }
+
     private suspend fun givesAddressesFrom12() {
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
         whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
@@ -1014,12 +1035,33 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
                 "bcrt1q3" to Result.failure(IllegalStateException("unreadable")),
             ),
         )
-        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
         settingsData.value = SettingsData(addressTypesToMonitor = listOf("nativeSegwit"))
 
-        assertEquals(setOf("bcrt1q0", "bcrt1q1"), sut.usedAddresses(addresses))
+        assertEquals(setOf("bcrt1q0"), sut.usedAddresses(addresses))
         assertEquals(setOf("bcrt1p2"), sut.unwatchedAddresses(addresses))
         assertEquals(emptySet(), sut.usedAddresses(emptyList()))
+    }
+
+    @Test
+    fun `an address the server can't be asked about isn't taken for an unpaid one`() = test {
+        whenever(lightningRepo.getAddressBalance("bcrt1q1")).thenReturn(Result.success(1u))
+        whenever(lightningRepo.getAddressBalance("bcrt1q2")).thenReturn(Result.failure(IOException("no node")))
+        val addresses = List(3) { "bcrt1q$it" }
+
+        assertEquals(mapOf("bcrt1q0" to false, "bcrt1q1" to true), sut.areFunded(addresses))
+
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        assertEquals(emptyMap(), sut.areFunded(addresses))
+    }
+
+    @Test
+    fun `a check of many unpaid addresses asks the server for none of them`() = test {
+        val addresses = List(50) { "bcrt1qlist$it" }
+        whenever(coreService.getAddressUsage(addresses)).thenReturn(addresses.associateWith { Result.success(false) })
+
+        assertEquals(emptySet(), sut.usedAddresses(addresses))
+
+        verify(lightningRepo, never()).getAddressBalance(any())
     }
 
     @Test
@@ -1079,6 +1121,22 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(CONTACT_KEY, sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
         assertTrue(sut.attributionVersion > version)
         verify(lightningRepo, times(2)).addressInfoForType(AddressType.P2WPKH, 1)
+    }
+
+    @Test
+    fun `a wipe while an address is worked out keeps it out of the next wallet`() = test {
+        val given = listOf(PaykitGivenAddress("nativeSegwit", 1))
+        reservationData.value = PrivatePaykitReservationData(contactAssignmentHistory = mapOf(CONTACT_KEY to given))
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
+            sut.clear()
+            sut.restoreBackup(null, givenAddresses = mapOf(OTHER_CONTACT_KEY to given)).getOrThrow()
+            Result.success(AddressDerivationInfo(address = PRIVATE_ADDRESS, index = 1))
+        }
+
+        assertNull(sut.contact(forAddresses = listOf(PRIVATE_ADDRESS)))
+
+        assertEquals(mapOf(OTHER_CONTACT_KEY to given), sut.givenAddressesSnapshot())
     }
 
     @Test

@@ -78,6 +78,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             field = value
         }
 
+    // Moved on by each wipe, so what was worked out before one isn't kept for the next wallet.
+    private var wipes = 0
+
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
 
@@ -188,7 +191,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                                 quarantinedPublicAddresses,
                         )
                         persist(next)
-                        ledger = next
                     }
                     notifyBackupStateChanged()
                 }
@@ -211,7 +213,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 if (address in current.unsentAddresses) {
                     val next = current.copy(unsentAddresses = current.unsentAddresses - address)
                     persist(next)
-                    ledger = next
                 }
                 true
             }
@@ -288,7 +289,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     if (raised.isNotEmpty()) monitorAddressTypes(raised.keys)
                     if (next != current) {
                         persist(next)
-                        ledger = next
                     }
                     next != current
                 }
@@ -356,7 +356,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                             ),
                         )
                         persist(next)
-                        ledger = next
                     }
                     issued.address
                 }
@@ -445,8 +444,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     private suspend fun fillInAddresses() {
-        val missing = locked { current ->
-            current.contactAssignmentHistory.values.flatten().filter { it.address == null }.distinct()
+        val (missing, wipesBefore) = locked { current ->
+            current.contactAssignmentHistory.values.flatten().filter { it.address == null }.distinct() to wipes
         }
         if (missing.isEmpty() || !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return
         // One the node can't give now, such as one of a type it doesn't watch, is tried again at the next call.
@@ -455,6 +454,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }.toMap()
         if (resolved.isEmpty()) return
         persistAllocation { current ->
+            if (wipes != wipesBefore) return@persistAllocation current
             current.copy(
                 contactAssignmentHistory = current.contactAssignmentHistory.mapValues { (_, given) ->
                     given.map { it.copy(address = it.address ?: resolved[it.assignmentKey()]) }
@@ -533,11 +533,23 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
-    /** Those of [addresses] a payment came to, an unconfirmed one too. One that can't be checked now is left out. */
+    /**
+     * Those of [addresses] a payment came to, an unconfirmed one too, as the synced activities know it, without asking
+     * the server. One that can't be checked now is left out.
+     */
     suspend fun usedAddresses(addresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
         if (addresses.isEmpty()) return@withContext emptySet()
         val usage = coreService.getAddressUsage(addresses)
-        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true || hasAddressBalance(it) }
+        addresses.filterTo(mutableSetOf()) { usage[it]?.getOrNull() == true }
+    }
+
+    /**
+     * Whether each of [addresses] holds money now, as the server tells, without those it can't be asked about. That
+     * takes a request per address, so it's not for every sync, but it finds a payment whose event the app lost, which
+     * [usedAddresses] doesn't. The node also says no when the server doesn't answer.
+     */
+    suspend fun areFunded(addresses: Collection<String>): Map<String, Boolean> = withContext(ioDispatcher) {
+        addresses.mapNotNull { address -> addressBalance(address)?.let { address to (it > 0u) } }.toMap()
     }
 
     /** Those of [addresses] of a type the node no longer watches, which would miss a payment to them. */
@@ -549,16 +561,18 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private suspend fun isReservedAddressUsed(address: String): Boolean {
         if (coreService.isAddressUsed(address)) return true
-        return hasAddressBalance(address)
+        return (addressBalance(address) ?: 0u) > 0u
     }
 
-    private suspend fun hasAddressBalance(address: String): Boolean {
-        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return false
-        return lightningRepo.getAddressBalance(address).getOrDefault(0u) > 0u
+    // Null while the node can't ask the server.
+    private suspend fun addressBalance(address: String): ULong? {
+        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return null
+        return lightningRepo.getAddressBalance(address).getOrNull()
     }
 
     suspend fun clear() = withContext(ioDispatcher) {
         locked {
+            wipes++
             ledger = null
             reservationStore.reset()
             ledger = PrivatePaykitReservationData()
@@ -584,12 +598,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun persistAllocation(
         change: (PrivatePaykitReservationData) -> PrivatePaykitReservationData,
     ) = locked { current ->
-        val next = change(current)
-        // A cancelled return can follow a committed write. Reload durable state on uncertainty.
-        ledger = null
         try {
-            persist(next)
-            ledger = next
+            persist(change(current))
         } finally {
             notifyBackupStateChanged()
         }
@@ -640,7 +650,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         locked { current ->
             val next = current.copy(quarantinedPublicAddresses = current.quarantinedPublicAddresses + address)
             persist(next)
-            ledger = next
         }
         notifyBackupStateChanged()
     }
@@ -674,7 +683,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         locked { current ->
             val next = current.reserving(receiveIndex, addressTypeKey)
             persist(next)
-            ledger = next
         }
         notifyBackupStateChanged()
     }
@@ -770,7 +778,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {
+        // A cancelled return can follow a committed write. Reload durable state on uncertainty.
+        ledger = null
         reservationStore.update { data }
+        ledger = data
     }
 
     private fun reservationCeilings(
