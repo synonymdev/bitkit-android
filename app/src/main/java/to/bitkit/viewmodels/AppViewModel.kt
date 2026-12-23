@@ -2628,9 +2628,10 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
         if (!walletRepo.walletExists()) return
-        val isAllowanceShown = paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
-            showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
-        }
+        val isAllowanceShown = settingsStore.areAllowancesEnabled.first() &&
+            paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
+                showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
+            }
         if (isAllowanceShown) return
         val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
             canPresent = ::canPresentPaymentRequest,
