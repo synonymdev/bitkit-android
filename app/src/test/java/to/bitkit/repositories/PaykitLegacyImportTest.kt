@@ -1076,13 +1076,26 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `USDT payments that can't be decoded don't hold the import up`() = test {
-        keep(export = false, usdt = """{"attempts":[{"quoteId":1}]}""")
-        reader.server = { CURRENT }
+    fun `USDT payments that can't be decoded don't hold the import up, nor take the others with them`() = test {
+        val sent = """{"identity":"$ACCOUNT","quoteId":"quote","contact":"$SAVED"}"""
+        val received = """{"identity":"$ACCOUNT","transferId":"0xab:1","requestId":{"counterparty":"$REMOVED"}}"""
+        val cases = listOf(
+            """{"attempts":[{"quoteId":1},$sent],"receipts":[1,$received]}""" to
+                mapOf("quote" to SAVED, "0xab:1" to REMOVED),
+            """{"attempts":1,"receipts":[$received]}""" to mapOf("0xab:1" to REMOVED),
+            "[]" to emptyMap(),
+        )
+        cases.forEachIndexed { index, (usdt, expected) ->
+            walletBackup.update { PaykitWalletBackup() }
+            folder.root.resolve("usdt.json").delete()
+            keep(export = false, usdt = usdt)
+            reader.server = { CURRENT }
+            openToken.value = index + 1L
 
-        assertTrue(sut.run(list))
+            assertTrue(sut.run(list), usdt)
 
-        assertEquals(emptyMap(), usdtContacts.backup())
-        assertTrue(isDone())
+            assertEquals(expected, usdtContacts.backup(), usdt)
+            assertTrue(isDone(), usdt)
+        }
     }
 }

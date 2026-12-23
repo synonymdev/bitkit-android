@@ -339,14 +339,27 @@ class PaykitLegacyImport @Inject constructor(
 
     private fun restoreUsdtContacts(kept: PaykitLegacyBackup, publicKey: String) {
         val payments = kept.paymentState?.usdt ?: return
-        val contacts = try {
-            json.decodeFromJsonElement<LegacyUsdtPayments>(payments).contacts(publicKey)
-        } catch (e: SerializationException) {
-            Logger.warn("Failed to decode the USDT payments of 3.2: '${describe(e)}'", context = TAG)
-            return
+        val received = payments.entries<LegacyUsdtReceipt>("receipts").map {
+            Triple(it.identity, it.transferId.lowercase(), it.requestId.counterparty)
         }
-        usdtContacts.restore(contacts)
+        val sent = payments.entries<LegacyUsdtAttempt>("attempts").map { Triple(it.identity, it.quoteId, it.contact) }
+        val contacts = (received + sent).filter { PubkyPublicKeyFormat.matches(it.first, publicKey) }
+            .mapNotNull { (_, transfer, contact) ->
+                PubkyPublicKeyFormat.canonicalized(contact)?.let { transfer to it }
+            }
+        usdtContacts.restore(contacts.toMap())
     }
+
+    // One that can't be decoded is left out.
+    private inline fun <reified T> JsonElement.entries(name: String): List<T> =
+        ((this as? JsonObject)?.get(name) as? JsonArray).orEmpty().mapNotNull {
+            try {
+                json.decodeFromJsonElement<T>(it)
+            } catch (e: SerializationException) {
+                Logger.warn("Failed to decode a USDT payment of 3.2: '${describe(e)}'", context = TAG)
+                null
+            }
+        }
 
     /**
      * Whether [publicKey] had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it
@@ -408,26 +421,13 @@ private class LegacyAllowances(
         "${PubkyPublicKeyFormat.normalized(counterparty) ?: counterparty}/$id" !in endedAllowanceIds
 }
 
-/** The USDT payments of every identity: sent ones by their quote, received ones by their transfer. */
+/** A USDT payment an identity sent, named by its quote. */
 @Serializable
-private class LegacyUsdtPayments(val attempts: List<Attempt> = emptyList(), val receipts: List<Receipt> = emptyList()) {
-    @Serializable
-    class Attempt(val identity: String, val quoteId: String, val contact: String)
+private class LegacyUsdtAttempt(val identity: String, val quoteId: String, val contact: String)
 
-    @Serializable
-    class Receipt(val identity: String, val transferId: String, val requestId: RequestId)
-
+/** A USDT payment an identity received, named by its transfer. */
+@Serializable
+private class LegacyUsdtReceipt(val identity: String, val transferId: String, val requestId: RequestId) {
     @Serializable
     class RequestId(val counterparty: String)
-
-    /** Whom [publicKey] paid and was paid by, as [PaykitUsdtContacts] keeps them. */
-    fun contacts(publicKey: String): Map<String, String> {
-        fun isOwn(identity: String) = PubkyPublicKeyFormat.matches(identity, publicKey)
-        val received = receipts.filter { isOwn(it.identity) }
-            .map { it.transferId.lowercase() to it.requestId.counterparty }
-        val sent = attempts.filter { isOwn(it.identity) }.map { it.quoteId to it.contact }
-        return (received + sent)
-            .mapNotNull { (transfer, contact) -> PubkyPublicKeyFormat.canonicalized(contact)?.let { transfer to it } }
-            .toMap()
-    }
 }
