@@ -391,6 +391,10 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var isTearingDown = false
 
+    /** Whether the last sign-in ended, though the identity's key may still be here, see [isWalletExpected]. */
+    @Volatile
+    private var hasSignedOut = false
+
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
     // What the open wallet last answered on the payments from before it opened.
@@ -496,6 +500,19 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
+     * Whether a wallet that is closed now still opens for the signed-in identity, so that nobody knows yet what it
+     * holds. A sign-out ends that at once, though it deletes the key last.
+     */
+    suspend fun isWalletExpected(): Boolean =
+        isWalletExpected(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun isWalletExpected(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) {
+            !hasSignedOut && runSuspendCatching { canOpen(paymentsAvailable, dispatchOrigin) }.getOrDefault(true)
+        }
+
+    /**
      * Whether this device has the key that signs for the identity's apps: payments on, a Dispatch set and Bitkit's own
      * key or the one Pubky Ring shares. Unlike [canOpen] it doesn't need the wallet set up here first, and it doesn't
      * tell whether another app signs for the identity: only a call that signs does.
@@ -565,6 +582,7 @@ class PaykitWalletService @Inject constructor(
         if (key.ringPubky != null && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
+        if (isCurrent()) hasSignedOut = false
         ensureSession(key, isCurrent).onFailure {
             Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
             return null
@@ -1092,6 +1110,7 @@ class PaykitWalletService @Inject constructor(
      * its enrollment, store and backup go, whatever the Dispatch answered. The next sign-in enrolls a new app.
      */
     suspend fun leave() = stop {
+        hasSignedOut = true
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()
         // While the marker still says whose the records are.
@@ -1261,6 +1280,7 @@ class PaykitWalletService @Inject constructor(
 
     // The generation first, so that no wallet which still opens for the old identity runs under the next number.
     private suspend fun endSignIn(block: suspend () -> Unit) {
+        hasSignedOut = true
         generation.incrementAndGet()
         _signInId.update { it + 1 }
         // At once, though [block] may have to wait for a start under way.

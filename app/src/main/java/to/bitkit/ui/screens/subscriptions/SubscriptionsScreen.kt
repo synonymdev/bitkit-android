@@ -226,7 +226,7 @@ internal fun SubscriptionsContent(
                 allowancesContent(headerHeight)
             } else if (!uiState.hasLoaded) {
                 // Whether there are subscriptions isn't known yet.
-                Unit
+                WalletPausedOnly(card = walletPausedCard, topPadding = headerHeight)
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
                     walletPausedCard = walletPausedCard,

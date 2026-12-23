@@ -31,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
@@ -86,6 +87,7 @@ class PaykitWalletAllowancesTest {
     private val isEnabled = MutableStateFlow(true)
     private var storeChanges = 0
     private var isSettingUnread = false
+    private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
     private var requestsOf: (String) -> Set<String> = { emptySet() }
     private val sut by lazy {
@@ -98,6 +100,7 @@ class PaykitWalletAllowancesTest {
             receive = { onReceive() },
             requestsOf = { requestsOf(it) },
             onStoreChanged = { storeChanges++ },
+            isWalletExpected = { isWalletExpected },
         )
     }
 
@@ -658,9 +661,38 @@ class PaykitWalletAllowancesTest {
         openWallet = null
         sut.reload()
 
-        assertEquals(emptyList(), sut.entries.value)
+        assertTrue(sut.entries.value.orEmpty().isEmpty())
         assertNull(sut.automaticPaymentPause.value)
         assertTrue(sut.refresh().isFailure)
+        assertEquals(emptyList(), sut.entries.value)
+    }
+
+    @Test
+    fun `the allowances count as read only once the wallet gave them, unless no wallet opens`() = runTest {
+        isWalletExpected = true
+        openWallet = null
+        sut.refresh()
+        assertNull(sut.entries.value)
+
+        openWallet = wallet
+        doAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }.whenever(wallet).allowances()
+        sut.refresh()
+        assertNull(sut.entries.value)
+
+        doReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED))).whenever(wallet).allowances()
+        sut.refresh()
+        assertEquals(1, sut.entries.value?.size)
+
+        doAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }.whenever(wallet).allowances()
+        sut.refresh()
+        assertEquals(1, sut.entries.value?.size, "What the wallet gave stays")
+
+        openWallet = null
+        sut.reload()
+        assertNull(sut.entries.value, "The next wallet's allowances aren't there yet")
+
+        sut.reset()
+        assertEquals(emptyList(), sut.entries.value, "No wallet opens after a sign-out")
     }
 
     @Test

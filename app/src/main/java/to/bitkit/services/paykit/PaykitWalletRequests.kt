@@ -120,6 +120,7 @@ class PaykitWalletRequests internal constructor(
     private val isPaused: () -> Boolean = { false },
     /** Paykit refused a payment because another phone goes on with the wallet. */
     private val onPaused: () -> Unit = {},
+    private val isExpected: suspend () -> Boolean = { false },
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
 ) {
@@ -284,11 +285,15 @@ class PaykitWalletRequests internal constructor(
         onStoreChanged = storeBackups::onChanged,
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused() },
+        isExpected = { walletService.get().isWalletExpected() },
         onStoreRead = storeBackups::onRead,
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
     val isWalletPaused: Boolean get() = isPaused()
+
+    /** Whether a wallet that is closed now still opens for the signed-in identity, so that its lists are to come. */
+    suspend fun isWalletExpected(): Boolean = isExpected()
 
     private val scope = appScope(ioDispatcher, TAG)
     private val incomingExpiry = TimedReload()

@@ -81,6 +81,9 @@ class PaymentRequestsViewModel @Inject constructor(
     // can load before the constructor ends on an immediate dispatcher.
     private val loadMutex = Mutex()
 
+    // Whether the wallet that is open now gave its lists. Until then they are loading, whatever it answers.
+    private var hasLists = false
+
     init {
         viewModelScope.launch {
             // Subscribed before the first load, so a change during it, as the wallet opening, still reloads; changes
@@ -96,7 +99,7 @@ class PaymentRequestsViewModel @Inject constructor(
     }
 
     private suspend fun load() = loadMutex.withLock {
-        runSuspendCatching {
+        val hasLoaded = runSuspendCatching {
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
             val incoming = requests.incomingRequests() + periods
@@ -112,23 +115,29 @@ class PaymentRequestsViewModel @Inject constructor(
                     loadedAtMs = clock.nowMs(),
                 )
             }
-        }.onFailure { error ->
-            // The wallet opens after the node; the next change notification loads it. A closed wallet, as after a
-            // sign-out or an identity switch, shows none of the requests it had.
+            hasLists = true
+            true
+        }.getOrElse { error ->
+            // The wallet opens after the node, and has its lists once it read its feed; the next change notification
+            // loads them. A closed wallet, as after a sign-out or an identity switch, shows none of those it had.
             if (error !is PaykitWalletClosedError) {
                 Logger.warn("Failed to load payment requests", error, context = TAG)
-                return@onFailure
+                return@getOrElse hasLists
             }
+            hasLists = false
+            val isExpected = requests.isWalletExpected()
             _uiState.update {
                 it.copy(
                     incoming = persistentListOf(),
                     sent = persistentListOf(),
                     legacyPayments = persistentMapOf(),
                     checks = persistentListOf(),
+                    hasLoaded = !isExpected,
                 )
             }
+            !isExpected
         }
-        _uiState.update { it.copy(hasLoaded = true) }
+        _uiState.update { it.copy(hasLoaded = hasLoaded) }
     }
 
     // Paid from the tap on: neither paid again nor dismissed.

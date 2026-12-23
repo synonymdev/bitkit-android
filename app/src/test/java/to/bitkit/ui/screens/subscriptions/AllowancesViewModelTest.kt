@@ -191,10 +191,16 @@ class AllowancesViewModelTest : BaseUnitTest() {
         runCurrent()
         assertFalse(sut.uiState.value.isLoaded)
 
-        entries.value = emptyList()
+        entries.value = listOf(entry(perPaymentSats = 5_000uL, monthlySats = 50_000uL, limits = null))
         runCurrent()
 
         assertTrue(sut.uiState.value.isLoaded)
+
+        entries.value = null
+        runCurrent()
+
+        assertFalse(sut.uiState.value.isLoaded, "The next wallet's allowances aren't there yet")
+        assertTrue(sut.uiState.value.allowances.isEmpty())
     }
 
     @Test

@@ -66,6 +66,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        onBlocking { isWalletExpected() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
     }
     private val checks = mock<PaykitPaymentChecks>()
@@ -308,6 +309,49 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `the list stays loading until the wallet gave one, never empty before`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        val notListed = WalletException.RetryLater(mock<WalletFailure>())
+        var error: Throwable? = PaykitWalletClosedError()
+        whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
+        val sut = PaymentRequestsViewModel(context, testDispatcher, requests, checks, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+
+        for (next in listOf(notListed, PaykitWalletClosedError(), notListed)) {
+            error = next
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.isLoadingScreen, "$next")
+        }
+
+        error = null
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+
+        error = notListed
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen, "The wallet gave its list")
+
+        error = PaykitWalletClosedError()
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen, "The next wallet's list isn't there yet")
+
+        whenever(requests.isWalletExpected()).thenReturn(false)
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen, "No wallet opens after a sign-out")
+    }
+
+    @Test
     fun `a sent request that expires moves to the past requests with the next load`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
@@ -451,6 +495,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
+        onBlocking { isWalletExpected() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
     }
     private val checks = mock<PaykitPaymentChecks>()

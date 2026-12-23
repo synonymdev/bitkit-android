@@ -73,6 +73,7 @@ class AllowancesScreenTest {
     private val currencyRepo: CurrencyRepo = mock()
     private val settingsStore: SettingsStore = mock()
 
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry()))
     private val pause = MutableStateFlow<PaykitAllowancePause?>(PaykitAllowancePause.LEDGER_BEHIND)
     private val hasLedgerAlarm = MutableStateFlow(false)
     private var isHostShown by mutableStateOf(true)
@@ -84,7 +85,7 @@ class AllowancesScreenTest {
     fun setUp() {
         whenever(app.pinAttemptsRemaining).thenReturn(MutableStateFlow(Env.PIN_ATTEMPTS))
         whenever { app.validatePin(any()) }.thenReturn(true)
-        whenever(walletAllowances.entries).thenReturn(MutableStateFlow(listOf(entry())))
+        whenever(walletAllowances.entries).thenReturn(entries)
         whenever(walletAllowances.automaticPaymentPause).thenReturn(pause)
         whenever(walletAllowances.hasLedgerAlarm).thenReturn(hasLedgerAlarm)
         whenever { walletAllowances.refresh() }.thenReturn(Result.success(Unit))
@@ -219,6 +220,11 @@ class AllowancesScreenTest {
         click("WalletPausedUseThisPhone")
 
         assertEquals(1, taps)
+
+        // Also while the wallet closes and opens again, and when it paused before it gave its first list.
+        entries.value = null
+        composeRule.onNodeWithTag("WalletPaused").assertExists()
+        composeRule.onNodeWithTag("AllowancesEmpty").assertDoesNotExist()
     }
 
     @Test

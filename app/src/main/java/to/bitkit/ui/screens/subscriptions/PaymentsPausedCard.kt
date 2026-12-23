@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.subscriptions
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,6 +62,13 @@ internal fun walletPausedCard(viewModel: WalletPausedViewModel = hiltViewModel()
     val isWorking by viewModel.isWorking.collectAsStateWithLifecycle()
     if (!isPaused) return null
     return { WalletPausedCard(isWorking = isWorking, onClickUseThisPhone = viewModel::onClickUseThisPhone) }
+}
+
+/** What a tab shows until its list is there: nothing but the [card]. */
+@Composable
+internal fun WalletPausedOnly(card: (@Composable () -> Unit)?, topPadding: Dp) {
+    if (card == null) return
+    Box(modifier = Modifier.padding(start = 16.dp, top = topPadding + 32.dp, end = 16.dp)) { card() }
 }
 
 @Composable

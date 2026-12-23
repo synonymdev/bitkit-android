@@ -77,6 +77,8 @@ class PaykitWalletAllowances internal constructor(
     private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
+    /** Whether a wallet that is closed now still opens for the signed-in identity. */
+    private val isWalletExpected: suspend () -> Boolean = { false },
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -133,6 +135,7 @@ class PaykitWalletAllowances internal constructor(
         receive = { requests.get().readFeed(it) },
         requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = storeBackups::onChanged,
+        isWalletExpected = { walletService.get().isWalletExpected() },
     )
 
     private val lock = Any()
@@ -152,7 +155,7 @@ class PaykitWalletAllowances internal constructor(
 
     private val _entries = MutableStateFlow<List<PaykitAllowance>?>(null)
 
-    /** The Allowances as last read, null until the first read; none while the wallet is closed. */
+    /** The Allowances as last read, null until the wallet that is open or still opens gave them; none without one. */
     val entries: StateFlow<List<PaykitAllowance>?> = _entries.asStateFlow()
 
     // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
@@ -203,8 +206,9 @@ class PaykitWalletAllowances internal constructor(
         if (it !is PaykitWalletClosedError) {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        // A read that fails leaves what the screens show, or nothing when they show nothing yet.
-        _entries.update { entries -> entries.orEmpty() }
+        // A read that fails leaves what the wallet gave.
+        val isExpected = it !is PaykitWalletClosedError || isWalletExpected()
+        synchronized(lock) { if (readFrom == null) _entries.update { if (isExpected) null else emptyList() } }
     }
 
     private suspend fun read(
@@ -399,7 +403,7 @@ class PaykitWalletAllowances internal constructor(
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {
         synchronized(lock) { notResumed.clear() }
-        reload()
+        reload(isExpected = false)
     }
 
     /**
@@ -497,11 +501,13 @@ class PaykitWalletAllowances internal constructor(
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
 
-    /** The wallet opened or closed: a closed one shows none, and an open one is read again. */
-    fun reload() {
+    /** The wallet opened or closed: what a closed one gave goes, and an open one is read again. */
+    fun reload() = reload(isExpected = true)
+
+    private fun reload(isExpected: Boolean) {
         synchronized(lock) {
             if (wallet() == null) {
-                _entries.update { emptyList() }
+                _entries.update { if (isExpected) null else emptyList() }
                 readFrom = null
                 _offersToAnnounce.update { emptyList() }
                 paused = emptyList()

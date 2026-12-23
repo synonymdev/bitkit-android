@@ -529,6 +529,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet is expected while one can open, and none after a sign-out though the key goes last`() = test {
+        suspend fun isExpected() = sut.isWalletExpected(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN)
+        assertFalse(isExpected())
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        assertTrue(isExpected())
+        assertFalse(sut.isWalletExpected(paymentsAvailable = false, dispatchOrigin = DISPATCH_ORIGIN))
+
+        for (end in listOf<suspend () -> Unit>({ sut.signOut() }, { sut.leave() }, { sut.wipe() })) {
+            var wasExpected = true
+            whenever(requests.onReset()).doAnswer {
+                launch(start = CoroutineStart.UNDISPATCHED) { wasExpected = isExpected() }
+                Unit
+            }
+            end()
+
+            assertFalse(wasExpected, "The lists reload as the wallet closes")
+            assertFalse(isExpected())
+
+            sut.start(DISPATCH_ORIGIN)
+            assertTrue(isExpected(), "The next sign-in's wallet is")
+        }
+
+        sut.shutdown()
+        assertTrue(isExpected(), "One that only closed opens again")
+    }
+
+    @Test
     fun `the wallet of a Ring identity can open once its app is installed here`() = test {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
         val asked = PaykitEnrollmentState("ref", "key", "auth", null, PaykitEnrollmentState.SCOPES, identity = ALICE)

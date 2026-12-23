@@ -3,6 +3,8 @@ package to.bitkit.ui.screens.subscriptions
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -30,12 +32,16 @@ import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
     private val requestChanges = MutableSharedFlow<Unit>()
-    private val requests = mock<PaykitWalletRequests> { on { changes } doReturn requestChanges }
+    private val requests = mock<PaykitWalletRequests> {
+        on { changes } doReturn requestChanges
+        onBlocking { isWalletExpected() } doReturn false
+    }
     private val pubkyRepo = mock<PubkyRepo> {
         on { contacts } doReturn MutableStateFlow(emptyList())
     }
@@ -104,6 +110,45 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.subscriptions.isEmpty())
+    }
+
+    @Test
+    fun `nothing counts as loaded until the wallet gave its subscriptions`() = test {
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val notListed = WalletException.RetryLater(mock<WalletFailure>())
+        var error: Throwable? = PaykitWalletClosedError()
+        whenever(requests.recurringRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.hasLoaded)
+
+        for (next in listOf(notListed, PaykitWalletClosedError(), notListed)) {
+            error = next
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.hasLoaded, "$next")
+        }
+
+        error = null
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded)
+
+        error = notListed
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded, "The wallet gave its list")
+
+        error = PaykitWalletClosedError()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.hasLoaded, "The next wallet's list isn't there yet")
+
+        whenever(requests.isWalletExpected()).thenReturn(false)
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded, "No wallet opens after a sign-out")
     }
 
     @Test

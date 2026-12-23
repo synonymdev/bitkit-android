@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -91,13 +90,13 @@ class AllowancesViewModel @Inject constructor(
         }
     }
 
-    private val allowances: Flow<ImmutableList<AllowanceUi>> = combine(
-        walletAllowances.entries.filterNotNull(),
+    private val allowances: Flow<ImmutableList<AllowanceUi>?> = combine(
+        walletAllowances.entries,
         pubkyRepo.contacts,
         currencyRepo.currencyState,
         now,
     ) { entries, contacts, _, now ->
-        entries.map { it.toUi(contacts, now) }.toImmutableList()
+        entries?.map { it.toUi(contacts, now) }?.toImmutableList()
     }
 
     // Who can be asked is checked over the network, which the Allowances never wait for.
@@ -122,8 +121,8 @@ class AllowancesViewModel @Inject constructor(
         },
     ) { allowances, contacts, (isWorking, failures), authorization, pause ->
         AllowancesUiState(
-            isLoaded = true,
-            allowances = allowances,
+            isLoaded = allowances != null,
+            allowances = allowances ?: persistentListOf(),
             contacts = contacts,
             isWorking = isWorking,
             authorization = authorization,

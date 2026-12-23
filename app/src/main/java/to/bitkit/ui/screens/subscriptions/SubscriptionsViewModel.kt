@@ -54,6 +54,10 @@ class SubscriptionsViewModel @Inject constructor(
     @Volatile
     private var received = emptyMap<String, PaykitIncomingRequest>()
 
+    // Whether the wallet that is open now gave its subscriptions. Until then they are loading, whatever it answers.
+    @Volatile
+    private var hasList = false
+
     init {
         viewModelScope.launch {
             // Subscribed before the first load, so a change while it runs loads again.
@@ -69,17 +73,22 @@ class SubscriptionsViewModel @Inject constructor(
             val subscriptions = recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
             if (current != generation.get()) return@runSuspendCatching
             received = recurring.associateBy { it.key }
-            _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList()) }
+            hasList = true
+            _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = true) }
         }.onFailure {
-            // The wallet opens after the node; the next change notification loads it. A closed wallet, after a
-            // sign-out too, shows nothing of the identity before.
-            if (it is PaykitWalletClosedError && current == generation.get()) {
-                received = emptyMap()
-                _uiState.update { state -> state.copy(subscriptions = persistentListOf()) }
+            // The wallet opens after the node, and has its list once it read its feed; the next change notification
+            // loads it. A closed wallet, after a sign-out too, shows nothing of the identity before.
+            if (it !is PaykitWalletClosedError) {
+                Logger.warn("Failed to load subscriptions", it, context = TAG)
+                if (current == generation.get()) _uiState.update { state -> state.copy(hasLoaded = hasList) }
+                return@onFailure
             }
-            if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
+            val isExpected = requests.isWalletExpected()
+            if (current != generation.get()) return@onFailure
+            received = emptyMap()
+            hasList = false
+            _uiState.update { state -> state.copy(subscriptions = persistentListOf(), hasLoaded = !isExpected) }
         }
-        if (current == generation.get()) _uiState.update { it.copy(hasLoaded = true) }
     }
 
     /** Subscribes to [subscription], proposed by a contact, and returns the payment due now, if there is one. */

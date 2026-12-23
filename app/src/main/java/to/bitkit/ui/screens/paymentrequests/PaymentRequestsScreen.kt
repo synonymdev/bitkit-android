@@ -238,6 +238,7 @@ internal fun PaymentRequestsContent(
             }
             when {
                 uiState.isLoadingScreen -> LoadingState(
+                    walletPausedCard = walletPausedCard,
                     modifier = Modifier
                         .weight(1f)
                         .padding(top = topPadding)
@@ -317,15 +318,25 @@ private fun Footer(onRequestPayment: () -> Unit, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun LoadingState(modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .fillMaxWidth()
-            // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
-            .testTag("PaymentRequestsLoading")
-    ) {
-        GradientCircularProgressIndicator()
+private fun LoadingState(
+    modifier: Modifier = Modifier,
+    walletPausedCard: (@Composable () -> Unit)? = null,
+) {
+    Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        walletPausedCard?.let {
+            VerticalSpacer(24.dp)
+            it()
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                // On the box: the indicator itself has no size of its own, so it is never laid out as shown.
+                .testTag("PaymentRequestsLoading")
+        ) {
+            GradientCircularProgressIndicator()
+        }
     }
 }
 
