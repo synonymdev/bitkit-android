@@ -142,6 +142,19 @@ class PaykitAllowanceTest {
         assertEquals(PaykitAllowance.Status.ACTIVE, status(accepted, terms = scheduled, now = start))
     }
 
+    @Test
+    fun `one this wallet can't pay under is active only while it can be resumed or for its payee`() {
+        fun status(role: AllowanceRole, isPaused: Boolean = false) = PaykitAllowance.from(
+            view(AllowanceStatus.ACCEPTED, isProposedByMe = true, role = role),
+            isPaused = isPaused,
+            canPayHere = false,
+        )?.status(NOW)
+
+        assertEquals(PaykitAllowance.Status.CONFLICTED, status(AllowanceRole.ALLOWER))
+        assertEquals(PaykitAllowance.Status.ACTIVE, status(AllowanceRole.ALLOWER, isPaused = true))
+        assertEquals(PaykitAllowance.Status.ACTIVE, status(AllowanceRole.ALLOWEE))
+    }
+
     private fun anchored(every: ULong, unit: String) =
         LimitPeriod.Anchored(every, unit, PaykitWalletAllowances.MONTH_ANCHOR)
 

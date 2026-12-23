@@ -18,7 +18,7 @@
     <action>On the onboarding screen tap "Restore" (testTag "RestoreWallet"), enter the recorded words into the word inputs (testTag "Word-0" onwards) and tap Restore (testTag "RestoreButton")</action>
     <action>Wait for the restore to finish and tap "Get Started" (testTag "GetStartedButton")</action>
     <action>Open the drawer menu, tap Subscriptions and tap the Allowances tab</action>
-    <action>Verify the payee's row (testTag "AllowanceRow-&lt;entryId&gt;") is listed as Active</action>
+    <action>Verify the payee's row (testTag "AllowanceRow-&lt;entryId&gt;") is listed; it reads "Needs attention", as a restored wallet no longer pays under it</action>
     <action>Tap the payee's row and verify PAID AUTOMATICALLY (testTag "AllowancePaidSoFar") shows the total recorded before the reset, converted at the current rate</action>
     <action>Close the sheet, tap the Payments tab and verify the "Restore" row (testTag "PaymentRequestRow-&lt;requestHash&gt;") is listed with a subtitle ending in "· Auto-paid"</action>
   </actions>

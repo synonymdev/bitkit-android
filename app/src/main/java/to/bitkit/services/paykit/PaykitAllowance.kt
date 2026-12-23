@@ -67,11 +67,16 @@ data class PaykitAllowance(
         EXPIRED,
         DECLINED,
         ENDED,
+
+        /** It pays nothing until the user ends it: both sides hold another one, or see [needsNewOne]. */
         CONFLICTED,
     }
 
     /** The payer side: this wallet pays the counterparty's requests automatically. */
     val isAllower: Boolean get() = role == Role.ALLOWER
+
+    /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
+    private val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
 
     val canEnd: Boolean
         get() = when (lifecycle) {
@@ -90,6 +95,7 @@ data class PaykitAllowance(
         AllowanceStatus.PROPOSED -> if (isProposedByMe) Status.AWAITING_ANSWER else Status.AWAITING_MY_ANSWER
         AllowanceStatus.ACCEPTED -> when {
             expiresAt != null && now >= expiresAt -> Status.EXPIRED
+            needsNewOne -> Status.CONFLICTED
             activeFrom != null && now < activeFrom -> Status.NOT_YET_ACTIVE
             else -> Status.ACTIVE
         }

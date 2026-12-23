@@ -105,6 +105,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("")
         mapOf(
             R.string.subscriptions__allowance_status_active to "Active",
+            R.string.subscriptions__allowance_status_conflicted to "Needs attention",
             R.string.subscriptions__allowance_status_ended to "Ended",
             R.string.subscriptions__allowance_status_waiting to "Waiting for an answer",
             R.string.subscriptions__allowance_per_payment_short to "{amount} a payment",
@@ -161,6 +162,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
         assertEquals("Ended · $2.00 paid automatically", allowance.subtitle)
         assertEquals("$2.00", allowance.paidSoFar)
         assertTrue(allowance.isInactive)
+    }
+
+    @Test
+    fun `an allowance this wallet can't pay under needs attention and can be ended`() = test {
+        entries.value = listOf(entry().copy(canPayHere = false))
+
+        val allowance = loadedState().allowances.single()
+
+        assertEquals("Needs attention", allowance.subtitle)
+        assertEquals("Needs attention", allowance.explanation)
+        assertTrue(allowance.isInactive)
+        assertTrue(allowance.canEnd)
     }
 
     @Test
