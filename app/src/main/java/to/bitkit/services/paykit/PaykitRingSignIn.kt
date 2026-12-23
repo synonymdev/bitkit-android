@@ -1,0 +1,374 @@
+package to.bitkit.services.paykit
+
+import com.synonym.bitkitcore.PubkyException
+import com.synonym.bitkitcore.PubkyGrantSession
+import com.synonym.paykit.DispatchAcknowledgment
+import com.synonym.paykit.DispatchApproval
+import com.synonym.paykit.DispatchApprovalException
+import com.synonym.paykit.DispatchApprovalReceipt
+import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.nowMs
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.utils.Logger
+import java.util.UUID
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * A sign-in that waits for Pubky Ring, kept in the keychain so it goes on after Android ended Bitkit while Ring was in
+ * front. Everything but the identity is a secret, so its text names nothing.
+ */
+@Serializable
+data class PaykitRingSignInState(
+    val identity: String,
+    val enrollment: PaykitEnrollmentState,
+    val appId: String,
+    val clientSecretKey: String,
+    val capabilities: String,
+    val approvalLink: String,
+    val nonce: String,
+    val expiresAtMs: Long,
+    val claim: String? = null,
+    val receipt: String? = null,
+    val sessionSecret: String? = null,
+) {
+    override fun toString() = "PaykitRingSignInState"
+}
+
+interface PaykitRingSignInStateStore {
+    fun load(): PaykitRingSignInState?
+    suspend fun save(state: PaykitRingSignInState)
+    suspend fun delete()
+}
+
+class KeychainPaykitRingSignInStateStore(
+    private val keychain: Keychain,
+    private val json: Json,
+) : PaykitRingSignInStateStore {
+    companion object {
+        private const val TAG = "KeychainPaykitRingSignInStateStore"
+    }
+
+    // The parser's error quotes what it read, so it goes nowhere. An unreadable sign-in counts as none: a new one
+    // replaces it.
+    override fun load(): PaykitRingSignInState? = keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)?.let {
+        runCatching { json.decodeFromString<PaykitRingSignInState>(it) }
+            .onFailure { Logger.warn("Failed to parse the saved Ring sign-in", context = TAG) }
+            .getOrNull()
+    }
+
+    override suspend fun save(state: PaykitRingSignInState) =
+        keychain.upsertString(Keychain.Key.PAYKIT_RING_SIGN_IN.name, json.encodeToString(state))
+
+    override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_RING_SIGN_IN.name)
+}
+
+sealed interface PaykitRingSignInResult {
+    /** Ring approved: [sessionSecret] is the identity's homeserver session, and its Paykit app can be installed. */
+    class Approved(val sessionSecret: String) : PaykitRingSignInResult
+
+    data object Cancelled : PaykitRingSignInResult
+    data object Refused : PaykitRingSignInResult
+    data object TimedOut : PaykitRingSignInResult
+}
+
+/**
+ * Signs in with an identity Pubky Ring manages. One link asks Ring for a homeserver session and for the approval of
+ * Bitkit's Paykit app, which Bitkit then installs. Bitkit never signs for such an identity.
+ *
+ * The relay decides, not the link Ring returns with: Android may end Bitkit meanwhile, and Ring may return nothing. So
+ * each step is saved before the next one, and [await] goes on from there.
+ */
+@Suppress("LongParameterList", "TooManyFunctions")
+class PaykitRingSignIn<W>(
+    private val scope: CoroutineScope,
+    private val steps: (approved: PaykitEnrollmentState?) -> PaykitEnrollmentSteps<W>,
+    private val relay: PaykitRingRelay,
+    private val signInStore: PaykitRingSignInStateStore,
+    private val enrollmentStore: PaykitEnrollmentStateStore,
+    private val clientId: String,
+    private val clock: Clock = Clock.System,
+) {
+    companion object {
+        private const val TAG = "PaykitRingSignIn"
+        private const val REFERENCE_BYTES = 16
+        private const val ACKNOWLEDGE_ATTEMPTS = 3
+
+        /** How long Ring tries to deliver an approval that a server didn't take. */
+        private val LIFETIME = 1.hours
+
+        /** How long the relay keeps a message. */
+        private val RELAY_LIFETIME = 5.minutes
+        private val RETRY_DELAY = 2.seconds
+    }
+
+    private class Wait(val nonce: String, val expiresAtMs: Long, val result: PaykitRingSignInResult? = null)
+
+    // Held for every change of the saved sign-in, so nothing is written for one that ended.
+    private val mutex = Mutex()
+    private val wait = MutableStateFlow<Wait?>(null)
+
+    // Counts the calls of [cancel], so a request still being made at one is not saved after it.
+    private var cancels = 0
+
+    @Volatile
+    private var grantRequestId: String? = null
+
+    /**
+     * The link to open Ring with, or null when Ring has approved [identity] already or the sign-in was cancelled
+     * meanwhile. A sign-in still open for it asks with the same link again, so Ring never approves it twice; one of
+     * another identity ends.
+     */
+    suspend fun begin(identity: String, dispatchOrigin: String): String? {
+        signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
+        cancel()
+        val cancelled = mutex.withLock { cancels }
+        val reference = PaykitEnrollmentState.secureRandom(REFERENCE_BYTES)
+        val info = paykit { steps(null).begin(reference) }
+        val grant = relay.startGrant("${info.appRecordPath}:rw", clientId, clientSecretKey = null, authSecret = null)
+        // The relay hands a grant out once, and Bitkit Core listens from the start. Nobody has the link yet, so it
+        // stops here and listens again once Ring has answered and what it receives can be saved.
+        relay.cancelGrant(grant.requestId)
+        val request = paykit {
+            steps(null).prepare(reference, clientId, grant.clientKey, grant.capabilities, grant.authSecret)
+        }
+        val state = PaykitRingSignInState(
+            identity = identity,
+            enrollment = PaykitEnrollmentState(
+                reference = reference.toHex(),
+                clientKey = grant.clientKey.toHex(),
+                authSecret = grant.authSecret.toHex(),
+                scopes = PaykitEnrollmentState.SCOPES,
+                identity = identity,
+            ),
+            appId = info.appId.toHex(),
+            clientSecretKey = grant.clientSecretKey,
+            capabilities = grant.capabilities,
+            approvalLink = relay.approvalLink(grant.authUrl, request.signedRequest, dispatchOrigin),
+            nonce = UUID.randomUUID().toString(),
+            expiresAtMs = clock.nowMs() + LIFETIME.inWholeMilliseconds,
+        )
+        mutex.withLock {
+            if (cancels != cancelled) return null
+            signInStore.save(state)
+        }
+        return state.ringLink()
+    }
+
+    /** Waits until Ring has approved the open sign-in or it ended. A wait that is cancelled leaves it open. */
+    suspend fun await(): PaykitRingSignInResult {
+        val state = mutex.withLock {
+            signInStore.load()?.also { saved -> wait.update { Wait(saved.nonce, saved.expiresAtMs) } }
+        } ?: return PaykitRingSignInResult.Cancelled
+        state.sessionSecret?.let { return PaykitRingSignInResult.Approved(it) }
+        val result = merge(ending(state.nonce), flow { emit(receive(state)) }).first()
+        if (result !is PaykitRingSignInResult.Approved) end(state.nonce, result)
+        return result
+    }
+
+    /** Applies a link Ring returned with to the sign-in it belongs to. One of any other sign-in is ignored. */
+    suspend fun onReturn(link: String) {
+        val state = signInStore.load()?.takeIf { it.sessionSecret == null } ?: return
+        when (PaykitRingReturn.parse(link, state.nonce)) {
+            null, PaykitRingReturn.OPEN -> Unit
+            PaykitRingReturn.CANCELLED -> end(state.nonce, PaykitRingSignInResult.Cancelled)
+            PaykitRingReturn.REFUSED -> end(state.nonce, PaykitRingSignInResult.Refused)
+            PaykitRingReturn.SENT -> {
+                val sentUntilMs = clock.nowMs() + RELAY_LIFETIME.inWholeMilliseconds
+                change(state) { saved ->
+                    saved.copy(expiresAtMs = minOf(saved.expiresAtMs, sentUntilMs))
+                        .also { sent -> wait.update { Wait(sent.nonce, sent.expiresAtMs) } }
+                }
+            }
+        }
+    }
+
+    /** Ends the open sign-in, as when the user leaves it, and revokes what Ring granted for it. */
+    suspend fun cancel() {
+        mutex.withLock { cancels++ }
+        signInStore.load()?.let { end(it.nonce, PaykitRingSignInResult.Cancelled, endsApproved = true) }
+    }
+
+    /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
+    fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true
+
+    /** Installs the Paykit app Ring approved for [identity] and opens its wallet, or null when Ring approved none. */
+    suspend fun install(identity: String): W? {
+        val state = signInStore.load()?.takeIf { it.isFor(identity) } ?: return null
+        val approved = state.enrollment.withRingSession(state.sessionSecret ?: return null)
+        // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
+        return steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
+    }
+
+    // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.
+    private fun installing(nonce: String) = object : PaykitEnrollmentStateStore by enrollmentStore {
+        override suspend fun save(state: PaykitEnrollmentState) = mutex.withLock {
+            check(signInStore.load()?.nonce == nonce) { "The Ring sign-in ended" }
+            enrollmentStore.save(state)
+        }
+    }
+
+    /**
+     * Forgets an installed sign-in after deleting its approval from the relay. The relay drops it by itself after some
+     * minutes, so one it doesn't delete is left to that.
+     */
+    suspend fun finish() {
+        val state = signInStore.load()?.takeIf { it.sessionSecret != null } ?: return
+        var receipt = state.receipt()
+        for (attempt in 1..ACKNOWLEDGE_ATTEMPTS) {
+            val result = runSuspendCatching { paykit { relay.acknowledge(state.approvalLink, receipt) } }
+                .onFailure { Logger.warn("Failed to delete a Ring approval from the relay", it, context = TAG) }
+                .getOrNull()
+            if (result is DispatchAcknowledgment.Complete) break
+            if (result is DispatchAcknowledgment.Incomplete) receipt = result.receipt
+            if (attempt < ACKNOWLEDGE_ATTEMPTS) delay(receipt.retryDelay())
+        }
+        mutex.withLock { if (signInStore.load()?.nonce == state.nonce) signInStore.delete() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun ending(nonce: String): Flow<PaykitRingSignInResult> = wait.mapLatest {
+        // A later sign-in took over, so this one was cancelled.
+        if (it?.nonce != nonce) return@mapLatest PaykitRingSignInResult.Cancelled
+        it.result ?: run {
+            delay((it.expiresAtMs - clock.nowMs()).milliseconds)
+            PaykitRingSignInResult.TimedOut
+        }
+    }
+
+    private suspend fun receive(state: PaykitRingSignInState): PaykitRingSignInResult =
+        runSuspendCatching { receiveBoth(state) }.getOrElse {
+            when (it) {
+                is PubkyException.Refused -> PaykitRingSignInResult.Cancelled
+                is PubkyException.AuthFailed, is PubkyException.Identity, is DispatchApprovalException,
+                is WalletException.ApprovalRefused, is WalletException.EnrollmentConflict,
+                is WalletException.EnrollmentUnavailable, is WalletException.InvalidInput,
+                -> PaykitRingSignInResult.Refused
+
+                else -> throw it
+            }
+        }
+
+    // Ring sends the approval first, and it can be read again, so only then the grant is taken, which can't.
+    private suspend fun receiveBoth(open: PaykitRingSignInState): PaykitRingSignInResult {
+        val state = if (open.claim != null) open else saveApproval(open) ?: return PaykitRingSignInResult.Cancelled
+        val claim = checkNotNull(state.claim).fromHex()
+        val identity = checkNotNull(PubkyPublicKeyFormat.toBytes(state.identity))
+        paykit { steps(null).accept(state.enrollment.reference.fromHex(), identity, claim) }
+
+        val session = awaitGrant(state)
+        val isExpected = PubkyPublicKeyFormat.matches(session.publicKey, state.identity)
+        if (isExpected && change(state) { it.copy(sessionSecret = session.sessionSecret) } != null) {
+            return PaykitRingSignInResult.Approved(session.sessionSecret)
+        }
+        revoke(session.sessionSecret)
+        return if (isExpected) PaykitRingSignInResult.Cancelled else PaykitRingSignInResult.Refused
+    }
+
+    private suspend fun saveApproval(state: PaykitRingSignInState): PaykitRingSignInState? {
+        val approval = awaitApproval(state.approvalLink)
+        return change(state) { it.copy(claim = approval.claim.toHex(), receipt = approval.receipt.progress.toHex()) }
+    }
+
+    private suspend fun awaitApproval(approvalLink: String): DispatchApproval {
+        while (true) {
+            val pause = runSuspendCatching { paykit { relay.awaitApproval(approvalLink) } }.fold(
+                onSuccess = { if (it != null) return it else RETRY_DELAY },
+                onFailure = {
+                    when (it) {
+                        is DispatchApprovalException.Unavailable -> RETRY_DELAY
+                        is DispatchApprovalException.Server -> it.retryAfterMs?.toLong()?.milliseconds ?: RETRY_DELAY
+                        else -> throw it
+                    }
+                },
+            )
+            delay(pause)
+        }
+    }
+
+    // A request that is still open or already answered in this process is returned as it is, so nothing is lost when a
+    // wait was cancelled between the grant and its save.
+    private suspend fun awaitGrant(state: PaykitRingSignInState): PubkyGrantSession {
+        while (true) {
+            runSuspendCatching {
+                val authSecret = state.enrollment.authSecret.fromHex()
+                val request = relay.startGrant(state.capabilities, clientId, state.clientSecretKey, authSecret)
+                grantRequestId = request.requestId
+                relay.awaitGrant(request.requestId)
+            }.onSuccess { return it }.onFailure { if (it !is PubkyException.Transport) throw it }
+            delay(RETRY_DELAY)
+        }
+    }
+
+    private suspend fun change(
+        state: PaykitRingSignInState,
+        block: (PaykitRingSignInState) -> PaykitRingSignInState,
+    ): PaykitRingSignInState? = mutex.withLock {
+        signInStore.load()?.takeIf { it.nonce == state.nonce }?.let(block)?.also { signInStore.save(it) }
+    }
+
+    // An answer that comes as Ring's approval is saved leaves that alone; only [cancel] ends an approved sign-in.
+    private suspend fun end(nonce: String, result: PaykitRingSignInResult, endsApproved: Boolean = false) {
+        val state = mutex.withLock {
+            val saved = signInStore.load()
+                ?.takeIf { it.nonce == nonce && (endsApproved || it.sessionSecret == null) } ?: return
+            wait.update { Wait(nonce, saved.expiresAtMs, result) }
+            signInStore.delete()
+            saved
+        }
+        val requestId = grantRequestId
+        grantRequestId = null
+        // Both ask a server, so nobody waits for them.
+        scope.launch {
+            requestId?.let { id ->
+                runSuspendCatching { relay.cancelGrant(id) }
+                    .onFailure { Logger.warn("Failed to stop waiting for Ring's grant", it, context = TAG) }
+            }
+            state.sessionSecret?.let { revoke(it) }
+        }
+    }
+
+    private suspend fun revoke(sessionSecret: String) {
+        runSuspendCatching { relay.revoke(sessionSecret, clientId) }
+            .onFailure { Logger.warn("Failed to revoke the session of an ended Ring sign-in", it, context = TAG) }
+    }
+
+    private suspend fun <T> paykit(block: suspend () -> T): T = runPaykitCall(scope, block)
+
+    private fun PaykitRingSignInState.isFor(publicKey: String) = PubkyPublicKeyFormat.matches(identity, publicKey)
+
+    private fun PaykitRingSignInState.isOpenFor(publicKey: String) =
+        isFor(publicKey) && (sessionSecret != null || expiresAtMs > clock.nowMs())
+
+    private fun PaykitRingSignInState.ringLink() =
+        if (sessionSecret == null) paykitRingLink(approvalLink, identity, nonce) else null
+
+    private fun PaykitRingSignInState.receipt() =
+        DispatchApprovalReceipt(progress = receipt.orEmpty().fromHex(), retryAtMs = null)
+
+    private fun DispatchApprovalReceipt.retryDelay(): Duration =
+        ((retryAtMs?.toLong() ?: 0L) - clock.nowMs()).milliseconds.coerceIn(RETRY_DELAY, RELAY_LIFETIME)
+}

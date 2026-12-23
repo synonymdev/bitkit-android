@@ -1193,6 +1193,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a return from pubky ring goes to its sign-in, never to the scanner`() = test {
+        val link = "bitkit://paykit-ring/error?nonce=1&errorCode=AUTH_FAILED"
+        val uri = mock<Uri> { on { toString() }.thenReturn(link) }
+        val intent = mock<Intent> {
+            on { action }.thenReturn(Intent.ACTION_VIEW)
+            on { data }.thenReturn(uri)
+        }
+
+        sut.handleDeeplinkIntent(intent)
+        advanceUntilIdle()
+
+        verify(pubkyRepo).onRingReturn(link)
+        verify(coreService, never()).decode(any())
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
     fun `Bitkit SamRock deeplink opens BTCPay connection sheet without core decode`() = test {
         sut.handleDeeplinkIntent(samRockIntent(samRockDeepLink(SAMROCK_SETUP_URL)))
         advanceUntilIdle()

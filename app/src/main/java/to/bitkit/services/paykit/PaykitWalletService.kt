@@ -377,16 +377,18 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun openForWake(): List<PaykitIncomingRequest>? = withContext(ioDispatcher) {
         if (!PaykitFeatureFlags.arePaymentsAvailable || Env.paykitDispatchOrigin == null) return@withContext null
-        openForWake { appId -> host(PaykitWakePaymentMethod(paymentMethod())).load(appId) }
+        openForWake { host(PaykitWakePaymentMethod(paymentMethod()), it).load(checkNotNull(it.appId).fromHex()) }
     }
 
     @VisibleForTesting
-    internal suspend fun openForWake(load: suspend (ByteArray) -> NativeWallet): List<PaykitIncomingRequest>? =
+    internal suspend fun openForWake(
+        load: suspend (PaykitEnrollmentState) -> NativeWallet,
+    ): List<PaykitIncomingRequest>? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
             if (nativeWallet != null || isTearingDown) return@withContext null
             val secretKeyHex = ownSecretKeyHex() ?: return@withContext null
-            val appId = wakeAppId(secretKeyHex) ?: return@withContext null
+            val enrollment = wakeEnrollment(secretKeyHex) ?: return@withContext null
             val isCurrent = { !isTearingDown && generation.get() == startedAt }
             // Outside the lock, as in a start: a sign-out holds the identity's lock while it waits for this one.
             pubkyRepo.get().ensureDispatchSession(secretKeyHex, isCurrent).onFailure {
@@ -397,7 +399,7 @@ class PaykitWalletService @Inject constructor(
             if (!mutex.tryLock()) return@withContext null
             try {
                 if (!isCurrent() || nativeWallet != null) return@withContext null
-                val wallet = runSuspendCatching { load(appId) }
+                val wallet = runSuspendCatching { load(enrollment) }
                     .onFailure { Logger.warn("Failed to open Paykit for a wake: '${describe(it)}'", context = TAG) }
                     .getOrNull() ?: return@withContext null
                 readForWake(wallet)
@@ -408,14 +410,12 @@ class PaykitWalletService @Inject constructor(
 
     // Only an enrollment installed for this identity and Bitkit's scopes, with its store: a wake never enrolls or
     // drops one, which the app's own open does.
-    private suspend fun wakeAppId(secretKeyHex: String): ByteArray? = runSuspendCatching {
+    private suspend fun wakeEnrollment(secretKeyHex: String): PaykitEnrollmentState? = runSuspendCatching {
         val identity = pubkyService.publicKeyFromSecret(secretKeyHex)
         KeychainPaykitEnrollmentStateStore(keychain, json).load()
             ?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
             ?.takeIf { it.identity?.let { key -> PubkyPublicKeyFormat.matches(key, identity) } == true }
-            ?.appId
-            ?.takeIf { store.exists }
-            ?.fromHex()
+            ?.takeIf { it.appId != null && store.exists }
     }.onFailure { Logger.warn("Failed to read the Paykit enrollment for a wake", it, context = TAG) }.getOrNull()
 
     private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
@@ -661,6 +661,18 @@ class PaykitWalletService @Inject constructor(
         return state
     }
 
+    /** Signs in with an identity whose key Pubky Ring holds. */
+    val ringSignIn: PaykitRingSignIn<NativeWallet> by lazy {
+        PaykitRingSignIn(
+            scope = scope,
+            steps = { PaykitSdkEnrollmentSteps(WalletEnrollment(store), host(paymentMethod(), it)) },
+            relay = PaykitSdkRingRelay(),
+            signInStore = KeychainPaykitRingSignInStateStore(keychain, json),
+            enrollmentStore = KeychainPaykitEnrollmentStateStore(keychain, json),
+            clientId = PubkyService.clientId,
+        )
+    }
+
     // The rail follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
     private fun paymentMethod() = PaykitWalletPaymentMethod(
         rails = rails.get(),
@@ -675,9 +687,10 @@ class PaykitWalletService @Inject constructor(
         onVerified = { attemptId, payments -> requests.get().onPaymentVerified(attemptId, payments) },
     )
 
-    private fun host(method: PaymentMethod) = WalletHost(
+    // An app Ring approved writes with the session Ring granted it, any other with the identity's own.
+    private fun host(method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(
         store,
-        PaykitHomeserver(scope, pubkyService::sessionSecret),
+        PaykitHomeserver(scope) { enrollment?.ringSessionOf(it) ?: pubkyService.sessionSecret(it) },
         method,
         PaykitWalletPaymentMethod.declaration,
         PaykitWalletPaymentMethod.endpoints(Env.isUsdtEnabled),
@@ -692,7 +705,7 @@ class PaykitWalletService @Inject constructor(
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = resumableEnrollment(stateStore, identity)
 
-        val host = host(paymentMethod())
+        val host = host(paymentMethod(), state)
         state?.appId?.let { return host.load(it.fromHex()) }
 
         val identitySecret = secretKeyHex.fromHex()

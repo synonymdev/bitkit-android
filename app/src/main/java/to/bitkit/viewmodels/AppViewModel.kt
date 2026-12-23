@@ -232,6 +232,7 @@ import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitRingReturn
 import to.bitkit.services.paykit.PaykitSavingsFee
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitSignedTransaction
@@ -7657,6 +7658,10 @@ class AppViewModel @Inject constructor(
     fun handleDeeplinkIntent(intent: Intent) {
         if (intent.action !in DEEPLINK_ACTIONS) return
         intent.data?.let { uri ->
+            if (PaykitRingReturn.isReturnLink(uri.toString())) {
+                viewModelScope.launch { pubkyRepo.onRingReturn(uri.toString()) }
+                return
+            }
             Logger.debug("Received deeplink '${uri.toString().sanitizedDeeplinkLogValue()}'", context = TAG)
             // A tapped tag goes through the same rewrite and refusal as a scanner read.
             val value = if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
