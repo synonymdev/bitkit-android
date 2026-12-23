@@ -906,11 +906,13 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         stubUsdtAddress()
         existingAccounts.value = listOf(activeAccount(id = "old", accountIndex = 1))
         whenever(connectShop(any(), any())).thenReturn(Result.failure(PaykitWalletClosedError()))
+        publicKeyFlow.value = SELLER
         val sut = createSut()
         loadShop(sut, PubkyAuthClaim.WatchOnlyAccountAndUsdt)
         sut.approveWatchOnlyConsent(SHOP_LINK)
         sut.confirmAccountChoice(SHOP_LINK)
-        whenever(connectShop.answerTo(SHOP)).thenReturn(ShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
+        whenever(connectShop.answerTo(SHOP, SELLER))
+            .thenReturn(ShopAnswer("old", sharesUsdt = true, message = byteArrayOf()))
         mockStatic(Log::class.java).use {
             sut.confirmAuthorize(SHOP_LINK)
             advanceUntilIdle()

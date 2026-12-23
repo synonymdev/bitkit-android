@@ -457,7 +457,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     /** Shows what the shop may already have for this link, which a retry can't change. */
     private suspend fun showAnswer(shop: PubkyAuthShop, authUrl: String) {
-        val answer = connectShop.answerTo(shop) ?: return
+        val answer = connectShop.answerTo(shop, _uiState.value.profile?.publicKey) ?: return
         _uiState.update { state ->
             if (state.authUrl == authUrl) {
                 state.withoutAccountChoice().copy(isAnswered = true, shareUsdt = answer.sharesUsdt)
