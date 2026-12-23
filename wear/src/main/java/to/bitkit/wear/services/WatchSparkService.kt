@@ -5,6 +5,7 @@ import breez_sdk_spark.BreezSdkInterface
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.Config
 import breez_sdk_spark.EventListener
+import breez_sdk_spark.FetchLightningSendStatusRequest
 import breez_sdk_spark.GetInfoRequest
 import breez_sdk_spark.GetInfoResponse
 import breez_sdk_spark.InputType
@@ -13,6 +14,7 @@ import breez_sdk_spark.MaxFee
 import breez_sdk_spark.MaxOnchainFee
 import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentRequest
+import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.PrepareSendPaymentRequest
 import breez_sdk_spark.PrepareSendPaymentResponse
 import breez_sdk_spark.ReceivePaymentMethod
@@ -373,6 +375,13 @@ class WatchSparkService @Inject constructor(
             }
         }
     }
+
+    /**
+     * This wallet's Lightning send of [bolt11] as the Spark operators record it, without the local list: null when
+     * they know none. A Spark transfer to the invoice's Spark address is not covered.
+     */
+    suspend fun lightningSendStatus(bolt11: String): PaymentStatus? =
+        requireSdk().fetchLightningSendStatus(FetchLightningSendStatusRequest(bolt11)).status
 
     /** The wallet's payments from Spark's local list, newest first; at most [limit] when given. */
     suspend fun listPayments(limit: UInt? = null): List<Payment> =
